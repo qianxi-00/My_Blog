@@ -551,7 +551,9 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
             "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
         })
 
-    if not any(("影响与意义" in h or "影响" in h or "意义" in h) for h in heads):
+    # 只认独立成节的"影响与意义/影响"（旧判断用子串，"风险、局限与影响：…"这种
+    # 复合标题会把插入逻辑骗过去，审稿仍判缺节）
+    if not any(("影响与意义" in h) or h.strip().startswith("影响") for h in heads):
         secs.insert(len(secs) - 1, {
             "heading": "影响与意义：这套机制改变了什么",
             "purpose": "讲清对工程实践、评测口径、后续研究的实际影响，落到可执行动作",
