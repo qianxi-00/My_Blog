@@ -396,7 +396,7 @@ def assemble(
     # （含两条完全跑题的安全评估/Uplift 条目），被判"为凑数堆料"直接扣分。
     # 四十四期：图预算的最终保险。章节 agent 无视配额（trim 到 4 张后仍出 8 张，
     # 章节自检重写一次也拦不住），汇总层做硬上限：全文只留前 5 张 mermaid。
-    _mm_budget = [5]
+    _mm_budget = [3]
 
     def _cap_mermaid(md: str) -> str:
         def _repl(m):
