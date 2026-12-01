@@ -102,6 +102,8 @@ async def plan_node(state: dict) -> dict:
     plan = _trim_figures(plan)
     from .planner import normalize_structure as _normalize_structure
     plan = _normalize_structure(plan)
+    from .planner import ensure_table_quota as _ensure_table_quota
+    plan = _ensure_table_quota(plan)
     materials = plan.get("_paper_material", "")
     return {
         "plan": plan,
