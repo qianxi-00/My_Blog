@@ -450,6 +450,16 @@ def assemble(
         if not _cited_in_body(name, url, body_md):
             continue
         src_items.append({"name": _short_source_name(name), "url": url})
+    # 主锚（sources[0]）即使正文只按名称提及、没命中可核引用，也必须留在参考资料里：
+    # 标题/slug/summary 都是围绕它写的，丢掉会自相矛盾（审稿实测判「summary 点名 Clipstral
+    # 与 16 帧视频，但正文与参考资料均无 Clipstral 条目」）
+    _anchor = None
+    if sources:
+        _au = str(sources[0].get("url") or "")
+        if _au:
+            _anchor = {"name": _short_source_name(str(sources[0].get("name") or sources[0].get("title") or "来源")), "url": _au}
+    if _anchor and all(str(it.get("url") or "") != _anchor["url"] for it in src_items):
+        src_items.insert(0, _anchor)
     if not src_items:
         # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
         for s in sources[:5]:
