@@ -334,6 +334,11 @@ def _cited_in_body(name: str, url: str, body: str) -> bool:
     m_gh = _re.search(r"github\.com/([^/\s]+/[^/\s#?]+)", url or "")
     if m_gh and m_gh.group(1).lower().rstrip("/") in body.lower():
         return True
+    # 正文按名称多次提到（≥2 次、≥6 字）也算引用：写作 agent 常用「某项目/某模型卡」
+    # 这类名称指代而不写链接，此前一律判零引用会把这些真来源丢掉
+    _key = _re.sub(r"\s+", "", name or "")[:10]
+    if len(_key) >= 6 and body.count(_key) >= 2:
+        return True
     m_host = _re.search(r"https?://([^/]+)", url or "")
     if m_host:
         host = m_host.group(1).lower().replace("www.", "")
@@ -369,6 +374,24 @@ def _drop_dangling_refs(text: str) -> str:
         return s.startswith(BT + "mermaid") or s.startswith("![")
 
     paras = text.split(chr(10) * 2)
+    # 引导句悬空（「分工落点可以这样看：」后面既没图也没正文，审稿判断句）
+    _clean = []
+    for i, p in enumerate(paras):
+        s = p.rstrip()
+        if s.endswith("：") or s.endswith(":"):
+            nxt = ""
+            for q in paras[i + 1:]:
+                if q.strip():
+                    nxt = q.strip()
+                    break
+            if (not nxt) or nxt.startswith("#"):
+                sents = _re.split(r"(?<=[。！？])", s)
+                if len(sents) > 1:
+                    s = "".join(sents[:-1]).strip()
+                else:
+                    s = ""
+        _clean.append(s)
+    paras = _clean
     out = []
     for i, p in enumerate(paras):
         nxt = paras[i + 1] if i + 1 < len(paras) else ""
@@ -504,24 +527,6 @@ def assemble(
             _anchor = {"name": _short_source_name(str(sources[0].get("name") or sources[0].get("title") or "来源")), "url": _au}
     if _anchor and all(str(it.get("url") or "") != _anchor["url"] for it in src_items):
         src_items.insert(0, _anchor)
-    # 过滤后不足 6 条（审稿口径 6-10 条）时，按正文里名称出现的次数补齐，
-    # 补进来的都是正文确实点到过名字的来源，不是纯凑数
-    if 0 < len(src_items) < 6:
-        _used = {str(it.get("url") or "") for it in src_items}
-        _rest = []
-        for s in sources:
-            u = str(s.get("url") or "")
-            if not u or u in _used:
-                continue
-            nm = str(s.get("name") or s.get("title") or "")
-            key = re.sub(r"\s+", "", nm)[:8]
-            cnt = body_md.count(key) if key else 0
-            _rest.append((cnt, nm, u))
-        _rest.sort(key=lambda x: -x[0])
-        for cnt, nm, u in _rest:
-            if len(src_items) >= 6:
-                break
-            src_items.append({"name": _short_source_name(nm), "url": u})
     if not src_items:
         # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
         for s in sources[:5]:
