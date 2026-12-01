@@ -194,6 +194,12 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
                 )
             elif fig.get("kind") == "mermaid" and n_mm > 1:
                 problems.append(f"本节画了 {n_mm} 张 mermaid，超出每节 1 张配额——只留最必要的一张")
+            # 表格配额：没分配表格的节不许自己加表（实测全文 5 个表、审稿判超量且重复）
+            n_tb = len(re.findall(r"(?m)^\s*\|[\s:|-]+\|\s*$", md))
+            if fig.get("kind") != "table" and n_tb:
+                problems.append(f"本节没分配表格，正文却有 {n_tb} 个表格——删掉（表格只放在规划给 table 的节）")
+            elif fig.get("kind") == "table" and n_tb > 1:
+                problems.append(f"本节有 {n_tb} 个表格，每节最多 1 个——只留最必要的一张")
             if fig.get("kind") == "table" and not re.search(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", md):
                 problems.append("本节配图要求 kind=table，正文却没有 Markdown 表格（表头行 + 分隔行）——补一个真表格")
             if not problems:
