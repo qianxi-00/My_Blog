@@ -437,8 +437,8 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
     secs = plan.get("sections") or []
     if not isinstance(secs, list) or len(secs) < 4:
         errs.append(f"章节数 {len(secs) if isinstance(secs, list) else 0} <4（内容不够拆）")
-    elif len(secs) > 8:
-        errs.append(f"章节数 {len(secs)} >9（拆太碎，读起来散）")
+    elif len(secs) > 10:
+        errs.append(f"章节数 {len(secs)} >10（拆太碎，读起来散）")
 
     total = 0
     mermaid_n = 0
