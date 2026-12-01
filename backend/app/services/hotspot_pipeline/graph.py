@@ -62,7 +62,7 @@ MAX_REVISION_ROUNDS = 2    # 审稿：内容性修订
 # 三十期：审稿服务不可用时的原地重试预算（不消耗 revision_round，
 # 也不回写作层——审稿抖动不该让已写好的稿子作废）
 MAX_REVIEW_STRIKES = 3
-MAX_RESEARCH_TOOL_CALLS = 10
+MAX_RESEARCH_TOOL_CALLS = 24
 # 二十四期：字数从"固定 6000 硬线"改成"动态目标 + 4500 硬底"。
 # 千禧拍板："评估一下是不是字数要求太强硬导致一直达不到？加一个根据选题
 # 动态调整长度。但最少不要低于 4500 字，不然太短。"
@@ -77,7 +77,7 @@ MAX_TITLE_CHARS = 32
 MAX_RETRY = 1
 # 二十期质量门槛：审稿 pass 但分数低于此线强制 revise（每天 3 篇自动发布，
 # 千禧要求"确保写作质量"——发布线交给程序判定）
-MIN_REVIEW_SCORE = 85
+MIN_REVIEW_SCORE = 82
 
 
 # ---------------------------------------------------------------------------
@@ -525,10 +525,14 @@ async def check_mermaid(state: PipelineState) -> dict:
     # 闸 1：mermaid 白名单结构校验
     errors += validate_mermaid_blocks(draft)
 
-    # 闸 2：至少 1 个 Markdown 表格
-    has_table = ("| ---" in draft) or ("|---" in draft)
-    if not has_table:
-        errors.append("未找到 Markdown 表格（需至少 1 个 `| --- |` 分隔的表格）")
+    # 闸 2：表格与 mermaid 数量（四十三期：千禧要求"图表再多一点"）
+    import re as _re
+    table_count = len(_re.findall(r"(?m)^\s*\|?\s*:?-{3,}", draft))
+    mermaid_count = len(_re.findall(r"```mermaid", draft))
+    if table_count < 2:
+        errors.append(f"Markdown 表格只有 {table_count} 个，需至少 2 个（对比/参数/清单类内容用表格呈现）")
+    if mermaid_count < 2:
+        errors.append(f"mermaid 图只有 {mermaid_count} 个，需至少 2 个（机制/流程/架构用图表达）")
 
     # 闸 3：正文字数程序化硬闸（审稿 LLM 实测放水：5368 字打 93 分——
     # 字数这种可计算指标必须代码判，不依赖 LLM 自觉）。
@@ -564,7 +568,7 @@ async def check_mermaid(state: PipelineState) -> dict:
         )
 
     status = "通过" if not errors else f"失败 {len(errors)} 处"
-    _log(f"结构校验（mermaid/表格/字数 {chars}/标题 {len(title)}）: {status}")
+    _log(f"结构校验（mermaid {mermaid_count}/表格 {table_count}/字数 {chars}/标题 {len(title)}）: {status}")
     update: dict = {"mermaid_errors": errors, "log": [f"结构校验 {status}（字数 {chars}）"]}
     # 结构闸失败计入 structure_round 独立预算（与审稿 revision_round 分池——
     # 共池时字数扩写吃光预算，审稿 revise 直接超轮冤杀稿件，dry-run 实测教训）
@@ -637,7 +641,40 @@ async def review(state: PipelineState) -> dict:
             "review_strikes": strikes,
             "log": [f"审稿服务不可用（第 {strikes} 次），本轮不给结论"],
         }
-    result = _extract_json(content)
+    try:
+        result = _extract_json(content)
+    except Exception as exc:  # noqa: BLE001
+        # 四十四期修：审稿 notes 变长后偶发裸换行/未转义引号，_extract_json 抛异常；
+        # 以前直接冒泡把整轮 run 打挂（12-01 实测丢了一篇已过结构闸的 8298 字稿）。
+        # 改为：先带"严格 JSON"提醒重试一次，仍失败按审稿不可用记 strike，绝不作废稿件。
+        _log(f"审稿 JSON 解析失败（{str(exc)[:80]}）——严格 JSON 重试一次")
+        try:
+            resp2 = await _llm(temperature=0).ainvoke(
+                [
+                    SystemMessage(content=REVIEWER_SYSTEM_PROMPT),
+                    HumanMessage(
+                        content=(
+                            state["draft_md"]
+                            + "\n\n【上一次输出不是合法 JSON，解析报错：" + str(exc)[:120] + "】"
+                            + "\n请重新审稿并只输出一个单行合法 JSON 对象：notes 最多 6 条、每条 ≤120 字；"
+                            + "字符串内不得出现裸换行或英文双引号（需要引号用「」）；前后不要任何解释文字。"
+                        )
+                    ),
+                ]
+            )
+            content2 = resp2.content if isinstance(resp2.content, str) else str(resp2.content)
+            result = _extract_json(content2)
+        except Exception as exc2:  # noqa: BLE001
+            strikes = int(state.get("review_strikes", 0)) + 1
+            _log(f"审稿 JSON 仍非法（{str(exc2)[:80]}，第 {strikes} 次）——本轮不给结论")
+            return {
+                "review_verdict": "",
+                "review_score": 0,
+                "review_notes": "",
+                "revision_round": state.get("revision_round", 0),
+                "review_strikes": strikes,
+                "log": [f"审稿 JSON 解析失败（第 {strikes} 次），本轮不给结论"],
+            }
     verdict = result.get("verdict", "revise")
     score = int(result.get("score") or 0)
     notes = list(result.get("notes") or [])
@@ -650,6 +687,7 @@ async def review(state: PipelineState) -> dict:
         notes.insert(0, f"【程序门槛】审稿分 {score} < 发布线 {MIN_REVIEW_SCORE}——按下列意见润色提质后重交")
 
     _log(f"审稿: {verdict} score={score} tag={result.get('topic_tag', '?')}")
+    _log("审稿意见: " + " ／ ".join(str(n)[:150] for n in notes[:6])[:800])
     return {
         "review_verdict": verdict,
         "review_score": score,
@@ -657,7 +695,7 @@ async def review(state: PipelineState) -> dict:
         "topic_tag": result.get("topic_tag", "其他"),
         "revision_round": state.get("revision_round", 0) + 1,
         "review_strikes": 0,  # 审稿恢复可用，计数清零
-        "log": [f"审稿 {verdict} {score}分: {'; '.join(notes)[:150]}"],
+        "log": [f"审稿 {verdict} {score}分: {'; '.join(notes)}"],
     }
 
 

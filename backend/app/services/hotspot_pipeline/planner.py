@@ -57,7 +57,7 @@ PLANNER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术主编，负责在�
     "why": "为什么这篇论文值得作为主锚（一句话）"
   },
   "support_papers": ["2502.xxxxx", ...],        // 0-4 篇辅助论文 arXiv ID
-  "sections": [                                  // 4-8 节，按阅读顺序
+  "sections": [                                  // 8-9 节，按阅读顺序（含导语与结论）
     {
       "heading": "章节标题（不含 ## 前缀）",
       "purpose": "这一节要讲清什么（一句话）",
@@ -77,17 +77,29 @@ PLANNER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术主编，负责在�
 1. 标题 ≤28 字，禁止"主标题：副标题补充说明"式双段结构，禁止排比修饰堆砌
 2. slug 全小写 kebab-case，禁 auto/占位符
 3. **字数自定**：先评估这个选题能支撑多少**实打实**的技术内容，再定
-   `target_chars`（5000-8000）与各节 target_chars（加总 = target_chars）。
+   `target_chars`（6000-8500）与各节 target_chars（加总 = target_chars）。
    - 机制/架构/实验数据丰富的论文 → 6500-8000
-   - 偏概念或材料较薄的论文 → 5000-6000
+   - 偏概念或材料较薄的论文 → 5500-6500
    - 宁可定准，也不要虚高：定了 8000 却只能写出 6000 会触发整篇回修
    - **硬底 4500**：无论怎么定，全篇加总不能低于 4500（程序会校验）
    - 各节 target_chars 加总必须等于全篇 target_chars（程序会核对）
-4. 每节最多 1 张图（paper 或 mermaid 二选一）；整篇 mermaid 图 2-3 张为上限
+4. 配图：每节最多 1 张图；**整篇至少 2 张 mermaid**；论文有可用候选图时**至少 1 节用 paper 原图**；全文图 3-5 张
 5. figure.kind=paper 时 source_url 必须来自 fetch_paper 返回的真实候选图（不许编 URL）
 6. 内容要能支撑"原理拆解 + 机制对比 + 工程含义"，纯资讯/发布动态不配做主题
 7. 最后一节必须是独立的「结论」节（heading 用"结论：…"或"总结与展望"）——
    二十三期实测：三轮审稿全部因"缺少独立结论段落"扣分，必须规划时就定死
+8. 结构硬性（四十三期审稿实测）：①「背景与问题」必须独立成节（为什么现在值得看）；
+   ②「横向对比」必须独立成节（≥2 个来源并置，不是单篇复述）；
+   ③「风险与局限」必须独立成节（失效条件/证据缺口）。这三类若并进导语或夹叙，
+   审稿会判"读者按目录找不到"，直接必改
+   ④「导语」必须独立成节、放在第一节、150-250 字（交代本文要回答什么、为什么现在值得读）；
+   ⑤「影响与意义」必须独立成节，放在「风险与局限」之后、「结论」之前（讲清这套机制对工程与评测的实际影响）；
+   章节总数 8-9 节（含导语与结论），别为凑结构把核心拆解压成 1 节
+9. 图表预算：全文图 3-5 张、表格 3-5 个——规划时就想清楚哪几节真有对比关系，
+   其余节明确 figure.kind=none，别让每节都塞图表
+   同一机制/流程/结论不重复画图，图与图、表与表内容不得重叠——审稿实测：8 张 mermaid 里 3 张互相重复，直接判超量必改
+10. primary_category 必须与正文主题一致：多模态/表征/评测/推理类填「AI模型」，部署与推理优化填「AI基础设施」，
+   产品形态填「AI产品」或「AI应用」；只有安全对齐/越狱/投毒主题才填「AI安全」——填错审稿按分类误导扣分
 
 # 工作方法
 1. 先看给你的论文全文材料（fetch_paper 输出：章节结构 + 候选配图）
@@ -426,7 +438,7 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
     if not isinstance(secs, list) or len(secs) < 4:
         errs.append(f"章节数 {len(secs) if isinstance(secs, list) else 0} <4（内容不够拆）")
     elif len(secs) > 8:
-        errs.append(f"章节数 {len(secs)} >8（拆太碎，读起来散）")
+        errs.append(f"章节数 {len(secs)} >9（拆太碎，读起来散）")
 
     total = 0
     mermaid_n = 0
@@ -437,7 +449,9 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
         if not str(s.get("heading") or "").strip():
             errs.append(f"第 {i + 1} 节缺 heading")
         tc = int(s.get("target_chars") or 0)
-        if tc < 500:
+        _hd = str(s.get("heading") or "")
+        _min_tc = 120 if ("导语" in _hd or "引言" in _hd) else 500
+        if tc < _min_tc:
             errs.append(f"第 {i + 1} 节 target_chars={tc} <500（太碎）")
         total += tc
         fig = s.get("figure") or {}
@@ -484,3 +498,69 @@ def re_slug_ok(slug: str) -> bool:
     import re as _re
 
     return bool(_re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", slug or ""))
+
+def trim_figures(plan: dict[str, Any], max_mermaid: int = 4) -> dict[str, Any]:
+    """四十四期：规划层常无视「全文图 3-5 张」，每节都塞 mermaid（实测 8 节 8 图）。
+
+    validate_plan 只把 mermaid>4 记成 errs，而 errs 修一次不成就放行——写作层又按
+    「本节最多 1 张」照画，最终稿 8 张图被审稿连判「超量且互相重复」。这里做确定性
+    裁剪：按章节顺序保留前 max_mermaid 张 mermaid，其余置 none（paper 原图不参与）。
+    """
+    secs = plan.get("sections") or []
+    if not isinstance(secs, list):
+        return plan
+    kept = 0
+    for s in secs:
+        if not isinstance(s, dict):
+            continue
+        fig = s.get("figure") or {}
+        if str(fig.get("kind") or "none") == "mermaid":
+            if kept < max_mermaid:
+                kept += 1
+            else:
+                s["figure"] = {"kind": "none", "caption": "", "mermaid_draft": ""}
+    return plan
+
+
+def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
+    """四十四期：审稿连续多轮判「缺独立导语 / 缺独立影响与意义 / 末节不是结论」。
+
+    规划层 prompt 里已写死这三条（硬约束 8），但实测 8 节规划仍给成
+    背景/核心x4/横向/风险/结论——prompt 约束不落地。这里做确定性补齐：
+    首节补「导语」、结论前补「影响与意义」、末节标题补「结论」前缀。
+    """
+    secs = plan.get("sections") or []
+    if not isinstance(secs, list) or not secs:
+        return plan
+    heads = [str((s or {}).get("heading") or "") for s in secs]
+
+    if not any(k in heads[-1] for k in ("结论", "总结", "展望")):
+        tail = heads[-1].split("：", 1)[-1]
+        secs[-1]["heading"] = "结论：" + (tail or "这套结论的边界")
+
+    if not ("导语" in heads[0] or "引言" in heads[0]):
+        secs.insert(0, {
+            "heading": "导语：这篇在回答什么",
+            "purpose": "用 200 字交代本文要回答的问题、为什么现在值得读，并给出全文可核的关键数字",
+            "target_chars": 220,
+            "key_points": [
+                "本文要回答的核心问题：" + str(plan.get("goal") or plan.get("title") or ""),
+                "为什么现在值得读（时间点/争议点/工程痛点）",
+                "一句话给出本文的核心判断",
+            ],
+            "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
+        })
+
+    if not any(("影响与意义" in h or "影响" in h or "意义" in h) for h in heads):
+        secs.insert(len(secs) - 1, {
+            "heading": "影响与意义：这套机制改变了什么",
+            "purpose": "讲清对工程实践、评测口径、后续研究的实际影响，落到可执行动作",
+            "target_chars": 700,
+            "key_points": [
+                "工程上该改什么（选型/参数/流程）",
+                "评测口径要警惕什么偏差",
+                "哪些结论可以迁移、哪些不能",
+            ],
+            "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
+        })
+    return plan
