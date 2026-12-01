@@ -64,7 +64,7 @@ PLANNER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术主编，负责在�
       "target_chars": 900,                       // 本节目标字数（中文）
       "key_points": ["要点1", "要点2"],          // 2-5 条
       "figure": {
-        "kind": "paper|mermaid|none",            // 搬论文原图 / 自己画 mermaid / 无图
+        "kind": "paper|mermaid|table|none",            // 搬论文原图 / 自己画 mermaid / Markdown 表格 / 无图
         "source_url": "论文图直链（kind=paper 时必填，来自 fetch_paper 的候选配图）",
         "caption": "图注",
         "mermaid_draft": "kind=mermaid 时给出图型与节点（如 flowchart TD: A[\"注意力计算\"] --> B[\"KV Cache\"]）"
@@ -83,7 +83,7 @@ PLANNER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术主编，负责在�
    - 宁可定准，也不要虚高：定了 8000 却只能写出 6000 会触发整篇回修
    - **硬底 4500**：无论怎么定，全篇加总不能低于 4500（程序会校验）
    - 各节 target_chars 加总必须等于全篇 target_chars（程序会核对）
-4. 配图：每节最多 1 张图；**整篇至少 2 张 mermaid**；论文有可用候选图时**至少 1 节用 paper 原图**；全文图 3-5 张
+4. 配图：每节最多 1 张图；**整篇至少 2 张 mermaid**；论文有可用候选图时**至少 1 节用 paper 原图**；全文图 3-5 张；**整篇至少 2 节 figure.kind=table**（对比/参数/口径这类内容必须做成 Markdown 表格，写成段落清单审稿会扣分）
 5. figure.kind=paper 时 source_url 必须来自 fetch_paper 返回的真实候选图（不许编 URL）
 6. 内容要能支撑"原理拆解 + 机制对比 + 工程含义"，纯资讯/发布动态不配做主题
 7. 最后一节必须是独立的「结论」节（heading 用"结论：…"或"总结与展望"）——
@@ -442,6 +442,7 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
 
     total = 0
     mermaid_n = 0
+    table_n = 0
     for i, s in enumerate(secs if isinstance(secs, list) else []):
         if not isinstance(s, dict):
             errs.append(f"第 {i + 1} 节不是对象")
@@ -456,11 +457,16 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
         total += tc
         fig = s.get("figure") or {}
         kind = str(fig.get("kind") or "none")
+        if kind == "table":
+            table_n += 1
         if kind == "mermaid":
             mermaid_n += 1
         elif kind == "paper":
             if not str(fig.get("source_url") or "").startswith("http"):
                 errs.append(f"第 {i + 1} 节 kind=paper 但 source_url 无效（不许编 URL）")
+    if table_n < 2:
+        errs.append(f"全篇 kind=table 的节只有 {table_n} 个，需至少 2 个（对比/参数/口径类内容用 Markdown 表格）")
+
     if total < 4500:
         errs.append(f"全篇 target_chars 合计 {total} <4500（低于硬底会打回）")
 
