@@ -150,7 +150,8 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
 目标字数: {target} 汉字（这是硬要求，上下浮动 15%，不要注水）
 必须覆盖的要点:
 {chr(10).join('- ' + str(k) for k in key_points) if key_points else '- （规划未列，自行把握）'}
-配图要求: kind={fig.get('kind', 'none')} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
+配图要求: kind={fig.get('kind', 'none')}
+{('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig.get('kind') not in ('mermaid', 'paper') else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
 {('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig.get('kind') == 'table' else ''}
 {('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig.get('kind') == 'mermaid' else ''}
 {('注意: 论文原图由汇总层统一插入，你本节正文里不要写图片链接，只需在合适位置写一行占位（形如 <!-- FIGURE: 图注 -->）') if fig.get('kind') == 'paper' else ''}
@@ -349,6 +350,35 @@ def _cited_in_body(name: str, url: str, body: str) -> bool:
     return False
 
 
+def _drop_dangling_refs(text: str) -> str:
+    """五十二期：_cap_mermaid 砍图后，正文仍留「这张图/下图/流程如下/以下闭环」这类
+    指向已不存在的图的措辞（审稿实测判「至少 4 处悬空引用」）。这里把没有图可指的
+    整句删掉——同段或下一段真有图时不动。
+    """
+    import re as _re
+
+    BT = chr(96) * 3
+    dangling = _re.compile(r"(这张图|下图|上图|下面这张|下面的图|流程如下|以下闭环|这张判定图|图示如下)")
+
+    def _has_fig(p: str) -> bool:
+        s = p.strip()
+        return s.startswith(BT + "mermaid") or s.startswith("![")
+
+    paras = text.split(chr(10) * 2)
+    out = []
+    for i, p in enumerate(paras):
+        nxt = paras[i + 1] if i + 1 < len(paras) else ""
+        if not _has_fig(p) and not _has_fig(nxt) and dangling.search(p):
+            sents = _re.split(r"(?<=[。！？])", p)
+            kept = [s for s in sents if not dangling.search(s)]
+            if len(kept) != len(sents):
+                p = "".join(kept).strip()
+                if not p:
+                    continue
+        out.append(p)
+    return (chr(10) * 2).join(out)
+
+
 def _tidy_figures(text: str) -> str:
     """四十六期：_cap_mermaid 砍掉超额 mermaid 后，图注与「（图 N）」引用会变成悬空
     （审稿实测判「图2、图3只有图注没有图体」）。这里按存活图号清理图注与正文引用。
@@ -429,7 +459,7 @@ def assemble(
     # （含两条完全跑题的安全评估/Uplift 条目），被判"为凑数堆料"直接扣分。
     # 四十四期：图预算的最终保险。章节 agent 无视配额（trim 到 4 张后仍出 8 张，
     # 章节自检重写一次也拦不住），汇总层做硬上限：全文只留前 5 张 mermaid。
-    _mm_budget = [3]
+    _mm_budget = [4]
 
     def _cap_mermaid(md: str) -> str:
         def _repl(m):
@@ -506,4 +536,5 @@ def assemble(
     # 属发表级瑕疵，整行删除）
     text = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", text)
     text = _tidy_figures(text)
+    text = _drop_dangling_refs(text)
     return text
