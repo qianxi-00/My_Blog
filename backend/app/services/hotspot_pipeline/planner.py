@@ -538,6 +538,26 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
     secs = plan.get("sections") or []
     if not isinstance(secs, list) or not secs:
         return plan
+    # 去重：规划层偶发给出同名章节（实测「实验口径与复现要点」连续出现两次，
+    # 写作层两节都写 → 审稿判「整节连续出现两次、内容大面积重叠」）。
+    # 同名（冒号前标题相同）的后续节直接丢弃，字数预算并入保留的那节。
+    _seen: dict[str, dict] = {}
+    _dedup = []
+    for _s in secs:
+        _h = str((_s or {}).get("heading") or "").strip()
+        _k = _h.split("：", 1)[0].split(":", 1)[0].strip()
+        if _k and _k in _seen:
+            try:
+                _seen[_k]["target_chars"] = int(_seen[_k].get("target_chars") or 0) + int(_s.get("target_chars") or 0)
+            except Exception:
+                pass
+            continue
+        if _k:
+            _seen[_k] = _s
+        _dedup.append(_s)
+    if len(_dedup) != len(secs):
+        secs = _dedup
+        plan["sections"] = secs
     heads = [str((s or {}).get("heading") or "") for s in secs]
 
     _last_head = heads[-1].split("：", 1)[0].strip()
