@@ -527,7 +527,9 @@ async def check_mermaid(state: PipelineState) -> dict:
 
     # 闸 2：表格与 mermaid 数量（四十三期：千禧要求"图表再多一点"）
     import re as _re
-    table_count = len(_re.findall(r"(?m)^\s*\|?\s*:?-{3,}", draft))
+    # 只数"表头行 + 分隔行"组成的真表格（旧正则会把 --- 分隔线也数进来，
+    # 导致审稿说"只有 1 个表"而程序闸认为有 3 个）
+    table_count = len(_re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
     mermaid_count = len(_re.findall(r"```mermaid", draft))
     if table_count < 2:
         errors.append(f"Markdown 表格只有 {table_count} 个，需至少 2 个（对比/参数/清单类内容用表格呈现）")

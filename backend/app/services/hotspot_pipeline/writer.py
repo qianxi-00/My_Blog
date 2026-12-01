@@ -447,4 +447,8 @@ def assemble(
         parts.append(f"- [{it['name']}]({it['url']})")
     parts.append("")
 
-    return "\n".join(parts)
+    text = "\n".join(parts)
+    # 清掉未被替换的图片占位注释（论文图抓取失败会残留 <!-- FIGURE: ... -->，
+    # 属发表级瑕疵，整行删除）
+    text = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", text)
+    return text
