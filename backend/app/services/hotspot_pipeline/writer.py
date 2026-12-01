@@ -151,6 +151,7 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
 必须覆盖的要点:
 {chr(10).join('- ' + str(k) for k in key_points) if key_points else '- （规划未列，自行把握）'}
 配图要求: kind={fig.get('kind', 'none')} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
+{('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig.get('kind') == 'table' else ''}
 {('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig.get('kind') == 'mermaid' else ''}
 {('注意: 论文原图由汇总层统一插入，你本节正文里不要写图片链接，只需在合适位置写一行占位（形如 <!-- FIGURE: 图注 -->）') if fig.get('kind') == 'paper' else ''}
 
@@ -188,6 +189,8 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
                 )
             elif fig.get("kind") == "mermaid" and n_mm > 1:
                 problems.append(f"本节画了 {n_mm} 张 mermaid，超出每节 1 张配额——只留最必要的一张")
+            if fig.get("kind") == "table" and not re.search(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", md):
+                problems.append("本节配图要求 kind=table，正文却没有 Markdown 表格（表头行 + 分隔行）——补一个真表格")
             if not problems:
                 return {"heading": heading, "md": md, "chars": chars, "figure_kind": fig.get("kind", "none")}
             human += f"\n\n【上一稿问题（必须修）】{'; '.join(problems)}\n请重写本节。"
