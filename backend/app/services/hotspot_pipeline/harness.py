@@ -288,10 +288,22 @@ async def assemble_node(state: dict) -> dict:
     # 配图占位替换：把 <!-- FIGURE: xxx --> 换成真实 markdown 图（推图在宿主做，先用 raw URL）
     draft, figure_note = await _inject_figures(draft, plan)
 
+    _heads = [str((s or {}).get("heading") or "") for s in (plan.get("sections") or [])]
+    try:
+        _dbg = Path("/data/blog/data/pipeline/debug")
+        _dbg.mkdir(parents=True, exist_ok=True)
+        _dp = _dbg.joinpath(f"draft-{int(dt.datetime.now().timestamp())}.md")
+        _dp.write_text("<!-- PLAN HEADS: " + " | ".join(_heads) + " -->", encoding="utf-8")
+        with _dp.open("a", encoding="utf-8") as _f:
+            _f.write(chr(10) + draft)
+    except Exception:
+        pass
+
     return {
         "draft_md": draft,
         "mermaid_errors": [],
-        "log": [f"汇总成稿: {len(results)} 节" + (f"，{figure_note}" if figure_note else "")],
+        "log": [f"汇总成稿: {len(results)} 节" + (f"，{figure_note}" if figure_note else ""),
+                "章节顺序: " + " / ".join(_heads)],
     }
 
 
