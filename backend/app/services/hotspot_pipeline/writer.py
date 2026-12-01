@@ -178,6 +178,8 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
             # 目标的 60% 就能通过自检，合计恰好 ~5990 字卡在闸下，然后整篇
             # 回修 3-4 轮（每轮重写全部章节，代价极大）。单节就该写够。
             problems = []
+            if re.search(r"(?m)^##\s", md):
+                problems.append("本节正文里出现了 ## 二级标题——子标题一律用 ### 起，## 只能由汇总层加")
             if chars < target * 0.85:
                 problems.append(f"字数 {chars} 不足目标 {target} 的 85%——写足技术细节")
             mm = validate_mermaid_blocks(md)
@@ -414,6 +416,16 @@ def _tidy_figures(text: str) -> str:
     return text
 
 
+def _demote_subheadings(md: str) -> str:
+    """五十三期：章节 agent 偶尔在正文里用 ## 二级标题，拼进全篇后层级错乱
+    （审稿实测判「工程含义」「失效条件」两节下的子标题误用二级标题）。
+    章节体内的 2-4 级标题统一降一级，## 只由汇总层加。
+    """
+    import re as _re
+
+    return _re.sub(r"(?m)^(#{2,4})\s", r"#\1 ", md)
+
+
 def assemble(
     plan: dict,
     results: list[dict],
@@ -542,7 +554,7 @@ def assemble(
             continue
         parts.append(f"## {r['heading']}")
         parts.append("")
-        parts.append(_cap_mermaid(r["md"].strip()))
+        parts.append(_cap_mermaid(_demote_subheadings(r["md"].strip())))
         parts.append("")
 
     parts.append("## 参考资料")
