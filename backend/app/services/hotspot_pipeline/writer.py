@@ -13,6 +13,7 @@ SubAgentMiddleware），本期先不引依赖。
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 
 import yaml
@@ -28,7 +29,7 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 你拿到：整篇的写作计划（目标/标题/大纲）+ 你负责这一节的具体要求 + 相关论文材料。
 
 # 这一节怎么写
-- 开头直接进内容（不要"本节将介绍..."这类导语废话——整篇有专门的导语段）
+- 开头直接进内容（不要"本节将介绍..."这类导语废话——除非本节就是导语（导语节要交代问题与为什么现在值得读））
 - 按 target_chars 上下浮动写足，宁深勿注水；技术机制讲清"为什么这样设计、代价是什么"
 - 用 Markdown，可用：段落、列表、**加粗**、`代码`、表格（| --- |）、mermaid 图
 - 需要 mermaid 时严格用白名单图型：graph/flowchart、sequenceDiagram、classDiagram、
@@ -37,10 +38,26 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 - 三层事实区分：用"官方/论文明确""社区观察""笔者推断"等措辞标出来
 - 不要写章节标题（## 标记由汇总层统一加），只输出本节正文
 - 引用资料时带上出处线索（论文名/arXiv ID/URL），汇总层会整理成参考资料段
+- 引用论文内部编号（附录号、Figure/Table 编号）必须与材料里出现的完全一致；材料没写编号就用
+  「论文附录中的消融实验」「论文里的消融表」这类泛指，禁止自己编号（审稿实测：同一处证据冒出
+  附录 E.14 / Figure E.14 / Appendix E.8 三个编号，直接判事实错误）
 
 - 材料里给了「多方调研资料」（GitHub 仓库 / 官方文档 / 技术博客）时，至少引用其中 2 份的
-  具体事实并点明出处（如"官方 README 写明…""该仓库 release notes 提到…"）——四十二期起
-  审稿会看"是否有跨来源的横向对比"，只复述单篇论文会扣分
+  具体事实并点明出处（如"官方 README 写明…""该仓库 release notes 提到…"）——审稿会看
+  "是否有跨来源的横向对比"，只复述单篇论文会扣分
+- 行内引用：本节至少 2 处显式标注来源（arXiv ID / GitHub owner/repo / 官方文档名），
+  关键数字和结论必须能追到出处，禁止无来源的"研究表明"
+- 图表配额（四十三期）：本节最多 1 张 mermaid、最多 1 个表格。mermaid 只在规划给了你
+  figure.kind=mermaid 时画，没给就不画；表格只在真有对比关系（核心拆解/横向对比/工程参数）
+  时给 1 个，其余节不要加。全篇目标：图 3-5 张、表格 3-5 个——宁少勿多，图表与正文重复
+  表达、或拿表格替代论证，审稿按扣分处理
+- 去重（四十四期审稿实测）：同一句原文、同一个数字、同一组结论全篇只完整引用一次，后文一律回指
+  （「前述 97.2% 的读数」「前文那四条路线」），禁止换个说法把同一证据再讲一遍
+- 不许自造数字：正文每个数字都必须能在材料里找到；举例说明时明写「笔者推断」，
+  不要编「只要有 5% 的误采信」这种没有出处的数——审稿会当事实错误扣分
+- 文风：禁止"首先/其次/最后""值得注意的是""在当今 AI 时代""综上所述"等套话；
+  每段要有具体数字或可验证事实，段落之间要有承接（上段结论引出下段问题）；
+  长短句交替，别写成百科词条
 
 # 输出格式（严格）
 直接输出本节正文 Markdown，不要解释、不要 frontmatter、不要重复章节标题。
@@ -138,8 +155,8 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
 {('注意: 论文原图由汇总层统一插入，你本节正文里不要写图片链接，只需在合适位置写一行占位（形如 <!-- FIGURE: 图注 -->）') if fig.get('kind') == 'paper' else ''}
 
 可用论文材料（来自主锚论文全文/摘要，仅供引用事实）:
-{materials[:4200]}
-{('多方调研资料（GitHub / 官方文档 / 技术博客；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:1800] + chr(10)) if plan.get('_research_materials') else ''}
+{materials[:6000]}
+{('多方调研资料（GitHub / 官方文档 / 技术博客；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}
 {('【本轮必须修的问题（来自结构校验/审稿）】' + chr(10) + fix_hint) if fix_hint else ''}
 
 输出本节正文（Markdown，不要 ## 标题）："""
@@ -162,6 +179,15 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
             mm = validate_mermaid_blocks(md)
             if mm:
                 problems.append("mermaid 校验失败: " + "; ".join(mm[:3]))
+            # 四十四期：图预算失控的真凶——规划层 trim 到 4 张后，各节仍自画 mermaid（实测 8 节 8 图）。
+            # 章节层做确定性拦截：没分配图就不许画，分配了也只能 1 张。
+            n_mm = len(re.findall(r"\x60\x60\x60mermaid", md))
+            if fig.get("kind") != "mermaid" and n_mm:
+                problems.append(
+                    f"本节配图要求 kind={fig.get('kind', 'none')}，正文却画了 {n_mm} 张 mermaid——删掉（需要就改写成表格或文字），全篇图预算只有 3-5 张"
+                )
+            elif fig.get("kind") == "mermaid" and n_mm > 1:
+                problems.append(f"本节画了 {n_mm} 张 mermaid，超出每节 1 张配额——只留最必要的一张")
             if not problems:
                 return {"heading": heading, "md": md, "chars": chars, "figure_kind": fig.get("kind", "none")}
             human += f"\n\n【上一稿问题（必须修）】{'; '.join(problems)}\n请重写本节。"
@@ -258,6 +284,60 @@ def _normalize_primary_category(raw: Any) -> str:
     return "其他"
 
 
+def _short_source_name(name: str, limit: int = 110) -> str:
+    """来源名整形：去掉尾部的 arXiv 残渣，超长按词/括号边界截断。
+
+    四十三期审稿实测：原先 [ :80 ] 硬截把
+    "ChartJudgeBench: … Generation (arXiv:2609." 截成断尾，
+    被判「frontmatter 卫生」必改。这里只做**可读**截断，不再留半个括号。
+    """
+    import re as _re
+
+    name = _re.sub(r"\s+", " ", str(name or "")).strip()
+    # 去掉标题末尾的 "(arXiv:xxxx.xxxxx)" / "(arXiv:2609." 这类残渣：正文已给 ID
+    name = _re.sub(r"\s*[（(]\s*arXiv:[^)）]*[)）]?\s*$", "", name).strip()
+    if len(name) <= limit:
+        return name
+    cut = name[:limit]
+    for sep in ("（", "(", " — ", " - ", ": "):
+        i = cut.rfind(sep)
+        if i >= int(limit * 0.55):
+            return cut[:i].rstrip(" -—:，,、") + "…"
+    sp = cut.rfind(" ")
+    if sp >= int(limit * 0.55):
+        return cut[:sp] + "…"
+    return cut + "…"
+
+
+def _cited_in_body(name: str, url: str, body: str) -> bool:
+    """正文是否真的引用过这条来源（URL / arXiv ID / GitHub 仓库 / 标题指纹）。"""
+    import re as _re
+
+    if not body:
+        return False
+    if url and url in body:
+        return True
+    # 四十四期：正文常写「arXiv:2611.39952」「项目页 shinjeongkim.com/avit」而不带完整 URL，
+    # 旧逻辑只认 arxiv.org 链接 → 真正引用过的来源被当成零引用丢掉（实测 10 份资料只剩 5 条），
+    # 审稿反手判「参考资料只有 5 条低于下限」。补 ID 与域名两条命中路径。
+    m_id = _re.search(r"([0-9]{4}\.[0-9]{4,5})", url or "")
+    if m_id and m_id.group(1) in body:
+        return True
+    m_host = _re.search(r"https?://([^/]+)", url or "")
+    if m_host:
+        host = m_host.group(1).lower().replace("www.", "")
+        if host and host in body.lower():
+            return True
+    m = _re.search(r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5})", url or "")
+    if m and m.group(1) in body:
+        return True
+    m = _re.search(r"github\.com/([^/\s]+/[^/\s#?]+)", url or "")
+    if m and m.group(1).rstrip("/").lower() in body.lower():
+        return True
+    key = _re.sub(r"\s+", "", str(name or ""))[:12]
+    return bool(key) and key in _re.sub(r"\s+", "", body)
+
+
 def assemble(
     plan: dict,
     results: list[dict],
@@ -300,11 +380,38 @@ def assemble(
     primary_category = _normalize_primary_category(plan.get("primary_category"))
     tags = ["AI", str(plan.get("topic_tag") or "技术")]
 
+    # 四十三期：参考资料只收正文真正引用过的来源。
+    # 审稿实测：检索给 12-16 份，assemble 全塞进 frontmatter，正文零引用的有 6 条
+    # （含两条完全跑题的安全评估/Uplift 条目），被判"为凑数堆料"直接扣分。
+    # 四十四期：图预算的最终保险。章节 agent 无视配额（trim 到 4 张后仍出 8 张，
+    # 章节自检重写一次也拦不住），汇总层做硬上限：全文只留前 5 张 mermaid。
+    _mm_budget = [5]
+
+    def _cap_mermaid(md: str) -> str:
+        def _repl(m):
+            if _mm_budget[0] > 0:
+                _mm_budget[0] -= 1
+                return m.group(0)
+            return ""
+
+        return re.sub(r"```mermaid\r?\n.*?\r?\n```", _repl, md, flags=re.S)
+
+    body_md = "\n".join(str(r.get("md") or "") for r in results)
     src_items = []
-    for s in sources[:8]:
-        url = s.get("url") or ""
-        if url:
-            src_items.append({"name": str(s.get("name") or s.get("title") or "来源")[:80], "url": url})
+    for s in sources:
+        url = str(s.get("url") or "")
+        if not url:
+            continue
+        name = str(s.get("name") or s.get("title") or "来源")
+        if not _cited_in_body(name, url, body_md):
+            continue
+        src_items.append({"name": _short_source_name(name), "url": url})
+    if not src_items:
+        # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
+        for s in sources[:5]:
+            url = str(s.get("url") or "")
+            if url:
+                src_items.append({"name": _short_source_name(str(s.get("name") or "来源")), "url": url})
     if not src_items:
         src_items = [{"name": "来源待补", "url": "https://arxiv.org/"}]
 
@@ -331,7 +438,7 @@ def assemble(
             continue
         parts.append(f"## {r['heading']}")
         parts.append("")
-        parts.append(r["md"].strip())
+        parts.append(_cap_mermaid(r["md"].strip()))
         parts.append("")
 
     parts.append("## 参考资料")

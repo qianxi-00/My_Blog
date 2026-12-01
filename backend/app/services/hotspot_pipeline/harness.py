@@ -98,6 +98,10 @@ async def plan_node(state: dict) -> dict:
             remaining = validate_plan(plan, used_ids)
             if remaining:
                 _log(f"修复后仍有问题（交由后续闸/审稿）: {remaining[:3]}")
+    from .planner import trim_figures as _trim_figures
+    plan = _trim_figures(plan)
+    from .planner import normalize_structure as _normalize_structure
+    plan = _normalize_structure(plan)
     materials = plan.get("_paper_material", "")
     return {
         "plan": plan,
@@ -224,15 +228,15 @@ async def _gather_research(plan: dict) -> list[dict]:
 def _research_materials(sources: list[dict]) -> str:
     """把调研到的一手资料压成写作材料块（只要事实要点，不塞整页正文）。"""
     lines: list[str] = []
-    for s in sources[:8]:
+    for s in sources[:14]:
         url = str(s.get("url") or "").strip()
         if not url:
             continue
         lines.append(f"- {s.get('name') or url} <{url}>")
-        for fact in (s.get("facts") or [])[:3]:
+        for fact in (s.get("facts") or [])[:5]:
             fact = str(fact).strip()
             if fact:
-                lines.append(f"  · {fact[:200]}")
+                lines.append(f"  · {fact[:320]}")
     return "\n".join(lines)
 
 
