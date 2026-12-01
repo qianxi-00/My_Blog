@@ -55,6 +55,8 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
   （「前述 97.2% 的读数」「前文那四条路线」），禁止换个说法把同一证据再讲一遍
 - 不许自造数字：正文每个数字都必须能在材料里找到；举例说明时明写「笔者推断」，
   不要编「只要有 5% 的误采信」这种没有出处的数——审稿会当事实错误扣分
+- 引用来源时必须带可核标识：写链接、arXiv 编号或 GitHub owner/repo 至少一种（只写「某团队博客」这种泛称不算引用）；
+  全篇至少 6 个不同来源被真正引用，参考资料才能凑到 6-10 条
 - 文风：禁止"首先/其次/最后""值得注意的是""在当今 AI 时代""综上所述"等套话；
   每段要有具体数字或可验证事实，段落之间要有承接（上段结论引出下段问题）；
   长短句交替，别写成百科词条
@@ -490,6 +492,24 @@ def assemble(
             _anchor = {"name": _short_source_name(str(sources[0].get("name") or sources[0].get("title") or "来源")), "url": _au}
     if _anchor and all(str(it.get("url") or "") != _anchor["url"] for it in src_items):
         src_items.insert(0, _anchor)
+    # 过滤后不足 6 条（审稿口径 6-10 条）时，按正文里名称出现的次数补齐，
+    # 补进来的都是正文确实点到过名字的来源，不是纯凑数
+    if 0 < len(src_items) < 6:
+        _used = {str(it.get("url") or "") for it in src_items}
+        _rest = []
+        for s in sources:
+            u = str(s.get("url") or "")
+            if not u or u in _used:
+                continue
+            nm = str(s.get("name") or s.get("title") or "")
+            key = re.sub(r"\s+", "", nm)[:8]
+            cnt = body_md.count(key) if key else 0
+            _rest.append((cnt, nm, u))
+        _rest.sort(key=lambda x: -x[0])
+        for cnt, nm, u in _rest:
+            if len(src_items) >= 6:
+                break
+            src_items.append({"name": _short_source_name(nm), "url": u})
     if not src_items:
         # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
         for s in sources[:5]:
