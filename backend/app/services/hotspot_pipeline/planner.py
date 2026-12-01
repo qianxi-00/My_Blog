@@ -540,9 +540,20 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
         return plan
     heads = [str((s or {}).get("heading") or "") for s in secs]
 
-    if not any(k in heads[-1] for k in ("结论", "总结", "展望")):
-        tail = heads[-1].split("：", 1)[-1]
-        secs[-1]["heading"] = "结论：" + (tail or "这套结论的边界")
+    _last_head = heads[-1].split("：", 1)[0].strip()
+    if not any(k in _last_head for k in ("结论", "总结", "展望")):
+        # 四十五期：末节是「风险与局限」时不再改名（会把风险节讲成结论），补一节真结论
+        secs.append({
+            "heading": "结论：这套结论怎么用、边界在哪",
+            "purpose": "收束全文：给出可直接执行的动作、判断条件与不该外推的部分",
+            "target_chars": 500,
+            "key_points": [
+                "一句话结论：最值得记住的判断",
+                "按场景给动作：什么情况下该采用/该回避",
+                "边界：哪些结论不能外推到别的模型或数据集",
+            ],
+            "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
+        })
 
     if not ("导语" in heads[0] or "引言" in heads[0]):
         secs.insert(0, {

@@ -344,8 +344,9 @@ def _cited_in_body(name: str, url: str, body: str) -> bool:
     m = _re.search(r"github\.com/([^/\s]+/[^/\s#?]+)", url or "")
     if m and m.group(1).rstrip("/").lower() in body.lower():
         return True
-    key = _re.sub(r"\s+", "", str(name or ""))[:12]
-    return bool(key) and key in _re.sub(r"\s+", "", body)
+    # 四十五期：标题指纹兜底会放过「JARVIS-Bench Releases 页」这类凑数条目
+    # （正文提到基准名 ≠ 引用过该页面），审稿按一票否决处理。只认可核命中。
+    return False
 
 
 def assemble(
