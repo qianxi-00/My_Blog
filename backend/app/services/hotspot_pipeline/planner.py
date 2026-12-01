@@ -528,6 +528,29 @@ def trim_figures(plan: dict[str, Any], max_mermaid: int = 4) -> dict[str, Any]:
     return plan
 
 
+
+def ensure_table_quota(plan: dict[str, Any], minimum: int = 2) -> dict[str, Any]:
+    """四十四期：规划层常只给 1 个（甚至 0 个）table 节，结构闸却要求 ≥2 个真表格。
+
+    章节 agent 没被分配 table 就不会自己加，于是每次都在闸上白重写一轮（实测 表格 0/1 失败）。
+    这里确定性补齐：优先挑「横向对比/参数/口径/评测/选型」这类天然适合入表的节，不够再按顺序补。
+    """
+    secs = plan.get("sections") or []
+    if not isinstance(secs, list):
+        return plan
+    have = sum(1 for s in secs if isinstance(s, dict) and str((s.get("figure") or {}).get("kind") or "none") == "table")
+    if have >= minimum:
+        return plan
+    prefer = ("横向对比", "对比", "参数", "口径", "评测", "选型")
+    cands = [s for s in secs if isinstance(s, dict) and str((s.get("figure") or {}).get("kind") or "none") == "none"]
+    cands.sort(key=lambda s: 0 if any(k in str(s.get("heading") or "") for k in prefer) else 1)
+    for s in cands:
+        if have >= minimum:
+            break
+        s["figure"] = {"kind": "table", "caption": str(s.get("heading") or "对比"), "mermaid_draft": ""}
+        have += 1
+    return plan
+
 def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
     """四十四期：审稿连续多轮判「缺独立导语 / 缺独立影响与意义 / 末节不是结论」。
 
