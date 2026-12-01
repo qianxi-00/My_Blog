@@ -349,6 +349,39 @@ def _cited_in_body(name: str, url: str, body: str) -> bool:
     return False
 
 
+def _tidy_figures(text: str) -> str:
+    """四十六期：_cap_mermaid 砍掉超额 mermaid 后，图注与「（图 N）」引用会变成悬空
+    （审稿实测判「图2、图3只有图注没有图体」）。这里按存活图号清理图注与正文引用。
+    """
+    import re as _re
+
+    BT = chr(96) * 3
+    lines = text.split(chr(10))
+    alive = set()
+    for i, ln in enumerate(lines):
+        s = ln.strip()
+        if s.startswith(BT + "mermaid") or s.startswith("!["):
+            for j in range(i, min(i + 5, len(lines))):
+                m = _re.match(r"^\s*\*?图\s*(\d+)", lines[j])
+                if m:
+                    alive.add(m.group(1))
+                    break
+    out = []
+    for ln in lines:
+        m = _re.match(r"^\s*\*?图\s*(\d+)\s*[：:]", ln)
+        if m and m.group(1) not in alive:
+            continue
+        out.append(ln)
+    text = chr(10).join(out)
+
+    def _ref(mm):
+        return mm.group(0) if mm.group(1) in alive else ""
+
+    text = _re.sub(r"（图\s*(\d+)）", _ref, text)
+    text = _re.sub(r"\(图\s*(\d+)\)", _ref, text)
+    return text
+
+
 def assemble(
     plan: dict,
     results: list[dict],
@@ -462,4 +495,5 @@ def assemble(
     # 清掉未被替换的图片占位注释（论文图抓取失败会残留 <!-- FIGURE: ... -->，
     # 属发表级瑕疵，整行删除）
     text = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", text)
+    text = _tidy_figures(text)
     return text
