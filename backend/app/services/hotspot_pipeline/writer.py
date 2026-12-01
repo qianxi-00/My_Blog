@@ -326,10 +326,17 @@ def _cited_in_body(name: str, url: str, body: str) -> bool:
     m_id = _re.search(r"([0-9]{4}\.[0-9]{4,5})", url or "")
     if m_id and m_id.group(1) in body:
         return True
+    m_gh = _re.search(r"github\.com/([^/\s]+/[^/\s#?]+)", url or "")
+    if m_gh and m_gh.group(1).lower().rstrip("/") in body.lower():
+        return True
     m_host = _re.search(r"https?://([^/]+)", url or "")
     if m_host:
         host = m_host.group(1).lower().replace("www.", "")
-        if host and host in body.lower():
+        _generic = ("arxiv.org", "github.com", "huggingface.co", "openreview.net",
+                    "twitter.com", "x.com", "youtube.com", "news.ycombinator.com",
+                    "hn.algolia.com", "medium.com", "zhihu.com", "google.com",
+                    "semanticscholar.org", "paperswithcode.com", "reddit.com")
+        if host and host not in _generic and host in body.lower():
             return True
     m = _re.search(r"arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5})", url or "")
     if m and m.group(1) in body:
