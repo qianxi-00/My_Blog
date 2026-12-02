@@ -58,7 +58,7 @@ QUEUE_ROOT = Path("/data/pipeline/hotspot_queue")
 # - failed 自动重试一次（retry_used 防无限循环）：超轮不再落盘等人工，
 #   清空状态自动回选题重跑；重试再失败才落盘
 MAX_STRUCTURE_ROUNDS = 4
-MAX_REVISION_ROUNDS = 2    # 审稿：内容性修订
+MAX_REVISION_ROUNDS = 3    # 审稿：内容性修订
 # 三十期：审稿服务不可用时的原地重试预算（不消耗 revision_round，
 # 也不回写作层——审稿抖动不该让已写好的稿子作废）
 MAX_REVIEW_STRIKES = 3
