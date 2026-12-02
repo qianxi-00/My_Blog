@@ -36,6 +36,8 @@ _IMAGE_KEY = "/root/.ssh/github_my_image_deploy"
 _FIGURE_STAGE = Path("/data/pipeline/figures")
 
 # OpenAlex 的 arXiv 源 ID（实测：限定它可过滤掉 zenodo/期刊预印本噪音）
+# OpenAlex 免费 API key（可选）：runtime.env 的 OPENALEX_API_KEY；不配则走共享 $0.10/天预算
+_OPENALEX_KEY = os.environ.get("OPENALEX_API_KEY", "").strip()
 _OPENALEX_ARXIV_SOURCE = "S4306400194"
 
 
@@ -200,6 +202,10 @@ def _search_openalex(query: str, max_results: int, months_back: int) -> str:
             "per_page": max_results,
             "sort": "publication_date:desc",
             "mailto": "pipeline@blog.local",  # OpenAlex 礼貌池
+            # 无 key 时是同 IP 共享 $0.10/天 预算（响应头 x-ratelimit-limit-usd=0.1、
+            # x-ratelimit-limit=1000 credits），跑几轮就见底 → 查询返回空。
+            # 免费 key 有独立 $1/天 预算，配到 runtime.env 的 OPENALEX_API_KEY 即可。
+            **({"api_key": _OPENALEX_KEY} if _OPENALEX_KEY else {}),
         },
     )
     if r.status_code != 200:
@@ -236,7 +242,15 @@ def _search_openalex(query: str, max_results: int, months_back: int) -> str:
                 break
         ref = f"https://arxiv.org/abs/{aid}" if aid else str(w.get("doi") or w.get("id") or "")
         lines.append(f"- {title}\n  [{date}] OpenAlex/arXiv\n  {summ}\n  {ref}")
-    return "\n".join(lines) if lines else "（OpenAlex 兜底源无结果）"
+    if not lines:
+        _rl = " ".join(
+            f"{k}={r.headers.get(k)}"
+            for k in ("x-ratelimit-limit", "x-ratelimit-credits-used", "x-ratelimit-limit-usd", "x-ratelimit-prepaid-remaining-usd")
+            if r.headers.get(k)
+        )
+        print(f"[hotspot-pipeline] OpenAlex 0 条（query={query[:40]!r} {_rl}）")
+        return "（OpenAlex 兜底源无结果）"
+    return "\n".join(lines)
 
 
 def search_papers_multi(
