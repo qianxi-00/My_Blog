@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import os
 import datetime as _dt
 import html as html_mod
 import json
