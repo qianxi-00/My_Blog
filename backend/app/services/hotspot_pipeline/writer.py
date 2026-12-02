@@ -191,7 +191,7 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
             n_mm = len(re.findall(r"\x60\x60\x60mermaid", md))
             if fig.get("kind") != "mermaid" and n_mm:
                 problems.append(
-                    f"本节配图要求 kind={fig.get('kind', 'none')}，正文却画了 {n_mm} 张 mermaid——删掉（需要就改写成表格或文字），全篇图预算只有 3-5 张"
+                    f"本节配图要求 kind={fig.get('kind', 'none')}，正文却画了 {n_mm} 张 mermaid——删掉，同时把引出这张图的那句（『如下所示』『见下图』或以冒号结尾的引导句）一起改写成陈述句，别留冒号悬空，全篇图预算只有 3-5 张"
                 )
             elif fig.get("kind") == "mermaid" and n_mm > 1:
                 problems.append(f"本节画了 {n_mm} 张 mermaid，超出每节 1 张配额——只留最必要的一张")
