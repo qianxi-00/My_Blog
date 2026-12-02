@@ -611,6 +611,22 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
             "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
         })
 
+    # 四十五期：审稿反复判「缺独立风险与局限」——规划层把它并进结论或边界段。
+    # 这里在「影响与意义/结论」之前补一节独立的风险与局限（确定性地补，不靠 prompt）。
+    if not any(("风险与局限" in h) or h.strip().startswith("风险") for h in heads):
+        _risk_at = len(secs) - 1
+        for _i, _s in enumerate(secs):
+            _h = str((_s or {}).get("heading") or "")
+            if ("影响与意义" in _h) or _h.strip().startswith("影响") or ("结论" in _h) or ("总结" in _h):
+                _risk_at = _i
+                break
+        secs.insert(_risk_at, {
+            "heading": "风险与局限：什么条件下这套结论会失效",
+            "purpose": "把失效条件、证据缺口、不能外推的部分集中成节，给读者判断依据",
+            "target_chars": 600,
+            "key_points": ["失效条件（数据规模/模型族/任务类型）", "证据缺口：哪些结论只有间接证据", "工程落地时的额外风险与代价"],
+            "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
+        })
     # 只认独立成节的"影响与意义/影响"（旧判断用子串，"风险、局限与影响：…"这种
     # 复合标题会把插入逻辑骗过去，审稿仍判缺节）
     if not any(("影响与意义" in h) or h.strip().startswith("影响") for h in heads):
