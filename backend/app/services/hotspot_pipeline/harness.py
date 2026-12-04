@@ -420,6 +420,7 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
                 return str(it.get("name") or "")
         return ""
 
+    used_heads: set[str] = set()
     for item in staged:
         cap = str(item.get("caption") or "")
         img_md = f"![{cap}]({item['raw_url']})\n\n*{cap}*" if cap else f"![]({item['raw_url']})"
@@ -444,10 +445,13 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
             if not (fc.startswith(cap[:60]) or cap.startswith(fc[:60])):
                 continue
             head = str(sec.get("heading") or "")
+            if head in used_heads:
+                continue
             m = re.search(rf"^## {re.escape(head)}[^\n]*\n(.*?)(?=^## |\Z)", draft, re.M | re.S)
             if m:
                 draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
                 hit = True
+                used_heads.add(head)
             break
         if not hit:
             _log(f"配图未找到插入位置（可能被后续回修改掉）：{cap[:40]}")
