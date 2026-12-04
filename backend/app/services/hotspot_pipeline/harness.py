@@ -395,9 +395,24 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
     staged = data.get("staged") or []
     failed = data.get("failed") or []
     if not staged:
+    if not staged:
+        # 推图失败也要有图：直接引用论文原图地址（arXiv 允许热链）
+        plan_figs = [
+            (str((s.get("figure") or {}).get("caption") or ""), str((s.get("figure") or {}).get("source_url") or ""))
+            for s in (plan.get("sections") or [])
+            if (s.get("figure") or {}).get("kind") == "paper" and (s.get("figure") or {}).get("source_url")
+        ]
+        if plan_figs:
+            cap0, url0 = plan_figs[0]
+            img0 = f"![{cap0}]({url0})\n\n*{cap0}*" if cap0 else f"![]({url0})"
+            m0 = re.search(r"^(## .*?)\n", draft, re.M)
+            pos = m0.end() if m0 else 0
+            draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
+            _log("推图失败，改用论文原图直链兜底")
+            return draft, f"论文原图全部下载失败（{len(failed)}），已用直链兜底"
         return draft, (f"论文原图全部下载失败（{len(failed)}）" if failed else "")
 
-    # 逐张替换占位符：先精确匹配 caption，再用该图所属章节标题定位兜底
+    # 逐张替换占位符：先精确匹配 caption，再按 caption 找到所属章节插到节末兜底
     used: set[int] = set()
     for item in staged:
         cap = str(item.get("caption") or "")
@@ -407,20 +422,31 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
             draft = draft.replace(placeholder, img_md, 1)
             used.add(id(item))
             continue
-        # 兜底：本图所属章节的正文末尾插入（占位符被 agent 改写/漏写时不丢图）
+        # 兜底：按 caption 定位所属章节（staged 里的 raw_url 是推图后的地址，
+        # 与计划里的 source_url 不是同一个值——早期按 url 比较导致永远匹配不上）
         hit = False
         for s in plan.get("sections") or []:
             f = s.get("figure") or {}
-            if f.get("kind") != "paper" or f.get("source_url") != item.get("raw_url"):
+            if f.get("kind") != "paper" or str(f.get("caption") or "") != cap:
                 continue
             head = str(s.get("heading") or "")
             m = re.search(rf"^## {re.escape(head)}\s*$(.*?)(?=^## |\Z)", draft, re.M | re.S)
             if m:
-                draft = draft[: m.end(1)] + img_md + "\n\n" + draft[m.end(1) :]
+                draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
                 hit = True
             break
         if not hit:
             _log(f"配图未找到插入位置（可能被后续回修改掉）：{cap[:40]}")
+
+    # 最后一道保险：整篇仍然一张图都没有 → 把第一张挂到导语之后
+    if staged and "![" not in draft:
+        first = staged[0]
+        cap0 = str(first.get("caption") or "")
+        img0 = f"![{cap0}]({first['raw_url']})\n\n*{cap0}*" if cap0 else f"![]({first['raw_url']})"
+        m0 = re.search(r"^(## .*?)\n", draft, re.M)
+        pos = m0.end() if m0 else 0
+        draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
+        _log("配图兜底：挂到首节")
 
     # 排队待宿主推图床：容器里没有 git，宿主脚本也不在容器挂载内
     # （容器只挂 /data/blog/data → /data），所以容器侧只负责把 manifest
