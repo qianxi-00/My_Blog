@@ -426,26 +426,9 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         hit = False
         for s in plan.get("sections") or []:
             f = s.get("figure") or {}
-            if f.get("kind") != "paper" or str(f.get("caption") or "") != cap:
+            fc = str(f.get("caption") or "")
+            if f.get("kind") != "paper" or not fc or not (fc.startswith(cap[:60]) or cap.startswith(fc[:60])):
                 continue
-            head = str(s.get("heading") or "")
-            m = re.search(rf"^## {re.escape(head)}[^\n]*\n(.*?)(?=^## |\Z)", draft, re.M | re.S)
-            if m:
-                draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
-                hit = True
-            break
-        if not hit:
-            _log(f"配图未找到插入位置（可能被后续回修改掉）：{cap[:40]}")
-
-    # 最后一道保险：整篇仍然一张图都没有 → 把第一张挂到导语之后
-    if staged and "![" not in draft:
-        first = staged[0]
-        cap0 = str(first.get("caption") or "")
-        img0 = f"![{cap0}]({first['raw_url']})\n\n*{cap0}*" if cap0 else f"![]({first['raw_url']})"
-        m0 = re.search(r"^(## .*?)\n", draft, re.M)
-        pos = m0.end() if m0 else 0
-        draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
-        _log("配图兜底：挂到首节")
 
     # 排队待宿主推图床：容器里没有 git，宿主脚本也不在容器挂载内
     # （容器只挂 /data/blog/data → /data），所以容器侧只负责把 manifest
