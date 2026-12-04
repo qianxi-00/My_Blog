@@ -413,13 +413,26 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
 
     # 逐张替换占位符：先精确匹配 caption，再按 caption 前缀定位章节插到节末兜底
     used: set[int] = set()
+    def _fig_name(cap: str) -> str:
+        for it in items:
+            c = str(it.get("caption") or "")
+            if c and cap and (c.startswith(cap[:60]) or cap.startswith(c[:60])):
+                return str(it.get("name") or "")
+        return ""
+
     for item in staged:
         cap = str(item.get("caption") or "")
         img_md = f"![{cap}]({item['raw_url']})\n\n*{cap}*" if cap else f"![]({item['raw_url']})"
-        placeholder = f"<!-- FIGURE: {cap} -->" if cap else "<!-- FIGURE: -->"
-        if placeholder in draft:
-            draft = draft.replace(placeholder, img_md, 1)
-            used.add(id(item))
+        nm = _fig_name(cap)
+        tokens = ([f"<!-- FIGURE: {nm} -->"] if nm else []) + ([f"<!-- FIGURE: {cap} -->"] if cap else []) + ["<!-- FIGURE: -->"]
+        hit_ph = False
+        for tk in tokens:
+            if tk in draft:
+                draft = draft.replace(tk, img_md, 1)
+                used.add(id(item))
+                hit_ph = True
+                break
+        if hit_ph:
             continue
         hit = False
         for sec in plan.get("sections") or []:

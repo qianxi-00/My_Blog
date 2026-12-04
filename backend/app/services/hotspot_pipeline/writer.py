@@ -158,7 +158,7 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
 {('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig.get('kind') not in ('mermaid', 'paper') else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
 {('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig.get('kind') == 'table' else ''}
 {('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig.get('kind') == 'mermaid' else ''}
-{('注意: 论文原图由汇总层统一插入，你本节正文里不要写图片链接，只需在合适位置写一行占位（形如 <!-- FIGURE: 图注 -->）') if fig.get('kind') == 'paper' else ''}
+{('本节配一张论文原图（图注见上）。写法：先用 80-150 字解读这张图——画的是什么、横纵轴或曲线/对比组说明什么、能得出什么结论——再单独一行写占位 <!-- FIGURE: ' + str(fig.get('name') or 'fig1') + ' -->，不要写图片链接，正文里用「上图/该图」指代。') if fig.get('kind') == 'paper' else ''}
 
 可用论文材料（来自主锚论文全文/摘要，仅供引用事实）:
 {materials[:6000]}
