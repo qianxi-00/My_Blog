@@ -395,7 +395,6 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
     staged = data.get("staged") or []
     failed = data.get("failed") or []
     if not staged:
-    if not staged:
         # 推图失败也要有图：直接引用论文原图地址（arXiv 允许热链）
         plan_figs = [
             (str((s.get("figure") or {}).get("caption") or ""), str((s.get("figure") or {}).get("source_url") or ""))
