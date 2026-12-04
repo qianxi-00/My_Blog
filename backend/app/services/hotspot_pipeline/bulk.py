@@ -29,6 +29,7 @@ BULK_PLAN_PROMPT = """你是 AI 技术博客的主编。根据给定论文，产
 3. sections 6-7 节，按阅读顺序：导语 → 背景与问题 → 机制拆解（1-2 节）→ 横向对比或工程账 → 风险与局限 → 结论。
    导语 180-260 字，其余每节 700-1000 字，各节 target_chars 合计 4200-5500。
 4. 每节 figure 只能是 "mermaid"、"table" 或 "none"；mermaid_draft 必须单行，节点文本一律不要出现双引号（写成 A[安全滤网] --> B[执行器]），节点之间用分号，否则整段 JSON 会因为未转义引号而作废。
+    "且至少 2 节的 figure 必须是 none（留给论文原图，正文写 <!-- FIGURE: 图注 --> 占位）。" + 
 5. 内容必须来自论文本身：机制怎么设计、代价是什么、和别的做法差在哪；论文没给的读数不要编。
 6. primary_category 只能是 AI基础设施 / AI模型 / AI产品 / AI应用 / AI安全 之一。
 7. topic_tag 从这些里选一个：模型发布、推理与部署、多模态、Agent与工具、开源生态、行业与商业、研究论文、训练与数据、安全与对齐、评测与基准。
@@ -76,6 +77,19 @@ def _escape_ctrl_in_strings(text: str) -> str:
         out.append(ch)
     return ''.join(out)
 
+
+FIG_RE = re.compile(r"^- \[score=(\d+)\] (\S+)\s*$\n\s*图注: (.+)$", re.M)
+
+
+def _parse_figures(material: str) -> list[dict]:
+    """从 fetch_paper 的「候选配图」清单里取可用原图（栅格图优先于 svg）。"""
+    out = []
+    for m in FIG_RE.finditer(material):
+        score, url, cap = int(m.group(1)), m.group(2).strip(), re.sub(r"\s+", " ", m.group(3)).strip()
+        raster = url.lower().endswith((".png", ".jpg", ".jpeg", ".webp"))
+        out.append({"score": score + (3 if raster else 0), "url": url, "caption": cap[:220]})
+    out.sort(key=lambda x: -x["score"])
+    return out
 
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
@@ -144,4 +158,25 @@ async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
     plan = trim_figures(plan, max_mermaid=BULK_MAX_MERMAID)
     plan = normalize_structure(plan)
     plan = ensure_table_quota(plan, minimum=2)  # 结构闸要求 ≥2 张真表格
+
+    # 每篇必须带真实图片：把论文原图挂到 kind=none 的章节上（导语优先）
+    figs = _parse_figures(material)
+    if not figs:
+        raise RuntimeError("[bulk] 无可引用配图，跳过该选题")
+    slots = [i for i, s in enumerate(plan["sections"]) if str((s.get("figure") or {}).get("kind")) == "none"]
+    if not slots:
+        raise RuntimeError("[bulk] 计划无空位放论文原图，跳过该选题")
+    placed = 0
+    for k, idx in enumerate(slots[:2]):
+        if k >= len(figs):
+            break
+        plan["sections"][idx]["figure"] = {
+            "kind": "paper",
+            "source_url": figs[k]["url"],
+            "caption": figs[k]["caption"],
+            "name": "fig%d" % (k + 1),
+        }
+        placed += 1
+    plan["_figures"] = figs[:placed]
+    _log("[bulk] 论文原图 %d 张（候选 %d）" % (placed, len(figs)))
     return plan

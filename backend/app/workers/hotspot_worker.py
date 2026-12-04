@@ -85,6 +85,20 @@ async def _finish(job_id: int, hotspot_id: int | None, error: str = "") -> None:
         await db.commit()
 
 
+async def _skip_topic(job_id: int, reason: str) -> None:
+    """选题没有可引用配图 → 标记 skipped，任务直接结束，换下一个选题。"""
+    async with async_session_maker() as db:
+        await db.execute(
+            text("UPDATE hotspot_topic_bank SET status='skipped' WHERE id=(SELECT topic_id FROM hotspot_gen_jobs WHERE id=:id)"),
+            {"id": job_id},
+        )
+        await db.execute(
+            text("UPDATE hotspot_gen_jobs SET status='failed', attempts=:a, finished_at=:now, error=:err WHERE id=:id"),
+            {"a": MAX_ATTEMPTS, "now": dt.datetime.now(), "err": reason[:500], "id": job_id},
+        )
+        await db.commit()
+    _log("skip job#%d: %s" % (job_id, reason[:80]))
+
 async def _run_job(job: dict, worker_id: str) -> None:
     topic = {
         "external_id": job.get("external_id"),
@@ -114,6 +128,10 @@ async def _run_job(job: dict, worker_id: str) -> None:
             _log(f"{worker_id} fail job#{job['id']} ({dur}s): {str(err)[:120]}")
     except Exception as exc:  # noqa: BLE001
         tb = traceback.format_exc()[-800:]
+        msg = str(exc)
+        if "无可引用配图" in msg or "无空位放论文原图" in msg:
+            await _skip_topic(job["id"], msg)
+            return
         _log(f"{worker_id} exception job#{job['id']}: {exc}")
         print(tb, flush=True)
         await _finish(job["id"], None, f"{exc}\n{tb}")
