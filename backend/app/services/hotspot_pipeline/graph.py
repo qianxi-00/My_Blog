@@ -114,6 +114,30 @@ class PipelineState(TypedDict):
     failed_reason: str
     log: Annotated[list[str], operator.add]
 
+# 高产档运行上下文：PipelineState 没有 bulk_topic / publish_at 这两个键，
+# 塞进 initial state 会被 LangGraph 按 schema 丢掉（实测计划层拿到空 topic）。
+# 用模块级旁路传递；单进程内每个任务独立覆盖，publish 读同一份。
+RUN_CTX: dict[str, Any] = {}
+# 高产档（bulk）调参：产量优先，但保留分数与结构硬底线。
+# 精品档（默认）仍用 MIN_REVIEW_SCORE / MAX_REVISION_ROUNDS / MAX_RESEARCH_TOOL_CALLS。
+BULK_PROFILE = {
+    "min_score": 80,
+    "max_revision": 1,
+    "fallback_score": 76,
+    "research_calls": 10,
+}
+
+
+def _profile() -> dict:
+    """当前任务档位参数（bulk=高产档，否则精品档）。"""
+    if RUN_CTX.get("profile") == "bulk":
+        return BULK_PROFILE
+    return {
+        "min_score": MIN_REVIEW_SCORE,
+        "max_revision": MAX_REVISION_ROUNDS,
+        "research_calls": MAX_RESEARCH_TOOL_CALLS,
+    }
+
 
 # ---------------------------------------------------------------------------
 # 基础设施
@@ -368,7 +392,7 @@ async def research(state: PipelineState) -> dict:
     messages: list[Any] = [SystemMessage(content=system), HumanMessage(content="开始收集资料。")]
 
     tool_calls_made = 0
-    while tool_calls_made < MAX_RESEARCH_TOOL_CALLS:
+    while tool_calls_made < _profile()["research_calls"]:
         resp = await model_with_tools.ainvoke(messages)
         messages.append(resp)
         if not getattr(resp, "tool_calls", None):
@@ -684,9 +708,10 @@ async def review(state: PipelineState) -> dict:
     # 二十期质量加固：分数程序门槛。verdict 是 LLM 主观判定（dry-run 实测
     # 5368 字的稿子都能拿 pass 93 分），pass 但 score<MIN_REVIEW_SCORE 的
     # 一律强制转 revise——发布权交给可计算门槛，不交给 LLM 自觉。
-    if verdict == "pass" and score < MIN_REVIEW_SCORE:
+    _min_score = _profile()["min_score"]
+    if verdict == "pass" and score < _min_score:
         verdict = "revise"
-        notes.insert(0, f"【程序门槛】审稿分 {score} < 发布线 {MIN_REVIEW_SCORE}——按下列意见润色提质后重交")
+        notes.insert(0, f"【程序门槛】审稿分 {score} < 发布线 {_min_score}——按下列意见润色提质后重交")
 
     _log(f"审稿: {verdict} score={score} tag={result.get('topic_tag', '?')}")
     _log("审稿意见: " + " ／ ".join(str(n)[:150] for n in notes[:6])[:800])
@@ -716,8 +741,12 @@ def _route_after_review(state: PipelineState) -> Literal["write", "enqueue", "re
         if int(state.get("review_strikes", 0)) < MAX_REVIEW_STRIKES:
             return "review"
         return "failed"
-    if state.get("revision_round", 0) < MAX_REVISION_ROUNDS:
+    if state.get("revision_round", 0) < _profile()["max_revision"]:
         return "write"
+    # 高产档兜底：回修轮次用尽但分数到兜底线就直接发，不再清盘重跑
+    if RUN_CTX.get("profile") == "bulk" and int(state.get("review_score") or 0) >= BULK_PROFILE["fallback_score"]:
+        _log(f"高产档兜底发布：审稿 {state.get('review_score')} 分（revise，轮次已尽）")
+        return "enqueue"
     if not state.get("retry_used", False) and not state.get("rework_file"):
         return "retry"  # 二十一期 loop 闭环：审稿超轮先自动回炉重跑一次（rework 模式除外）
     return "failed"
@@ -829,7 +858,11 @@ async def publish(state: PipelineState) -> dict:
                 status="published",
                 primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
                 topic_tag=state.get("topic_tag") or None,
-                published_at=_now_bj().replace(tzinfo=None),
+                published_at=(
+                    dt.datetime.fromisoformat(str(RUN_CTX.get("publish_at")))
+                    if RUN_CTX.get("publish_at")
+                    else _now_bj().replace(tzinfo=None)
+                ),
                 created_by=1,  # 历史流水线同款：admin#1 名义发布
             )
             db.add(topic)

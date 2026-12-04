@@ -1,0 +1,152 @@
+"""高产档工作池：从 hotspot_gen_jobs 领任务 → 生成 → 发布。
+
+用法（容器内）：python -m app.workers.hotspot_worker
+环境变量：HOTSPOT_WORKERS=4、HOTSPOT_IDLE_SLEEP=15
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import os
+import socket
+import traceback
+
+from sqlalchemy import text
+
+import app.api.v1.router  # noqa: F401  （导入全部路由=注册全部 ORM 模型，否则 relationship 解析失败）
+from ..core.database import async_session_maker
+from ..services.hotspot_pipeline.harness import run_harness
+
+WORKERS = int(os.environ.get("HOTSPOT_WORKERS", "4"))
+IDLE_SLEEP = int(os.environ.get("HOTSPOT_IDLE_SLEEP", "15"))
+HEARTBEAT = "/data/pipeline/worker.heartbeat"
+MAX_ATTEMPTS = 3
+
+
+def _log(msg: str) -> None:
+    print(f"[bulk-worker {dt.datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def _beat(note: str) -> None:
+    try:
+        with open(HEARTBEAT, "w", encoding="utf-8") as f:
+            f.write(f"{dt.datetime.now().isoformat(timespec='seconds')} {note}\n")
+    except Exception:
+        pass
+
+
+async def _claim(worker_id: str) -> dict | None:
+    async with async_session_maker() as db:
+        row = (
+            await db.execute(
+                text(
+                    "SELECT j.id, j.topic_id, j.attempts, j.scheduled_at, "
+                    "t.external_id, t.title, t.abstract, t.topic_genre "
+                    "FROM hotspot_gen_jobs j JOIN hotspot_topic_bank t ON t.id = j.topic_id "
+                    "WHERE j.status='pending' ORDER BY j.scheduled_at, j.id LIMIT 1"
+                )
+            )
+        ).mappings().first()
+        if not row:
+            return None
+        upd = await db.execute(
+            text(
+                "UPDATE hotspot_gen_jobs SET status='running', worker=:w, "
+                "started_at=:now, attempts=attempts+1 WHERE id=:id AND status='pending'"
+            ),
+            {"w": worker_id, "now": dt.datetime.now(), "id": row["id"]},
+        )
+        await db.commit()
+        if upd.rowcount != 1:
+            return None
+        return dict(row)
+
+
+async def _finish(job_id: int, hotspot_id: int | None, error: str = "") -> None:
+    async with async_session_maker() as db:
+        if hotspot_id:
+            await db.execute(
+                text("UPDATE hotspot_gen_jobs SET status='done', hotspot_id=:h, finished_at=:now, error=NULL WHERE id=:id"),
+                {"h": hotspot_id, "now": dt.datetime.now(), "id": job_id},
+            )
+            await db.execute(
+                text("UPDATE hotspot_topic_bank SET status='used' WHERE id=(SELECT topic_id FROM hotspot_gen_jobs WHERE id=:id)"),
+                {"id": job_id},
+            )
+        else:
+            row = (await db.execute(text("SELECT attempts FROM hotspot_gen_jobs WHERE id=:id"), {"id": job_id})).first()
+            attempts = int(row[0]) if row else MAX_ATTEMPTS
+            status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
+            await db.execute(
+                text("UPDATE hotspot_gen_jobs SET status=:st, finished_at=:now, error=:err WHERE id=:id"),
+                {"st": status, "now": dt.datetime.now(), "err": (error or "")[:2000], "id": job_id},
+            )
+        await db.commit()
+
+
+async def _run_job(job: dict, worker_id: str) -> None:
+    topic = {
+        "external_id": job.get("external_id"),
+        "title": job.get("title"),
+        "abstract": job.get("abstract"),
+        "topic_genre": job.get("topic_genre"),
+    }
+    publish_at = str(job.get("scheduled_at") or "")
+    _log(f"{worker_id} start job#{job['id']} {topic['external_id']} {str(topic['title'])[:40]}")
+    _beat(f"running job#{job['id']}")
+    t0 = dt.datetime.now()
+    try:
+        state = await run_harness(
+            mode="bulk",
+            track_slot="",
+            publish_flag=True,
+            bulk_topic=topic,
+            publish_at=publish_at,
+        )
+        hid = state.get("hotspot_id")
+        err = state.get("failed_reason") or ""
+        await _finish(job["id"], hid, err)
+        dur = int((dt.datetime.now() - t0).total_seconds())
+        if hid:
+            _log(f"{worker_id} done job#{job['id']} -> hot_topic#{hid} ({dur}s)")
+        else:
+            _log(f"{worker_id} fail job#{job['id']} ({dur}s): {str(err)[:120]}")
+    except Exception as exc:  # noqa: BLE001
+        tb = traceback.format_exc()[-800:]
+        _log(f"{worker_id} exception job#{job['id']}: {exc}")
+        print(tb, flush=True)
+        await _finish(job["id"], None, f"{exc}\n{tb}")
+    _beat("idle")
+
+
+async def worker_loop(idx: int) -> None:
+    wid = f"w{idx}-{socket.gethostname()[:8]}"
+    _log(f"{wid} started")
+    while True:
+        try:
+            job = await _claim(wid)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"{wid} claim error: {exc}")
+            await asyncio.sleep(IDLE_SLEEP)
+            continue
+        if not job:
+            _beat("idle")
+            await asyncio.sleep(IDLE_SLEEP)
+            continue
+        await _run_job(job, wid)
+
+
+async def main() -> None:
+    if os.environ.get("HOTSPOT_ONCE") == "1":
+        job = await _claim("once")
+        if not job:
+            _log("no pending job")
+            return
+        await _run_job(job, "once")
+        return
+    _log(f"boot workers={WORKERS} pid={os.getpid()}")
+    await asyncio.gather(*[worker_loop(i + 1) for i in range(WORKERS)])
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
