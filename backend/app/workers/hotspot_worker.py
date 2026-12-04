@@ -9,6 +9,7 @@ import asyncio
 import datetime as dt
 import os
 import socket
+import time
 import traceback
 
 from sqlalchemy import text
@@ -136,10 +137,32 @@ async def worker_loop(idx: int) -> None:
         await _run_job(job, wid)
 
 
+PID_FILE = "/data/pipeline/worker.pid"
+
+
+def _single_instance() -> None:
+    """只允许一个工作池进程：残留进程先 SIGTERM，避免两个进程互抢任务。"""
+    try:
+        old = int(open(PID_FILE, encoding="utf-8").read().strip() or 0)
+    except Exception:
+        old = 0
+    if old and old != os.getpid():
+        try:
+            os.kill(old, 15)
+            _log(f"结束残留工作池进程 {old}")
+            time.sleep(5)
+        except Exception:
+            pass
+    try:
+        with open(PID_FILE, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+    except Exception:
+        pass
+
 async def _reclaim_stale() -> None:
     """容器重建/部署会杀掉进程，running 任务会永久卡住；启动时把超时未动的放回队列。"""
     async with async_session_maker() as db:
-        cut = dt.datetime.now() - dt.timedelta(minutes=45)
+        cut = dt.datetime.now()  # 全新进程=没有别的 worker 在跑，全部 running 都算僵死
         res = await db.execute(
             text(
                 "UPDATE hotspot_gen_jobs SET status='pending', error='stale-reclaim' "
@@ -159,6 +182,7 @@ async def main() -> None:
             return
         await _run_job(job, "once")
         return
+    _single_instance()
     await _reclaim_stale()
     _log(f"boot workers={WORKERS} pid={os.getpid()}")
     await asyncio.gather(*[worker_loop(i + 1) for i in range(WORKERS)])
