@@ -865,6 +865,11 @@ async def publish(state: PipelineState) -> dict:
                 ),
                 created_by=1,  # 历史流水线同款：admin#1 名义发布
             )
+            # 多 worker 并发时同一 slug 会撞唯一索引（实测 job#2 因此整篇作废）：
+            # 落库前先查一次，重名就加短后缀；并发窗口内的竞态由外层重试兜底。
+            taken = (await db.execute(select(HotTopic.id).where(HotTopic.slug == topic.slug))).scalar_one_or_none()
+            if taken:
+                topic.slug = f"{topic.slug[:205]}-{int(_now_bj().timestamp()) % 100000}"
             db.add(topic)
             await db.flush()
             for s in (fm.get("sources") or state.get("sources") or [])[:8]:
