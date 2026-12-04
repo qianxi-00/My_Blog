@@ -859,7 +859,10 @@ async def publish(state: PipelineState) -> dict:
                 primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
                 topic_tag=state.get("topic_tag") or None,
                 published_at=(
-                    dt.datetime.fromisoformat(str(RUN_CTX.get("publish_at")))
+                    min(
+                        dt.datetime.fromisoformat(str(RUN_CTX.get("publish_at"))),
+                        _now_bj().replace(tzinfo=None),
+                    )
                     if RUN_CTX.get("publish_at")
                     else _now_bj().replace(tzinfo=None)
                 ),
