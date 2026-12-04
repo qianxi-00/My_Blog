@@ -136,6 +136,21 @@ async def worker_loop(idx: int) -> None:
         await _run_job(job, wid)
 
 
+async def _reclaim_stale() -> None:
+    """容器重建/部署会杀掉进程，running 任务会永久卡住；启动时把超时未动的放回队列。"""
+    async with async_session_maker() as db:
+        cut = dt.datetime.now() - dt.timedelta(minutes=45)
+        res = await db.execute(
+            text(
+                "UPDATE hotspot_gen_jobs SET status='pending', error='stale-reclaim' "
+                "WHERE status='running' AND (started_at IS NULL OR started_at < :cut)"
+            ),
+            {"cut": cut},
+        )
+        await db.commit()
+        if res.rowcount:
+            _log(f"回收僵死任务 {res.rowcount} 条")
+
 async def main() -> None:
     if os.environ.get("HOTSPOT_ONCE") == "1":
         job = await _claim("once")
@@ -144,6 +159,7 @@ async def main() -> None:
             return
         await _run_job(job, "once")
         return
+    await _reclaim_stale()
     _log(f"boot workers={WORKERS} pid={os.getpid()}")
     await asyncio.gather(*[worker_loop(i + 1) for i in range(WORKERS)])
 
