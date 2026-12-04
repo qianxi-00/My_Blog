@@ -577,9 +577,7 @@ def assemble(
     parts.append("")
 
     text = "\n".join(parts)
-    # 清掉未被替换的图片占位注释（论文图抓取失败会残留 <!-- FIGURE: ... -->，
-    # 属发表级瑕疵，整行删除）
-    text = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", text)
+    # 占位符留到汇总层替换成真实图片，残留由 _inject_figures 统一清理
     text = _tidy_figures(text)
     text = _drop_dangling_refs(text)
     return text

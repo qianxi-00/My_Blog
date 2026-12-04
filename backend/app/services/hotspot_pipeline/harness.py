@@ -466,6 +466,9 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
         _log("配图兜底：挂到首节")
 
+    # 清掉没被替换的占位注释（论文图抓取失败会残留），属发表级瑕疵
+    draft = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", draft)
+
     # 排队待宿主推图床：容器里没有 git，宿主脚本也不在容器挂载内
     # （容器只挂 /data/blog/data → /data），所以容器侧只负责把 manifest
     # 落进共享卷的 _pending/，宿主 cron（push_figures_watch.sh，每 2 分钟）
