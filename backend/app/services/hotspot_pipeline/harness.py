@@ -429,7 +429,7 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
             if f.get("kind") != "paper" or str(f.get("caption") or "") != cap:
                 continue
             head = str(s.get("heading") or "")
-            m = re.search(rf"^## {re.escape(head)}\s*$(.*?)(?=^## |\Z)", draft, re.M | re.S)
+            m = re.search(rf"^## {re.escape(head)}[^\n]*\n(.*?)(?=^## |\Z)", draft, re.M | re.S)
             if m:
                 draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
                 hit = True
