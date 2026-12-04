@@ -43,6 +43,7 @@ from .graph import (
     _route_after_review,
     recent_titles_for_dedupe,
     used_arxiv_ids_for_dedupe,
+    RUN_CTX,
 )
 from .planner import plan_article, validate_plan
 from .prompts import KNOWLEDGE_TRACKS
@@ -57,6 +58,19 @@ async def plan_node(state: dict) -> dict:
     track_slot = state.get("track_slot", "")
     # KNOWLEDGE_TRACKS 是 slot→线名 的 str 映射
     track_name = KNOWLEDGE_TRACKS.get(track_slot, "")
+    if mode == "bulk":
+        # 高产档：选题由 hotspot_topic_bank 预先给定，跳过检索直接读论文出计划
+        from .bulk import plan_from_paper
+        plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {})
+        return {
+            "plan": plan,
+            "topic": str(plan.get("goal") or "")[:200],
+            "direction": str(plan.get("summary") or "")[:200],
+            "topic_tag": plan.get("topic_tag") or "技术",
+            "primary_category": plan.get("primary_category") or "其他",
+            "structure_round": 0,
+            "log": [f"[bulk] 计划就绪: {plan.get('title')}"]
+        }
 
     if mode == "hot":
         # hot 模式：从 AIHOT 池取线索（但选题主体是论文）。
@@ -534,6 +548,8 @@ async def run_harness(
     recent_titles: str = "",
     lesson_history: str = "",
     rework_file: str = "",
+    bulk_topic: dict | None = None,
+    publish_at: str = "",
 ) -> dict:
     """跑一次 harness（返回最终 state）。recent_titles/lesson_history 供规划层查重。
 
@@ -584,6 +600,9 @@ async def run_harness(
     # 注意：这里曾被重复定义的第二份 run_harness 覆盖成"用调用方传入的空字符串"，
     # 导致去重清单长期为空、撞题频发（10-14 用户报障根因）。只保留这一份。
     global _PLAN_CTX
+    RUN_CTX["bulk_topic"] = bulk_topic or {}
+    RUN_CTX["publish_at"] = publish_at or ""
+    RUN_CTX["profile"] = "bulk" if bulk_topic else ""
     _PLAN_CTX = {
         "recent_titles": recent_titles or await recent_titles_for_dedupe(),
         "lesson_history": lesson_history or await recent_titles_for_dedupe(limit=40),
@@ -593,6 +612,7 @@ async def run_harness(
         return await graph.ainvoke(initial)
     finally:
         _PLAN_CTX = {}
+        RUN_CTX.clear()
 
 
 # 规划层的查重上下文（模块级旁路：PipelineState 没这几个键，塞进去会触发

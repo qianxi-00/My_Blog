@@ -69,7 +69,7 @@ docker stop "$LIVE" >/dev/null
 PREV="qianxi-blog-prev-$(date +%s)"
 docker rename "$LIVE" "$PREV"
 docker run -d --name "$LIVE" --restart unless-stopped --network blog-net \
-  --memory 1g --cpus 2 --env-file "$ENVF" -v /data/blog/data:/data -p 127.0.0.1:8000:7860 \
+  --memory 1536m --cpus 2 --env-file "$ENVF" -v /data/blog/data:/data -p 127.0.0.1:8000:7860 \
   "$IMAGE" \
   uvicorn app.main:app --host 0.0.0.0 --port 7860 --workers 2 --proxy-headers --forwarded-allow-ips='*' >/dev/null
 rm -f "$ENVF"

@@ -13,3 +13,5 @@ from .forum import (  # noqa: F401
     ForumPostLike,
     ForumReport,
 )
+
+from .hotspot_bulk import HotspotTopicBank, HotspotGenJob  # noqa: F401

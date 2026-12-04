@@ -1,0 +1,147 @@
+"""高产档（bulk）：给定论文直接成稿，跳过选题检索。
+
+选题由 /data/blog/scripts/harvest_topics.py 预采集进 hotspot_topic_bank，
+worker 领到 job 后调用这里：fetch_paper 读全文 → 一次 LLM 出 6-7 节计划 →
+复用现有 sections/assemble/check/review/publish 节点。
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from .graph import _extract_json, _llm, _log
+from .paper_tools import fetch_paper
+from .planner import ensure_table_quota, normalize_structure, trim_figures
+
+BULK_MIN_CHARS = 3800
+BULK_TARGET_CHARS = 4800
+BULK_MAX_MERMAID = 3
+
+BULK_PLAN_PROMPT = """你是 AI 技术博客的主编。根据给定论文，产出可直接执行的写作计划（JSON）。
+
+硬约束：
+1. 标题 ≤ 26 个汉字，单句，不要「主标题：副标题」两段式，不要堆修饰词。
+2. slug 用小写 kebab-case（英文，≤40 字符），禁止 auto / placeholder。
+3. sections 6-7 节，按阅读顺序：导语 → 背景与问题 → 机制拆解（1-2 节）→ 横向对比或工程账 → 风险与局限 → 结论。
+   导语 180-260 字，其余每节 700-1000 字，各节 target_chars 合计 4200-5500。
+4. 每节 figure 只能是 "mermaid"、"table" 或 "none"；mermaid_draft 必须单行，节点文本一律不要出现双引号（写成 A[安全滤网] --> B[执行器]），节点之间用分号，否则整段 JSON 会因为未转义引号而作废。
+5. 内容必须来自论文本身：机制怎么设计、代价是什么、和别的做法差在哪；论文没给的读数不要编。
+6. primary_category 只能是 AI基础设施 / AI模型 / AI产品 / AI应用 / AI安全 之一。
+7. topic_tag 从这些里选一个：模型发布、推理与部署、多模态、Agent与工具、开源生态、行业与商业、研究论文、训练与数据、安全与对齐、评测与基准。
+
+只输出 JSON：
+{"title":"...","slug":"...","summary":"120 字内摘要","goal":"本文要回答的核心问题","primary_category":"AI模型","topic_tag":"研究论文","sections":[{"heading":"导语","purpose":"...","target_chars":220,"key_points":["...","..."],"figure":{"kind":"none","caption":"","mermaid_draft":""}}]}"""
+
+
+def _escape_ctrl_in_strings(text: str) -> str:
+    """把 JSON 字符串字面量里的裸换行/制表符转义。
+
+    模型写 mermaid_draft 时常直接换行（A --> B 折成多行），严格 JSON 会解析失败；
+    _extract_json 的修复对「字符串内换行」无能为力，所以先就地转义。
+    """
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                out.append(ch)
+                esc = False
+                continue
+            if ch == chr(92):
+                out.append(ch)
+                esc = True
+                continue
+            if ch == chr(34):
+                in_str = False
+                out.append(ch)
+                continue
+            if ch == chr(10):
+                out.append(chr(92) + 'n')
+                continue
+            if ch == chr(13):
+                out.append(chr(92) + 'r')
+                continue
+            if ch == chr(9):
+                out.append(chr(92) + 't')
+                continue
+            out.append(ch)
+            continue
+        if ch == chr(34):
+            in_str = True
+        out.append(ch)
+    return ''.join(out)
+
+
+def _clean(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
+    """给定 bank 里的选题，读论文全文并产出 bulk 档写作计划。"""
+    aid = str(topic.get("external_id") or "").strip()
+    title = _clean(topic.get("title"))
+    abstract = _clean(topic.get("abstract"))[:2500]
+    material = ""
+    if aid:
+        try:
+            material = await asyncio.to_thread(fetch_paper, aid)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[bulk] fetch_paper 失败 {aid}: {str(exc)[:120]}")
+    material = str(material or "")[:12000]
+    if not material:
+        material = f"（未取到全文，仅有摘要）{abstract}"
+
+    human = (
+        f"论文 arXiv ID: {aid}\n标题: {title}\n摘要: {abstract}\n\n"
+        f"论文全文结构（节选，供你判断章节与配图）：\n{material[:9000]}\n\n"
+        "请按硬约束产出写作计划 JSON。"
+    )
+    resp = await _llm(temperature=0.2).ainvoke(
+        [SystemMessage(content=BULK_PLAN_PROMPT), HumanMessage(content=human)]
+    )
+    content = resp.content if isinstance(resp.content, str) else str(resp.content)
+    try:
+        plan = _extract_json(_escape_ctrl_in_strings(content))
+    except Exception as exc_first:  # noqa: BLE001
+        # 模型偶尔在 mermaid 里写未转义双引号，重问一次比整篇作废便宜
+        _log(f"[bulk] 计划 JSON 解析失败，重问一次: {str(exc_first)[:80]}")
+        resp2 = await _llm(temperature=0.0).ainvoke([
+            SystemMessage(content=BULK_PLAN_PROMPT),
+            HumanMessage(content=human),
+            HumanMessage(
+                content=(
+                    "你上一次的输出不是合法 JSON：" + str(exc_first)[:120] + "。"
+                    "请重新只输出 JSON，任何字符串内不得出现未转义的双引号；"
+                    "mermaid_draft 用 A[节点] --> B[节点] 这种不带引号的写法。"
+                )
+            ),
+        ])
+        content2 = resp2.content if isinstance(resp2.content, str) else str(resp2.content)
+        plan = _extract_json(_escape_ctrl_in_strings(content2))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"[bulk] 计划 JSON 解析失败: {str(exc)[:160]}") from exc
+
+    plan.setdefault("title", title[:26])
+    plan.setdefault("slug", re.sub(r"[^a-z0-9]+", "-", str(title).lower())[:40].strip("-") or f"paper-{aid.replace('.', '-')}")
+    plan.setdefault("summary", abstract[:200])
+    plan.setdefault("goal", title)
+    plan.setdefault("primary_category", "AI模型")
+    plan.setdefault("topic_tag", "研究论文")
+    secs = plan.get("sections") or []
+    if not isinstance(secs, list) or len(secs) < 4:
+        raise RuntimeError(f"[bulk] 计划章节数异常: {len(secs) if isinstance(secs, list) else type(secs)}; keys={list(plan.keys())}; head={content[:300]}")
+    plan["sections"] = secs
+    plan["target_chars"] = int(sum(int(s.get("target_chars") or 0) for s in secs) or BULK_TARGET_CHARS)
+    plan["_paper_material"] = material
+    plan["_paper_arxiv_id"] = aid
+    plan["_bulk"] = True
+
+    plan = trim_figures(plan, max_mermaid=BULK_MAX_MERMAID)
+    plan = normalize_structure(plan)
+    plan = ensure_table_quota(plan, minimum=2)  # 结构闸要求 ≥2 张真表格
+    return plan
