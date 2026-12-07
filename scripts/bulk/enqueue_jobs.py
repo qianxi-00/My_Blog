@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """按当天配额把 hotspot_topic_bank 的选题建成 hotspot_gen_jobs，并预分配发布时间槽。
 
-用法：python3 enqueue_jobs.py --quota 30 --start 08:00 --end 23:00 [--date YYYY-MM-DD]
+用法：python3 enqueue_jobs.py --quota 36 --start 08:00 --end 23:00 [--date YYYY-MM-DD]
 """
 from __future__ import annotations
 
@@ -9,9 +9,10 @@ import argparse
 import datetime as dt
 import sqlite3
 import sys
+from collections import defaultdict
 
 DB = "/data/blog/data/blog.db"
-# 每日主题结构（30 篇配额的比例）
+# 每日主题结构比例（论文无配图会被跳过，所以配额要比目标产量略高）
 GENRE_MIX = {
     "架构与MoE": 0.20,
     "训练与数据": 0.13,
@@ -32,11 +33,12 @@ def slots(start: str, end: str, n: int) -> list[str]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quota", type=int, default=30)
+    ap.add_argument("--quota", type=int, default=36)
     ap.add_argument("--start", default="08:00")
     ap.add_argument("--end", default="23:00")
     ap.add_argument("--date", default="")
     args = ap.parse_args()
+
     day = args.date or dt.date.today().isoformat()
 
     con = sqlite3.connect(DB, timeout=30)
@@ -47,26 +49,33 @@ def main() -> int:
         print(f"{day} 已有 {have} 个任务，无需入队")
         return 0
 
+    # 已经进过任务表的选题不再重复使用（UNIQUE(topic_id) 会让 INSERT 静默失败，白占配额）
     rows = con.execute(
-        "SELECT id, topic_genre FROM hotspot_topic_bank WHERE status='pending' ORDER BY score DESC LIMIT 500"
+        "SELECT id, topic_genre FROM hotspot_topic_bank WHERE status='pending' "
+        "AND id NOT IN (SELECT topic_id FROM hotspot_gen_jobs) ORDER BY score DESC LIMIT 800"
     ).fetchall()
     if not rows:
-        print("选题库没有 pending 选题")
+        print("选题库没有可用的 pending 选题")
         return 1
 
-    picked, used = [], {}
-    for quota_genre, ratio in GENRE_MIX.items():
-        cap = max(1, int(round(args.quota * ratio)))
-        for tid, genre in rows:
-            if len([1 for x in picked if x[0] == tid]) == 0 and genre == quota_genre and used.get(genre, 0) < cap:
+    by_genre = defaultdict(list)
+    for tid, genre in rows:
+        by_genre[genre].append(tid)
+
+    picked: list[tuple[int, str]] = []
+    seen: set[int] = set()
+    for genre, ratio in GENRE_MIX.items():
+        cap = int(round(need * ratio))
+        for tid in by_genre.get(genre, [])[:cap]:
+            if tid not in seen:
                 picked.append((tid, genre))
-                used[genre] = used.get(genre, 0) + 1
-                break
+                seen.add(tid)
     for tid, genre in rows:
         if len(picked) >= need:
             break
-        if all(x[0] != tid for x in picked):
+        if tid not in seen:
             picked.append((tid, genre))
+            seen.add(tid)
     picked = picked[:need]
 
     ts = slots(args.start, args.end, len(picked))

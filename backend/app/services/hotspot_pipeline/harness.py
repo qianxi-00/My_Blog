@@ -409,7 +409,15 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
             draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
             _log("推图失败，改用论文原图直链兜底")
             return draft, f"论文原图全部下载失败（{len(failed)}），已用直链兜底"
-        return draft, (f"论文原图全部下载失败（{len(failed)}）" if failed else "")
+        # 论文本身没有可引用配图 → 用正文数据表自绘一张（用户允许自己生成）
+        from .charts import stage_chart as _stage_chart
+        _man = _stage_chart(plan.get("slug") or "chart", draft)
+        if _man:
+            staged = json.loads(_man).get("staged") or []
+            manifest = _man
+            _log("论文无可引用配图，改用正文表格自绘数据图")
+        if not staged:
+            return draft, (f"论文原图全部下载失败（{len(failed)}）" if failed else "")
 
     # 逐张替换占位符：先精确匹配 caption，再按 caption 前缀定位章节插到节末兜底
     used: set[int] = set()
@@ -435,6 +443,22 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
                 break
         if hit_ph:
             continue
+        anc = str(item.get("anchor") or "")
+        if anc:
+            m = re.search(rf"^## {re.escape(anc)}[^\n]*\n", draft, re.M)
+            if m:
+                rs = m.end()
+                nxt = re.search(r"^## ", draft[rs:], re.M)
+                re_ = rs + (nxt.start() if nxt else len(draft) - rs)
+                block = draft[rs:re_]
+                last_tbl = -1
+                for li, ln in enumerate(block.split("\n")):
+                    if ln.startswith("|"):
+                        last_tbl = li
+                pos = rs + (len("\n".join(block.split("\n")[: last_tbl + 1])) if last_tbl >= 0 else 0)
+                draft = draft[:pos] + "\n" + img_md + "\n" + draft[pos:]
+                used.add(id(item))
+                continue
         hit = False
         for sec in plan.get("sections") or []:
             f = sec.get("figure") or {}

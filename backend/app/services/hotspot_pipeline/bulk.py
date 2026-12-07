@@ -161,13 +161,14 @@ async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
 
     # 每篇必须带真实图片：把论文原图挂到 kind=none 的章节上（导语优先）
     figs = _parse_figures(material)
-    if not figs:
-        raise RuntimeError("[bulk] 无可引用配图，跳过该选题")
     slots = [i for i, s in enumerate(plan["sections"]) if str((s.get("figure") or {}).get("kind")) == "none"]
-    if not slots:
-        raise RuntimeError("[bulk] 计划无空位放论文原图，跳过该选题")
+    if not figs or not slots:
+        # 论文没有可抓取的配图（无 HTML 版 / 无图位）→ 不再跳题，
+        # 由注入层用正文里数据最密的表格自绘一张图顶上
+        plan["_chart_fallback"] = True
+        figs = []
     placed = 0
-    for k, idx in enumerate(slots[:2]):
+    for k, idx in enumerate((slots if figs else [])[:2]):
         if k >= len(figs):
             break
         plan["sections"][idx]["figure"] = {
