@@ -382,18 +382,32 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
                 {"url": f["source_url"], "name": f.get("name") or f"fig{len(by_cap)}", "caption": cap}
             )
     if not by_cap:
-        return draft, ""
+        # 论文没有可抓取配图 → 用正文里数据最密的表格自绘一张（用户允许自己生成）
+        from .charts import stage_chart as _stage_chart
 
-    items = [it for group in by_cap.values() for it in group]
-    manifest = stage_figures(plan.get("slug") or "fig", _json.dumps(items))
-    try:
-        data = _json.loads(manifest)
-    except Exception as exc:
-        _log(f"配图清单解析失败，跳过论文原图: {exc}")
-        return draft, ""
-
-    staged = data.get("staged") or []
-    failed = data.get("failed") or []
+        _man = _stage_chart(plan.get("slug") or "chart", draft)
+        if not _man:
+            return draft, ""
+        _log("论文无可引用配图，改用正文表格自绘数据图")
+        items: list[dict] = []
+        manifest = _man
+        try:
+            data = _json.loads(manifest)
+        except Exception as exc:
+            _log(f"自绘配图清单解析失败: {exc}")
+            return draft, ""
+        staged = data.get("staged") or []
+        failed: list = []
+    else:
+        items = [it for group in by_cap.values() for it in group]
+        manifest = stage_figures(plan.get("slug") or "fig", _json.dumps(items))
+        try:
+            data = _json.loads(manifest)
+        except Exception as exc:
+            _log(f"配图清单解析失败，跳过论文原图: {exc}")
+            return draft, ""
+        staged = data.get("staged") or []
+        failed = data.get("failed") or []
     if not staged:
         # 推图失败也要有图：直接引用论文原图地址（arXiv 允许热链）
         plan_figs = [
@@ -413,7 +427,7 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         from .charts import stage_chart as _stage_chart
         _man = _stage_chart(plan.get("slug") or "chart", draft)
         if _man:
-            staged = json.loads(_man).get("staged") or []
+            staged = _json.loads(_man).get("staged") or []
             manifest = _man
             _log("论文无可引用配图，改用正文表格自绘数据图")
         if not staged:
