@@ -593,8 +593,17 @@ async def check_mermaid(state: PipelineState) -> dict:
             f"一句话说清技术主题（≤28 字），细节移到 summary/导语"
         )
 
+    # 闸 5（2026-12 口径）：图片至少 1 张，且图片 + 表格合计至少 3 个
+    img_count = len(_re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
+    if img_count < 1:
+        errors.append("正文没有配图：图片至少 1 张（论文原图 / 自绘图任一均可）")
+    if img_count + table_count < 3:
+        errors.append(
+            f"图片 {img_count} 张 + 表格 {table_count} 张 = {img_count + table_count}，"
+            "需合计至少 3 个（图和表都算数）"
+        )
     status = "通过" if not errors else f"失败 {len(errors)} 处"
-    _log(f"结构校验（mermaid {mermaid_count}/表格 {table_count}/字数 {chars}/标题 {len(title)}）: {status}")
+    _log(f"结构校验（mermaid {mermaid_count}/表格 {table_count}/图片 {img_count}/字数 {chars}/标题 {len(title)}）: {status}")
     update: dict = {"mermaid_errors": errors, "log": [f"结构校验 {status}（字数 {chars}）"]}
     # 结构闸失败计入 structure_round 独立预算（与审稿 revision_round 分池——
     # 共池时字数扩写吃光预算，审稿 revise 直接超轮冤杀稿件，dry-run 实测教训）

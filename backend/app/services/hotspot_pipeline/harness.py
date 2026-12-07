@@ -303,6 +303,29 @@ async def assemble_node(state: dict) -> dict:
 
     # 配图占位替换：把 <!-- FIGURE: xxx --> 换成真实 markdown 图（推图在宿主做，先用 raw URL）
     draft, figure_note = await _inject_figures(draft, plan)
+    # 图 + 表合计不足 3 个时再补一张自绘结构图（图的下界已由 _inject_figures 保证）
+    _imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
+    _tbls = len(re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
+    if _imgs + _tbls < 3:
+        import json as _json2
+        import time as _time2
+        from pathlib import Path as _Path2
+
+        from .charts import stage_outline as _stage_outline
+
+        _extra = _stage_outline(plan.get("slug") or "chart", draft)
+        if _extra:
+            _it = (_json2.loads(_extra).get("staged") or [{}])[0]
+            if _it.get("raw_url"):
+                _cap = str(_it.get("caption") or "")
+                _img = f"![{_cap}]({_it['raw_url']})\n\n*{_cap}*"
+                _m = re.search(r"^(## .*?)\n", draft, re.M)
+                _pos = _m.end() if _m else 0
+                draft = draft[: _pos] + "\n" + _img + "\n" + draft[_pos:]
+                _pend = _Path2("/data/pipeline/figures/_pending")
+                _pend.mkdir(parents=True, exist_ok=True)
+                (_pend / f"{plan.get('slug') or 'chart'}-extra-{int(_time2.time())}.json").write_text(_extra, encoding="utf-8")
+                _log("图+表不足 3 个，补一张自绘结构图")
 
     _heads = [str((s or {}).get("heading") or "") for s in (plan.get("sections") or [])]
     try:

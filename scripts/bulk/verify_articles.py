@@ -35,10 +35,10 @@ def main() -> int:
         md = md or ""
         imgs = IMG_RE.findall(md)
         tables = len(TBL_RE.findall(md))
-        if len(imgs) < 2:
-            issues.append(f"#{tid} 图片 {len(imgs)} 张 < 2：{title[:24]}")
-        if tables < 2:
-            issues.append(f"#{tid} 表格 {tables} 张 < 2：{title[:24]}")
+        if len(imgs) < 1:
+            issues.append(f"#{tid} 没有配图：{title[:24]}")
+        if len(imgs) + tables < 3:
+            issues.append(f"#{tid} 图 {len(imgs)} + 表 {tables} = {len(imgs) + tables} < 3：{title[:24]}")
         for u in imgs:
             code = check_url(u)
             if code != "200":
