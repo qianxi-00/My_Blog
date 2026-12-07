@@ -95,7 +95,7 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
-async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
+async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dict[str, Any]:
     """给定 bank 里的选题，读论文全文并产出 bulk 档写作计划。"""
     aid = str(topic.get("external_id") or "").strip()
     title = _clean(topic.get("title"))
@@ -110,10 +110,16 @@ async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
     if not material:
         material = f"（未取到全文，仅有摘要）{abstract}"
 
+    dedupe = (
+        "近 5 天已发布/在写的标题（不许撞题：不只是不能重复，措辞也要明显不同，"
+        "与其中任一条的字面相似度要低于 0.8；撞了就换一个切入角度重写标题）：\n"
+        + recent_titles[:2000] + "\n\n"
+    ) if recent_titles else ""
     human = (
         f"论文 arXiv ID: {aid}\n标题: {title}\n摘要: {abstract}\n\n"
-        f"论文全文结构（节选，供你判断章节与配图）：\n{material[:9000]}\n\n"
-        "请按硬约束产出写作计划 JSON。"
+        + dedupe
+        + f"论文全文结构（节选，供你判断章节与配图）：\n{material[:9000]}\n\n"
+        + "请按硬约束产出写作计划 JSON。"
     )
     resp = await _llm(temperature=0.2).ainvoke(
         [SystemMessage(content=BULK_PLAN_PROMPT), HumanMessage(content=human)]
@@ -147,6 +153,26 @@ async def plan_from_paper(topic: dict[str, Any]) -> dict[str, Any]:
     plan.setdefault("primary_category", "AI模型")
     plan.setdefault("topic_tag", "研究论文")
     secs = plan.get("sections") or []
+    # 标题撞车硬拦截：模型偶尔忽略提示词，这里按字面相似度兜一次
+    _recent = [t.strip() for t in (recent_titles or "").splitlines() if t.strip()]
+    if _recent:
+        import difflib
+        _t0 = str(plan.get("title") or "")
+        _worst = max(((difflib.SequenceMatcher(None, _t0, rt).ratio(), rt) for rt in _recent), default=(0.0, ""))
+        if _worst[0] >= 0.82:
+            try:
+                _r2 = await _llm(temperature=0.7).ainvoke([
+                    HumanMessage(content=(
+                        "原标题：" + _t0 + "\n与已发布标题「" + str(_worst[1])[:40] + "」太像（相似度 %.2f）。" % _worst[0]
+                        + "只输出一个新标题：不超过 22 字，中文，具体到方法或结论，不要序号、不要书名号、不要引号。"
+                    )),
+                ])
+                _nt = str(_r2.content if isinstance(_r2.content, str) else _r2.content).strip().strip(chr(34)).splitlines()[0].strip()
+                if _nt and len(_nt) <= 40 and _nt != _t0:
+                    _log("[bulk] 标题撞车（%.2f）已改：%s → %s" % (_worst[0], _t0[:18], _nt[:18]))
+                    plan["title"] = _nt
+            except Exception as _exc:  # noqa: BLE001
+                _log("[bulk] 改标题失败: " + str(_exc)[:80])
     if not isinstance(secs, list) or len(secs) < 4:
         raise RuntimeError(f"[bulk] 计划章节数异常: {len(secs) if isinstance(secs, list) else type(secs)}; keys={list(plan.keys())}; head={content[:300]}")
     plan["sections"] = secs

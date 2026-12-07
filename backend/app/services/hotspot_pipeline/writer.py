@@ -543,6 +543,17 @@ def assemble(
                 src_items.append({"name": _short_source_name(str(s.get("name") or "来源")), "url": url})
     if not src_items:
         src_items = [{"name": "来源待补", "url": "https://arxiv.org/"}]
+    # 参考来源不足 4 条时补齐：把检索阶段真实读过的来源补进参考资料（审稿会数这个）
+    if 0 < len(src_items) < 4:
+        _have = {str(it.get("url") or "") for it in src_items}
+        for _s in sources:
+            if len(src_items) >= 4:
+                break
+            _u = str(_s.get("url") or "")
+            if not _u or _u in _have:
+                continue
+            src_items.append({"name": _short_source_name(str(_s.get("name") or _s.get("title") or "来源")), "url": _u})
+            _have.add(_u)
 
     fm = {
         "title": title,

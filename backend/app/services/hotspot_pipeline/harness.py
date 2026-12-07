@@ -61,7 +61,7 @@ async def plan_node(state: dict) -> dict:
     if mode == "bulk":
         # 高产档：选题由 hotspot_topic_bank 预先给定，跳过检索直接读论文出计划
         from .bulk import plan_from_paper
-        plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {})
+        plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {}, RUN_CTX.get("recent_titles") or "")
         return {
             "plan": plan,
             "topic": str(plan.get("goal") or "")[:200],
