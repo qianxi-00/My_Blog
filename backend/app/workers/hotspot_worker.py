@@ -44,8 +44,10 @@ async def _claim(worker_id: str) -> dict | None:
                     "SELECT j.id, j.topic_id, j.attempts, j.scheduled_at, "
                     "t.external_id, t.title, t.abstract, t.topic_genre "
                     "FROM hotspot_gen_jobs j JOIN hotspot_topic_bank t ON t.id = j.topic_id "
-                    "WHERE j.status='pending' ORDER BY j.scheduled_at, j.id LIMIT 1"
-                )
+                    "WHERE j.status='pending' AND (j.scheduled_at IS NULL OR j.scheduled_at <= :now) "
+                    "ORDER BY j.scheduled_at, j.id LIMIT 1"
+                ),
+                {"now": dt.datetime.now()},
             )
         ).mappings().first()
         if not row:
