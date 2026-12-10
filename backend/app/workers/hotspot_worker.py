@@ -36,6 +36,11 @@ def _beat(note: str) -> None:
         pass
 
 
+def _now_bj() -> dt.datetime:
+    """宿主入队脚本用北京时间为槽位赋值，容器里是 UTC，必须换算后再比较。"""
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).replace(tzinfo=None)
+
+
 async def _claim(worker_id: str) -> dict | None:
     async with async_session_maker() as db:
         row = (
@@ -47,7 +52,7 @@ async def _claim(worker_id: str) -> dict | None:
                     "WHERE j.status='pending' AND (j.scheduled_at IS NULL OR j.scheduled_at <= :now) "
                     "ORDER BY j.scheduled_at, j.id LIMIT 1"
                 ),
-                {"now": dt.datetime.now()},
+                {"now": _now_bj()},
             )
         ).mappings().first()
         if not row:
