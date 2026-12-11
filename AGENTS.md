@@ -1,188 +1,166 @@
 # 博客维护约定
 
 维护对象：千禧的个人博客 DevLog / My_Blog，域名 `https://blog.qianxi7988.me`，生产服务器 `<生产服务器>`。
-仓库：`qianxi-00/My_Blog`，默认分支 `master`。
+仓库：`qianxi-00/My_Blog`（公开仓库，**严禁落服务器 IP 与任何明文密钥**），默认分支 `master`。
 
-> **本文件是重建版（2026-10-26）。** 旧版头部停留在 2026-09-28 的 `ci-34` / `index-BB9CPIwO.js` / `ebb9682`，与实际差了近一个月、十几个期次，容易把人带偏。本次按实测重排了章节顺序（期次严格倒序），刷新了「现行生产 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 待办」这些**描述现状**的段落，并补了三十七期。**各期次记录（八期~三十六期）正文原样保留**，它们记的是当时的决策与实测，不必回改。
+> **2026-12-11 交接刷新说明**：按生产实测与服务器交接文档（`/root/handover/HANDOVER.md`、`HANDOVER_BULK_PIPELINE.md`）同步刷新了「一眼看现状 / 动手前必读 / 现行生产 / 热点文章流水线（高产档 bulk）/ 定时任务与常驻 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 待办」，并补记五十五期（11-18 ~ 12-11 演进）。**历史期次（八期~五十四期）正文原样保留**。
 
-## 一眼看现状（2026-11-12 14:40 CST 实测）
+## 一眼看现状（2026-12-11 09:48 CST 实测）
 
 | 项 | 值 |
 |---|---|
-| 生产提交 | `29d51de`（四十七期，已推 GitHub，`HEAD..origin/master` 差 0；CI run #43179657653 全绿，本次只有前端变更，后端部署步骤自动跳过） |
-| 后端镜像 | **`qianxi-blog:ci-63`**（CI run #41420030675，四十四期推上 GitHub 后自动构建；先由手工镜像 `manual-20261102-1` 顶住线上，CI 跑通后替换）；上一版 `ci-62` 的容器保留 Exited(0) 作回滚点 |
-| 容器 | `qianxi-blog`，`Up (healthy)`，`127.0.0.1:8000->7860/tcp`，`--workers 2`，挂载 `-v /data/blog/data:/data` |
-| 前端产物 | `assets/index-uP52-kpl.js`（328,576 B，四十七期 CI 重建），详情页 chunk `assets/HotspotDetail-1wEAevNM.js`（36,977 B），桌宠 chunk `assets/DesktopPet-ZaaIhgFW.js`（42,258 B）。**三十九期起部署不再整目录替换**，旧 chunk 按 `KEEP_DAYS=3` 保留。**四十期起 `dist` 只剩 28M**（`live2d` 的 191M 已随 `eaafeda` 从源码移除）。**四十一期起封面图重压**：`dist/uploads/images` 12M→7.3M，nginx 开 HTTP/2 + `/uploads/` 30 天缓存。**同期末清掉 23 张从没被用过的上传图**（`4dfb946`），`dist/uploads/images` 再降到 **2.1M / 29 文件**。**四十二期**补进 5 张一直没被 git 跟踪的内联图 + 3 张 PNG 图表重压 3.3×（`cd6aa8b`），`dist/uploads/images` **1.9M / 29 文件**；**四十六期**迁入的 191 张 wkq 图在 `dist/uploads/wkq`（45MB，另备份 `/data/blog/static-uploads/wkq`） |
-| 前端性能 | 五十一期：Tailwind 构建期编译（`frontend/tailwind.config.js` + `postcss.config.js`）、去 Google Fonts/CDN、文章详情去 `content_html`；首页传输 1871KB→524KB |
-| 加载体验 | 启动动画（`frontend/index.html` 内联 splash）+ 骨架屏（`frontend/components/Skeleton.tsx`）+ `fade-up` / `stagger-in` / `card-lift`（五十三期，`3a8ec76`）；`prefers-reduced-motion` 下全部关闭 |
-| CDN | Cloudflare 代理（橙云）+ 删遗留 Worker 路由；nginx real_ip 还原真实客户端 IP；`/data/*` 边缘缓存 5 分钟（五十二期） |
-| 内容量 | 文章 **57** 篇（四十六期从 wkq9411.github.io 迁入 34 篇，id 109–142，全 published）；热点 **613** 条（**604 published** + 9 draft）；提示词 **36** 条 approved（25→36，四十四期新增 12 条） |
-| NAS 备份 | `个人文件夹/MyBlogArchive/nas-export`（438MB 全量快照，2026-11-12 18:34 打包，四十八期）；`个人文件夹/MyBlog` 由 rsync 任务每天 05:00 同步 10MB 核心包（db+conf） |
-| AIHOT 扩展 | 模型榜 `/#/leaderboard`（`fetch_ai_leaderboard.py`，每小时 :25）、周报月报 `/#/ai-weekly`、额度重置 `/#/ai-resets`、热点页 Top10（`fetch_ai_extras.py`，每 30 分钟 :02/:32）；数据在 `dist/data/`，脚本在 `/data/blog/scripts/` |
-| GitHub 台账 | `ops/activity/YYYY-MM-DD.md`：每天 10–20 次随机时刻快照（五十四期 `--slot auto`，`/etc/cron.d/blog-activity` 每 10 分钟）；纯 md 提交不触发 CI |
-| 分类分布 | `AI模型 274 / AI基础设施 158 / AI应用 92 / AI产品 53 / AI安全 27`（**5 种，「其他」归零**；四十三期补上了归一关键词表的洞，见该期） |
-| 队列 | 宿主 `/data/blog/data/pipeline/hotspot_queue`：pending **0** / failed **0**（`2026-10-28/oswam-…` 是 10-28 00:27 那篇被审稿打回的单来源稿，见四十二期）/ archive/published **64** |
-| 证书 | `blog.qianxi7988.me` 到 **2026-12-23 07:07 UTC**（certbot 自动续，还有 57 天） |
-| 磁盘 / 内存 | `/dev/vda2` 59G 用 **24G（43%）**，可用 33G；内存 3724 MB（可用 2179 MB）；`nproc` = 2。备份与死代码已在四十期清掉：`/data/My_Blog/_backup` **644M**（`ci-fe-*` 只剩 3 份，脚本按 `BACKUP_KEEP=3` 自动裁）、`dist` **24M**（无 live2d；比 19M 多出的是三十九期保留的旧 chunk）、`dist.old-fe-*` 2 份 |
+| 生产提交 | 台账/运维库 `/data/blog/ops-repo`：`bad6595`（12-11 09:40 站点快照）；CI 部署库 `/data/blog/repo-tmp`：`7abe859`（12-11 最新代码：来源不足 4 条补真实检索 + 标题相似度阈值降到 `0.75`） |
+| 后端镜像 | **`qianxi-blog:ci-105`**（`Up (healthy)`，`--memory 1536m --cpus 2`，`127.0.0.1:8000->7860/tcp`，`--workers 2 --proxy-headers`，挂载 `-v /data/blog/data:/data`） |
+| 模型网关 | **全站统一走容器 `magpie`**（`Up (healthy)`，`http://magpie:3425/v1`）：`OPENAI_API_BASE` / `AGENT_API_BASE` / `PIPELINE_API_BASE` 均为 `http://magpie:3425/v1`，当前模型 `opencode-go/deepseek-v4.1-flash`（`ZHAIYAO_MODEL` 同） |
+| 前端产物 | React 19 + TypeScript + Vite 6 + Tailwind 构建期编译；`/var/www/blog/dist`（**77M**，含 `uploads/` 45M+ wkq 图与 `data/` AIHOT JSON），主 chunk `/assets/index-9QWaveI3.js`。部署保留 3 天旧 chunk（`KEEP_DAYS=3`）；**服务器永不跑 `npm/node` 构建（红线）** |
+| CDN / 证书 | Cloudflare 代理（橙云）+ nginx `real_ip`（`CF-Connecting-IP`）+ `/data/*` 边缘缓存 5 分钟；Let's Encrypt 证书到期 **2027-02-21 12:09 UTC**（certbot 自动续） |
+| 常驻工作池 | systemd **`blog-hotspot-worker.service`**（`active`，`docker exec -e HOTSPOT_WORKERS=4 -e HOTSPOT_IDLE_SLEEP=15 qianxi-blog python3 -m app.workers.hotspot_worker`，`Restart=always`） |
+| 高产档产能 | 每日配额 **42 篇**（实际 **40±3**），`08:00–23:00`（CST）按槽位发布；选题库 `hotspot_topic_bank` 余量 **2728 pending**（`used 269 / skipped 3`）；任务队列 `hotspot_gen_jobs`：`done 268 / pending 37 / running 1 / failed 5`；今日成品体检 `verify_articles.py`：**5 篇，问题 0 条** |
+| 内容量 | 文章 **57** 篇；热点 **956** 条（**947 published** + 9 draft）；提示词 **36** 条 approved；评论 **42**；用户 **2**；SQLite `/data/blog/data/blog.db` **47M / 38 张表（WAL）** |
+| 分类分布 | `AI模型 468 / AI基础设施 235 / AI应用 129 / AI安全 62 / AI产品 53`（**5 大标准分类，「其他」归零**） |
+| AIHOT 扩展 | AI 日报 `/#/ai-daily`（每 30 分钟）、周报/月报 `/#/ai-weekly` & 额度重置 `/#/ai-resets` & Top10（每 30 分钟 `:02/:32`）、模型榜 `/#/leaderboard`（每小时 `:25`）；静态 JSON 写 `/var/www/blog/dist/data/` |
+| 备份与台账 | 每日 `04:30` DB 热备到 `/data/blog/backups/`（保留最新 1 份），`04:35` NAS 导出；`ops/activity/YYYY-MM-DD.md` 由 `blog-activity` cron 每 10 分钟按 `--slot auto` 每天随机提交 10–20 次（纯 `.md` 不触发 CI） |
+| 磁盘 / 内存 | `/dev/vda2` 59G 用 **31G（54%）**，可用 **27G**；内存 3724 MB（可用 1800 MB）；`nproc` = 2 |
 
-**部署链路一句话**：推 `master` → GitHub Actions（`backend-checks` + `frontend-checks`）→ `deploy` job 按 `git diff` 判定后端/前端 → 后端 `scripts/ci/deploy_backend.sh` 在服务器 build 镜像并切容器；前端在 **runner** 上 build，产物 scp 到服务器后 `scripts/ci/deploy_frontend.sh` 原子替换 nginx 根。**服务器永不跑 npm/node（红线）**。
+**部署链路一句话**：推 `master` → GitHub Actions（`backend-checks` 26 项技能自检 + `frontend-checks` tsc & vite build）→ `deploy` job 按 `git diff` 判定后端/前端 → 后端 `scripts/ci/deploy_backend.sh` 在服务器 build 镜像、自检并带回滚切容器；前端产物从 runner `scp` 上传后 `scripts/ci/deploy_frontend.sh` 原子替换 nginx 根。**仅改动 `backend/app/*.py` 调优写稿流水线时，也可 `docker cp` 热更 + `systemctl restart blog-hotspot-worker`（勿忘回仓提交）**。
 
-## 动手前必读的三条
+## 动手前必读（六条硬红线）
 
-1. **服务器仓库 `/data/blog/repo-tmp` 是唯一权威**，本地克隆不是。本机 GitHub 直连常失败（`Failed to connect to github.com port 443`），所有提交走服务器代推，本地用 `relay` remote 对齐（见「源码与仓库」）。
-2. **没有命令输出就不算验证过**。本文件每条线上结论都要能对上当次输出；没打过的接口不要写成"已验证"。
-3. **删数据、改生产、推代码：先备份再问。** 密钥只记位置，不写明文。
+1. **改代码前先读相关文件与调用链，别凭猜测改**；不确定先问用户，不自行扩大改动范围。
+2. **改完必须回归并贴真实输出**：流水线/内容改动必跑 `python3 /data/blog/scripts/verify_articles.py` + 相关接口 `curl`；没有命令输出就不算验证过。
+3. **容器 UTC、宿主 CST（UTC+8），跨边界时间比较必须换算**（如 `hotspot_worker.py` 的 `_now_bj()`），否则任务晚 8 小时触发。
+4. **别在 08:00–23:00（CST）频繁推后端代码**：CI 重建 `qianxi-blog` 容器会杀掉正在运行的 `blog-hotspot-worker` 任务，重启后 `stale-reclaim` 会全部重置回 `pending` 重跑。
+5. **绝不在生产服务器跑前端构建（`npm ci` / `npm run build`）**：3.7G 内存宿主机跑 Vite 构建易 OOM 伤线上服务；前端构建一律走 GitHub Actions Runner。
+6. **删数据、改生产、推代码前先备份再问**；公开仓库严禁写入服务器 IP、密码或任何明文密钥（密钥只记路径）。
 
 ## 迁移背景与历史红线（2026-09-24）
 
-- **生产已从 HF+Cloudflare Worker 迁到主服务器 `<生产服务器>` 自建**。DNS `blog.qianxi7988.me` A 记录直指 `<生产服务器>`、灰云（不过 Cloudflare 代理）。
-- 博客容器、nginx 配置、证书、备份都在主服务器上，见下文「现行生产」。旧栈（HF Space + Worker）保留作回退，仍可经 `qianxi-blog-site.1964055097.workers.dev` 访问。
-- **绝不在主服务器上跑前端构建**（npm/vite 会把 3.6G 内存的机器打挂，2026-09-24 已实测 OOM 一次）。**2026-10-08 八期起构建已彻底移到 GitHub runner**：runner 出 `frontend/dist` → artifact → scp → 服务器只解包替换。早期"本地构建 + 分批上传"的做法已废弃。
-- **绝不往 HF Space 推代码**：免费层 `/data` 不持久，每次重建都会用 `data/db_part_*.dat` 重置线上库（2026-09-24 实测确认，view_count 从 13 回落 10）。
-- `README.md` / `DEPLOY.md` 里的 Nginx+MySQL+Redis 是旧方案；`API_INVENTORY.md` 是 2026-03-19 的旧扫描。现行合同看线上 OpenAPI。
-- 本机 Windows + pwsh；可用 Python 只有 `F:\ProGramApp\Anaconda\python.exe`。远程 Linux 用 bash。`F:\ProGram\DSH_Temporary` 会被清，成果不放那里。
-- 动手前说明打算、原因、影响，确认后再执行。删数据、改生产、推代码：先备份再问。没有接口输出不说完成。密钥只记位置不写明文。
+- **生产已从 HF+Cloudflare Worker 迁到主服务器 `<生产服务器>` 自建**（五十二期起 DNS 切回 Cloudflare 橙云代理并删除遗留 Worker 路由，流量直抵源站 nginx）。
+- 旧栈（HF Space + Worker）保留作历史回退，**绝不往 HF Space 推代码**（免费层 `/data` 不持久，重建会用 `data/db_part_*.dat` 重置线上库）。
+- `/data/My_Blog` 是 2026-09 的非 git 旧副本，**不要改动其代码**（仅 `/data/My_Blog/_backup/ci-fe-*` 仍被前端部署脚本用于存放最近 3 份备份）。
+- `DEPLOY.md` / `DEPLOYMENT_SOURCE_OF_TRUTH.md` / `API_INVENTORY.md` 含早期历史方案，现行部署与接口以本文、`/root/handover/HANDOVER.md` 及线上 OpenAPI 为准。
 
-## 现行生产（2026-10-26 实测）
+## 现行生产（2026-12-11 实测）
 
+```text
+用户 ── Cloudflare(橙云) ──▶ 宿主 nginx :443 (blog.qianxi7988.me, real_ip=CF-Connecting-IP)
+                               ├─ /              → /var/www/blog/dist（React 静态产物，SPA fallback，no-store）
+                               ├─ /assets/*      → 长缓存 immutable + try_files $uri =404（保留 3 天旧 chunk）
+                               ├─ /uploads/*     → 静态图片 /var/www/blog/dist/uploads（30d 缓存）
+                               ├─ /data/*        → AIHOT 静态 JSON（CF 边缘缓存 5 分钟）
+                               └─ /api/          → 127.0.0.1:8000 → docker 容器 qianxi-blog (uvicorn :7860)
+
+Docker 容器（docker network: blog-net）
+├─ qianxi-blog   FastAPI  127.0.0.1:8000->7860  --memory 1536m --cpus 2  -v /data/blog/data:/data
+├─ magpie        统一模型网关  :3425             OpenAI 兼容，博客全站所有 LLM 调用均走此容器
+├─ new-api       独立 API 分发 :3001             服务 api.qianxi7988.me，与博客无关，别动
+├─ newapi-mysql  MySQL 8.4                       new-api 专用，别动
+└─ newapi-redis  Redis 7.4                       new-api 专用，别动
 ```
-用户 → https://blog.qianxi7988.me （DNS 灰云直连 <生产服务器>）
-        └─ nginx
-            ├─ /api/        → 127.0.0.1:8000 → docker 容器 qianxi-blog (uvicorn :7860)
-            ├─ /uploads/    → 静态文件 /var/www/blog/dist/uploads（try_files，不转后端）
-            └─ 其它         → /var/www/blog/dist（React 构建产物，SPA fallback）
-```
 
-| 组件 | 位置 / 事实 |
+| 组件 | 位置 / 实测事实 |
 |---|---|
-| 后端容器 | `qianxi-blog`，镜像 **`qianxi-blog:ci-53`**（CI 自动打 tag `ci-<run_number>`）。构建源 = CI 里 `git archive HEAD backend` 导出树，不是本地工作区。`--memory 1g --cpus 2`，uvicorn **`--workers 2 --proxy-headers --forwarded-allow-ips='*'`**（GIL 决定单进程最多 1 核；**proxy-headers 不能漏，限流靠它拿真实访客 IP**）。`--restart unless-stopped`，`blog-net`，只绑 `127.0.0.1:8000`。手动回滚：`bash /data/blog/rollback.sh <镜像tag>`（只换镜像、不碰数据库） |
-| 部署脚本 | `scripts/ci/deploy_backend.sh`（5 步：build → 镜像自检 `build_all_tools('super_admin')` 工具数 >50 → 切容器 → health 轮询 90s → 公网冒烟；任一步失败自动回滚到 prev 容器）。`scripts/ci/deploy_frontend.sh`（4 步：解包 → 结构校验三关 → 原子替换 dist → 公网验 chunk；失败回滚）。两者都保留最近 2 份备份 |
-| 并发优化（2026-09-24 实测） | SQLite 已切 **WAL**（`app/core/database.py` 连接事件监听自动 PRAGMA：journal_mode=WAL + synchronous=NORMAL + busy_timeout=5000）；aiosqlite 方言默认 NullPool，已显式 `AsyncAdaptedQueuePool`（pool_size=20/max_overflow=30）；bcrypt 登录验证改 `asyncio.to_thread`；A-RAG SSE 有并发护栏 `asyncio.Semaphore(8)`/worker。压测（ab，同机 2 核）：1worker/1CPU=42.7rps/750ms → 2worker/2CPU=70.6rps/453ms（直连）、62.6rps/0 错误（公网 HTTPS 全路径）。剩余上限是宿主机 2 核本身 |
-| A-RAG 聊天 | 公开问答是 **LangChain create_agent**（2026-09-24）。端点 `POST /api/v1/chat/message/agentic`（SSE，事件 `reasoning`/`tool_start`/`tool_result`/`text`/`done`/`error`）。实现 `backend/app/services/arag_agent.py`（5 个检索工具：文章/证据块/读窗口/读全文/热点；工具**各自开独立 DB 会话**，因为 ToolNode 并行调用）。`ReasoningChatOpenAI` 子类把网关 `delta.reasoning_content` 透传进 SSE。旧端点 `/chat/message/stream`（Poro 伪流式）保留给桌宠主动气泡。**nginx `/api/` 的 `proxy_buffering off` 是 SSE 依赖，别删** |
-| 数据库 | 容器挂载宿主机 `/data/blog/data` → 容器 `/data`；库 = 容器内 **`/data/blog.db`** = 宿主 `/data/blog/data/blog.db`（WAL，27.7 MB，30 张表）。2026-09-24 从 HF 导出；此后内容一直在长（现 23 文 / 605 热点） |
-| 前端 | `/var/www/blog/dist`（`du` = 219 MB，属主 `www-data`）。当前主 chunk `assets/index-BsLrrdIV.js`（328,584 B）；路由级 lazy，98 个 chunk 按需加载。**前端内容目录 `uploads/ data/ .well-known/ live2d/` 在每次 CI 部署时从旧 dist 复制保留**（`deploy_frontend.sh` 里写死这四个名字） |
-| nginx | `/etc/nginx/sites-available/blog`（独立文件，别动 `new-api` 那份）。80 端口有 `^~ /.well-known/acme-challenge/` 例外 + 301，**别删这个例外，删了证书续不了**。⚠️ **`/api/` 的 `proxy_set_header X-Forwarded-For` 必须是 `$remote_addr`（覆写），不能是 `$proxy_add_x_forwarded_for`（追加）**——否则客户端自带 XFF 头即可伪造来源 IP 绕过限流。**二十九期的缓存策略见该节**：`location /` 全量 no-store、`^~ /assets/` 长缓存 + `try_files $uri =404`（**别退回 `location = /index.html`，对根请求不生效，实测踩过**） |
-| 证书 | Let's Encrypt `blog.qianxi7988.me`，到期 **2026-12-23 07:07 UTC**，certbot 自动续期（webroot=`/var/www/blog/dist`）。同机还有 `cpa`（12-15）、`magpie`（2027-01-24）、`qianxi7988.me`+`api`（12-05） |
-| 运行配置 | `/data/blog/runtime.env`（600 root-only）。键：`OPENAI_API_KEY/BASE/MODEL/MODEL_FALLBACKS`、`ZHAIYAO_MODEL`、`AGENT_*`、`LLM_MODEL_CHAIN`、`JWT_SECRET_KEY`、`REDIS_ENABLED=false`、`SITE_URL`、`SMTP_*`（8 个）、以及十期加的 `PIPELINE_API_KEY / PIPELINE_API_BASE / PIPELINE_MODEL / PIPELINE_CRON_KEY`。**部署时 runtime.env 与容器现有 env 做增量合并**（容器已有的键以容器现值为准，只有新键才补进去） |
-| 备份 | `/data/blog/backup-db.sh`，cron 每天 04:30 热备份到 `/data/blog/backups/`（DB + nginx/cron/runtime.env 快照 + 源码变化时重打包）。**2026-11-12 起只保留最新 1 份**（原为 14 天，千禧要求别堆太多）；脚本清理段同时清掉遗留的 `-shm`/`-wal` |
-| AI 日报 | `/data/blog/scripts/fetch_ai_daily.py` + `/etc/cron.d/blog-ai-daily`：每 30 分钟拉 **`aihot.news` /api/v1**（2026-10-08 自旧接口迁移），直写 `/var/www/blog/dist/data/`。ETag 状态 `/data/blog/logs/ai-daily-state.json`。日志 `/data/blog/logs/ai-daily-fetch.log` |
-| 提示词同步 | `/data/blog/scripts/sync_coze_prompts.py` + `/etc/cron.d/blog-coze-sync`：每天 05:10 拉扣子机器人人设 → 投稿接口入库 `pending`，后台审核后上架。PAT 在 `/data/blog/coze.env`（600，**最长 30 天过期**，过期日志记 401）。状态 `/data/blog/coze-sync-state.json`，日志 `/data/blog/logs/coze-prompt-sync.log` |
-| AI 网络桥 | docker 网络 `blog-net`：`qianxi-blog` 与 `new-api` 都挂着。**拆掉这个网络 AI 就断**（new-api 只发布在宿主 `127.0.0.1:3001`）。**2026-09-28 起持久化**：`/data/new-api-stack/docker-compose.yml` 的 `new-api` 服务声明 `networks: [default, blog-net]` + 顶层 `networks: blog-net: external: true`，`docker compose up -d` 不会再丢 |
-| 热点流水线 | 见下节「热点文章流水线」 |
-| cron | 见下节「定时任务」 |
+| 后端容器 | `qianxi-blog`，镜像 `qianxi-blog:ci-105`（CI 自动打 tag `ci-<run_number>`，构建源 `git archive HEAD backend`）。uvicorn `--workers 2 --proxy-headers --forwarded-allow-ips='*'`。手动回滚：`bash /data/blog/rollback.sh <tag>`（只换镜像、不碰库） |
+| 部署脚本 | `scripts/ci/deploy_backend.sh`（5 步：build → 镜像自检 `build_all_tools('super_admin') > 50` → 增量合并 `runtime.env` 切容器 → 90s health → 公网冒烟；失败自动回滚）。`scripts/ci/deploy_frontend.sh`（5 步：解包三关校验 → 保留 `uploads/ data/ .well-known/ live2d/` + 3 天旧 chunk → 原子替换 → 公网验 chunk → 裁剪备份；失败回滚） |
+| 数据库与并发 | 容器内 `/data/blog.db` = 宿主 `/data/blog/data/blog.db`（**47M，38 张表，SQLite WAL**）。`app/core/database.py` 自动设 `PRAGMA journal_mode=WAL / synchronous=NORMAL / busy_timeout=5000` 与 `AsyncAdaptedQueuePool(20+30)`；启动时 `ensure_schema_columns()` 幂等补新表与后加列（**无 Alembic 生产迁移，改已有字段需手写 ALTER 并先备份**）；bcrypt 验密走 `asyncio.to_thread`；A-RAG SSE 有 `asyncio.Semaphore(8)`/worker |
+| A-RAG 与后台 Agent | 公开问答 `POST /api/v1/chat/message/agentic`（LangChain `create_agent`，5 检索 + 4 导航只读工具，`arag_agent.py`，每工具独立 DB 会话）。后台助手 `backend/app/services/agent/`（50+ 技能，CI 跑 `selfcheck_skills.py` 26 项契约）。**nginx `/api/` 的 `proxy_buffering off` 是 SSE 依赖，别删** |
+| nginx 与证书 | `/etc/nginx/sites-available/blog`（别动 `new-api` 那份）。80 端口保留 `^~ /.well-known/acme-challenge/` 例外以支持 certbot 续期（证书至 `2027-02-21`）。`/api/` 的 `X-Forwarded-For` 必须是 `$remote_addr`（配合 `set_real_ip_from` + `real_ip_header CF-Connecting-IP` 还原真实访客 IP 防绕过限流） |
+| 运行配置 | `/data/blog/runtime.env`（600 root-only）。部署时与现容器 env 做增量合并（容器已有键以现值为准，新键从 `runtime.env` 补入） |
+| 备份 | `/data/blog/backup-db.sh` 每天 `04:30` 热备到 `/data/blog/backups/`（保留最新 1 份）；`04:35` NAS 导出；改表前手动 `sqlite3 /data/blog/data/blog.db ".backup /tmp/x.db"` |
 
-## 热点文章流水线（2026-10-26 实测）
+## 热点文章流水线（2026-12-11 实测：高产档 bulk + 常规档双轨）
 
-整个博客的日常内容主要靠这条流水线产出：自动选题 → 检索论文 → 写 8~9 章节长文 → 结构闸 → 审稿闸 → 入队 → 发布。
+日常主力产出已升级为**高产档（bulk）自动闭环**（arXiv 选题库 → 预分配 CST 槽位 → 4 并发 worker → LangGraph 写稿/配图/结构闸/审稿 → 自动发布 + 图床推图 + 成品体检）；常规档（`hot` / `curriculum` / `rework_file`）保留给夜间 cron 与手动接口触发。
 
-### 两套图（`use_harness` 开关）
+### 完整生命周期（高产档 bulk）
 
-`backend/app/services/hotspot_pipeline/harness.py`（**二十三期起默认走这套**）：
-
-```
-START → _route_entry → {check(回炉模式), plan}
-plan → sections → assemble → check
-         ↑______________________|
-rework_fix → check          （无规划时的整篇修）
-retry → plan                （回炉重写）
-failed → END
-enqueue → _route_after_enqueue → {publish, END}
-publish → END
+```text
+每周一 02:30 harvest_topics.py ──▶ hotspot_topic_bank (pending ~2728)
+                                         │
+每日 00:05 enqueue_jobs.py --quota 42 ───┴──▶ hotspot_gen_jobs (08:00–23:00 CST 均分槽位)
+                                                    │
+blog-hotspot-worker (4 并发, _now_bj() 原子抢占) ────┘
+   ↓
+plan (bulk.plan_from_paper 读 arXiv HTML 全文 + 6-9 节计划 + 近 5 天标题相似度 <0.75 硬拦截)
+   ↓
+sections (并发写节 + 多源检索 GitHub/HF 预算 14 + 带图节写解读并留 <!-- FIGURE: figN -->)
+   ↓
+assemble (拼装 + 参考资料不足 4 条补真实检索) → _inject_figures (论文原图 / 无图则 charts.py 自绘 SVG)
+   ↓
+check_mermaid (结构闸) → review (审稿：≥80 过 / 76-79 兜底 / <76 回修 1 轮) → publish (hot_topics)
+                                                                                     │
+宿主 cron 每 2 分钟 push_figures_watch.sh ──▶ 合并推图床 My_image ◀──────────────────┘
+宿主 cron 每 30 分钟 verify_articles.py   ──▶ 校检当日文章图/表/图片 HTTP 200
 ```
 
-`backend/app/services/hotspot_pipeline/graph.py` 老流水线（`use_harness=false` 时用）：
+### 核心代码与表
 
-```
-START → _route_entry → {pick_topic, check_mermaid}
-pick_topic → research → write → check_mermaid
-retry → pick_topic ; failed → END ; enqueue → {publish, END} ; publish → END
-```
-
-### 关键常量（`graph.py`）
-
-| 常量 | 值 | 含义 |
+| 模块 / 表 | 位置 | 职责 |
 |---|---|---|
-| `MIN_BODY_CHARS` | **4500** | 硬底，低于此线一律打回（二十五期定的，千禧要求的最低长度） |
-| `DEFAULT_TARGET_CHARS` | 6000 | 规划层没给目标时的兜底锚点 |
-| `MAX_TITLE_CHARS` | 32 | 标题上限（二十二期） |
-| `MAX_STRUCTURE_ROUNDS` | 4 | 结构闸最多回炉次数 |
-| `MAX_REVISION_ROUNDS` | 2 | 审稿内容性修订次数 |
-| `MAX_REVIEW_STRIKES` | **3** | 三十一期加：审稿服务连续空响应多少次后判 failed |
-| `MIN_REVIEW_SCORE` | **85** | 审稿分数门槛（二十期） |
-| `MAX_RESEARCH_TOOL_CALLS` | 10 | 检索阶段工具调用预算 |
-| `MAX_RETRY` | 1 | 老流水线重试次数 |
-| `QUEUE_ROOT` | `/data/pipeline/hotspot_queue` | **容器内路径**，宿主实际是 `/data/blog/data/pipeline/hotspot_queue`（见下方"队列路径"） |
+| 选题库与任务表 | `backend/app/models/hotspot_bulk.py` | `hotspot_topic_bank`（arXiv 论文池，UNIQUE `external_id`）、`hotspot_gen_jobs`（任务队列，UNIQUE `topic_id`，`scheduled_at` 为 CST，`started_at`/`finished_at` 为容器 UTC） |
+| 并发工作池 | `backend/app/workers/hotspot_worker.py` | 4 并发协程（`HOTSPOT_WORKERS=4`），PID 单实例守卫，启动时回收全部僵死 `running` 为 `pending`，`_now_bj()` 对比槽位 |
+| 编排与闸门 | `backend/app/services/hotspot_pipeline/graph.py`、`harness.py` | LangGraph 状态机、`BULK_PROFILE`、`RUN_CTX` 旁路传参、结构闸、审稿、发布、配图注入 `_inject_figures` |
+| 高产规划与写作 | `bulk.py`、`writer.py`、`paper_tools.py`、`charts.py` | `plan_from_paper`（含标题撞车 `difflib >= 0.75` 重写）、逐节写作、arXiv 读全文与抓图、无图时 `charts.py` 统一 `THEME` 自绘 SVG 数据图/结构图 |
+| 宿主脚本 | `/data/blog/scripts/`（源码同步在 `scripts/bulk/`） | `harvest_topics.py`、`enqueue_jobs.py`、`verify_articles.py`、`daily_report.py`、`push_figures_watch.sh`、`push_figures.sh` |
 
-### 模型
+### 当前参数与质量口径（2026-12-11）
 
-写作/规划/审稿**全部走 stepfun**：`PIPELINE_API_BASE=https://api.stepfun.com/step_plan/v1`、`PIPELINE_MODEL=step-5-preview`、`PIPELINE_API_KEY`。`graph.py:137` 有硬检查——**`PIPELINE_API_KEY` 没配就拒绝静默 fallback 到 `OPENAI_API_KEY`**。stepfun 硬并发上限 5，所以 `MAX_CONCURRENT_SECTIONS = 2`。
+- **高产档 `BULK_PROFILE`（`graph.py`）**：`min_score=80`、`fallback_score=76`、`max_revision=1`、`research_calls=14`（提交 `7abe859` 由 10 提至 14）；`bulk.py`：`BULK_MIN_CHARS=3800`、`BULK_TARGET_CHARS=4800`、`BULK_MAX_MERMAID=3`、`ensure_table_quota(minimum=2)`。
+- **常规档常量（`graph.py`）**：`MIN_BODY_CHARS=4500`、`DEFAULT_TARGET_CHARS=6000`、`MAX_TITLE_CHARS=32`、`MAX_STRUCTURE_ROUNDS=4`、`MAX_REVISION_ROUNDS=3`、`MAX_REVIEW_STRIKES=3`、`MIN_REVIEW_SCORE=82`、`MAX_RESEARCH_TOOL_CALLS=24`。
+- **统一成品质量口径**：
+  - 图片 **≥ 1 张** 且 **图片 + 表格 ≥ 3**（论文无图时由 `charts.py` 自绘 SVG 兜底；图+表不足 3 补结构图）
+  - 表格 **≥ 2 张**真表格；Mermaid **≥ 2 张**（最多 3 张）
+  - 正文中文字数 **≥ 4500**；标题 **≤ 32 字**；与近 5 天标题相似度 **< 0.75**
+  - 参考资料 **≥ 4 条**（不足自动补真实检索 GitHub/HF）
+  - 所有配图外链 HTTP **200**（`verify_articles.py` 每 30 分钟体检）
+- **文件锁（常规档单飞）**：容器 `/data/pipeline/.run.lock`（宿主 `/data/blog/data/pipeline/.run.lock`），`LOCK_STALE_SECONDS = 3 * 3600`。⚠️ **注意**：真实队列在宿主 `/data/blog/data/pipeline/`，**不是** `/data/pipeline/`。
 
-### 队列路径（容易查错的地方）
+### 十二个高频踩坑清单（来自生产交接，切勿复踩）
 
-容器只挂了一个卷：`-v /data/blog/data:/data`。所以容器里的 `/data/pipeline` **等于宿主 `/data/blog/data/pipeline`**。
+1. **时区坑**：宿主 CST、容器 UTC，跨边界比时间必用 `_now_bj()`（2026-12-10 曾致任务晚 8 小时、当日仅发 7 篇）。
+2. **双目录坑**：`/data/blog/ops-repo` 是运维工作副本，`/data/blog/repo-tmp` 是 CI 拉取目录；`/data/My_Blog` 是旧副本，改它不生效。
+3. **容器缺工具**：容器内无 `git` / `pkill` / `pgrep` / `pdftoppm` / `mutool` / `PyMuPDF`——推图床在宿主做，PDF 抽图不可用（只走 arXiv HTML 或自绘 SVG），重启 worker 用 `systemctl restart blog-hotspot-worker`。
+4. **容器重建会杀任务**：重启/重建 `qianxi-blog` 会中止正在写的任务，worker 重启后全部 `running` 回收重跑；避免 `08:00–23:00` 频繁推后端。
+5. **CRLF 行尾**：仓库部分文件为 CRLF，脚本替换文本时需兼容 `\r\n`。
+6. **远端补丁引号地狱**：远端改 Python 一律写本地文件 → base64/scp 传输，不在 shell 拼多层引号。
+7. **LangGraph 自定义键丢失**：不在 `PipelineState` schema 里的字段（如 `bulk_topic`/`publish_at`）会被丢弃，必须走模块级 `RUN_CTX`。
+8. **arXiv API 403**：`export.arxiv.org/api` 本机 403，选题采集统一走列表页 `arxiv.org/list/...`。
+9. **占位符与图注匹配**：`<!-- FIGURE -->` 占位符不可在 `assemble()` 提前清理（改在注入层后清）；`stage_figures` 会截断图注至 160 字，必须按前缀匹配。
+10. **`UNIQUE(topic_id)` 静默占额**：入队前必须排除已在 `hotspot_gen_jobs` 中的 `topic_id`。
+11. **SQLite 并发与长事务**：写操作集中在 worker，运维脚本严禁开长事务。
+12. **前端同步与 CF 橙云**：同步 `/var/www/blog/dist` 必须保留 `data/`、`uploads/`、`.well-known/`；改 nginx 先本地 `-H 'Host: blog.qianxi7988.me'` 验证再排查缓存。
 
-⚠️ **宿主 `/data/pipeline` 是另一个无关目录**（只有 `hotspot_queue/archive/pub-cleanup-20261014-135947` 之类空壳），之前误查过它。要看真实队列，去 `/data/blog/data/pipeline/`：
+## 定时任务与常驻服务（2026-12-11 实测，宿主时区 CST +0800）
 
-```
-/data/blog/data/pipeline/
-├── hotspot_queue/{pending, failed, archive/published}
-├── figures/{blog/images, _done, _pending, _failed}
-├── backup/
-└── dryrun_draft.md / dryrun.log / dryrun_result.json
-```
+### systemd 常驻
 
-发布成功后 `publish()` 会调 `_archive_published_queue_files(slug)` 把 `pending/{slug}.md` + `.meta.json` 移到 `archive/published/`（三十二期加，包在独立 `try/except` 里，归档失败不影响发布）。
+- **`blog-hotspot-worker.service`**：`docker exec -e HOTSPOT_WORKERS=4 -e HOTSPOT_IDLE_SLEEP=15 qianxi-blog python3 -m app.workers.hotspot_worker`（`Restart=always`, `RestartSec=30`）
 
-### 触发方式
+### cron（`/etc/cron.d/`，文件名不能带点号否则被忽略）
 
-```bash
-# cron 用的 wrapper（key 现读 runtime.env）
-/data/blog/scripts/trigger_hotspot_pipeline.sh <mode> <track_slot> <publish> [use_harness]
-#   mode = hot | curriculum
-#   publish = true | false
-#   use_harness = 1 | 0
-
-# 直接打接口
-POST /api/v1/hotspot-pipeline/cron    header: x-cron-key
-  body: {"mode":"hot","track_slot":"1900","publish":true,"use_harness":true,
-         "rework_file":"/data/pipeline/hotspot_queue/pending/xxx.md"}   # rework_file 走回炉入口
-```
-
-其他接口：`POST /run`（同参数，需管理员）、`GET /runs`（需 `get_super_admin`，看历史 run）。
-
-### 文件锁
-
-`/data/pipeline/.run.lock`（宿主 `/data/blog/data/pipeline/.run.lock`），内容 = `pid iso时间戳`。
-
-**`LOCK_STALE_SECONDS = 3 * 3600`**（`backend/app/api/v1/hotspot_pipeline.py:49`）。三十五期从 1800 改上来——因为单次实测耗时 1h02m~2h25m，30 分钟阈值会让第 30 分钟的下一次 cron 把锁当"死锁残留"删掉、启动第二个任务并发。锁被占用时打 `[hotspot-pipeline] 已有流水线在跑（文件锁），本次触发放弃...` 而不是只抛 409（否则 cron 日志里只有 "Client error 409"，分不清是"在跑"还是"出故障"）。
-
-### 单次耗时与实测产出
-
-- 实测 1h02m ~ 2h25m（10-21 手动 1h52m、10-21 19:20 cron 2h25m、10-22 09:20 cron 1h02m）。
-- 典型产出：**7000~8700 中文字、1~4 张图、23~29 张表、8 个 mermaid、9 个章节（含结论节）、2 条来源**。
-- 三十四期之后，hot 模式的检索词已做过滤（机构/产品/硬件/发布词/泛词 + 模型名版本后缀剥离，全滤光兜底 `"large language model"`），因为 hot 模式的 `topic_hint` 来自 AIHOT 资讯标题，混着 `Google Research`、`NVIDIA Blackwell GPU` 这类词。
-
-## 定时任务（`/etc/cron.d/`，宿主时区 CST +0800）
-
-| 文件 | 时间 | 内容 |
+| 文件 | 时间（CST） | 内容 |
 |---|---|---|
-| `hotspot-pipeline` | **19:20 / 23:20 / 03:20** + `*/2` | 3 次发布任务（全部落在夜间窗口，三十五期改）+ 每 2 分钟 `push_figures_watch.sh` 推论文原图到图床 |
-| `blog-ai-daily` | `*/30` | `fetch_ai_daily.py`，拉 AIHOT 日报写静态 JSON，**不写库、不发文章** |
-| `hotspot-tagging` | `17 3` | `docker exec qianxi-blog python3 /data/tag_hotspots.py`，只补 `topic_tag` |
-| `blog-backup` | `30 4` | `backup-db.sh` |
-| `blog-coze-sync` | `10 5` | `sync_coze_prompts.py` |
-| `certbot` / `e2scrub_all` / `sysstat` / `sgagenttask` / `yunjing` | — | 系统自带 |
+| `hotspot-bulk` | `00:05` / `23:55` / `*/30` / 周一 `02:30` | 高产档：`enqueue_jobs.py --quota 42 --start 08:00 --end 23:00` / `daily_report.py` / `verify_articles.py` / `harvest_topics.py --months 6 --per-month 250 --max-abstracts 2000` |
+| `hotspot-pipeline` | `19:20`、`23:20`、`03:20` + `*/2` | 常规档单篇触发 ×3 + **每 2 分钟 `push_figures_watch.sh` 推图床** |
+| `hotspot-tagging` | `03:17` | `docker exec qianxi-blog python3 /data/tag_hotspots.py`（补 `topic_tag`） |
+| `blog-ai-daily` | `*/30` | `fetch_ai_daily.py`（写 `dist/data/`） |
+| `blog-ai-extras` | `2,32 * * * *` | `fetch_ai_extras.py`（周报/月报/额度重置/Top10） |
+| `blog-ai-leaderboard` | `25 * * * *` | `fetch_ai_leaderboard.py`（模型榜） |
+| `blog-activity` | `*/10` | `activity_commit.py --slot auto`（每天随机 10–20 次提交 `ops/activity/`） |
+| `blog-backup` | `04:30` / `04:35` | `backup-db.sh` DB 热备 / NAS 导出 |
+| `blog-coze-sync` | `05:10` | `sync_coze_prompts.py`（PAT 在 `/data/blog/coze.env`，最长 30 天过期） |
 
-`hotspot-pipeline` 的三行实际是：
+## 五十五期：高产档热点流水线 + `magpie` 统一网关 + 社区认证重构（2026-11-18 ~ 2026-12-11）
 
-```cron
-20 19 * * * root /data/blog/scripts/trigger_hotspot_pipeline.sh hot hot true 1
-20 23 * * * root /data/blog/scripts/trigger_hotspot_pipeline.sh curriculum 1900 true 1
-20 3  * * * root /data/blog/scripts/trigger_hotspot_pipeline.sh curriculum 2000 true 1
-*/2  * * * * root /data/blog/scripts/push_figures_watch.sh
-```
-
-⚠️ **这份 cron 不在 git 里**，改完记得同步到仓库 `ops/cron/hotspot-pipeline`（三十五期留档）。另注意：`/etc/cron.d/` 里**文件名不能带点号**（cron 会忽略，如 `xxx.bak-20261022` 实测未被执行）。
+1. **社区与认证重构（11-18，`662d8b6`）**：完善邮箱验证码注册/登录、个人工作台、论坛治理与 SMTP 诊断（`database.py` 新增 `users`/`forum_*`/`comments` 后加列；同日前端视觉重塑 `fa7a258` 已回退 `12e325f`）。
+2. **流水线四维加固（12-01 ~ 12-03，`2325e1b` ~ `85f6682`）**：新增 `table` 图种与表格配额、收紧图表预算（Mermaid ≤ 3）、主锚来源强制保留、引用可核校验、风险与局限独立成节、支持 `OPENALEX_API_KEY`、审稿回修增至 3 轮。
+3. **高产档上线与演进（12-04 ~ 12-11，`6ff5ddb` ~ `7abe859`）**：
+   - 建立 `hotspot_topic_bank` + `hotspot_gen_jobs` 表与 4 并发 `hotspot_worker.py`（systemd `blog-hotspot-worker`），单实例守卫 + 启动回收僵死任务 + slug 唯一校验；
+   - 配图进入写作环节（具名占位 + 按前缀认亲）+ 推图 watcher 加 `flock` 与失败 20 分钟回炉；论文无可抓原图时由 `charts.py` 按统一 `THEME` 自绘 SVG 数据图/结构图，质量口径统一为「图 ≥ 1 且 图+表 ≥ 3」；
+   - 日配额从 30 提到 **42**（目标 40±3 篇/天），`08:00–23:00` 按槽位发布；修复容器 UTC 对比宿主 CST 槽位导致晚 8 小时触发的缺陷（`6f2469b`）；
+   - 参考来源不足 4 条时自动补 GitHub/HF 真实检索（检索预算 10→14），规划层标题相似度硬拦截阈值收紧到 **0.75**（`7abe859`）。
+4. **模型网关统一**：全站（对话 / A-RAG / 摘要 / 后台 Agent / 热点流水线）统一经容器 `magpie`（`http://magpie:3425/v1`，当前模型 `opencode-go/deepseek-v4.1-flash`）。
+5. **交接验证（2026-12-11 09:48 CST）**：`qianxi-blog:ci-105` healthy、`magpie` healthy、`blog-hotspot-worker` active、`verify_articles.py` 当日 5 篇 0 问题；热点总量达 **956 篇（947 published）**，选题库余量 **2728**。
 
 ## 五十四期：GitHub 台账改为动态 10–20 次/天（2026-11-16，`scripts/ops/activity_commit.py --slot auto`）
 
@@ -2240,163 +2218,110 @@ python backend/scripts/selfcheck_skills.py       # 本地（若已装 backend �
 
 **回退方式**：把 Cloudflare DNS 的 A 记录改回橙云代理（原 Worker 路由 `blog.qianxi7988.me/* → qianxi-blog-site` 仍在）。数据回退需注意：新站库从导出后一直在被写（浏览量、聊天），回退前先备份新库。
 
-## AI 链路（2026-10-26 核对）
+## AI 链路（2026-12-11 实测）
 
-两条独立的链，别混：
+当前生产已**统一经容器 `magpie` 转发**（`docker network: blog-net`，容器内地址 `http://magpie:3425/v1`）：
 
-**站点对话（A-RAG / 摘要 / 后台 AI 助手）** — `backend/app/services/llm_router.py`
+- **站内对话 / A-RAG / 摘要 / 后台 Agent**：`OPENAI_API_BASE`、`AGENT_API_BASE` = `http://magpie:3425/v1`，当前模型 `OPENAI_MODEL` / `ZHAIYAO_MODEL` / `AGENT_MODEL` = `opencode-go/deepseek-v4.1-flash`。`backend/app/services/llm_router.py` 仍保留多模型 fallback 路由框架。
+- **热点流水线（规划 / 写作 / 审稿）**：`PIPELINE_API_BASE` = `http://magpie:3425/v1`，`PIPELINE_MODEL` = `opencode-go/deepseek-v4.1-flash`。`graph.py` 仍保留硬检查：`PIPELINE_API_KEY` 未配置直接抛错，拒绝静默 fallback 到 `OPENAI_API_KEY`。
+- **隔离边界**：同机 `new-api`（`:3001`，`api.qianxi7988.me`）及其 `newapi-mysql` / `newapi-redis` 与博客业务无关，**切勿顺手重启或改动**。
 
-- `DEFAULT_MODEL_CHAIN`（12 个，按序 fallback）：`mynewapi/grok-4.5` → `mynewapi/gpt-5.6-terra` → `cpa/grok-4.5` → `mynewapi/gpt-5.5` → `mynewapi/gpt-5.6-luna` → `mynewapi/deepseek-ai/deepseek-v4-flash` → `mynewapi/stepfun-ai/step-3.7-flash` → `mynewapi/minimaxai/minimax-m3` → `mynewapi/moonshotai/kimi-k2.6` → `mynewapi/deepseek-ai/deepseek-v4-pro` → `mynewapi/z-ai/glm-5.2` → `mynewapi/minimaxai/minimax-m2.7`。
-- `LLM_MODEL_CHAIN` 若设则**整体覆盖**上面的链；`OPENAI_MODEL` + `OPENAI_MODEL_FALLBACKS` 是另一种配法。`ZHAIYAO_MODEL` 可单独给摘要指定模型。
-- 凭据：NewAPI token `blog-devlog`。**分组必须是 svip/vip**——grok 系列只在 CPA 渠道上，渠道分组是 `svip,vip`，token 在 `default` 分组会 503 `model_not_found`（实测踩过）。
-- 网关地址 `http://new-api:3000/v1`（容器内），依赖 docker 网络 `blog-net`。
-- 验证记录（2026-09-24）：公网 `POST /api/v1/chat/prompt-lab` 与 `POST /api/v1/chat/message` 均 200 真实补全；A-RAG 公网 SSE 实测 142 reasoning + 3 tool_start/result + 45 text + 1 done。
-- 不要改 NewAPI 渠道/超时；不要动 `43.128.75.66` 与 `43.160.202.101` 上的 CPA、Grok 注册机、openclaw。
+## 源码与仓库（2026-12-11 核对）
 
-**热点流水线（写作/规划/审稿）** — 独立 key、独立 base
+- 仓库 `qianxi-00/My_Blog`（公开仓库），默认分支 `master`。服务器交接文档原件在 `/root/handover/HANDOVER.md` 与 `/root/handover/HANDOVER_BULK_PIPELINE.md`。
+- **服务器上有三个目录，职责不同**：
+  - **`/data/blog/ops-repo`**：**日常运维与代码修改工作副本**（也是 `blog-activity` 台账自动提交所用克隆，使用 deploy key `/root/.ssh/github_my_blog_deploy_repo`）。
+  - **`/data/blog/repo-tmp`**：GitHub Actions CI/CD 部署时执行 `git fetch origin master && git reset --hard origin/master` 的专用目录（见 `.github/workflows/ci-cd.yml`、`scripts/ci/deploy_backend.sh`）。
+  - **`/data/My_Blog`**：2026-09 的非 git 旧副本，**不要改动其代码**（仅 `/data/My_Blog/_backup/ci-fe-*` 供前端部署脚本留存最近 3 份备份）。
+- **改代码生效方式**：
+  - **正式路径**：推 `origin/master` 触发 GitHub Actions CI/CD（仅改动 `backend/` 或 `frontend/` 时触发；纯 `**/*.md` 不触发）。**避开 `08:00–23:00`（CST）频繁推后端**，以免重建容器中断正在写作的 worker 任务。
+  - **后端快路径（调优流水线）**：改 `/data/blog/ops-repo/backend/app/...` 后 `docker cp` 进 `qianxi-blog:/app/app/...` + `systemctl restart blog-hotspot-worker`（API 层改动需 `docker restart qianxi-blog`）；验证通过后及时回仓提交推送，防止下次 CI 覆盖。
+  - **宿主脚本**：`/data/blog/scripts/` 下脚本修改后同步回仓库 `scripts/bulk/`。
+- ⚠️ **编码与推送注意**：仓库部分文件为 CRLF，脚本替换文本时需保留行尾；远程 `.sh` 上传后需保证 LF（避免 `bad interpreter`）；提交信息不要用 heredoc + 反引号（写文件用 `git commit -F`）。
 
-- `PIPELINE_API_BASE=https://api.stepfun.com/step_plan/v1`、`PIPELINE_MODEL=step-5-preview`、`PIPELINE_API_KEY`（千禧 2026-10-10 提供）。
-- `graph.py:137` 有硬检查：`PIPELINE_API_KEY` 没配就抛错，**拒绝静默 fallback 到 `OPENAI_API_KEY`**。
-- 详见上面「热点文章流水线」节。
+## 数据事实（2026-12-11 09:48 CST 实测）
 
-## 源码与仓库
-
-- 仓库 `qianxi-00/My_Blog`，默认分支 `master`。**服务器 `/data/blog/repo-tmp` 是权威**（`origin` 走 deploy key `/root/.ssh/github_my_blog_deploy_repo`）；2026-10-26 实测 `HEAD` == `origin/master` == `f70f886`，`git rev-list --count HEAD..origin/master` = 0，`git status --porcelain` 空。
-- **本机 GitHub 直连经常失败**（`Failed to connect to github.com port 443 after 21115 ms` / `Recv failure: Connection was reset`），所以**本机没有该仓库的推送授权，一切提交走服务器代推**。
-- 本地克隆 `C:\Users\QianXi\.dsh-ops\blog\My_Blog` 有两个 remote：
-  - `origin` = `https://github.com/qianxi-00/My_Blog.git`（本机通常连不上）
-  - `relay` = `root@<生产服务器>:/data/blog/repo-tmp`（**对齐用这个**）
-- **对齐命令**（两侧都是浅克隆，`.git/shallow` 只有 3 行、约 125 个提交，完整历史只在 GitHub）：
-  ```bash
-  GIT_SSH_COMMAND="ssh -o BatchMode=yes" git fetch relay master
-  git reset --hard relay/master
-  ```
-  直接用 `git fetch <url> master` 取 FETCH_HEAD 在浅克隆上会失败（`shallow roots are not allowed to be updated`），必须先 `git remote add relay …`。
-- **推送流程**：把改动文件**按字节**复制进 `/data/blog/repo-tmp` → `git add -A && git -c core.autocrlf=false commit -F <msgfile>` → `GIT_SSH_COMMAND="ssh -i /root/.ssh/github_my_blog_deploy_repo -o IdentitiesOnly=yes -o BatchMode=yes" git push origin HEAD:master`。
-  - ⚠️ **不要用 patch 硬打**：仓库 blob 是 CRLF，本机克隆在部分文件上仅行尾不同，硬打会产生大段假 diff。
-  - ⚠️ **提交信息不要用 heredoc + 反引号**：会被 shell 吃掉（三十二期实测，`规划层·论文检索: ...` 整段消失）。写进 `/tmp/msgN.txt` 再 `git commit -F`。
-- **本地工作副本不要盲目提交**：本地 clone 落后时，`git status` 会显示一堆 M，那些是本地旧版与服务器版的差异残留。以服务器仓库为准，必要时 `git reset --hard relay/master` 丢弃。
-- **上传文件用 `ssh_runner.py`**（`C:\Users\QianXi\.dsh-ops\ssh_runner.py`，不在 `blog\` 下）：`put` / `get` / `exec --cmd` / `exec --script`。`put` 前先 `Set-Location` 到含目标文件的目录（相对路径解析）。远程 `.sh` 上传后**必须 CRLF→LF 规范化**（`sed -i 's/\r$//'`），否则 `bad interpreter`。
-- 仓库结构：`backend/`（FastAPI）、`frontend/`（React+Vite）、`docs/`（VitePress 文档站，6 个 .md）、`scripts/ci/`（两个部署脚本）、`ops/cron/`（cron 留档）。`git ls-files` = **575** 个文件；`frontend/dist` 与 `docs/.vitepress/dist` 未被跟踪。
-
-## 数据事实
-
-| 副本 | 状态 |
+| 副本 / 表 | 状态 |
 |---|---|
-| `/data/blog/data/blog.db`（**生产库**） | WAL，27,742,028 B，30 张表。**23 篇文章 / 606 条热点（597 published + 9 draft）/ 2 个用户 / 42 条评论**（2026-10-26 实测） |
-| `/data/blog/data/blog.db.bak-cat-20261026-092952` | 三十六期分类归一前的备份，同尺寸 |
-| `/data/blog-live-20260924.db` | 2026-09-24 从 HF 导出的原件（留档） |
-| `/data/blog.db` | 旧快照（2026-07-09，532 热点），**不要拿来当生产** |
-| 仓库 `backend/data/db_part_0..12.dat` | 13 片种子，种子完整集 |
-| 文章 Markdown `/data/My_Blog/Articles` | 11 个 .md，与线上 23 篇**不是同一批**，别混 |
+| `/data/blog/data/blog.db`（**生产库**） | SQLite WAL，**47 MB，38 张表**。**文章 57 / 热点 956（947 published + 9 draft）/ 提示词 36 approved / 评论 42 / 用户 2** |
+| `hotspot_topic_bank` | `pending 2728` / `used 269` / `skipped 3`（按 42/天约可供 65 天，每周一 02:30 自动补货） |
+| `hotspot_gen_jobs` | `done 268` / `pending 37` / `running 1` / `failed 5` |
+| `/data/blog/backups/` | 每天 `04:30` 自动热备（保留最新 1 份），`04:35` NAS 导出 |
+| `/data/blog.db` / `/data/blog-live-20260924.db` | 历史快照，**不要当作生产库** |
 
-- **文章库是 2026 年 3~4 月的老内容**（最新 id 108，2026-04-21）。日常内容产出靠热点流水线（`hot_topics`），不是 `articles`。
-- **`hot_topics` 的日期字段三个含义不同**：
-  - `created_at` = 真实写入时间（UTC）。
-  - `published_at` = 编辑日期。**十八期的 redate 均摊脚本把 23 篇老文章的 `published_at` 改到了未来日期（10-28~10-31）**，这就是三十四期要改排序字段的原因。
-  - `topic_date` = 选题日期。
-  - 容器跑 UTC，`_now_bj()` 给北京时间，所以 `published_at ≈ created_at + 8h`。前端 `formatDateTime` 用 `new Date()` 解析无时区后缀的 ISO 串会当本地时间——`published_at` 显示比 `updated_at` 晚 8 小时是既有现象。
-- **分类只有 6 个合法值**：`AI基础设施 / AI模型 / AI产品 / AI应用 / AI安全 / 其他`（`backend/app/services/hotspot_pipeline/prompts.py:213` 的 `PRIMARY_CATEGORIES`）。三十六期后 writer 有白名单校验，历史 55 种写法已归一，"其他"归零。
-- `articles.slug` **全站没有写入路径**，恒为 null（见已知缺口）。
+- **内容重心**：`hot_topics` 是日常主力（日配额 42 篇，5 大分类：`AI模型 468 / AI基础设施 235 / AI应用 129 / AI安全 62 / AI产品 53`，「其他」归零）；`articles`（57 篇）为人工与历史迁入文章。
+- **`hot_topics` 与 `hotspot_gen_jobs` 时间字段口径**：
+  - `hotspot_gen_jobs.scheduled_at`、`hot_topics.published_at` 为**北京时间（CST）**；
+  - `hotspot_gen_jobs.started_at` / `finished_at`、`hot_topics.created_at` 为**容器 UTC**；
+  - 任何跨宿主/容器的时间查询或比较，必须显式换算时区。
 
-## 已知缺口（2026-10-26 复核）
+## 已知缺口（2026-12-11 复核）
 
-1. ~~Live2D 是死代码~~ **已清理（四十期，`eaafeda`）**。`Live2DWaifu` 与 `naihe-live2d-widget-v3` 全仓库零引用，`frontend/public/live2d/` 曾有 **220 个文件、191M**（此前文档误记为“空目录”），nginx 日志里 live2d 请求数为 0。已 `git rm -r` 移出版本控制并删掉 `dist/live2d`，`dist` 从 219M 降到 28M。站点宠物是静态 `DesktopPet`（`/images/codex-pets/*/poster.webp`），不受影响。需要恢复时 `git checkout <commit> -- frontend/public/live2d`（历史 blob 仍在）。
-2. **141 个内联图已排查定案（2026-09-24）**：5 个从图床 My_image 找回并字节级验证；**136 个永久丢失**——仓库 public、本地 dist、旧 Worker 部署包、COS 桶（545 对象）、My_image（1370 文件）、过期旧服务器 `8.148.252.27` 全部查尽，原件只存在于已消亡的 HF 容器层。是否清除 `analysis_md` 里的死引用，等千禧拍板。
-3. **管理端新上传的图片写进容器层**：`backend/app/api/v1/upload.py:45-48` 落盘 = `os.path.join(dirname×3(__file__), settings.UPLOAD_DIR)` → 容器内 `/app/uploads`；而 nginx 的 `/uploads/` 服务的是 `/var/www/blog/dist`，**不读容器层**。durable 副本仍要靠 `frontend/public/uploads` 进 Git。**未修**。
-4. ~~`chat.py` 的 `get_session_history` 没有路由装饰器~~ **已修复**（2026-10-26 复核：`backend/app/api/v1/chat.py:520-521` 有 `@router.get("/session/{session_id}/history", response_model=ChatSessionWithMessages)`）。该条关闭。
-5. **APScheduler 在依赖里但无调度器**：`apscheduler==3.10.4` 在 `requirements.txt` 里，`APScheduler`/`BackgroundScheduler`/`AsyncIOScheduler` 在 `backend/app/` **零命中**。定时任务全靠宿主 cron。热点抓取 `trigger_mode` 写死 manual。
-6. **提示词同步可用但内容贫瘠（2026-09-24）**：扣子账号只有 2 个机器人——AI面试知识库（1879 字人设，已投递待审核）、海龟汤主理人（人设为空，逻辑在工作流里、API 不暴露）。6 月那批 14 条电商提示词的源机器人已不在账号里。
-7. **旧数据遗留（非后引入）**：`chat_messages` 有 5 行指向已删除的 `chat_sessions`（198 条消息中），`PRAGMA foreign_key_check` 会报。外键未强制，线上无影响。
-8. **`email_verification_required` 是摆设**：`users.email_verified` 有 4 个写入点（注册带码、用户绑邮箱、管理端改邮箱、迁移脚本回填）但**没有一处读它做门禁**；站点设置 `email_verification_required` 全仓库**只有 `backend/app/models/settings.py:58` 的播种定义，0 个读取点**。要么接入门禁、要么删掉这个设置。
-9. **`admins` 表已休眠但仍被引用**：`api/v1/settings.py:49` 仍 `select(Admin).where(role=="super_admin")` 取超管；4 个 FK 列指 `admins.id`（`comments.admin_id`、`images.uploaded_by`、`hot_topics.created_by`、`forum.admin_id`）；另有 **9 个**模块仍 import（`agent`/`comments`/`forum`/`hotspots`/`prompts`/`settings`/`subscribe`/`stats`/`upload`）。一期已定「停用不删不重命名」（SQLite 外键重排风险）。
-10. **验收/探针脚本不在 Git 仓库里**：三套 e2e 在服务器 `/data/blog/scripts/acceptance/`，三期专项探针在 `/root/probe_batch1.py`。仓库 `scripts/` 里**没有** `acceptance/`。存在与仓库漂移风险。
-11. **前端「相关新闻」永远为空**：`frontend/pages/ArticleDetail.tsx:49` 只有 `useState<ArticleListItem[]>([])`、**从不对它赋值**（只在 L955 传给 `ArticleSidebar`）；后端虽已补 `GET /articles/slug/{slug}`（`backend/app/api/v1/articles.py:411`），但 **`articles.slug` 全站无写入路径，恒为 null**。`App.tsx` 的 `/article/:slug` 路由本身仍是死链。
-12. **侧边栏"技术栈分类"与"分类"筛选重复**（三十六期归一后新增）：`HotspotsList.tsx:201-212` 的 `getStackValues()` 映射 `PRIMARY_CATEGORY_GROUPS`，归一后分组名与分类值 1:1，两个筛选器筛同一维度。要么删侧边栏那块，要么给技术栈另立维度（如按 `topic_tag`）。**未动**。
-13. **详情页右栏在中等宽度挤占正文**（三十七期发现，未动）：`HotspotDetail.tsx` 右栏是 `hidden lg:block w-80`，1024-1279px 时左右两栏占 640px，main 只剩 384px、卡片内宽约 256px，标题约 8 字/行。建议改 `hidden xl:block`。
-14. **`docs/.vitepress/dist` 与 `frontend/dist` 在本地存在但未跟踪**，属正常（`.gitignore` 挡的）。
+1. **写稿计划 JSON 偶发解析失败（约 1/20）**：`bulk.py` 已有一次重试；可增「丢弃 `mermaid_draft` 再解析」的二次降级。
+2. **数据库无 Alembic 生产迁移**：模型新增表靠 `Base.metadata.create_all`，新增可空列靠 `database.py` 的 `_ADDED_COLUMNS`；修改已有字段仍需先备份再手写 `ALTER`。
+3. **图床走 GitHub raw 国内偏慢**：配图托管在 `qianxi-00/My_image` raw 直链，后续可评估加 CDN/镜像加速前缀。
+4. **缺少主动告警**：`verify_articles.py` 目前只写日志（`/data/blog/logs/verify-articles.log`），退出码非 0 时尚未接邮件/通知告警。
+5. **136 个早期内联图永久丢失（2026-09-24 定案）**：原件只存在于已消亡的 HF 容器层；是否清理 `analysis_md` 死引用待拍板。
+6. **管理端新上传图片落容器层**：`backend/app/api/v1/upload.py` 落盘 `/app/uploads`，nginx `/uploads/` 读 `/var/www/blog/dist/uploads`，未打通统一持久卷。
+7. **历史遗留与小项**：`cloudflare-worker/` 与 `static/` 属早期遗留目录；`apscheduler` 在依赖里但零调用；`email_verification_required` 仅播种未接门禁；`articles.slug` 无写入路径；`HotspotsList.tsx` 侧边栏技术栈筛选与分类重复；`HotspotDetail.tsx` 右栏在 `lg`（1024–1279px）宽度偏窄；`package.json` 仍残留未引用的 `naihe-live2d-widget-v3` 依赖。
 
 ## 验证（改完必跑）
 
-```powershell
-# 1) 公网接口
-Invoke-WebRequest 'https://blog.qianxi7988.me/api/v1/articles?page=1&page_size=1' -UseBasicParsing
-Invoke-WebRequest 'https://blog.qianxi7988.me/api/v1/hotspots?page=1&page_size=1' -UseBasicParsing
-
-# 2) 容器健康（直连，绕 nginx）
-ssh root@<生产服务器> "curl -fsS http://127.0.0.1:8000/health"
-
-# 3) AI 冒烟（烧少量 quota）
-Invoke-WebRequest 'https://blog.qianxi7988.me/api/v1/chat/prompt-lab' -Method Post -ContentType 'application/json' -Body '{"prompt":"回复OK","max_tokens":16}'
-```
-
-**2026-10-26 预期值**：`articles.total` = **23**、`hotspots.total` = **597**（2026-10-26 实测；这个数每天在长，别当常量）、health `{"status":"healthy"}`、prompt-lab 返回 200 带 result。
-
-⚠️ **`page_size` 上限 100**，传 200 会返回 **0 条**（不是报错，是静默空结果），排查时容易误判。
-
-**前端改完**：
 ```bash
-cd frontend
-node ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.json   # 必须 cd 进 frontend，仓库根没有 package.json
-```
-本地 `node_modules` 已装好（约 396 项）。**用 npm，不要用 pnpm**——本地是 `package-lock.json`，pnpm 会把依赖移进 `.ignored`（"Moving X that was installed by a different package manager"），破坏环境。
+# 1) 生产 4 项健康检查（SSH 到生产服务器）
+docker ps --format '{{.Names}} {{.Status}}'
+systemctl is-active blog-hotspot-worker
+sqlite3 /data/blog/data/blog.db "SELECT status,COUNT(*) FROM hotspot_gen_jobs GROUP BY status;"
+python3 /data/blog/scripts/verify_articles.py
 
-**部署后验证线上产物**（前端改动必查）：
-```bash
-# 服务器上
-grep -o '/assets/index-[A-Za-z0-9_-]*\.js' /var/www/blog/dist/index.html
-ls -l /var/www/blog/dist/assets/ | grep <新chunk名>
-# 公网
-curl -s -o /dev/null -w '%{http_code}\n' https://blog.qianxi7988.me/assets/<chunk>.js
-```
-⚠️ **浏览器验证要加 cache-buster**（如 `?v=20261026`）：SPA 切 hash 路由**不会**重新拉 `index.html`，拿到的还是旧 chunk 名。必须刷新文档。
+# 2) 公网接口冒烟（注意 page_size 上限 100，传 200 会静默返回空）
+curl -fsS -o /dev/null -w 'home=%{http_code}\n' 'https://blog.qianxi7988.me/'
+curl -fsS 'https://blog.qianxi7988.me/api/v1/articles?page=1&page_size=1' | jq 'del(.data)'
+curl -fsS 'https://blog.qianxi7988.me/api/v1/hotspots?page=1&page_size=1' | jq 'del(.data)'
+curl -fsS 'https://blog.qianxi7988.me/api/v1/prompts?page=1&page_size=1' | jq 'del(.data)'
 
-**后端改完**：容器内直调比接口更快——
-```bash
+# 3) 后端本地/容器内自检
+python3 backend/scripts/selfcheck_skills.py
 docker exec qianxi-blog python3 -c "import app.main; print('ok')"
+
+# 4) 前端本地类型与构建检查（绝不在生产服务器跑！）
+cd frontend && npx tsc --noEmit && npm run build
 ```
 
-**三期（users4）那套 e2e**（历史留档，跑前要重建演练容器，因为限流桶是进程内的）：
+**常用生产运维速查**：
 ```bash
-python3 /data/blog/scripts/acceptance/run_all_e2e.sh    # 预期 users 55/0 + email 46/0 + admin 101/0
-python3 /root/probe_batch1.py                           # 三期专项探针 22 项
+# 近 7 天产量
+sqlite3 /data/blog/data/blog.db "SELECT date(published_at) d,COUNT(*) FROM hot_topics WHERE status='published' GROUP BY d ORDER BY d DESC LIMIT 7;"
+# 看 worker 与流水线日志
+journalctl -u blog-hotspot-worker -n 100 --no-pager
+tail -50 /data/blog/logs/{bulk-enqueue,bulk-report,verify-articles,push-figures}.log
+# 手动触发失败图床回炉
+mv /data/blog/data/pipeline/figures/_failed/*.json /data/blog/data/pipeline/figures/_pending/ 2>/dev/null
+/data/blog/scripts/push_figures_watch.sh
 ```
 
 ## 凭据位置（无明文）
 
-- HF token / Cloudflare API token：主服务器 `/root/openclaw-config-backup-20260924-110346.tar.gz` 内 `.openclaw/secrets/`
-- NewAPI 博客 token：NewAPI MySQL `tokens` 表 `name='blog-devlog'`；容器里经 `runtime.env` 注入
-- stepfun 流水线 key：`/data/blog/runtime.env` 的 `PIPELINE_API_KEY`
-- 博客后台管理员：库 `admins` 表（bcrypt），HF Space secrets 里有明文口令（`SUPER_ADMIN_*`），本地没有
+- 容器运行环境（含模型网关 / 流水线 / JWT / SMTP 键）：生产服务器 `/data/blog/runtime.env`（`600 root-only`）与运行中容器 env
 - GitHub deploy key：`/root/.ssh/github_my_blog_deploy_repo`
-- 扣子 PAT：`/data/blog/coze.env`（600 root-only，最长 30 天过期）
-- 本机 SSH 私钥：`C:\Users\QianXi\.ssh\id_ed25519`（`<生产服务器>` 已配 IdentityFile）
+- 扣子 PAT：`/data/blog/coze.env`（`600 root-only`，最长 30 天过期）
+- 历史备份凭据（HF / Cloudflare）：`/root/openclaw-config-backup-20260924-110346.tar.gz`
+- 本机/维护端 SSH 私钥：客户端 `~/.ssh/id_ed25519`（公钥落服务器 `/root/.ssh/authorized_keys`）
 
 ## 待办（未获确认不动）
 
-1. ~~7/19 版差异回仓~~ 已完成（`f05e117` + `d4ae1bd`）。
-2. 旧栈处置：HF Space 与 Worker `qianxi-blog-site` 保留多久后删除；workers.dev 旧站仍公开可访问。
-3. 前端 dist 与旧 Worker assets 的同源性核对（1790B vs 1955B，旧 assets 可能含未回仓前端改动）。
-4. ~~内联图找回~~ 已定案：5 个恢复、136 个永久丢失；待拍板是否清除 `analysis_md` 里的死引用。
-5. ~~备份扩展~~ 已完成。
-6. **删前端死代码 live2d**（`Live2DWaifu.tsx` + `public/live2d` 空目录 + `package.json` 里的 `naihe-live2d-widget-v3`）。
-7. ~~推 GitHub（三期）~~ 已完成。
-8. ~~nginx 覆写 XFF~~ 已完成。
-9. **Tailwind 构建期迁移**（收益可能大于任何单项，建议单独立项）：`frontend/index.html` 仍在用 `cdn.tailwindcss.com` 浏览器端运行时 JIT（阻塞 FCP）。**注意**：`frontend/` 下**没有** `tailwind.config.*` / `postcss.config.*`，`tailwindcss`/`postcss`/`autoprefixer` 也不在 `package.json` 里——迁移时要把 CDN 版那份配置（`darkMode:'class'`、`primary` 色板=sky、`slate.850`、`spacing 4.5`、Noto Sans SC 字体栈）逐项等价复刻。**字体只加载了 400/500/700/900**，中文下 `font-semibold`(600) 会向上取 700、与 `font-bold` 渲染完全相同，别用它做层级区分。
-10. **图片缩略图**：封面图仍是原图直出（单张最大 884KB），本期只做了懒加载。根治需后端出缩略图。
-11. **README 技术栈叙述系统性过时**：README 713 行通篇还在讲 **MySQL**（简介、存储组件、端口 3308、环境要求、驱动、健康检查），而真实生产自迁移后一直是 **SQLite + aiosqlite + WAL**。文档站已按现实写，两者公开矛盾。需整体核对一轮后单独提交。
-12. **详情页右栏 `hidden lg:block` → `hidden xl:block`**（三十七期发现，见已知缺口 13）。
-13. **侧边栏"技术栈分类"筛选重复**（三十六期归一后，见已知缺口 12）。
-14. **`MIN_BODY_CHARS` 是否从 4500 提到 5500**（曾提过，未拍板）。
-15. **stepfun key 轮换**（曾提过，未做）。
+1. **高优先级 — 计划 JSON 解析二次降级**：为 `bulk.py` 偶发 JSON 解析失败（~1/20）增加「丢弃 `mermaid_draft` 再解析」兜底。
+2. **中优先级 — 产量与选题多样性优化**：动态调整 `GENRE_MIX` 题材配比、补充语义去重（在 `difflib 0.75` 基础上防同主题换词撞题）、评估配额与 `HOTSPOT_WORKERS` 扩容上限（留意容器 `1536m` 内存）。
+3. **中优先级 — 体检失败主动告警**：`verify_articles.py` 非 0 时自动发邮件/通知。
+4. **中优先级 — 站点体验细节**：`HotspotDetail.tsx` 右栏 `lg` → `xl` 断点优化、`HotspotsList.tsx` 侧边栏重复筛选整理、清理 `package.json` 无用依赖 `naihe-live2d-widget-v3`、排查图床国内加载加速方案。
+5. **低优先级 — 工程与历史清理**：规范 DB schema 变更记录、确认 `cloudflare-worker/` 与 `static/` 遗留目录去留、旧栈（HF Space / workers.dev）退役时机、136 个失效内联图引用处置。
+6. ~~Tailwind 构建期迁移~~ 已完成（五十一期）。
+7. ~~README 技术栈与架构全面刷新~~ 已完成（2026-12-11 交接更新）。
 
 ## 待确认（自主判断，待千禧拍板）
 
-1. ~~nginx XFF 是否已落地~~ 已落地，关闭。
-2. ~~三套 e2e 要不要在生产补跑~~ 已跑（users 55/0、email 46/0、admin 101/0，跑后数据零变化、探针残留 0），关闭。
-3. **重置密码发码的"已发送"话术是否要补偿性提示**：为消枚举统一话术后，真正被限流/域名不允许的已注册用户也只看到"已发送"。是否在「忘记密码」页加一句"若几分钟内未收到，请等冷却结束后重试"？
-4. **`email_verification_required` 的去留**：接入门禁（改注册流）还是从 `DEFAULT_SETTINGS` 删掉？（已知缺口 8）
-5. ~~`/article/:slug` 路由~~ 后端已补 `GET /articles/slug/{slug}`，但 `articles.slug` **全站无写入路径**，要真正启用还得补 slug 生成逻辑。
-6. ~~`deploy_frontend_dist.sh` 的静默失败~~ **已根治**：八期起前端部署走 `scripts/ci/deploy_frontend.sh`，内置三关结构校验（`index.html` 存在 / 引用的主 chunk 真实存在 / 文件数 ≥50），失败即中止并回滚。
-7. **旧 chat 会话无归属**：`chat_sessions` 存量 168 行的 `user_id`/`owner_ip` 都是 NULL，按当前规则只有管理员能删。是否需要写一次性脚本清理？
-8. **`hot_topics` 的 `published_at` 未来日期要不要修**：十八期 redate 把 23 篇改到 10-28~10-31，三十四期只把**排序**改用 `created_at` 规避，`published_at` 本身仍是未来日期（前端展示、月份归档都还用它）。要么等时间自然走完（10-31 后自动正常），要么写脚本重排。
+1. **`email_verification_required` 的去留**：接入门禁还是从 `DEFAULT_SETTINGS` 删除？
+2. **136 个历史死图引用**：是否批量清理 `hot_topics.analysis_md` 中已永久失效的内联图链接？
+3. **CI 部署目录统一**：目前 `ci-cd.yml` 用 `/data/blog/repo-tmp`、日常运维与台账用 `/data/blog/ops-repo`，是否保持现状（隔离防 `reset --hard` 冲掉台账）即可？
+4. **两份交接文档归档位置**：`/root/handover/HANDOVER*.md` 含服务器 IP，保持仅存服务器（不入公开库），还是脱敏后入库？
+

@@ -1,25 +1,26 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-1.0.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/Version-2.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/Status-Active-success" alt="Status">
-  <img src="https://img.shields.io/badge/Backend-FastAPI-009688" alt="FastAPI">
-  <img src="https://img.shields.io/badge/Frontend-React%20%2B%20Vite-646CFF" alt="React + Vite">
+  <img src="https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-009688" alt="FastAPI + SQLite WAL">
+  <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite%206-646CFF" alt="React 19 + Vite 6">
+  <img src="https://img.shields.io/badge/AI-LangChain%20%2B%20LangGraph-orange" alt="LangChain + LangGraph">
 </p>
 
-<h1 align="center">🚀 DevLog / My_Blog - 千禧的个人技术博客系统</h1>
+<h1 align="center">🚀 DevLog / My_Blog — 千禧的个人 AI 技术博客系统</h1>
 
 <p align="center">
-  <strong>一个面向 AI 技术内容创作、热点归档、文章管理和个人展示的现代化全栈博客系统。</strong>
+  <strong>面向 AI 技术内容自动化生产、论文深度解读、AIHOT 资讯聚合与全栈内容运营的个人博客平台。</strong>
 </p>
 
 <p align="center">
   <a href="#-项目简介">项目简介</a> •
-  <a href="#-功能特性">功能特性</a> •
+  <a href="#-核心架构与功能">核心架构与功能</a> •
   <a href="#-技术栈">技术栈</a> •
   <a href="#-项目结构">项目结构</a> •
   <a href="#-快速开始">快速开始</a> •
-  <a href="#-部署指南">部署指南</a> •
-  <a href="#-维护说明">维护说明</a> •
+  <a href="#-api-路由概览">API 路由</a> •
+  <a href="#-部署与-cicd">部署与 CI/CD</a> •
   <a href="https://qianxi-00.github.io/My_Blog/" target="_blank">📚 文档站</a> •
   <a href="https://blog.qianxi7988.me" target="_blank">🏠 在线博客</a>
 </p>
@@ -28,128 +29,86 @@
 
 ## 📌 项目简介
 
-`My_Blog` 是一个全栈个人博客系统，后端基于 **FastAPI + SQLAlchemy + MySQL**，前端基于 **React + TypeScript + Vite**。
+`My_Blog`（DevLog）是一个在线运行的全栈个人 AI 技术博客系统，线上地址：[blog.qianxi7988.me](https://blog.qianxi7988.me)。
 
-项目最初定位是个人技术博客，后续扩展了更多面向 AI 内容运营的能力，包括：
+后端基于 **FastAPI + SQLAlchemy 2.0 (async) + SQLite WAL**，前端基于 **React 19 + TypeScript + Vite 6 + Tailwind CSS 3**。除传统博客文章外，系统已演化为完整的 AI 内容生产与运维平台：
 
-- 技术文章发布与管理
-- Markdown / 数学公式 / Mermaid 图表渲染
-- AI 热点内容管理与详情页展示
-- 评论、点赞、订阅、后台统计
-- Prompt 管理与 AI 助手能力
-- 论坛/主题讨论模块
-- 管理后台的一站式内容运维
+- **高产档 AI 热点自动生产流水线**：基于 LangGraph + 多并发 Worker，从 arXiv 选题库自动抓取论文、并发撰写深度技术解读、自动配论文原图或自绘 SVG 数据图、经程序结构闸与 LLM 审稿后按槽位自动发布（日配额 42 篇）。
+- **AIHOT 2.0 资讯矩阵**：定时同步 AI 日报、周报/月报、模型排行榜与额度重置信息。
+- **双 AI 能力体系**：公开侧 A-RAG 智能看板娘（LangChain `create_agent` + SSE 推理流）与后台 AI 运维助手（50+ 业务技能 + 26 项 CI 契约自检）。
+- **完整社区与内容管理**：技术文章、Prompt 提示词库、技术论坛、用户注册/邮箱验证/个人工作台、评论治理、邮件订阅与管理后台。
+- **现代化 CI/CD 与运维闭环**：GitHub Actions 自动检查并在 Runner 构建前端、服务器零构建原子替换（保留旧 chunk 防白屏）、后端镜像自检 + 自动回滚、每日 SQLite 热备与自动化运行台账。
 
-生产环境中，本项目采用：
-
-- **Nginx** 托管前端静态文件，并反向代理 `/api`
-- **FastAPI + Gunicorn/Uvicorn** 提供后端 API
-- **MySQL** 存储业务数据
-- **Redis** 支撑部分 Agent/缓存能力
-
-> 当前仓库只管理可维护源码、配置模板和轻量静态资源。构建产物、运行日志、上传文件、虚拟环境、大型媒体资源不进入 Git。
+> 仓库只追踪源码、迁移/运维脚本、CI 配置与文档；构建产物、密钥 `.env`、运行日志、数据库文件与大媒体资源不进入 Git。
 
 ---
 
-## 🌐 线上部署概览
+## 🌐 生产架构概览
 
-当前生产部署约定如下：
+```text
+用户 ──▶ Cloudflare (CDN / 橙云代理) ──▶ 宿主 Nginx (:443, real_ip + HTTP/2 + certbot)
+                                            ├─ /              → /var/www/blog/dist（React 静态产物，SPA fallback）
+                                            ├─ /assets/*      → 长缓存 immutable（部署保留 3 天旧 chunk）
+                                            ├─ /data/*        → AIHOT 静态 JSON（CF 边缘缓存 5 分钟）
+                                            ├─ /uploads/*     → 静态图片资源（30 天缓存）
+                                            └─ /api/v1/*      → 127.0.0.1:8000 → Docker qianxi-blog (:7860)
 
-| 项目 | 配置 |
-|---|---|
-| 线上域名 | `blog.qianxi7988.me` |
-| 服务器目录 | `/data/My_Blog` |
-| 前端目录 | `/data/My_Blog/frontend` |
-| 前端构建产物 | `/data/My_Blog/frontend/dist` |
-| 后端目录 | `/data/My_Blog/backend` |
-| 后端服务 | FastAPI + Gunicorn/Uvicorn，监听 `127.0.0.1:8000` |
-| Nginx API 代理 | `/api` → `http://127.0.0.1:8000` |
-| MySQL | 默认生产端口 `3308` |
-| Redis | 默认生产端口 `63791` |
+Docker 容器层（docker network: blog-net）
+├─ qianxi-blog          FastAPI + Uvicorn (--workers 2, --proxy-headers)，挂载 /data/blog/data:/data
+└─ magpie               统一 OpenAI 兼容模型网关（http://magpie:3425/v1）
 
-> ⚠️ 重要：生产服务器上不要执行前端构建。前端应在本地或 CI 环境构建完成后，只把 `dist` 产物同步到服务器。
+宿主常驻与定时任务（CST / UTC+8）
+├─ systemd: blog-hotspot-worker.service   docker exec 进容器运行 4 并发热点写稿工作池
+└─ cron (/etc/cron.d/)                    选题采集/入队/成品体检/图床推图/AIHOT同步/DB热备/运行台账
+```
+
+> ⚠️ **生产红线**：前端构建只在 **GitHub Actions Runner** 执行，**绝不在生产服务器跑 `npm run build`**；容器内时间为 **UTC**、宿主为 **CST（UTC+8）**，所有跨边界时间比较必须显式换算。
 
 ---
 
-## ✨ 功能特性
+## ✨ 核心架构与功能
 
-### 📝 博客与内容管理
+### 🔥 高产档 AI 热点流水线（主力内容引擎）
 
-| 功能 | 说明 |
-|---|---|
-| 文章 CRUD | 支持文章创建、编辑、删除、发布/草稿状态管理 |
-| Markdown 编辑 | 支持 Markdown 内容编辑、预览与上传导入 |
-| Frontmatter 解析 | 支持从 Markdown 文件中解析标题、标签、分类等元数据 |
-| 分类与标签 | 支持按分类、标签组织内容 |
-| 归档页 | 支持按时间线归档文章 |
-| 封面图 | 支持文章封面上传与裁剪 |
-| 文章点赞 | 支持匿名点赞和点赞状态查询 |
-| SEO 友好 | 语义化页面结构，便于搜索引擎索引 |
+基于 `LangGraph StateGraph` 与 SQLite 任务队列实现无人值守的每日技术长文生产：
 
-### 🔥 AI 热点与专题内容
+| 环节 | 实现模块 | 说明 |
+|---|---|---|
+| 选题采集 | `scripts/bulk/harvest_topics.py` | 抓取近 6 个月 arXiv 6 大学科列表页与摘要，写入 `hotspot_topic_bank` |
+| 配额排槽 | `scripts/bulk/enqueue_jobs.py` | 按 7 类题材比例生成当日 `hotspot_gen_jobs`，均分 `08:00–23:00`（CST）槽位 |
+| 并发工作池 | `backend/app/workers/hotspot_worker.py` | 4 并发协程原子抢占到点任务，单实例 PID 守卫 + 启动自动回收僵死 `running` |
+| 规划与查重 | `backend/app/services/hotspot_pipeline/bulk.py` | 读取 arXiv 全文产出 6–9 节计划，近 5 天标题 `difflib` 相似度硬拦截（`< 0.75`） |
+| 并发写节与配图 | `writer.py` / `harness.py` / `paper_tools.py` / `charts.py` | 多节并发写作 + 多源补充检索（GitHub/HF）+ 论文原图或统一主题自绘 SVG 图表 |
+| 质量闸与审稿 | `graph.py` | 程序闸（图 ≥ 1 且 图+表 ≥ 3、表 ≥ 2、Mermaid ≥ 2、正文 ≥ 4500 中文字、标题 ≤ 32 字、参考资料 ≥ 4 条）+ LLM 审稿（高产档 ≥ 80 过审 / ≥ 76 兜底） |
+| 图床与体检 | `scripts/bulk/push_figures_watch.sh`、`verify_articles.py` | 宿主定时批量推图至图床仓库，每 30 分钟对当日已发布文章做图表与外链 200 体检 |
 
-| 功能 | 说明 |
-|---|---|
-| 热点列表 | 展示 AI 热点内容列表 |
-| 热点详情 | 支持专门的 AI 热点详情页 |
-| 热点评论 | 支持热点内容评论与互动 |
-| 热点管理 | 后台可维护热点内容 |
-| Markdown 增强渲染 | 支持表格、代码块、公式、Mermaid 等技术内容展示 |
-| 图文内容支持 | 可展示技术架构图、插图等资源 |
+同时保留常规档单篇流水线（`POST /api/v1/hotspot-pipeline/run` 或 `/cron`，支持 `hot` / `curriculum` / `rework_file` 回炉模式）。
 
-### 💬 评论与互动
+### 🤖 双 AI 能力体系
 
-| 功能 | 说明 |
-|---|---|
-| 访客评论 | 无需登录即可发表评论 |
-| 嵌套回复 | 支持多级回复关系 |
-| 评论审核 | 管理后台可审核、隐藏、删除评论 |
-| 评论点赞/举报 | 支持互动与内容治理能力 |
-| 邮件通知 | 可配置 SMTP，对回复/订阅进行邮件通知 |
+| 模块 | 实现位置 | 说明 |
+|---|---|---|
+| 公开 A-RAG 看板娘 | `backend/app/services/arag_agent.py` | LangChain `create_agent` 工具循环，SSE 实时流式输出 `reasoning`/`tool_start`/`tool_result`/`text`/`done`，支持文章/证据块/热点检索与站内导航 |
+| 后台 AI 运维助手 | `backend/app/services/agent/` | 50+ 业务技能（覆盖文章、热点、评论、论坛、用户、Prompt、订阅、统计、批量操作等）+ 只读安全默认 + `backend/scripts/selfcheck_skills.py` 26 项 CI 契约自检 |
+| 统一模型路由 | `backend/app/services/llm_router.py` | OpenAI 兼容多模型 fallback 链；生产环境统一接入 `magpie` 模型网关 |
 
-### 🤖 AI 与 Prompt 能力
+### 📰 AIHOT 2.0 资讯与站内内容
 
-| 功能 | 说明 |
-|---|---|
-| AI 对话 | 后端兼容 OpenAI SDK 风格接口，可接入 OpenAI / 兼容服务 |
-| Prompt 库 | 支持 Prompt 模板的创建、管理和展示 |
-| 管理后台 AI 助手 | 后台提供 Agent 能力入口 |
-| RAG/检索扩展 | 后端包含 RAG Retriever 与 Agent Service 相关模块，便于扩展知识库能力 |
-| Redis 支持 | Agent/缓存能力可接入 Redis |
+| 模块 | 前端路由 | 说明 |
+|---|---|---|
+| 热点深度解读 | `/#/hotspots`、`/#/hotspots/:id` | 5 大标准分类（AI模型 / AI基础设施 / AI应用 / AI安全 / AI产品）、专题标签、评论、参考来源 |
+| AI 日报 / 周报 / 排行榜 / 额度重置 | `/#/ai-daily`、`/#/ai-weekly`、`/#/leaderboard`、`/#/ai-resets` | 宿主脚本定时抓取外部 AIHOT 数据写入 `dist/data/` 静态 JSON |
+| 技术文章与归档 | `/#/articles`、`/#/articles/:id`、`/#/archives` | Markdown 渲染（GFM / KaTeX / Mermaid / XMind / 代码高亮）、可追问 AI 导读卡、时间轴与主题归档 |
+| Prompt 提示词库 | `/#/prompts`、`/#/prompts/:id` | 多分类提示词展示、后台审核、支持 Coze 定时同步 |
+| 用户系统与论坛 | `/#/login`、`/#/register`、`/#/user`、`/#/write`、`/#/forum` | 邮箱验证码认证、三级权限、个人工作台、作者主页、论坛发帖/回复/采纳/举报治理 |
+| 管理后台 | `/#/admin/*` | 仪表盘统计、文章/热点/评论/Prompt/用户/订阅管理、AI 助手工作台、站点设置 |
 
-### 🧑‍💻 管理后台
+### 🎨 前端性能与交互体验
 
-| 功能 | 说明 |
-|---|---|
-| 管理员登录 | JWT 鉴权，管理员后台入口 |
-| 数据仪表盘 | 展示文章、评论、订阅、统计等数据 |
-| 文章管理 | 后台文章列表、编辑、发布、删除 |
-| 热点管理 | AI 热点内容维护 |
-| 评论管理 | 评论审核与治理 |
-| Prompt 管理 | Prompt 模板维护 |
-| 订阅者管理 | 查看订阅用户和邮件订阅状态 |
-| 站点设置 | 维护站点基础信息 |
-
-### 🧵 论坛模块
-
-| 功能 | 说明 |
-|---|---|
-| 论坛首页 | 展示主题帖列表 |
-| 发帖 | 支持创建新主题 |
-| 主题详情 | 支持查看主题内容与回复 |
-| 后续扩展 | 可继续扩展为技术问答、留言板或讨论区 |
-
-### 🎨 前端体验
-
-| 功能 | 说明 |
-|---|---|
-| 响应式布局 | 支持桌面端和移动端访问 |
-| React Router | 前端单页应用路由 |
-| KaTeX 数学公式 | 支持数学公式渲染 |
-| Mermaid 图表 | 支持流程图、架构图等文本图表渲染 |
-| XMind 预览 | 支持 XMind 嵌入查看能力 |
-| Live2D 组件 | 支持桌面宠物/Live2D 展示能力 |
-| Recharts | 支持后台统计图表 |
+- **构建期 Tailwind 编译**：移除运行时 CDN JIT 与阻塞 Google Fonts 请求，显著压缩首屏传输体积。
+- **路由级按需分包**：`lazyWithRetry` 懒加载 + 部署期保留旧 chunk，避免发版期间老标签页切页报 `Failed to fetch dynamically imported module`。
+- **首屏与加载体验**：内联启动动画（Boot Splash）、防闪白暗色主题引导脚本、全局骨架屏（`Skeleton.tsx`）与 `prefers-reduced-motion` 无障碍支持。
+- **XSS 安全边界**：用户侧可提交内容（评论、论坛、聊天、Prompt）默认禁用原始 HTML 并经 `rehype-sanitize` 消毒。
 
 ---
 
@@ -157,41 +116,29 @@
 
 ### 后端
 
-| 技术 | 版本/说明 |
+| 技术 | 版本 / 说明 |
 |---|---|
-| Python | 建议 3.11+ |
-| FastAPI | `0.115.6`，后端 Web 框架 |
-| Uvicorn | ASGI Server，开发/生产均可使用 |
-| SQLAlchemy | `2.0.36`，ORM 层 |
-| Alembic | `1.14.0`，数据库迁移 |
-| MySQL | 业务数据库 |
-| aiomysql / pymysql | 异步/同步 MySQL 驱动 |
-| Pydantic Settings | 环境变量配置管理 |
-| python-jose | JWT 认证 |
-| passlib + bcrypt | 密码哈希 |
-| OpenAI SDK | 兼容 OpenAI 风格模型接口 |
-| APScheduler | 定时任务能力 |
-| Redis | 缓存/Agent 相关能力 |
-| Markdown / BeautifulSoup / Pygments | Markdown 解析、HTML 处理、代码高亮 |
+| Python | `3.11+`（容器基础镜像 `python:3.11-slim`） |
+| FastAPI / Uvicorn | `0.115.6` / `0.34.0`，异步 ASGI，2 workers |
+| SQLAlchemy / aiosqlite | `2.0.36` / `0.20.0`，SQLite WAL 模式 + `AsyncAdaptedQueuePool`（也兼容 MySQL） |
+| LangChain / LangGraph | `langchain==1.4.2`、`langchain-openai==1.6.6`、`langgraph>=1.2,<2` |
+| OpenAI SDK / httpx | `openai==3.19.2`、`httpx==0.28.1` |
+| Pydantic Settings | `2.7.1`，环境变量与 `.env` 配置管理 |
+| 鉴权与安全 | `python-jose[cryptography]`（JWT）、`passlib` + `bcrypt`（线程池异步验密） |
+| Markdown 解析 | `markdown`、`beautifulsoup4`、`pygments`、`pyyaml` |
 
 ### 前端
 
-| 技术 | 版本/说明 |
+| 技术 | 版本 / 说明 |
 |---|---|
-| React | `19.2.4` |
+| React / React DOM | `19.2.4` |
 | TypeScript | `5.8.x` |
-| Vite | `6.x` |
-| React Router | `7.x` |
-| Axios | API 请求 |
-| React Markdown | Markdown 渲染 |
-| remark-gfm / remark-math | GFM 与数学公式支持 |
-| rehype-katex / rehype-highlight / rehype-raw | 公式、代码高亮、HTML 支持 |
-| Mermaid | 技术图表渲染 |
-| @uiw/react-md-editor | Markdown 编辑器 |
-| Lucide React | 图标库 |
-| Recharts | 数据可视化 |
-| xmind-embed-viewer | XMind 文件预览 |
-| naiHe Live2D Widget | Live2D 桌面宠物能力 |
+| Vite | `6.2.x` |
+| Tailwind CSS | `3.4.x`（构建期 PostCSS 编译） |
+| React Router | `7.13.x`（`HashRouter`） |
+| Markdown 与可视化 | `react-markdown`、`remark-gfm`、`remark-math`、`rehype-katex`、`rehype-highlight`、`rehype-sanitize`、`mermaid`、`recharts`、`xmind-embed-viewer` |
+| 编辑器与图标 | `@uiw/react-md-editor`、`react-easy-crop`、`lucide-react` |
+| 测试 | `vitest` + `jsdom` |
 
 ---
 
@@ -199,203 +146,135 @@
 
 ```text
 My_Blog/
-├── backend/                         # 后端服务
-│   ├── alembic/                     # 数据库迁移
-│   │   ├── versions/                # 迁移版本文件
-│   │   ├── env.py                   # Alembic 环境配置
-│   │   └── script.py.mako           # 迁移模板
-│   ├── api/                         # API 文档/接口说明补充
-│   ├── app/
-│   │   ├── api/v1/                  # REST API 路由
-│   │   │   ├── admins.py            # 管理员接口
-│   │   │   ├── agent.py             # Agent/后台助手接口
-│   │   │   ├── articles.py          # 文章接口
-│   │   │   ├── auth.py              # 登录认证接口
-│   │   │   ├── chat.py              # AI 对话接口
-│   │   │   ├── comments.py          # 评论接口
-│   │   │   ├── forum.py             # 论坛接口
-│   │   │   ├── hotspots.py          # AI 热点接口
-│   │   │   ├── prompts.py           # Prompt 接口
-│   │   │   ├── settings.py          # 站点设置接口
-│   │   │   ├── stats.py             # 统计接口
-│   │   │   ├── subscribe.py         # 邮件订阅接口
-│   │   │   ├── upload.py            # 上传接口
-│   │   │   └── router.py            # API 路由聚合
-│   │   ├── core/                    # 配置、数据库、安全、依赖注入
-│   │   ├── models/                  # SQLAlchemy 数据模型
-│   │   ├── schemas/                 # Pydantic 请求/响应模型
-│   │   ├── services/                # 业务服务层
-│   │   │   ├── agent/               # 后台 AI Agent 能力
-│   │   │   ├── email_service.py     # 邮件服务
-│   │   │   ├── hot_topic_service.py # AI 热点业务逻辑
-│   │   │   ├── markdown_service.py  # Markdown 解析
-│   │   │   ├── openai_service.py    # 模型调用封装
-│   │   │   ├── poro_rag_agent.py    # RAG/Agent 扩展
-│   │   │   └── rag_retriever.py     # 检索器
-│   │   ├── utils/                   # 工具函数
-│   │   └── main.py                  # FastAPI 应用入口
-│   ├── requirements.txt             # Python 依赖
-│   └── alembic.ini                  # Alembic 配置
-│
-├── frontend/                        # 前端应用
-│   ├── api/                         # API 请求封装
-│   ├── components/                  # 通用组件
-│   ├── contexts/                    # React Context
-│   ├── layouts/                     # 前台/后台布局
-│   ├── pages/                       # 页面组件
-│   │   ├── Home.tsx                 # 首页
-│   │   ├── ArticleList.tsx          # 文章列表
-│   │   ├── ArticleDetail.tsx        # 文章详情
-│   │   ├── HotspotsList.tsx         # AI 热点列表
-│   │   ├── HotspotDetail.tsx        # AI 热点详情
-│   │   ├── HotspotManager.tsx       # 热点管理
-│   │   ├── ForumHome.tsx            # 论坛首页
-│   │   ├── ForumNewThread.tsx       # 新建主题
-│   │   ├── ForumThreadDetail.tsx    # 主题详情
-│   │   ├── AgentChat.tsx            # AI 助手页
-│   │   └── ...                      # 其他后台页面
-│   ├── utils/                       # 前端工具函数
-│   ├── App.tsx                      # 路由入口
-│   ├── index.tsx                    # React 入口
-│   ├── index.css                    # 全局样式
-│   ├── package.json                 # Node 依赖和脚本
-│   ├── vite.config.ts               # Vite 配置
-│   └── tsconfig.json                # TypeScript 配置
-│
-├── scripts/                         # 运维/内容抓取脚本
-├── static/                          # 轻量静态资源
-├── API_INVENTORY.md                 # API 清单补充
-├── DEPLOY.md                        # 部署说明
-├── REPOSITORY_NOTES.md              # 仓库维护说明
-├── deploy_frontend_dist.sh          # 前端产物部署脚本
-├── check_db_status.py               # 数据库状态检查脚本
-├── enrich_db.py                     # 数据填充/修复脚本
-└── README.md                        # 项目说明
+├── .github/workflows/
+│   ├── ci-cd.yml                       # 自动自检 + Runner 构建前端 + 生产部署与回滚
+│   └── deploy-docs.yml                 # VitePress 文档站自动部署 GitHub Pages
+├── backend/                            # FastAPI 后端（Docker 镜像构建源）
+│   ├── Dockerfile
+│   ├── requirements.txt
+│   ├── alembic/                        # 历史迁移脚本（现行表/列补齐由 ensure_schema_columns 负责）
+│   ├── scripts/
+│   │   ├── selfcheck_skills.py         # 后台 Agent 26 项契约自检（CI 必跑）
+│   │   └── seed_db.py                  # 历史种子库拼装脚本
+│   └── app/
+│       ├── main.py                     # FastAPI 入口与 lifespan（补表/补列/默认数据）
+│       ├── api/v1/                     # 15 个 REST API 路由模块 + router.py
+│       ├── core/                       # config / database / deps / security / ratelimit / prompt
+│       ├── models/                     # 17 个 ORM 模型文件（含 hotspot_bulk.py）
+│       ├── schemas/                    # Pydantic 请求/响应模型
+│       ├── services/
+│       │   ├── arag_agent.py           # 公开 A-RAG 看板娘（LangChain create_agent）
+│       │   ├── agent/                  # 后台 AI 运维助手（registry / service / skills / tools）
+│       │   ├── hotspot_pipeline/       # 热点写稿流水线（graph / harness / bulk / planner / writer / paper_tools / charts / tools / prompts）
+│       │   ├── llm_router.py           # 多模型路由与 fallback
+│       │   └── ...                     # hot_topic / markdown / email / notification / storage / verification
+│       ├── workers/
+│       │   └── hotspot_worker.py       # 高产档 4 并发写稿工作池
+│       └── utils/
+├── frontend/                           # React 19 + Vite 6 前端 SPA
+│   ├── App.tsx                         # 路由表（35+ 懒加载页面）
+│   ├── index.html                      # 启动动画（Boot Splash）+ 主题防闪白脚本
+│   ├── index.css                       # 全局样式、骨架屏、过渡微动效与 reduced-motion 总闸
+│   ├── tailwind.config.js / postcss.config.js / vite.config.ts
+│   ├── api/                            # Axios API 客户端封装
+│   ├── components/                     # MarkdownContent / Skeleton / DesktopPet / AgentProcessStrip 等
+│   ├── contexts/ / layouts/ / utils/
+│   └── pages/                          # 前台内容、AIHOT、社区、用户中心、管理后台页面
+├── scripts/
+│   ├── bulk/                           # 高产档宿主脚本（harvest_topics / enqueue_jobs / verify_articles / daily_report / push_figures_watch）
+│   ├── ci/                             # 生产部署脚本（deploy_backend.sh / deploy_frontend.sh）
+│   ├── ops/                            # 自动化运行台账脚本（activity_commit.py）
+│   ├── fetch_ai_daily.py / fetch_ai_extras.py / fetch_ai_leaderboard.py
+│   └── wkq_migration/                  # 历史博客迁移脚本留档
+├── ops/
+│   ├── activity/                       # 每日自动化运行台账（YYYY-MM-DD.md）
+│   └── cron/                           # 宿主 cron 配置留档
+├── docs/                               # VitePress 项目文档站源码
+├── AGENTS.md                           # 站内运维约定、实测现状与完整期次演进记录
+├── DEPLOY.md                           # 部署补充说明（含历史记录）
+└── README.md                           # 项目总览（本文件）
 ```
 
 ---
 
-## 🚀 快速开始
+## 🚀 快速开始（本地开发）
 
 ### 1. 环境要求
 
 | 依赖 | 建议版本 |
 |---|---|
-| Python | 3.11+ |
-| Node.js | 18+，建议 20+ |
-| npm | 9+ |
-| MySQL | 8.0+ |
-| Redis | 可选；启用 Agent/缓存能力时需要 |
+| Python | `3.11+` |
+| Node.js | `22+`（与 CI 一致，最低 `20+`） |
+| npm | `10+`（请使用 `npm`，不要混用 `pnpm`） |
+| 数据库 | 默认内置 **SQLite WAL**，零额外数据库安装 |
 
-### 2. 克隆项目
+### 2. 克隆与配置后端
 
 ```bash
 git clone https://github.com/qianxi-00/My_Blog.git
-cd My_Blog
+cd My_Blog/backend
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-### 3. 初始化数据库
-
-```sql
-CREATE DATABASE my_blog CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-
-CREATE USER 'blog_user'@'localhost' IDENTIFIED BY 'your_password';
-GRANT ALL PRIVILEGES ON my_blog.* TO 'blog_user'@'localhost';
-FLUSH PRIVILEGES;
-```
-
-### 4. 配置后端环境变量
-
-在 `backend/.env` 中填写配置。仓库不会提交真实 `.env` 文件。
+创建 `backend/.env`（不要提交到 Git）：
 
 ```ini
-# MySQL
-DB_HOST=127.0.0.1
-DB_PORT=3306
-DB_USER=blog_user
-DB_PASSWORD=your_password
-DB_NAME=my_blog
-DB_CHARSET=utf8mb4
+# 数据库（默认 SQLite）
+DB_TYPE=sqlite
+DB_PATH=./blog.db
 
-# 初始管理员
+# 初始管理员与 JWT
 SUPER_ADMIN_USERNAME=admin
-SUPER_ADMIN_PASSWORD=change_me_to_a_strong_password
-
-# JWT
+SUPER_ADMIN_PASSWORD=change_me_strong_password
 JWT_SECRET_KEY=change_me_to_a_long_random_secret
-JWT_ALGORITHM=HS256
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
 
-# OpenAI-compatible API
-OPENAI_API_KEY=
-OPENAI_API_BASE=https://api.openai.com/v1
-OPENAI_MODEL=gpt-4o-mini
-ZHAIYAO_MODEL=gpt-4o-mini
+# OpenAI 兼容模型接口（对话 / A-RAG / 后台 Agent）
+OPENAI_API_KEY=your_api_key
+OPENAI_API_BASE=https://your-gateway/v1
+OPENAI_MODEL=your-model-id
+ZHAIYAO_MODEL=your-model-id
+AGENT_API_KEY=your_api_key
+AGENT_API_BASE=https://your-gateway/v1
+AGENT_MODEL=your-model-id
 
-# 管理后台 Agent
-AGENT_API_KEY=
-AGENT_API_BASE=https://api.openai.com/v1
-AGENT_MODEL=gpt-4o-mini
-AGENT_MAX_TOKENS=16000
-AGENT_TEMPERATURE=0.7
+# 热点写稿流水线（可选，需跑流水线时必填，拒绝静默 fallback）
+PIPELINE_API_KEY=your_pipeline_key
+PIPELINE_API_BASE=https://your-gateway/v1
+PIPELINE_MODEL=your-model-id
+PIPELINE_CRON_KEY=change_me_cron_secret
 
-# Redis，可按需关闭
+# Redis（默认关闭即可）
 REDIS_ENABLED=false
-REDIS_HOST=127.0.0.1
-REDIS_PORT=6379
-REDIS_PASSWORD=
-REDIS_DB=0
 
-# 上传
-UPLOAD_DIR=uploads
-MAX_UPLOAD_SIZE_MB=10
-
-# App
-APP_HOST=0.0.0.0
-APP_PORT=8000
+# 应用与站点
 DEBUG=true
-
-# SMTP，可选
-SMTP_HOST=
-SMTP_PORT=465
-SMTP_USER=
-SMTP_PASSWORD=
-SMTP_FROM_EMAIL=
-SMTP_FROM_NAME=千禧的个人博客
-SMTP_USE_SSL=true
-
-# 站点地址，用于邮件链接等
 SITE_URL=http://localhost:5173
 ```
 
-### 5. 启动后端
+启动后端与运行自检：
 
 ```bash
+# 运行 26 项后台 Agent 技能契约自检
+python backend/scripts/selfcheck_skills.py
+
+# 启动开发服务（首次启动自动建表并补齐默认配置）
 cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-# 执行数据库迁移
-alembic upgrade head
-
-# 开发模式启动
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-后端启动后：
+启动后可访问：
+- Swagger 文档：`http://localhost:8000/docs`
+- 健康检查：`http://localhost:8000/health`
 
-- API 根地址：`http://localhost:8000`
-- Swagger：`http://localhost:8000/docs`
-- ReDoc：`http://localhost:8000/redoc`
-
-### 6. 启动前端
+### 3. 启动前端
 
 ```bash
 cd frontend
 npm ci
 
-# 开发环境 API 地址
 cat > .env.local <<'EOF'
 VITE_API_BASE_URL=http://localhost:8000
 EOF
@@ -403,312 +282,68 @@ EOF
 npm run dev
 ```
 
-前端启动后：
+常用前端校验命令：
 
-- 前台：`http://localhost:5173`
-- 管理后台：`http://localhost:5173/admin` 或按前端路由实际配置访问
+```bash
+cd frontend
+npx tsc --noEmit   # 类型检查
+npm test           # Vitest 测试
+npm run build      # 生产构建（生产环境需确保 VITE_API_BASE_URL 为空字符串）
+```
 
 ---
 
 ## 🔗 API 路由概览
 
-后端 API 统一挂载在 `/api/v1` 下，生产环境由 Nginx 将 `/api` 反向代理到后端。
+所有后端接口挂载在 `/api/v1` 下（健康检查为 `/health`）：
 
 | 模块 | 路径前缀 | 说明 |
 |---|---|---|
-| 认证 | `/api/v1/auth` | 登录、Token、当前用户 |
-| 管理员 | `/api/v1/admins` | 管理员资料、权限相关 |
-| 文章 | `/api/v1/articles` | 文章 CRUD、归档、点赞、Markdown 上传 |
-| 评论 | `/api/v1/comments` | 评论、回复、审核、举报 |
-| 热点 | `/api/v1/hotspots` | AI 热点内容展示与管理 |
-| 论坛 | `/api/v1/forum` | 论坛主题与回复 |
-| Prompt | `/api/v1/prompts` | Prompt 模板管理 |
-| AI 聊天 | `/api/v1/chat` | AI 对话接口 |
-| Agent | `/api/v1/agent` | 管理后台 Agent 能力 |
-| 上传 | `/api/v1/upload` | 图片/文件上传 |
-| 统计 | `/api/v1/stats` | 访问统计与后台仪表盘 |
-| 设置 | `/api/v1/settings` | 站点设置 |
+| 认证 | `/api/v1/auth` | 登录、邮箱验证码、注册、Token 刷新、密码重置 |
+| 用户 | `/api/v1/users` | 用户资料、作者主页、收藏、通知、关注、前台投稿 |
+| 管理员 | `/api/v1/admins` | 管理员账号与后台管理接口 |
+| 文章 | `/api/v1/articles` | 文章 CRUD、归档、点赞、AI 导读卡、Markdown 导入 |
+| 热点 | `/api/v1/hotspots` | AI 热点列表/详情/来源/分类统计/后台管理 |
+| 热点流水线 | `/api/v1/hotspot-pipeline` | 手动触发（`/run`）、cron 触发（`/cron`）、运行状态（`/runs`） |
+| 评论 | `/api/v1/comments` | 评论、嵌套回复、点赞、举报、后台审核 |
+| 论坛 | `/api/v1/forum` | 版块、主题帖、回复、采纳解答、治理 |
+| Prompt | `/api/v1/prompts` | Prompt 提示词展示、投稿与审核 |
+| AI 聊天 | `/api/v1/chat` | 公开 A-RAG SSE 对话（`/message/agentic`）、会话历史、Prompt 实验室 |
+| 后台 Agent | `/api/v1/agent` | 管理后台 AI 运维助手流式对话与会话管理 |
+| 上传 | `/api/v1/upload` | 图片/头像/论坛附件上传与读取 |
+| 统计 | `/api/v1/stats` | PV/UV 访问统计与后台仪表盘 |
+| 站点设置 | `/api/v1/settings` | 站点基础信息与功能开关 |
 | 订阅 | `/api/v1/subscribe` | 邮件订阅与退订 |
 
 ---
 
-## 🧪 常用开发命令
+## 🚀 部署与 CI/CD
 
-### 后端
+本项目采用 **GitHub Actions 自动发布**：
 
-```bash
-cd backend
+1. 推送代码到 `master`（仅改动 `backend/` 或 `frontend/` 时触发；纯 `**/*.md` 或 `docs/**` 不会触发生产部署）。
+2. **`backend-checks`**：安装 Python 依赖并执行 `python backend/scripts/selfcheck_skills.py`。
+3. **`frontend-checks`**：在 Ubuntu Runner 上执行 `npm ci` → `npx tsc --noEmit` → `npm run build`，上传 `frontend-dist` Artifact。
+4. **`deploy`**（按 `git diff` 判定实际变更范围）：
+   - **后端**：SSH 到服务器执行 `scripts/ci/deploy_backend.sh` → `docker build` → 镜像内校验可导入与技能数 `> 50` → 合并环境变量切换容器 → 90s 健康检查与公网冒烟 → 失败自动回滚到前一容器。
+   - **前端**：下载 Artifact 打包 `scp` 上传 → 服务器执行 `scripts/ci/deploy_frontend.sh` → 三关结构校验 → 保留线上 `uploads/`、`data/`、`.well-known/` 与 3 天内旧 chunk → 原子替换 `/var/www/blog/dist` → 公网验 chunk → 失败自动回滚。
 
-# 启动开发服务
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-
-# 生成迁移
-alembic revision --autogenerate -m "describe change"
-
-# 应用迁移
-alembic upgrade head
-
-# 回滚一个迁移
-alembic downgrade -1
-```
-
-### 前端
-
-```bash
-cd frontend
-
-# 安装依赖
-npm ci
-
-# 开发服务
-npm run dev
-
-# 测试
-npm test
-
-# 生产构建
-npm run build
-
-# 本地预览构建结果
-npm run preview
-```
-
----
-
-## 🌐 部署指南
-
-更完整的生产部署说明见 [DEPLOY.md](./DEPLOY.md)。
-
-### 1. 前端构建
-
-生产环境前端建议使用相对 API 地址，让浏览器请求当前域名下的 `/api`，再由 Nginx 转发到后端。
-
-```bash
-cd frontend
-npm ci
-
-cat > .env.production <<'EOF'
-VITE_API_BASE_URL=
-EOF
-
-npm run build
-```
-
-构建后产物在：
-
-```text
-frontend/dist/
-```
-
-> ⚠️ 注意：不要把 `frontend/dist` 提交到 Git；也不要在生产服务器上执行构建。构建应在本地或 CI 完成，再同步产物。
-
-### 2. 后端生产启动示例
-
-```bash
-cd /data/My_Blog/backend
-source .venv/bin/activate
-alembic upgrade head
-
-gunicorn app.main:app \
-  -k uvicorn.workers.UvicornWorker \
-  -b 127.0.0.1:8000 \
-  --workers 2
-```
-
-### 3. Nginx 示例
-
-```nginx
-server {
-    listen 80;
-    server_name blog.example.com;
-
-    root /data/My_Blog/frontend/dist;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    location /api {
-        proxy_pass http://127.0.0.1:8000;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /uploads {
-        proxy_pass http://127.0.0.1:8000;
-    }
-}
-```
-
-### 4. 线上部署注意事项
-
-- `.env` 必须只放在线上服务器，不要提交到 Git。
-- `JWT_SECRET_KEY`、数据库密码、SMTP 授权码、模型 API Key 必须使用强随机值。
-- 生产环境建议 `DEBUG=false`。
-- 生产环境建议使用 systemd 管理后端服务。
-- Nginx 修改后执行 `nginx -t` 再 reload。
-- 前端构建产物如出现 `http://127.0.0.1:8000`，说明生产环境 API 地址配置有误，应确保 `VITE_API_BASE_URL=` 为空字符串。
-
----
-
-## 🗃️ 仓库管理说明
-
-本仓库追踪：
-
-- 后端源码
-- 前端源码
-- 数据库迁移脚本
-- 轻量静态资源
-- 文档和部署脚本
-
-本仓库不追踪：
-
-- `frontend/dist*` 构建产物
-- `node_modules/`
-- Python `.venv/`、`venv/`
-- `.env`、密钥、证书、Token
-- 日志文件
-- 上传文件、运行时临时目录
-- 大型 Live2D 模型资源、文章媒体资源
-
-如果未来需要管理大型媒体资源，建议使用：
-
-1. 对象存储/CDN，例如 OSS、COS、S3、R2；或
-2. Git LFS；或
-3. 单独资源仓库。
-
----
-
-## 🔐 安全建议
-
-- 管理员密码不要使用默认值。
-- JWT Secret 每个环境独立生成。
-- 数据库账号只授予当前库所需权限。
-- 上传目录应限制可执行权限，避免脚本上传后被执行。
-- OpenAI-compatible API Key 不应暴露到前端。
-- SMTP 使用授权码，不要使用邮箱登录密码。
-- 对外公开部署时建议开启 HTTPS。
-- 定期执行依赖审计，例如 `npm audit`。
+> 详细运维手册、服务器目录约定、高产档流水线参数与历史排障记录见 [AGENTS.md](./AGENTS.md)。
 
 ---
 
 ## 🧯 常见问题
 
-### 1. 前端请求到了 `127.0.0.1:8000`
-
-生产构建时 `VITE_API_BASE_URL` 配置不正确。生产环境应使用：
-
-```ini
-VITE_API_BASE_URL=
-```
-
-然后重新构建前端并部署 `dist`。
-
-### 2. 数据库连接失败
-
-检查：
-
-- MySQL 是否启动
-- `DB_HOST` / `DB_PORT` 是否正确
-- 用户名密码是否正确
-- 数据库是否已创建
-- 线上端口是否与 `.env` 一致
-
-### 3. Alembic 迁移失败
-
-检查：
-
-- `backend/.env` 是否存在
-- 数据库连接 URL 是否正确
-- 当前数据库是否已有手工改动导致 schema 不一致
-
-### 4. 登录失败或 Token 异常
-
-检查：
-
-- 管理员账号是否初始化成功
-- `JWT_SECRET_KEY` 是否变更导致旧 Token 失效
-- 浏览器 localStorage 是否残留旧 Token
-
-### 5. 上传失败
-
-检查：
-
-- `UPLOAD_DIR` 是否存在
-- 后端进程是否有写权限
-- Nginx 是否正确代理 `/uploads`
-- 文件大小是否超过 `MAX_UPLOAD_SIZE_MB`
-
-### 6. 邮件发送失败
-
-检查：
-
-- SMTP 服务是否开启
-- 是否使用授权码而不是登录密码
-- SSL/端口配置是否匹配
-- 发件邮箱是否被服务商限制
-
-### 7. Vite 构建出现大 chunk 警告
-
-这通常不影响构建成功。后续可以通过动态导入或 `manualChunks` 拆分 Mermaid、XMind、Markdown 编辑器等较重依赖。
-
----
-
-## ✅ 当前验证状态
-
-最近一次整理仓库时已验证：
-
-```bash
-cd frontend
-npm ci
-npm run build
-```
-
-结果：前端生产构建通过。
-
-已知非阻塞项：
-
-- `npm audit` 有依赖漏洞提示，需要后续评估升级。
-- Vite 有大 chunk 警告，需要后续按需拆包优化。
-
----
-
-## 🗺️ 后续优化方向
-
-- [ ] 补充 `.env.example`
-- [ ] 补充后端 pytest 测试
-- [ ] 为前端增加更多 Vitest/组件测试
-- [ ] 优化前端 chunk 拆分，降低首屏包体
-- [ ] 将文章媒体资源迁移到对象存储/CDN
-- [ ] 增加 CI：lint、test、build、依赖审计
-- [ ] 补充 OpenAPI 导出文档
-- [ ] 增强后台操作审计日志
+1. **前端请求打到了 `127.0.0.1:8000`**：生产构建时 `VITE_API_BASE_URL` 必须为空字符串，使请求走同域相对路径 `/api/v1/...`。
+2. **热点 worker 定时任务晚 8 小时才触发**：容器默认 UTC，宿主入队写入的 `scheduled_at` 为北京时间（CST），跨边界比较必须统一用北京时间（见 `backend/app/workers/hotspot_worker.py` 的 `_now_bj()`）。
+3. **写稿高峰推送后端导致任务重跑**：CI 重建 `qianxi-blog` 容器会中断正在进行的 `hotspot_worker` 任务（重启后自动回收重跑），尽量避开 `08:00–23:00`（CST）频繁推后端。
+4. **公网接口分页 `page_size` 传过大返回空**：接口 `page_size` 上限为 `100`，排查时请注意参数范围。
 
 ---
 
 ## 📄 License
 
-本项目当前 README 保留 MIT License 标识。如需正式开源，请补充 `LICENSE` 文件并确认授权范围。
-
----
-
-## 🙏 致谢
-
-感谢以下开源项目：
-
-- [FastAPI](https://fastapi.tiangolo.com/)
-- [React](https://react.dev/)
-- [Vite](https://vitejs.dev/)
-- [SQLAlchemy](https://www.sqlalchemy.org/)
-- [Alembic](https://alembic.sqlalchemy.org/)
-- [React Markdown](https://github.com/remarkjs/react-markdown)
-- [Mermaid](https://mermaid.js.org/)
-- [Lucide Icons](https://lucide.dev/)
-
----
+本项目采用 MIT License 协议（如需正式对外开源发行，请补充根目录 `LICENSE` 文件）。
 
 <p align="center">
   <strong>Made with ❤️ by 千禧</strong>
