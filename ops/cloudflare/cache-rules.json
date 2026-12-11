@@ -6,7 +6,7 @@
   "rules": [
     {
       "description": "Bypass cache for authenticated, admin, auth, chat, and agent API requests",
-      "expression": "(http.host eq \"blog.qianxi7988.me\" and (len(http.request.headers[\"authorization\"]) > 0 or starts_with(http.request.uri.path, \"/api/v1/admin\") or starts_with(http.request.uri.path, \"/api/v1/auth\") or starts_with(http.request.uri.path, \"/api/v1/chat/\") or starts_with(http.request.uri.path, \"/api/v1/agent/\") or starts_with(http.request.uri.path, \"/api/v1/user\")))",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and (any(http.request.headers.names[*] eq \"authorization\") or starts_with(http.request.uri.path, \"/api/v1/admin\") or starts_with(http.request.uri.path, \"/api/v1/auth\") or starts_with(http.request.uri.path, \"/api/v1/chat/\") or starts_with(http.request.uri.path, \"/api/v1/agent/\") or starts_with(http.request.uri.path, \"/api/v1/user\")))",
       "action": "set_cache_settings",
       "action_parameters": {
         "cache": false
@@ -48,7 +48,7 @@
     },
     {
       "description": "Cache public unauthenticated read-only API GETs respecting origin Cache-Control",
-      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and len(http.request.headers[\"authorization\"]) == 0 and (starts_with(http.request.uri.path, \"/api/v1/hotspots\") or starts_with(http.request.uri.path, \"/api/v1/articles\") or starts_with(http.request.uri.path, \"/api/v1/prompts\") or http.request.uri.path eq \"/api/v1/settings/public\" or http.request.uri.path eq \"/api/v1/stats/home-bootstrap\"))",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and not any(http.request.headers.names[*] eq \"authorization\") and (starts_with(http.request.uri.path, \"/api/v1/hotspots\") or starts_with(http.request.uri.path, \"/api/v1/articles\") or starts_with(http.request.uri.path, \"/api/v1/prompts\") or http.request.uri.path eq \"/api/v1/settings/public\" or http.request.uri.path eq \"/api/v1/stats/home-bootstrap\"))",
       "action": "set_cache_settings",
       "action_parameters": {
         "cache": true,
@@ -66,7 +66,7 @@
     },
     {
       "description": "Cache Phase 3 SEO static detail HTML pages (/hotspots/*, /articles/*) respecting origin Cache-Control",
-      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and len(http.request.headers[\"authorization\"]) == 0 and (starts_with(http.request.uri.path, \"/hotspots/\") or starts_with(http.request.uri.path, \"/articles/\") or starts_with(http.request.uri.path, \"/article/\")))",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and not any(http.request.headers.names[*] eq \"authorization\") and (starts_with(http.request.uri.path, \"/hotspots/\") or starts_with(http.request.uri.path, \"/articles/\") or starts_with(http.request.uri.path, \"/article/\")))",
       "action": "set_cache_settings",
       "action_parameters": {
         "cache": true,
