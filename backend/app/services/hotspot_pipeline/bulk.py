@@ -159,7 +159,7 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
         import difflib
         _t0 = str(plan.get("title") or "")
         _worst = max(((difflib.SequenceMatcher(None, _t0, rt).ratio(), rt) for rt in _recent), default=(0.0, ""))
-        if _worst[0] >= 0.82:
+        if _worst[0] >= 0.75:
             try:
                 _r2 = await _llm(temperature=0.7).ainvoke([
                     HumanMessage(content=(

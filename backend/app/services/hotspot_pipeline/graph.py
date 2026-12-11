@@ -124,7 +124,7 @@ BULK_PROFILE = {
     "min_score": 80,
     "max_revision": 1,
     "fallback_score": 76,
-    "research_calls": 10,
+    "research_calls": 14,
 }
 
 
@@ -485,6 +485,36 @@ async def research(state: PipelineState) -> dict:
             if len(sources) >= 8:
                 break
 
+    # 参考来源兜底（2026-12-11）：不足 4 条时补真实检索，绝不编造 URL
+    if len(sources) < 4:
+        _title = str((RUN_CTX.get("bulk_topic") or {}).get("title") or state.get("topic") or "")[:80]
+        _aid = str((RUN_CTX.get("bulk_topic") or {}).get("external_id") or "")
+        _have = {str(s.get("url") or "") for s in sources}
+        _extra: list[dict] = []
+        if _title:
+            try:
+                _gh = await RESEARCH_TOOLS_BY_NAME["search_github"].ainvoke({"query": _title})
+                for _u in re.findall(r"https://github\.com/[\w.\-]+/[\w.\-]+", str(_gh)):
+                    if _u in _have:
+                        continue
+                    _have.add(_u)
+                    _extra.append({"name": "GitHub " + _u.split("github.com/")[-1], "url": _u, "kind": "repo", "facts": ["同名或相关仓库（自动补检索）"]})
+                    if len(sources) + len(_extra) >= 4:
+                        break
+            except Exception as _exc:  # noqa: BLE001
+                _log(f"补检索 GitHub 失败: {str(_exc)[:80]}")
+        if _aid and len(sources) + len(_extra) < 4:
+            _hf = f"https://huggingface.co/papers/{_aid}"
+            if _hf not in _have:
+                try:
+                    _txt = str(await RESEARCH_TOOLS_BY_NAME["fetch_url"].ainvoke({"url": _hf}))
+                    if "失败" not in _txt[:30]:
+                        _extra.append({"name": f"HuggingFace Papers {_aid}", "url": _hf, "kind": "paper", "facts": [ln.strip() for ln in _txt.splitlines() if len(ln.strip()) > 30][:3]})
+                except Exception as _exc:  # noqa: BLE001
+                    _log(f"补检索 HF 失败: {str(_exc)[:80]}")
+        if _extra:
+            sources = list(sources) + _extra[: max(0, 4 - len(sources))]
+            _log(f"参考来源不足，补 {len(_extra)} 条真实检索结果")
     _log(f"检索完成: {len(sources)} 份资料")
     return {"sources": sources, "log": [f"检索完成: {len(sources)} 份资料"]}
 
