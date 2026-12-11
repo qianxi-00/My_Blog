@@ -85,56 +85,79 @@ pre:hover {
 .prose table {
   border-collapse: collapse;
   width: 100%;
-  border-radius: 12px;
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+  border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  border: 1px solid rgba(226, 232, 240, 0.85);
+  box-shadow: none;
 }
 
 .prose table thead {
-  background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+  background-image: none;
+  background-color: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
 }
 
 .prose table th {
-  padding: 12px 16px;
+  padding: 10px 14px;
   text-align: left;
-  color: white;
+  color: #334155;
   font-weight: 600;
+  font-size: 0.8125rem;
+  letter-spacing: 0.02em;
 }
 
 .prose table td {
-  padding: 12px 16px;
+  padding: 10px 14px;
   text-align: left;
   border: none;
+  color: #334155;
 }
 
 .prose table tbody tr {
-  border-bottom: 1px solid #e2e8f0;
-  transition: background-color 0.2s ease;
+  border-bottom: 1px solid rgba(226, 232, 240, 0.8);
+  transition: background-color 0.16s ease;
+}
+
+.prose table tbody tr:last-child {
+  border-bottom: none;
 }
 
 .prose table tbody tr:hover {
-  background-color: #f8fafc;
+  background-color: rgba(248, 250, 252, 0.9);
 }
 
 .prose table tbody tr:nth-child(even) {
-  background-color: #f1f5f9;
+  background-color: rgba(248, 250, 252, 0.5);
 }
 
 /* ===== Dark Mode 表格适配 ===== */
 .dark .prose table {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+  border-color: #1e293b;
+  box-shadow: none;
 }
 
-.dark .prose table tbody tr {
+.dark .prose table thead {
+  background-image: none;
+  background-color: rgba(30, 41, 59, 0.85);
   border-bottom-color: #334155;
 }
 
+.dark .prose table th {
+  color: #e2e8f0;
+}
+
+.dark .prose table tbody tr {
+  border-bottom-color: rgba(51, 65, 85, 0.6);
+}
+
 .dark .prose table tbody tr:hover {
-  background-color: #1e293b;
+  background-color: rgba(30, 41, 59, 0.6);
 }
 
 .dark .prose table tbody tr:nth-child(even) {
-  background-color: #0f172a;
+  background-color: rgba(15, 23, 42, 0.45);
 }
 
 .dark .prose table td {
@@ -144,53 +167,40 @@ pre:hover {
 /* 图片美化 */
 figure img {
   border-radius: 12px;
-  transition: transform 0.3s ease, box-shadow 0.3s ease, filter 0.3s ease;
+  transition: transform 0.25s ease, box-shadow 0.25s ease;
 }
 
 figure img:hover {
-  transform: scale(1.02);
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.15);
-  filter: brightness(1.05);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.1);
 }
 
 .dark figure img:hover {
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
-  filter: brightness(1.1);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
 }
 
-/* 块引用美化 */
+/* 块引用美化（克制天蓝细边 + 柔和浅底，无重阴影） */
 blockquote {
-  border-left: 4px solid #0284c7;
-  background-color: #f0f9ff;
+  border-left: 3px solid #0ea5e9;
+  background-color: #f8fafc;
   border-radius: 0 8px 8px 0;
-  padding: 16px;
-  margin: 24px 0;
-  font-style: italic;
+  padding: 14px 18px;
+  margin: 22px 0;
+  font-style: normal;
 }
 
 blockquote p {
   margin: 0;
-  color: #1e293b;
-}
-
-blockquote:hover {
-  box-shadow: inset 4px 0 0 #0284c7, 0 4px 12px rgba(2, 132, 199, 0.1);
-  background-color: rgba(240, 249, 255, 0.8);
+  color: #334155;
 }
 
 /* ===== Dark Mode 块引用 ===== */
 .dark blockquote {
-  background-color: #0f172a;
-  border-left-color: #0ea5e9;
+  background-color: rgba(30, 41, 59, 0.45);
+  border-left-color: #38bdf8;
 }
 
 .dark blockquote p {
   color: #cbd5e1;
-}
-
-.dark blockquote:hover {
-  box-shadow: inset 4px 0 0 #0ea5e9, 0 4px 12px rgba(14, 165, 233, 0.15);
-  background-color: #0f172a;
 }
 
 /* 链接美化 */
@@ -217,7 +227,7 @@ a:hover {
   color: #7dd3fc;
 }
 
-/* 列表美化 */
+/* 列表美化（移除正文 li:hover 位移抖动） */
 ul, ol {
   margin: 16px 0;
   padding-left: 24px;
@@ -227,22 +237,10 @@ li {
   margin: 8px 0;
   color: #334155;
   line-height: 1.8;
-  transition: color 0.2s ease, transform 0.2s ease;
-}
-
-/* 十三期：li:hover 的全站列表悬停位移收窄到正文 .prose 内——
-   原全局规则波及导航菜单/目录/评论区，整个页面都在抖 */
-.prose li:hover {
-  color: #0284c7;
-  transform: translateX(2px);
 }
 
 .dark .prose li {
   color: #cbd5e1;
-}
-
-.dark .prose li:hover {
-  color: #38bdf8;
 }
 
 /* 平滑滚动 */
@@ -301,6 +299,57 @@ em {
 
 .dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
   background: linear-gradient(180deg, #0ea5e9 0%, #0284c7 100%);
+}
+
+/* ===== 阅读大纲超细 4px 滚动条与边缘渐隐遮罩 ===== */
+.toc-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+
+.toc-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.toc-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.toc-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+  transition: background-color 0.2s ease;
+}
+
+.toc-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.55);
+}
+
+.dark .toc-scrollbar {
+  scrollbar-color: rgba(71, 85, 105, 0.45) transparent;
+}
+
+.dark .toc-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(71, 85, 105, 0.45);
+}
+
+.dark .toc-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.7);
+}
+
+.toc-fade-mask {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), transparent 100%);
+}
+
+.toc-fade-mask-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 24px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 24px, #000 100%);
+}
+
+.toc-fade-mask-both {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 24px, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 24px, #000 calc(100% - 28px), transparent 100%);
 }
 
 /* 响应式优化 */
@@ -496,9 +545,16 @@ html {
   .skeleton::after,
   .fade-up,
   .stagger-in > *,
-  .card-lift {
+  .card-lift,
+  .toc-item,
+  .prose table tbody tr,
+  figure img {
     animation: none !important;
     transition: none !important;
+  }
+
+  .reading-progress-bar {
+    display: none !important;
   }
 }
 
@@ -513,12 +569,12 @@ html {
 }
 
 .prerendered-article h2 {
-  border-bottom: 2px solid rgba(14, 165, 233, 0.16);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.85);
   padding-bottom: 0.65rem;
 }
 
 .dark .prerendered-article h2 {
-  border-bottom-color: #334155;
+  border-bottom-color: #1e293b;
 }
 
 .prerendered-article :not(pre) > code {
@@ -586,23 +642,64 @@ html {
   height: auto;
 }
 
-/* KaTeX 块级公式横向防溢出 */
-.prerendered-article .katex-display {
+/* KaTeX 块级公式横向防溢出：内层 .katex-display 保持 visible，消除短公式/编号公式常驻滚动条；超宽矩阵由外层 wrapper 平滑滚动 */
+.prerendered-article .katex-display,
+.prose .katex-display {
+  overflow: visible !important;
+  margin: 0.25rem 0 !important;
+  padding: 0 !important;
+}
+
+.prerendered-article .katex-display-wrapper,
+.prose .katex-display-wrapper {
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 0.5rem 0;
+  padding: 0.4rem 0.25rem;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.4) transparent;
+}
+
+.prerendered-article .katex-display-wrapper::-webkit-scrollbar,
+.prose .katex-display-wrapper::-webkit-scrollbar {
+  height: 4px;
+}
+
+.prerendered-article .katex-display-wrapper::-webkit-scrollbar-track,
+.prose .katex-display-wrapper::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.prerendered-article .katex-display-wrapper::-webkit-scrollbar-thumb,
+.prose .katex-display-wrapper::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+}
+
+.prerendered-article .katex-display-wrapper::-webkit-scrollbar-thumb:hover,
+.prose .katex-display-wrapper::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(14, 165, 233, 0.6);
+}
+
+.dark .prerendered-article .katex-display-wrapper,
+.dark .prose .katex-display-wrapper {
+  scrollbar-color: rgba(71, 85, 105, 0.45) transparent;
+}
+
+.dark .prerendered-article .katex-display-wrapper::-webkit-scrollbar-thumb,
+.dark .prose .katex-display-wrapper::-webkit-scrollbar-thumb {
+  background-color: rgba(71, 85, 105, 0.45);
 }
 
 /* 表格容器横向滚动防撑破布局 */
 .prerendered-article .table-wrapper {
   margin: 1.5rem 0;
   overflow-x: auto;
-  border-radius: 0.75rem;
-  border: 1px solid #e2e8f0;
+  border-radius: 0.625rem;
+  border: 1px solid rgba(226, 232, 240, 0.85);
 }
 
 .dark .prerendered-article .table-wrapper {
-  border-color: #334155;
+  border-color: #1e293b;
 }
 
 /* 补充更多 highlight.js 词法高亮色，保证暗底高对比度 */

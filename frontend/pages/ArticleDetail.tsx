@@ -21,6 +21,11 @@ import { getFileUrl } from '../api/config';
 import FloatingActions from '../components/FloatingActions';
 import ArticleSidebar from '../components/ArticleSidebar';
 import Avatar from '../components/Avatar';
+import ReadingOutline, {
+  ReadingOutlineMobileDrawer,
+  ReadingOutlineTrigger,
+} from '../components/ReadingOutline';
+import ReadingProgressBar from '../components/ReadingProgressBar';
 import { extractHeadingsFromMarkdown } from '../utils/headings';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useAuth } from '../contexts/AuthContext';
@@ -134,27 +139,37 @@ const ArticleDetail: React.FC = () => {
     return extractHeadingsFromMarkdown(article.content_md);
   }, [article?.toc, article?.content_md]);
 
+  const activeHeadingIndex = useMemo(
+    () => headings.findIndex((h) => h.id === activeHeading),
+    [headings, activeHeading],
+  );
+
   useEffect(() => {
-    if (headings.length === 0) return;
+    if (headings.length === 0) {
+      setActiveHeading('');
+      return;
+    }
 
     const handleScroll = () => {
-      const headingElements = headings.map(h => ({
-        id: h.id,
-        element: document.getElementById(h.id)
-      })).filter(h => h.element);
+      const headingElements = headings
+        .map(h => ({
+          id: h.id,
+          element: document.getElementById(h.id)
+        }))
+        .filter(h => h.element);
+
+      if (headingElements.length === 0) return;
 
       if ((window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 150) {
-        if (headings.length > 0) {
-          setActiveHeading(headings[headings.length - 1].id);
-          return;
-        }
+        setActiveHeading(headingElements[headingElements.length - 1].id);
+        return;
       }
 
-      let current = '';
+      let current = headingElements[0].id;
       for (const { id: headingId, element } of headingElements) {
         if (element) {
           const rect = element.getBoundingClientRect();
-          if (rect.top < 120) {
+          if (rect.top < 140) {
             current = headingId;
           }
         }
@@ -434,7 +449,7 @@ const ArticleDetail: React.FC = () => {
     return (
       <div key={reply.id} className={`py-3 transition-colors ${
         reply.is_admin_reply
-          ? 'rounded-xl bg-gradient-to-r from-cyan-50/60 to-purple-50/40 dark:from-cyan-900/10 dark:to-purple-900/10 border-l-4 border-cyan-500 px-3 -mx-1 my-0.5'
+          ? 'rounded-xl bg-primary-50/50 dark:bg-primary-500/5 border border-primary-200/60 dark:border-primary-500/20 border-l-[3px] border-l-primary-500 dark:border-l-primary-400 px-3.5 my-1'
           : ''
       }`}>
         <div className="flex gap-3">
@@ -444,7 +459,7 @@ const ArticleDetail: React.FC = () => {
             <img
               src={getFileUrl(reply.avatar_url) || `https://api.dicebear.com/7.x/avataaars/svg?seed=${getCommentDisplayName(reply)}`}
               alt={getCommentDisplayName(reply)}
-              className={`w-7 h-7 rounded-full bg-slate-200 dark:bg-slate-700 flex-shrink-0 transition-colors ${reply.is_admin_reply ? 'ring-2 ring-cyan-400/60' : ''}`}
+              className={`w-7 h-7 rounded-full bg-slate-200 dark:bg-slate-700 flex-shrink-0 transition-colors ${reply.is_admin_reply ? 'ring-2 ring-primary-400/60' : ''}`}
             />
           )}
           <div className="flex-1 min-w-0">
@@ -453,11 +468,11 @@ const ArticleDetail: React.FC = () => {
                 {getCommentDisplayName(reply)}
               </span>
               {reply.is_admin_reply ? (
-                <span className="px-1.5 py-0.5 text-[10px] bg-gradient-to-r from-cyan-500 to-purple-500 text-white rounded transition-colors">作者</span>
+                <span className="px-1.5 py-0.5 text-[10px] bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-500/30 rounded font-medium transition-colors">作者</span>
               ) : reply.user && (
-                <span className="px-1.5 py-0.5 text-[10px] bg-cyan-50 dark:bg-cyan-900/30 text-cyan-600 dark:text-cyan-400 rounded border border-cyan-100 dark:border-cyan-800 transition-colors">用户</span>
+                <span className="px-1.5 py-0.5 text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded border border-slate-200/80 dark:border-slate-700 transition-colors">用户</span>
               )}
-              <span className="text-xs text-slate-400 dark:text-slate-500 transition-colors">{new Date(reply.created_at).toLocaleDateString('zh-CN')}</span>
+              <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums transition-colors">{new Date(reply.created_at).toLocaleDateString('zh-CN')}</span>
             </div>
             {isLong && !isTextExpanded ? (
               <div>
@@ -473,7 +488,7 @@ const ArticleDetail: React.FC = () => {
             <div className="flex items-center gap-4 mt-2 text-xs text-slate-400 dark:text-slate-500">
               <button
                 onClick={() => handleLike(reply.id)}
-                className={`flex items-center gap-1 hover:text-red-500 transition-colors ${likedComments.has(reply.id) ? 'text-red-500' : ''}`}
+                className={`flex items-center gap-1 hover:text-red-500 transition-colors tabular-nums ${likedComments.has(reply.id) ? 'text-red-500' : ''}`}
               >
                 <Icons.Heart
                   key={`${reply.id}-${likedComments.has(reply.id)}`}
@@ -521,21 +536,21 @@ const ArticleDetail: React.FC = () => {
   };
 
   const renderReplyForm = (targetId: number, displayName: string) => (
-    <div className="mt-4 bg-slate-50 dark:bg-slate-800 rounded-xl p-4 transition-colors">
+    <div className="mt-4 bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 rounded-xl p-4 transition-colors">
       {!isAuthenticated && (
         <input
           type="text"
           placeholder="你的昵称"
           value={replyNickname}
           onChange={(e) => setReplyNickname(e.target.value)}
-          className="w-full bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none mb-3 dark:text-white transition-colors"
+          className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg px-3 py-2 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none mb-3 dark:text-white transition-colors"
         />
       )}
       <textarea
         placeholder={`回复 @${displayName}...`}
         value={replyText}
         onChange={(e) => setReplyText(e.target.value)}
-        className="w-full bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg p-3 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none resize-none h-20 dark:text-white transition-colors"
+        className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg p-3 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none resize-none h-20 dark:text-white transition-colors"
       ></textarea>
       <div className="flex justify-end gap-2 mt-2">
         <button onClick={() => setReplyingTo(null)} className="px-3 py-1.5 text-sm text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">取消</button>
@@ -553,7 +568,7 @@ const ArticleDetail: React.FC = () => {
     return (
       <div key={comment.id} className={`py-5 border-b border-slate-100 dark:border-slate-800 last:border-b-0 transition-colors ${
         comment.is_admin_reply
-          ? 'rounded-xl bg-gradient-to-r from-cyan-50/60 to-purple-50/40 dark:from-cyan-900/10 dark:to-purple-900/10 border-l-4 border-cyan-500 px-4 -mx-2 my-1'
+          ? 'rounded-xl bg-primary-50/50 dark:bg-primary-500/5 border border-primary-200/60 dark:border-primary-500/20 border-l-[3px] border-l-primary-500 dark:border-l-primary-400 px-4 my-1.5'
           : ''
       }`}>
         <div className="flex gap-3">
@@ -563,7 +578,7 @@ const ArticleDetail: React.FC = () => {
             <img
               src={getFileUrl(comment.avatar_url) || `https://api.dicebear.com/7.x/avataaars/svg?seed=${getCommentDisplayName(comment)}`}
               alt={getCommentDisplayName(comment)}
-              className={`w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-700 flex-shrink-0 transition-colors ${comment.is_admin_reply ? 'ring-2 ring-cyan-400/60' : ''}`}
+              className={`w-10 h-10 rounded-full bg-slate-200 dark:bg-slate-700 flex-shrink-0 transition-colors ${comment.is_admin_reply ? 'ring-2 ring-primary-400/60' : ''}`}
             />
           )}
           <div className="flex-1 min-w-0">
@@ -572,11 +587,11 @@ const ArticleDetail: React.FC = () => {
                 {getCommentDisplayName(comment)}
               </span>
               {comment.is_admin_reply ? (
-                <span className="px-2 py-0.5 text-[10px] bg-gradient-to-r from-cyan-500 to-purple-500 text-white rounded-full font-medium transition-colors shadow-sm">作者</span>
+                <span className="px-2 py-0.5 text-[10px] bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-500/30 rounded font-medium transition-colors">作者</span>
               ) : comment.user && (
-                <span className="px-2 py-0.5 text-[10px] bg-cyan-50 dark:bg-cyan-900/30 text-cyan-600 dark:text-cyan-400 rounded-full font-medium border border-cyan-100 dark:border-cyan-800 transition-colors">用户</span>
+                <span className="px-2 py-0.5 text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded font-medium border border-slate-200/80 dark:border-slate-700 transition-colors">用户</span>
               )}
-              <span className="text-xs text-slate-400 dark:text-slate-500 transition-colors">{new Date(comment.created_at).toLocaleDateString('zh-CN')}</span>
+              <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums transition-colors">{new Date(comment.created_at).toLocaleDateString('zh-CN')}</span>
             </div>
             {comment.content.length > COMMENT_MAX_LEN && !expandedTexts.has(comment.id) ? (
               <div>
@@ -682,102 +697,90 @@ const ArticleDetail: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen bg-gradient-to-b from-slate-50 to-white dark:from-slate-900 dark:to-slate-900 transition-colors duration-300">
+    <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300">
+      <ReadingProgressBar />
+
       <div className="max-w-screen-2xl mx-auto flex gap-0">
         {/* 侧边栏目录 */}
-        {headings.length > 2 && (
-          <aside className="hidden xl:block w-64 flex-shrink-0 pt-12 ml-8">
-            <div className="sticky top-28 pl-4 border-l border-slate-200 dark:border-slate-800 transition-colors">
-              <div className="text-sm font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-4 pl-2 flex items-center gap-2 transition-colors">
-                <span className="text-xl">📑</span> 大纲
-              </div>
-              <nav className="space-y-1 text-sm max-h-[70vh] overflow-y-auto pr-2 custom-scrollbar">
-                {headings.map((heading, idx) => (
-                  <a
-                    key={`${heading.id}-${idx}`}
-                    href={`#${heading.id}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      document.getElementById(heading.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    }}
-                    className={`block py-1.5 px-3 rounded-lg transition-all border-l-2 -ml-[1px] text-sm ${activeHeading === heading.id
-                      ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-400 font-semibold'
-                      : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-slate-300 dark:hover:border-slate-700'
-                      }`}
-                    style={{ paddingLeft: `${12 + (heading.level - 1) * 12}px` }}
-                  >
-                    {heading.text}
-                  </a>
-                ))}
-              </nav>
-            </div>
-          </aside>
+        {headings.length > 1 && (
+          <ReadingOutline
+            headings={headings}
+            activeId={activeHeading}
+            asideClassName="hidden xl:block w-60 flex-shrink-0 pt-8 ml-6"
+          />
         )}
 
         {/* 主要内容 */}
         <main className="flex-1 min-w-0">
-          <div className="max-w-4xl mx-auto lg:mx-0 lg:ml-12 px-4 sm:px-6 py-10 sm:py-16 relative">
+          <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 relative">
 
-            {/* 面包屑 */}
-            <div className="mb-8">
-              <div className="flex items-center justify-between gap-3 mb-6">
+            {/* 面包屑与文章头 */}
+            <div className="mb-6">
+              <div className="flex items-center justify-between gap-3 mb-5">
                 <button
+                  type="button"
                   onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/articles')}
-                  className="inline-flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 group transition-colors"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 group transition-colors"
                 >
-                  <Icons.ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
+                  <Icons.ArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
                   返回
                 </button>
 
-                {headings.length > 2 && (
-                  <button
+                {headings.length > 1 && (
+                  <ReadingOutlineTrigger
+                    count={headings.length}
+                    activeIndex={activeHeadingIndex}
                     onClick={() => setShowMobileTOC(true)}
-                    className="xl:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 bg-white/70 dark:bg-slate-800/60 hover:border-cyan-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors"
-                  >
-                    <span>📑</span> 目录
-                  </button>
+                  />
                 )}
               </div>
 
-              <h1 className="text-3xl sm:text-4xl sm:leading-tight font-bold text-slate-900 dark:text-white mb-6 transition-colors">
-                {article.is_pinned && <span className="text-amber-500 mr-2" title="置顶文章">📌</span>}
+              <h1 className="text-3xl sm:text-4xl sm:leading-tight tracking-tight font-bold text-slate-900 dark:text-white mb-5 transition-colors">
+                {article.is_pinned && (
+                  <span
+                    className="inline-flex items-center align-middle mr-2.5 px-2 py-0.5 rounded-md text-xs font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/20"
+                    title="置顶文章"
+                  >
+                    置顶
+                  </span>
+                )}
                 {article.title}
               </h1>
 
-              <div className="flex flex-wrap items-center gap-4 text-sm text-slate-500 dark:text-slate-400 transition-colors">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs sm:text-sm text-slate-500 dark:text-slate-400 transition-colors">
                 <div className="flex items-center gap-2">
                   <img
                     src={getFileUrl(article.author?.avatar_url) || `https://api.dicebear.com/7.x/notionists/svg?seed=${article.author?.username || 'admin'}`}
-                    className="w-8 h-8 rounded-full border border-slate-200 dark:border-slate-700 transition-colors"
+                    className="w-7 h-7 rounded-full border border-slate-200/80 dark:border-slate-700 transition-colors"
                     alt="Author"
                   />
                   <span className="font-medium text-slate-700 dark:text-slate-200">{article.author?.display_name || article.author?.username || '管理员'}</span>
                 </div>
-                <span className="text-slate-300 dark:text-slate-700">|</span>
-                <span className="flex items-center gap-1">
-                  <Icons.Calendar className="w-3.5 h-3.5" />
+                <span className="text-slate-300 dark:text-slate-700">/</span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Icons.Calendar className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                   {article.published_at ? new Date(article.published_at).toLocaleDateString('zh-CN') : '未发布'}
                 </span>
-                <span className="text-slate-300 dark:text-slate-700">|</span>
-                <span className="flex items-center gap-1">
-                  <Icons.Clock className="w-3.5 h-3.5" />
+                <span className="text-slate-300 dark:text-slate-700">/</span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Icons.Clock className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                   {article.read_time_minutes || 5} 分钟阅读
                 </span>
-                <span className="text-slate-300 dark:text-slate-700">|</span>
-                <span className="flex items-center gap-1" title="阅读量">
-                  <Icons.Eye className="w-3.5 h-3.5" />
+                <span className="text-slate-300 dark:text-slate-700">/</span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums" title="阅读量">
+                  <Icons.Eye className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                   {article.view_count}
                 </span>
               </div>
             </div>
 
             {/* 文章内容 */}
-            <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/60 dark:border-slate-700/60 shadow-sm p-6 sm:p-10 mb-8 transition-all hover:shadow-md">
+            <div className="bg-white dark:bg-slate-900/90 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-8 md:p-10 mb-8 transition-colors">
               {article.summary && (
-                <div className="bg-slate-50 dark:bg-slate-900/50 border-l-4 border-cyan-500 rounded-r-lg p-5 mb-8 transition-colors">
-                  <div className="flex gap-3">
-                    <span className="text-2xl">💡</span>
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed italic text-[15px] transition-colors">{article.summary}</p>
+                <div className="bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 border-l-[3px] border-l-primary-500 dark:border-l-primary-400 rounded-xl p-4 sm:p-5 mb-7 transition-colors">
+                  <div className="flex items-start gap-3">
+                    <Icons.FileText className="w-4 h-4 text-primary-500 dark:text-primary-400 shrink-0 mt-1" />
+                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[15px] transition-colors">{article.summary}</p>
                   </div>
                 </div>
               )}
@@ -792,22 +795,23 @@ const ArticleDetail: React.FC = () => {
                     }));
                   };
                   return (
-                    <div className="mb-8 rounded-2xl border border-cyan-100 dark:border-cyan-900/50 bg-gradient-to-br from-cyan-50/70 via-white/40 to-purple-50/50 dark:from-cyan-900/15 dark:via-slate-800/40 dark:to-purple-900/10 p-5 transition-colors">
-                      <div className="flex items-center gap-2 mb-2">
-                        <span className="text-xl">🧭</span>
-                        <span className="font-bold text-slate-800 dark:text-slate-100">太长不看</span>
+                    <div className="mb-7 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-5 transition-colors">
+                      <div className="flex items-center gap-2 mb-2.5">
+                        <Icons.Sparkles className="w-4 h-4 text-primary-500 dark:text-primary-400" />
+                        <span className="text-sm font-semibold text-slate-900 dark:text-white tracking-tight">太长不看</span>
                       </div>
-                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed mb-3 text-[15px]">{intro.summary}</p>
-                      <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-1.5">想深入？点一下，小魄罗带你追问 ↓</div>
+                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed mb-3.5 text-[15px]">{intro.summary}</p>
+                      <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">想深入？点击问题让小魄罗继续追问</div>
                       <div className="flex flex-wrap gap-2">
                         {intro.questions.map((q: string, i: number) => (
                           <button
                             key={i}
                             type="button"
                             onClick={() => askPoro(q)}
-                            className="group inline-flex items-center gap-1.5 rounded-full border border-cyan-200 dark:border-cyan-800/60 bg-white/80 dark:bg-slate-800/70 px-3.5 py-1.5 text-xs font-medium text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/40 hover:-translate-y-0.5 transition-all"
+                            className="group inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
                           >
-                            <span>💬 {q}</span>
+                            <Icons.MessageSquare className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400 shrink-0" />
+                            <span>{q}</span>
                           </button>
                         ))}
                       </div>
@@ -818,7 +822,7 @@ const ArticleDetail: React.FC = () => {
                 }
               })()}
 
-              <article className="prose prose-slate dark:prose-invert prose-lg max-w-none prose-headings:scroll-mt-24 prose-a:text-cyan-600 dark:prose-a:text-cyan-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl prose-img:shadow-md transition-colors">
+              <article className="prose prose-slate dark:prose-invert prose-lg max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors">
                 {hasPreRendered ? (
                   <PreRenderedArticle html={article.rendered_html as string} className="!max-w-none" />
                 ) : article.content_md ? (
@@ -832,37 +836,39 @@ const ArticleDetail: React.FC = () => {
             </div>
 
             {/* 文章底部标签与分享 */}
-            <div className="border-t border-slate-100 dark:border-slate-800 pt-8 mb-10 transition-colors">
+            <div className="border-t border-slate-200/80 dark:border-slate-800 pt-6 mb-8 transition-colors">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 {article.tags && article.tags.length > 0 ? (
                   <div className="flex items-center gap-2 flex-wrap">
                     <Icons.Tags className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-colors" />
                     {article.tags.map(tag => (
                       <Link key={tag.id} to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                        className="px-3 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 rounded-full text-sm hover:bg-cyan-50 dark:hover:bg-cyan-900/30 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">
+                        className="px-2.5 py-1 bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 rounded-md text-xs font-medium hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline">
                         #{tag.name}
                       </Link>
                     ))}
                   </div>
                 ) : <div></div>}
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2.5">
                   <button
+                    type="button"
                     onClick={handleArticleLike}
-                    className={`flex items-center gap-2 px-4 py-2 rounded-full font-medium transition-all text-sm border ${articleLiked
-                      ? 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 border-red-100 dark:border-red-900/30'
-                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-red-200 dark:hover:border-red-800 hover:text-red-500 dark:hover:text-red-400'
+                    className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-medium transition-colors text-xs border tabular-nums ${articleLiked
+                      ? 'bg-red-50 dark:bg-red-500/10 text-red-600 dark:text-red-400 border-red-200 dark:border-red-500/30'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-red-200 dark:hover:border-red-500/40 hover:text-red-500 dark:hover:text-red-400'
                       }`}
                   >
-                    <Icons.ThumbsUp className={`w-4 h-4 ${articleLiked ? 'fill-current' : ''}`} />
+                    <Icons.ThumbsUp className={`w-3.5 h-3.5 ${articleLiked ? 'fill-current' : ''}`} />
                     <span>{articleLiked ? '已赞' : '点赞'}</span>
-                    <span className="bg-black/5 dark:bg-white/5 px-1.5 rounded text-xs transition-colors">{articleLikeCount}</span>
+                    <span className="bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-[11px] transition-colors">{articleLikeCount}</span>
                   </button>
                   <button
+                    type="button"
                     onClick={() => { navigator.clipboard.writeText(window.location.href); alert('链接已复制'); }}
-                    className="flex items-center gap-2 px-4 py-2 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/30 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-cyan-200 dark:hover:border-cyan-800 transition-all text-sm"
+                    className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors text-xs font-medium"
                   >
-                    <Icons.Share2 className="w-4 h-4" />
+                    <Icons.Share2 className="w-3.5 h-3.5" />
                     <span>分享</span>
                   </button>
                 </div>
@@ -870,22 +876,21 @@ const ArticleDetail: React.FC = () => {
             </div>
 
             {/* 上一篇/下一篇导航 */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-10">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-8">
               {prevArticle ? (
                 <Link
                   to={`/articles/${prevArticle.id}`}
                   onMouseEnter={() => prefetchArticleDetail(prevArticle.id)}
                   onFocus={() => prefetchArticleDetail(prevArticle.id)}
-                  className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden"
+                  className="group p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/50 transition-colors bg-white dark:bg-slate-900/90 relative overflow-hidden no-underline hover:no-underline"
                 >
-                  <div className="absolute top-0 left-0 w-1 h-full bg-slate-200 dark:bg-slate-700 group-hover:bg-cyan-400 transition-colors"></div>
-                  <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 mb-1 flex items-center gap-1 transition-colors">
+                  <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 mb-1 flex items-center gap-1 transition-colors">
                     <Icons.ArrowLeft className="w-3 h-3" /> 上一篇
                   </div>
-                  <div className="text-base font-medium text-slate-800 dark:text-slate-200 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 line-clamp-1 transition-colors">{prevArticle.title}</div>
+                  <div className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-1 transition-colors">{prevArticle.title}</div>
                 </Link>
               ) : (
-                <div className="p-5 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 flex items-center justify-center text-sm transition-colors">已是第一篇</div>
+                <div className="p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs transition-colors">已是第一篇</div>
               )}
 
               {nextArticle ? (
@@ -893,48 +898,47 @@ const ArticleDetail: React.FC = () => {
                   to={`/articles/${nextArticle.id}`}
                   onMouseEnter={() => prefetchArticleDetail(nextArticle.id)}
                   onFocus={() => prefetchArticleDetail(nextArticle.id)}
-                  className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden text-right"
+                  className="group p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/50 transition-colors bg-white dark:bg-slate-900/90 relative overflow-hidden text-right no-underline hover:no-underline"
                 >
-                  <div className="absolute top-0 right-0 w-1 h-full bg-slate-200 dark:bg-slate-700 group-hover:bg-cyan-400 transition-colors"></div>
-                  <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 mb-1 flex items-center gap-1 justify-end transition-colors">
+                  <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 mb-1 flex items-center gap-1 justify-end transition-colors">
                     下一篇 <Icons.ChevronRight className="w-3 h-3" />
                   </div>
-                  <div className="text-base font-medium text-slate-800 dark:text-slate-200 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 line-clamp-1 transition-colors">{nextArticle.title}</div>
+                  <div className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-1 transition-colors">{nextArticle.title}</div>
                 </Link>
               ) : (
-                <div className="p-5 rounded-xl border border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 text-slate-400 dark:text-slate-500 flex items-center justify-center text-sm transition-colors">已是最后一篇</div>
+                <div className="p-4 rounded-xl border border-slate-200/60 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs transition-colors">已是最后一篇</div>
               )}
             </div>
 
             {/* 评论区 */}
-            <div id="comments-section" className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200/60 dark:border-slate-700/60 shadow-sm p-6 sm:p-8 transition-all">
-              <h3 className="text-xl font-bold text-slate-800 dark:text-white mb-6 flex items-center gap-2 transition-colors">
-                <Icons.MessageCircle className="w-6 h-6 text-cyan-500 dark:text-cyan-400" />
-                评论 <span className="text-slate-400 dark:text-slate-500 text-base font-normal transition-colors">({countAllComments(comments)})</span>
+            <div id="comments-section" className="bg-white dark:bg-slate-900/90 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-8 transition-colors">
+              <h3 className="text-lg font-semibold text-slate-900 dark:text-white mb-6 flex items-center gap-2 transition-colors">
+                <Icons.MessageCircle className="w-5 h-5 text-primary-500 dark:text-primary-400" />
+                评论 <span className="text-slate-400 dark:text-slate-500 text-sm font-normal tabular-nums">({countAllComments(comments)})</span>
               </h3>
 
-              <div className="bg-slate-50 dark:bg-slate-900/50 rounded-xl p-5 mb-8 border border-slate-100 dark:border-slate-800 transition-colors">
-                <div className="flex gap-4 mb-4">
-                  <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-xl flex-shrink-0 dark:text-white transition-colors">
-                    {nickname ? nickname[0].toUpperCase() : '👤'}
+              <div className="bg-slate-50/80 dark:bg-slate-950/50 rounded-xl p-4 sm:p-5 mb-7 border border-slate-200/80 dark:border-slate-800 transition-colors">
+                <div className="flex gap-3.5 mb-2">
+                  <div className="w-9 h-9 rounded-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center text-sm font-semibold text-slate-600 dark:text-slate-300 flex-shrink-0 transition-colors">
+                    {nickname ? nickname[0].toUpperCase() : <Icons.User className="w-4 h-4 text-slate-400 dark:text-slate-500" />}
                   </div>
                   <div className="flex-1 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <input type="text" placeholder="你的昵称（可选）" value={nickname} onChange={(e) => setNickname(e.target.value)}
-                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-cyan-500 dark:focus:ring-cyan-400 focus:outline-none dark:text-white transition-all shadow-sm" />
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 focus:outline-none dark:text-white transition-colors" />
                       <input type="email" placeholder="邮箱（可选）"
-                        className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-2 text-sm focus:ring-2 focus:ring-cyan-500 dark:focus:ring-cyan-400 focus:outline-none dark:text-white transition-all shadow-sm" />
+                        className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 focus:outline-none dark:text-white transition-colors" />
                     </div>
                     <textarea
-                      className="w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg p-4 text-sm focus:ring-2 focus:ring-cyan-500 dark:focus:ring-cyan-400 focus:outline-none resize-none h-28 dark:text-white transition-all shadow-sm"
+                      className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg p-3.5 text-sm focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 focus:outline-none resize-none h-28 dark:text-white transition-colors"
                       placeholder="写下你的想法..."
                       value={commentText}
                       onChange={(e) => setCommentText(e.target.value)}
                     ></textarea>
                     <div className="flex justify-end">
-                      <Button onClick={handleSubmitComment} disabled={submitting} className="bg-cyan-600 dark:bg-cyan-500 hover:bg-cyan-700 dark:hover:bg-cyan-600 text-white px-6">
+                      <Button onClick={handleSubmitComment} disabled={submitting} className="bg-primary-600 dark:bg-primary-500 hover:bg-primary-700 dark:hover:bg-primary-600 text-white px-5">
                         {submitting ? '发布中...' : (
-                          <span className="flex items-center gap-2"><Icons.Send className="w-4 h-4" /> 发布评论</span>
+                          <span className="flex items-center gap-2"><Icons.Send className="w-3.5 h-3.5" /> 发布评论</span>
                         )}
                       </Button>
                     </div>
@@ -943,19 +947,19 @@ const ArticleDetail: React.FC = () => {
               </div>
 
               {comments.length === 0 ? (
-                <div className="text-center text-slate-400 dark:text-slate-500 py-12 bg-slate-50/50 dark:bg-slate-900/50 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 transition-colors">
-                  <div className="text-4xl mb-3 opacity-50">💭</div>
-                  <p>还没有评论，来抢沙发吧！</p>
+                <div className="text-center text-slate-400 dark:text-slate-500 py-10 bg-slate-50/50 dark:bg-slate-950/30 rounded-xl border border-dashed border-slate-200/80 dark:border-slate-800 transition-colors">
+                  <Icons.MessageCircle className="w-7 h-7 mx-auto mb-2.5 text-slate-300 dark:text-slate-600" />
+                  <p className="text-sm">还没有评论，来抢沙发吧！</p>
                 </div>
               ) : (
-                <div className="space-y-6">{comments.map(comment => renderComment(comment))}</div>
+                <div className="space-y-4">{comments.map(comment => renderComment(comment))}</div>
               )}
             </div>
           </div>
         </main>
 
         {/* 右侧边栏 */}
-        <div className="pt-12">
+        <div className="pt-8">
           <ArticleSidebar article={article} relatedArticles={relatedArticles} />
         </div>
       </div>
@@ -970,41 +974,12 @@ const ArticleDetail: React.FC = () => {
       />
 
       {/* 移动端目录抽屉 */}
-      {showMobileTOC && (
-        <div className="fixed inset-0 z-50 xl:hidden">
-          <div className="absolute inset-0 bg-black/50" onClick={() => setShowMobileTOC(false)} />
-          <div className="absolute bottom-0 inset-x-0 rounded-t-3xl bg-white dark:bg-slate-800 border-t border-slate-200 dark:border-slate-700 shadow-2xl max-h-[70vh] flex flex-col overflow-hidden animate-fade-in-down">
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-100 dark:border-slate-700 shrink-0">
-              <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">📑 目录</span>
-              <button
-                onClick={() => setShowMobileTOC(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
-              >
-                ✕
-              </button>
-            </div>
-            <nav className="overflow-y-auto px-3 py-3 space-y-0.5 flex-1">
-              {headings.map((heading, idx) => (
-                <button
-                  key={`${heading.id}-${idx}`}
-                  type="button"
-                  onClick={() => {
-                    document.getElementById(heading.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    setShowMobileTOC(false);
-                  }}
-                  className={`w-full text-left py-2 px-3 rounded-lg text-sm transition-colors ${activeHeading === heading.id
-                    ? 'bg-cyan-50 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-400 font-semibold'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
-                    }`}
-                  style={{ paddingLeft: `${12 + (heading.level - 1) * 12}px` }}
-                >
-                  {heading.text}
-                </button>
-              ))}
-            </nav>
-          </div>
-        </div>
-      )}
+      <ReadingOutlineMobileDrawer
+        open={showMobileTOC}
+        onClose={() => setShowMobileTOC(false)}
+        headings={headings}
+        activeId={activeHeading}
+      />
     </div>
   );
 };

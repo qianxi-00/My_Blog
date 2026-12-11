@@ -50,7 +50,6 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
 
     const readTime = article.read_time_minutes || calculateReadTime(article.content_md);
 
-
     const [activeContact, setActiveContact] = React.useState<'email' | 'qq' | 'wechat' | null>(null);
 
     const toggleContact = (type: 'email' | 'qq' | 'wechat') => {
@@ -58,52 +57,57 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
     };
 
     return (
-        <aside className="hidden lg:block w-72 flex-shrink-0 pl-8 pt-0">
-            <div className="sticky top-16 space-y-4">
+        <aside className="hidden lg:block w-72 flex-shrink-0 pl-6 pr-6 pt-0">
+            <div className="sticky top-24 space-y-4">
                 {/* 作者卡片 */}
-                <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm transition-colors">
+                <div className="bg-white dark:bg-slate-900/90 rounded-xl border border-slate-200/80 dark:border-slate-800 p-5 transition-colors">
                     <div className="flex items-center gap-3 mb-4">
                         <img
                             src={article.author?.avatar_url ? getFileUrl(article.author.avatar_url) : '/default-avatar.png'}
                             alt={article.author?.display_name || '作者'}
                             loading="lazy"
                             decoding="async"
-                            className="w-12 h-12 rounded-full object-cover border-2 border-slate-100 dark:border-slate-700"
+                            className="w-11 h-11 rounded-full object-cover border border-slate-200/80 dark:border-slate-700"
                         />
-                        <div>
-                            <div className="font-medium text-slate-800 dark:text-slate-200 transition-colors">{article.author?.display_name || '千禧'}</div>
-                            <div className="text-xs text-slate-400 dark:text-slate-500 font-medium transition-colors">博主</div>
+                        <div className="min-w-0">
+                            <div className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate transition-colors">
+                                {article.author?.display_name || '千禧'}
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400 transition-colors">博主</div>
                         </div>
                     </div>
 
                     {/* 联系方式 - 图标横排交互 */}
-                    <div className="mt-4 pt-4 border-t border-slate-50 dark:border-slate-700 transition-colors">
-                        <div className="flex items-center gap-4 mb-3">
+                    <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 transition-colors">
+                        <div className="flex items-center gap-2 mb-3">
                             {article.author?.email && (
                                 <button
+                                    type="button"
                                     onClick={() => toggleContact('email')}
-                                    className={`p-2 rounded-lg transition-all ${activeContact === 'email' ? 'bg-cyan-50 dark:bg-cyan-900/30 text-cyan-500 shadow-sm' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-600 dark:hover:text-slate-300'}`}
+                                    className={`p-2 rounded-lg transition-colors ${activeContact === 'email' ? 'bg-primary-50 dark:bg-primary-500/15 text-primary-600 dark:text-primary-400' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200'}`}
                                     title="查看邮箱"
                                 >
-                                    <Icons.Mail className="w-5 h-5" />
+                                    <Icons.Mail className="w-4 h-4" />
                                 </button>
                             )}
                             {article.author?.qq && (
                                 <button
+                                    type="button"
                                     onClick={() => toggleContact('qq')}
-                                    className={`p-2 rounded-lg transition-all ${activeContact === 'qq' ? 'bg-[#12B7F5]/10 text-[#12B7F5] shadow-sm' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-600 dark:hover:text-slate-300'}`}
+                                    className={`p-2 rounded-lg transition-colors ${activeContact === 'qq' ? 'bg-[#12B7F5]/10 text-[#12B7F5]' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200'}`}
                                     title="查看 QQ"
                                 >
-                                    <Icons.QQ className="w-5 h-5" />
+                                    <Icons.QQ className="w-4 h-4" />
                                 </button>
                             )}
                             {article.author?.wechat && (
                                 <button
+                                    type="button"
                                     onClick={() => toggleContact('wechat')}
-                                    className={`p-2 rounded-lg transition-all ${activeContact === 'wechat' ? 'bg-[#07C160]/10 text-[#07C160] shadow-sm' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-600 dark:hover:text-slate-300'}`}
+                                    className={`p-2 rounded-lg transition-colors ${activeContact === 'wechat' ? 'bg-[#07C160]/10 text-[#07C160]' : 'text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200'}`}
                                     title="查看微信"
                                 >
-                                    <Icons.WeChat className="w-5 h-5" />
+                                    <Icons.WeChat className="w-4 h-4" />
                                 </button>
                             )}
                             {article.author?.github && (
@@ -111,10 +115,10 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                                     href={article.author.github.startsWith('http') ? article.author.github : `https://github.com/${article.author.github}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="p-2 rounded-lg transition-all text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-800 dark:hover:text-slate-300"
+                                    className="p-2 rounded-lg transition-colors text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100"
                                     title="GitHub"
                                 >
-                                    <Icons.Github className="w-5 h-5" />
+                                    <Icons.Github className="w-4 h-4" />
                                 </a>
                             )}
                             {article.author?.bilibili && (
@@ -122,35 +126,33 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                                     href={article.author.bilibili.startsWith('http') ? article.author.bilibili : `https://space.bilibili.com/${article.author.bilibili}`}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="p-2 rounded-lg transition-all text-slate-400 dark:text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-[#FB7299]"
+                                    className="p-2 rounded-lg transition-colors text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-[#FB7299]"
                                     title="Bilibili"
                                 >
-                                    <div className="w-5 h-5 flex items-center justify-center text-[10px] font-bold border-2 border-current rounded-sm select-none">B</div>
+                                    <div className="w-4 h-4 flex items-center justify-center text-[10px] font-bold border border-current rounded-sm select-none">B</div>
                                 </a>
                             )}
                         </div>
 
-                            {/* 动态显示的信息框（十三期：animate-in 是 tailwindcss-animate
-                                插件语法、CDN 未引入该插件——死类，换全站通用的 animate-fade-in-down） */}
-                            {activeContact && (
-                            <div className="bg-slate-50 dark:bg-slate-700/50 rounded-lg p-3 animate-fade-in-down transition-colors">
+                        {activeContact && (
+                            <div className="bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70 rounded-lg p-3 animate-fade-in-down transition-colors">
                                 {activeContact === 'email' && (
-                                    <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-                                        <span className="font-bold text-cyan-500 min-w-[32px]">Email</span>
+                                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                        <span className="font-semibold text-primary-600 dark:text-primary-400 min-w-[32px]">Email</span>
                                         <a href={`mailto:${article.author?.email}`} className="truncate hover:underline select-all">
                                             {article.author?.email}
                                         </a>
                                     </div>
                                 )}
                                 {activeContact === 'qq' && (
-                                    <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-                                        <span className="font-bold text-[#12B7F5] min-w-[32px]">QQ</span>
+                                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                                        <span className="font-semibold text-[#12B7F5] min-w-[32px]">QQ</span>
                                         <span className="select-all">{article.author?.qq}</span>
                                     </div>
                                 )}
                                 {activeContact === 'wechat' && (
-                                    <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-                                        <span className="font-bold text-[#07C160] min-w-[32px]">微</span>
+                                    <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                                        <span className="font-semibold text-[#07C160] min-w-[32px]">微信</span>
                                         <span className="select-all">{article.author?.wechat}</span>
                                     </div>
                                 )}
@@ -160,44 +162,45 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                 </div>
 
                 {/* 文章信息 */}
-                <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm transition-colors">
-                    <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2 transition-colors">
-                        <Icons.Calendar className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
+                <div className="bg-white dark:bg-slate-900/90 rounded-xl border border-slate-200/80 dark:border-slate-800 p-5 transition-colors">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5 flex items-center gap-2">
+                        <Icons.Calendar className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400" />
                         文章信息
                     </h3>
-                    <div className="space-y-2 text-sm text-slate-500 dark:text-slate-400 transition-colors">
-                        <div className="flex justify-between">
+                    <div className="space-y-2.5 text-xs text-slate-500 dark:text-slate-400">
+                        <div className="flex items-center justify-between gap-2">
                             <span>发布日期</span>
-                            <span className="text-slate-700 dark:text-slate-200">{formatDate(article.created_at)}</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{formatDate(article.created_at)}</span>
                         </div>
                         {article.updated_at && article.updated_at !== article.created_at && (
-                            <div className="flex justify-between">
+                            <div className="flex items-center justify-between gap-2">
                                 <span>最后更新</span>
-                                <span className="text-slate-700 dark:text-slate-200">{formatDate(article.updated_at)}</span>
+                                <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{formatDate(article.updated_at)}</span>
                             </div>
                         )}
-                        <div className="flex justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <span>阅读量</span>
-                            <span className="text-slate-700 dark:text-slate-200">{article.view_count}</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{article.view_count}</span>
                         </div>
-                        <div className="flex justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <span>点赞数</span>
-                            <span className="text-slate-700 dark:text-slate-200">{article.like_count}</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{article.like_count}</span>
                         </div>
-                        <div className="flex justify-between">
+                        <div className="flex items-center justify-between gap-2">
                             <span>预计阅读</span>
-                            <span className="text-slate-700 dark:text-slate-200">{readTime} 分钟</span>
+                            <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">{readTime} 分钟</span>
                         </div>
                     </div>
                 </div>
 
-                {/* 分享 (移到此处) */}
-                <div className="bg-gradient-to-br from-cyan-50 to-blue-50 dark:from-cyan-900/10 dark:to-blue-900/10 rounded-xl border border-cyan-100 dark:border-cyan-900/30 p-5 shadow-sm transition-colors">
-                    <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-200 mb-3 flex items-center gap-2">
-                        <Icons.Share2 className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />
+                {/* 分享 */}
+                <div className="bg-white dark:bg-slate-900/90 rounded-xl border border-slate-200/80 dark:border-slate-800 p-5 transition-colors">
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
+                        <Icons.Share2 className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400" />
                         分享文章
                     </h3>
                     <button
+                        type="button"
                         onClick={async () => {
                             const success = await copyToClipboard(window.location.href);
                             if (success) {
@@ -206,27 +209,28 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                                 showToast('复制失败，请手动复制', 'error');
                             }
                         }}
-                        className="w-full py-2 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-sm rounded-lg border border-slate-200 dark:border-slate-700 transition-all flex items-center justify-center gap-2 shadow-sm font-medium"
+                        className="w-full py-2 px-3 bg-slate-50 dark:bg-slate-800/80 hover:bg-primary-50 dark:hover:bg-primary-500/10 text-slate-700 dark:text-slate-200 hover:text-primary-600 dark:hover:text-primary-400 text-xs rounded-lg border border-slate-200/80 dark:border-slate-700/80 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors flex items-center justify-center gap-2 font-medium"
                     >
-                        复制链接
+                        <Icons.Copy className="w-3.5 h-3.5" />
+                        复制文章链接
                     </button>
                 </div>
 
                 {/* 文章标签 */}
                 {article.tags && article.tags.length > 0 && (
-                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm transition-colors">
-                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
-                            <Icons.Tags className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
+                    <div className="bg-white dark:bg-slate-900/90 rounded-xl border border-slate-200/80 dark:border-slate-800 p-5 transition-colors">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
+                            <Icons.Tags className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400" />
                             文章标签
                         </h3>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap gap-1.5">
                             {article.tags.map((tag: any) => (
                                 <Link
                                     key={tag.id}
-                                    to={`/articles?tag=${tag.name}`}
-                                    className="px-2.5 py-1 bg-slate-50 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[11px] rounded-md hover:bg-cyan-50 dark:hover:bg-cyan-900/30 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors font-medium border border-slate-100 dark:border-slate-600"
+                                    to={`/articles?tag=${encodeURIComponent(tag.name)}`}
+                                    className="px-2.5 py-1 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-xs rounded-md hover:bg-primary-50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 hover:border-primary-200 dark:hover:border-primary-500/30 transition-colors font-medium border border-slate-200/80 dark:border-slate-700/80 no-underline hover:no-underline"
                                 >
-                                    # {tag.name}
+                                    #{tag.name}
                                 </Link>
                             ))}
                         </div>
@@ -238,11 +242,11 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                     <SeriesDirectory currentArticleId={article.id} category={article.category} />
                 )}
 
-                {/* 相关文章 (移到最后) */}
+                {/* 相关文章 */}
                 {relatedArticles.length > 0 && (
-                    <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700 p-5 shadow-sm transition-colors">
-                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-3 flex items-center gap-2">
-                            <Icons.ChevronRight className="w-4 h-4 text-cyan-500 dark:text-cyan-400" />
+                    <div className="bg-white dark:bg-slate-900/90 rounded-xl border border-slate-200/80 dark:border-slate-800 p-5 transition-colors">
+                        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3 flex items-center gap-2">
+                            <Icons.ChevronRight className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400" />
                             相关推荐
                         </h3>
                         <div className="space-y-3">
@@ -250,12 +254,12 @@ const ArticleSidebar: React.FC<ArticleSidebarProps> = ({ article, relatedArticle
                                 <Link
                                     key={item.id}
                                     to={`/articles/${item.id}`}
-                                    className="block group"
+                                    className="block group no-underline hover:no-underline"
                                 >
-                                    <div className="text-sm text-slate-700 dark:text-slate-300 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 transition-colors line-clamp-2">
+                                    <div className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors line-clamp-2">
                                         {item.title}
                                     </div>
-                                    <div className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+                                    <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-1 tabular-nums">
                                         {item.published_at ? formatDate(item.published_at) : ''}
                                     </div>
                                 </Link>

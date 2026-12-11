@@ -79,6 +79,9 @@ def _get_seo_template_path(base_dir: Path) -> Optional[Path]:
 # ---------------------------------------------------------------------------
 
 _HEADING_STRIP_RE = re.compile(r"[^\u0000-\u007F\w\s\u4e00-\u9fa5-]")
+_LEADING_FRONTMATTER_RE = re.compile(
+    r"^\ufeff?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)"
+)
 
 
 def build_heading_id(text_input: str) -> str:
@@ -90,13 +93,36 @@ def build_heading_id(text_input: str) -> str:
     return cleaned.strip("-")
 
 
-def normalize_markdown_payload(value: Optional[str]) -> str:
-    """Unescape double-encoded newline payloads (matches hotspots.py)."""
+def _allocate_unique_heading_id(
+    base_id: str, used_ids: set[str], counts: Dict[str, int]
+) -> str:
+    """Allocate a per-document unique heading ID: base, base-2, base-3, ..."""
+    base = base_id or "section"
+    count = counts.get(base, 0) + 1
+    candidate = base if count == 1 else f"{base}-{count}"
+    while candidate in used_ids:
+        count += 1
+        candidate = f"{base}-{count}"
+    counts[base] = count
+    used_ids.add(candidate)
+    return candidate
+
+
+def strip_leading_frontmatter(value: Optional[str]) -> str:
+    """Strip leading YAML frontmatter (`---\\n...\\n---`) so metadata never leaks into HTML/TOC."""
     if not value:
         return ""
-    if ("\n" not in value and "\r" not in value) and ("\\n" in value or "\\r" in value):
-        return value.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
-    return value
+    return _LEADING_FRONTMATTER_RE.sub("", value, count=1)
+
+
+def normalize_markdown_payload(value: Optional[str]) -> str:
+    """Unescape double-encoded newline payloads and strip leading YAML frontmatter."""
+    if not value:
+        return ""
+    text_val = value
+    if ("\n" not in text_val and "\r" not in text_val) and ("\\n" in text_val or "\\r" in text_val):
+        text_val = text_val.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
+    return strip_leading_frontmatter(text_val)
 
 
 def compute_content_hash(md: Optional[str]) -> str:
@@ -467,8 +493,11 @@ _NODE_WORKER = _NodeRendererWorker()
 
 def _extract_toc_fallback(md: str) -> List[Dict[str, Any]]:
     """Fallback heading extractor matching extractHeadingsFromMarkdown()."""
-    stripped = re.sub(r"```[\s\S]*?```", "", md)
+    cleaned_md = strip_leading_frontmatter(md)
+    stripped = re.sub(r"```[\s\S]*?```", "", cleaned_md)
     headings: List[Dict[str, Any]] = []
+    used_ids: set[str] = set()
+    counts: Dict[str, int] = {}
     for match in re.finditer(r"^(#{1,6})\s+(.+)$", stripped, flags=re.MULTILINE):
         level = len(match.group(1))
         raw = re.sub(r"\s+#+\s*$", "", match.group(2)).strip()
@@ -479,8 +508,9 @@ def _extract_toc_fallback(md: str) -> List[Dict[str, Any]]:
         text_clean = re.sub(r"<[^>]+>", "", text_clean).strip()
         if not text_clean:
             continue
+        hid = _allocate_unique_heading_id(build_heading_id(text_clean), used_ids, counts)
         headings.append({
-            "id": build_heading_id(text_clean),
+            "id": hid,
             "text": text_clean,
             "level": level,
         })
@@ -489,14 +519,15 @@ def _extract_toc_fallback(md: str) -> List[Dict[str, Any]]:
 
 def _render_python_fallback(md: str, allow_html: bool) -> Tuple[str, List[Dict[str, Any]]]:
     """Pure-Python fallback renderer when Node/node_modules is unavailable."""
-    toc = _extract_toc_fallback(md)
+    cleaned_md = strip_leading_frontmatter(md)
+    toc = _extract_toc_fallback(cleaned_md)
 
     # Convert mermaid fences to .mermaid-fallback placeholders before markdown conversion
     def _replace_mermaid(match: re.Match[str]) -> str:
         code = match.group(1).strip()
         return f'\n<div class="mermaid-fallback my-8" data-mermaid="{html_mod.escape(code, quote=True)}"></div>\n'
 
-    prepared = re.sub(r"```mermaid\s*\n([\s\S]*?)```", _replace_mermaid, md)
+    prepared = re.sub(r"```mermaid\s*\n([\s\S]*?)```", _replace_mermaid, cleaned_md)
 
     try:
         import markdown as py_markdown  # type: ignore
@@ -505,22 +536,20 @@ def _render_python_fallback(md: str, allow_html: bool) -> Tuple[str, List[Dict[s
             extensions=["fenced_code", "tables", "sane_lists"]
         )
         raw_html = md_engine.convert(prepared)
-        # Attach matching heading IDs
-        heading_idx = 0
+        # Attach matching unique heading IDs
+        used_ids: set[str] = set()
+        counts: Dict[str, int] = {}
 
         def _inject_heading_id(m: re.Match[str]) -> str:
-            nonlocal heading_idx
             tag, inner = m.group(1), m.group(2)
             plain = re.sub(r"<[^>]+>", "", inner).strip()
-            hid = build_heading_id(plain)
-            if heading_idx < len(toc):
-                heading_idx += 1
+            hid = _allocate_unique_heading_id(build_heading_id(plain), used_ids, counts)
             return f'<{tag} id="{html_mod.escape(hid, quote=True)}" class="scroll-mt-24">{inner}</{tag}>'
 
         raw_html = re.sub(r"<(h[1-6])>([\s\S]*?)</\1>", _inject_heading_id, raw_html)
     except Exception:
         # Ultra-minimal stdlib fallback
-        escaped = html_mod.escape(md) if not allow_html else md
+        escaped = html_mod.escape(cleaned_md) if not allow_html else cleaned_md
         raw_html = f"<div class=\"markdown-fallback\"><p>{escaped.replace(chr(10) + chr(10), '</p><p>')}</p></div>"
 
     return sanitize_rendered_html(raw_html), toc
@@ -533,7 +562,7 @@ def render_markdown_full(md: str, *, allow_html: bool = False) -> Tuple[str, Lis
     KaTeX + beautiful-mermaid SVG) and applies strict Python XSS sanitization.
     Falls back to pure-Python rendering if Node is unavailable.
     """
-    normalized = normalize_markdown_payload(md)
+    normalized = strip_leading_frontmatter(normalize_markdown_payload(md))
     if not normalized.strip():
         return "", []
 
