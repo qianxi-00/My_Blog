@@ -1,41 +1,91 @@
-import React, { useState, useEffect, Suspense } from 'react';
-import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
+import { Outlet, Link, useLocation } from 'react-router-dom';
+import {
+  BarChart3,
+  Flame,
+  Hash,
+  Newspaper,
+  Radio,
+  RefreshCw,
+  Rss,
+} from 'lucide-react';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Shared';
 import Avatar from '../components/Avatar';
+import NotificationBell from '../components/NotificationBell';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { lazyOptional } from '../utils/lazyWithRetry';
+import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 
 // 桌宠会连带 MarkdownContent -> katex/highlight.js 整条链（约 1MB），
 // 所以既做懒加载、又在空闲时才挂载，不占首屏带宽。
-//
 // 用 lazyOptional 而不是 lazy：它是纯装饰，加载失败必须当它不存在。
-// 2026-10-29 线上故障——这个 chunk 一次拉取失败（链路丢包，请求根本没到 nginx），
-// 错误抛到全局 ErrorBoundary，整站变成「页面出错了」。
 const DesktopPet = lazyOptional(() => import('../components/DesktopPet'));
 
-import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
+// 全站命令面板：按需懒加载，零首屏开销
+const CommandPalette = lazy(() => import('../components/CommandPalette'));
+
+const AIHOT_SUB_ITEMS = [
+  {
+    label: '精选动态流',
+    desc: 'AI 评分筛选与未读追踪',
+    path: '/aihot/feed',
+    icon: Radio,
+  },
+  {
+    label: '48h 热点榜',
+    desc: '多源交叉事件时间线',
+    path: '/aihot/hot',
+    icon: Flame,
+  },
+  {
+    label: '主题追踪',
+    desc: '公司模型与技术方向聚合',
+    path: '/aihot/topics',
+    icon: Hash,
+  },
+  {
+    label: 'AI 日报与周月报',
+    desc: '每日简报与周期深度回顾',
+    path: '/aihot/digest',
+    icon: Newspaper,
+  },
+  {
+    label: '模型榜对比',
+    desc: '开源/闭源多维参数与价格',
+    path: '/aihot/leaderboard',
+    icon: BarChart3,
+  },
+  {
+    label: '额度重置监控',
+    desc: '主流 AI 服务额度重置周期',
+    path: '/aihot/resets',
+    icon: RefreshCw,
+  },
+] as const;
 
 const PublicLayoutInner: React.FC = () => {
   const location = useLocation();
-  const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { user, isAuthenticated, isLoading, isAdmin, logout } = useAuth();
   const { settings } = useSiteBootstrap();
+
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [isAiHotMenuOpen, setIsAiHotMenuOpen] = useState(false);
+  const [isCmdOpen, setIsCmdOpen] = useState(false);
+  const [hasOpenedCmd, setHasOpenedCmd] = useState(false);
   const [showDesktopPet, setShowDesktopPet] = useState(false);
+
+  const aiHotMenuRef = useRef<HTMLDivElement | null>(null);
+  const aiHotHoverTimerRef = useRef<number | null>(null);
 
   // 浏览器空闲（或 1.5s 兜底）后再挂载桌宠，纯装饰，不影响首屏内容。
   useEffect(() => {
     const ric = (window as any).requestIdleCallback;
     if (typeof ric === 'function') {
-      // 注意签名是 requestIdleCallback(callback, options)，第一个参数必须是函数。
-      // （曾经误写成 ric(window, cb) —— 因为上面用了 as any 绕开类型检查，tsc 抓不到，
-      //   线上直接抛 "parameter 1 is not of type 'Function'" 整页崩，2026-09-30 真机实测才发现）
       const handle = ric(() => setShowDesktopPet(true));
       return () => (window as any).cancelIdleCallback?.(handle);
     }
@@ -45,23 +95,84 @@ const PublicLayoutInner: React.FC = () => {
 
   useEffect(() => {
     const handleScroll = () => {
-      setIsScrolled(window.scrollY > 20);
+      setIsScrolled(window.scrollY > 12);
     };
     window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  const navLinks = [
-    { label: '首页', path: '/' },
-    { label: '文章', path: '/articles' },
-    { label: '热点', path: '/hotspots' },
-    { label: 'AI日报', path: '/ai-daily' },
-    { label: '周报', path: '/ai-weekly' },
-    { label: '模型榜', path: '/leaderboard' },
-    { label: '归档', path: '/archives' },
-    { label: '提示词', path: '/prompts' },
-    { label: '论坛', path: '/forum' },
-  ];
+  // 全局 Cmd+K / Ctrl+K 打开全站搜索命令面板
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setHasOpenedCmd(true);
+        setIsCmdOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  // 路由切换时关闭弹层
+  useEffect(() => {
+    setIsMobileMenuOpen(false);
+    setIsAiHotMenuOpen(false);
+    setIsUserMenuOpen(false);
+  }, [location.pathname]);
+
+  // 点击外部或 Escape 关闭 AI 情报下拉
+  useEffect(() => {
+    if (!isAiHotMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (aiHotMenuRef.current && !aiHotMenuRef.current.contains(event.target as Node)) {
+        setIsAiHotMenuOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsAiHotMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [isAiHotMenuOpen]);
+
+  const openCommandPalette = () => {
+    setHasOpenedCmd(true);
+    setIsCmdOpen(true);
+  };
+
+  const openAiHotHover = () => {
+    if (aiHotHoverTimerRef.current) {
+      window.clearTimeout(aiHotHoverTimerRef.current);
+      aiHotHoverTimerRef.current = null;
+    }
+    setIsAiHotMenuOpen(true);
+  };
+
+  const closeAiHotHover = () => {
+    if (aiHotHoverTimerRef.current) {
+      window.clearTimeout(aiHotHoverTimerRef.current);
+    }
+    aiHotHoverTimerRef.current = window.setTimeout(() => {
+      setIsAiHotMenuOpen(false);
+    }, 120);
+  };
+
+  const isAiHotActive =
+    location.pathname.startsWith('/aihot') ||
+    location.pathname.startsWith('/ai-daily') ||
+    location.pathname.startsWith('/ai-weekly') ||
+    location.pathname.startsWith('/leaderboard') ||
+    location.pathname.startsWith('/ai-resets');
+
+  const isRouteActive = (path: string) => {
+    if (path === '/') return location.pathname === '/';
+    return location.pathname === path || location.pathname.startsWith(`${path}/`);
+  };
 
   const handleLogout = async () => {
     setIsUserMenuOpen(false);
@@ -69,130 +180,243 @@ const PublicLayoutInner: React.FC = () => {
     await logout();
   };
 
+  const navItemClass = (active: boolean) =>
+    `inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors duration-150 no-underline hover:no-underline ${
+      active
+        ? 'text-slate-900 dark:text-white bg-slate-100/90 dark:bg-slate-800/90'
+        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-slate-800/50'
+    }`;
+
   return (
-    <div className="min-h-screen flex flex-col relative transition-colors duration-300">
-      {/* 十三期 B1：夜空氛围层铺全站（从登录页下放）——fixed 让长页面全程可见；
-          根节点不再设 bg（body 已带 slate-50/dark:slate-900，留着会盖住 -z-10 渐变） */}
-      <div aria-hidden className="pointer-events-none fixed inset-0 -z-10
-        bg-[radial-gradient(ellipse_60%_50%_at_50%_38%,rgba(6,182,212,0.06),transparent_70%)]
-        dark:bg-[radial-gradient(ellipse_60%_50%_at_50%_38%,rgba(6,182,212,0.10),transparent_70%)]" />
-      <div aria-hidden className="pointer-events-none fixed inset-0 -z-10
-        bg-[radial-gradient(ellipse_45%_40%_at_70%_80%,rgba(139,92,246,0.05),transparent_70%)]
-        dark:bg-[radial-gradient(ellipse_45%_40%_at_70%_80%,rgba(139,92,246,0.09),transparent_70%)]" />
-      <header className={`fixed top-0 w-full z-50 transition-all duration-300 ${isScrolled
-        ? 'bg-white/90 dark:bg-slate-800/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-700 shadow-sm'
-        : 'bg-white/50 dark:bg-slate-900/50 backdrop-blur-sm'}`}>
+    <div className="min-h-screen flex flex-col relative bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-200">
+      {/* 极克制顶部中性微光（零紫青渐变） */}
+      <div
+        aria-hidden
+        className="pointer-events-none fixed inset-0 -z-10 bg-[radial-gradient(ellipse_70%_40%_at_50%_0%,rgba(14,165,233,0.045),transparent_68%)] dark:bg-[radial-gradient(ellipse_70%_40%_at_50%_0%,rgba(14,165,233,0.06),transparent_68%)]"
+      />
+
+      <header
+        className={`fixed top-0 w-full z-50 transition-colors duration-200 ${
+          isScrolled
+            ? 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800'
+            : 'bg-white/75 dark:bg-slate-950/75 backdrop-blur-sm border-b border-slate-200/50 dark:border-slate-800/60'
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
-            {/* Logo */}
-            <Link to="/" className="flex items-center gap-2.5 cursor-pointer group">
-              <div className="bg-slate-900 dark:bg-white p-2 rounded-xl group-hover:scale-105 transition-transform duration-300">
-                <Icons.Bot className="w-5 h-5 text-white dark:text-slate-900" />
+          <div className="flex items-center justify-between h-16 gap-3">
+            {/* Brand Logo */}
+            <Link
+              to="/"
+              className="flex items-center gap-2.5 shrink-0 group no-underline hover:no-underline"
+            >
+              <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-white flex items-center justify-center border border-slate-900 dark:border-white transition-transform duration-150 group-hover:scale-[1.03]">
+                <Icons.Bot className="w-4 h-4 text-white dark:text-slate-900" />
               </div>
-              <span className="text-xl font-black tracking-tight text-slate-900 dark:text-white">{settings?.site_title || '千禧的个人博客'}<span className="text-primary-500">.</span></span>
+              <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                {settings?.site_title || '千禧的个人博客'}
+                <span className="text-primary-500">.</span>
+              </span>
             </Link>
 
-            {/* Desktop Nav */}
-            <nav className="hidden lg:flex items-center gap-6">
-              {navLinks.map((link) => (
-                <Link
-                  key={link.path}
-                  to={link.path}
-                  className={`text-sm font-medium transition-colors relative py-1 ${location.pathname === link.path
-                    ? 'text-slate-900 dark:text-white font-bold'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                >
-                  {link.label}
-                  {location.pathname === link.path && (
-                    <span className="absolute bottom-0 left-0 w-full h-0.5 bg-primary-500 rounded-full"></span>
-                  )}
-                </Link>
-              ))}
+            {/* Desktop Nav — 精简 7 项 */}
+            <nav className="hidden lg:flex items-center gap-1" aria-label="主导航">
+              <Link to="/" className={navItemClass(isRouteActive('/'))}>
+                首页
+              </Link>
+              <Link to="/articles" className={navItemClass(isRouteActive('/articles'))}>
+                文章
+              </Link>
+              <Link to="/hotspots" className={navItemClass(isRouteActive('/hotspots'))}>
+                热点
+              </Link>
+
+              {/* AI 情报中心下拉菜单 */}
+              <div
+                ref={aiHotMenuRef}
+                className="relative"
+                onMouseEnter={openAiHotHover}
+                onMouseLeave={closeAiHotHover}
+              >
+                <div className="inline-flex items-center">
+                  <Link
+                    to="/aihot"
+                    className={`${navItemClass(isAiHotActive)} pr-1.5`}
+                    aria-expanded={isAiHotMenuOpen}
+                    aria-haspopup="menu"
+                  >
+                    <span>AI 情报</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setIsAiHotMenuOpen((prev) => !prev);
+                      }}
+                      aria-label="展开 AI 情报子菜单"
+                      className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
+                    >
+                      <Icons.ChevronDown
+                        className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                          isAiHotMenuOpen ? 'rotate-180' : ''
+                        }`}
+                      />
+                    </button>
+                  </Link>
+                </div>
+
+                {isAiHotMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-full pt-2 z-50 w-[340px]"
+                  >
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2 space-y-0.5">
+                      {AIHOT_SUB_ITEMS.map((sub) => {
+                        const SubIcon = sub.icon;
+                        const subActive = location.pathname === sub.path;
+                        return (
+                          <Link
+                            key={sub.path}
+                            to={sub.path}
+                            role="menuitem"
+                            onClick={() => setIsAiHotMenuOpen(false)}
+                            className={`flex items-start gap-3 px-3 py-2 rounded-lg transition-colors no-underline hover:no-underline ${
+                              subActive
+                                ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span
+                              className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                                subActive
+                                  ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <SubIcon className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium leading-tight">{sub.label}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                {sub.desc}
+                              </div>
+                            </div>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <Link to="/prompts" className={navItemClass(isRouteActive('/prompts'))}>
+                提示词
+              </Link>
+              <Link to="/forum" className={navItemClass(isRouteActive('/forum'))}>
+                论坛
+              </Link>
+              <Link to="/archives" className={navItemClass(isRouteActive('/archives'))}>
+                归档
+              </Link>
             </nav>
 
             {/* Right Actions */}
-            <div className="flex items-center gap-2">
-              {/* Desktop Search */}
-              <form
-                className="hidden sm:flex relative group"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (searchQuery.trim()) {
-                    navigate(`/articles?search=${encodeURIComponent(searchQuery.trim())}`);
-                    setSearchQuery('');
-                  }
-                }}
-              >
-                <Icons.Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 group-focus-within:text-primary-500 transition-colors" />
-                <input
-                  type="text"
-                  placeholder="搜索文章..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-9 pr-4 py-1.5 text-sm bg-slate-100/50 dark:bg-slate-700/50 border border-transparent rounded-full w-40 focus:w-56 focus:bg-white dark:focus:bg-slate-700 focus:border-primary-100 dark:focus:border-primary-600 focus:ring-2 focus:ring-primary-100 dark:focus:ring-primary-900 outline-none transition-all duration-300 text-slate-800 dark:text-slate-200 placeholder-slate-400 dark:placeholder-slate-500"
-                />
-              </form>
-
-              {/* Mobile Search Icon */}
+            <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* Desktop Cmd+K Search Trigger */}
               <button
-                className="sm:hidden p-2 text-slate-500 dark:text-slate-400 hover:text-primary-500 transition-colors"
-                onClick={() => navigate('/articles?search=')}
-                title="搜索文章"
+                type="button"
+                onClick={openCommandPalette}
+                aria-label="打开全站搜索 (Cmd+K)"
+                className="hidden sm:inline-flex items-center justify-between gap-3 h-9 w-44 xl:w-52 px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 dark:text-slate-400 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
               >
-                <Icons.Search className="w-5 h-5" />
+                <span className="inline-flex items-center gap-2 truncate">
+                  <Icons.Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  <span className="truncate">搜索全站...</span>
+                </span>
+                <kbd className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-950 text-[10px] font-medium text-slate-400 dark:text-slate-400">
+                  ⌘K
+                </kbd>
               </button>
 
-              {/* Theme Toggle - 月亮/太阳 */}
+              {/* Mobile Search Trigger */}
               <button
+                type="button"
+                className="sm:hidden flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
+                onClick={openCommandPalette}
+                title="搜索全站"
+                aria-label="搜索全站"
+              >
+                <Icons.Search className="w-[18px] h-[18px]" />
+              </button>
+
+              {/* Notification Bell (authenticated only) */}
+              {!isLoading && isAuthenticated && user && <NotificationBell />}
+
+              {/* Theme Toggle */}
+              <button
+                type="button"
                 onClick={toggleTheme}
-                className="flex items-center justify-center w-9 h-9 rounded-xl text-slate-500 dark:text-slate-400 bg-slate-100/50 dark:bg-slate-800/50 hover:bg-amber-100 dark:hover:bg-amber-900/30 hover:text-amber-600 dark:hover:text-amber-400 transition-all duration-300"
+                className="flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
                 title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
+                aria-label={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
               >
                 {theme === 'dark' ? (
-                  <Icons.Sun className="w-5 h-5 animate-pulse-slow" />
+                  <Icons.Sun className="w-[18px] h-[18px]" />
                 ) : (
-                  <Icons.Moon className="w-5 h-5" />
+                  <Icons.Moon className="w-[18px] h-[18px]" />
                 )}
               </button>
 
               {/* User Menu / Login Entry */}
               {isLoading ? (
-                <Link to="/login">
-                  <Button size="sm" variant="ghost" className="hidden sm:flex text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <Link to="/login" className="hidden sm:inline-flex no-underline hover:no-underline">
+                  <Button size="sm" variant="ghost">
                     <Icons.User className="w-4 h-4" />
                   </Button>
                 </Link>
               ) : isAuthenticated && user ? (
                 <div className="relative">
                   <button
+                    type="button"
                     onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                    className="flex items-center gap-2 p-1 pr-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors"
+                    className="flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-transparent hover:border-slate-200/80 dark:hover:border-slate-800 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors"
                     title="账号菜单"
+                    aria-expanded={isUserMenuOpen}
                   >
-                    <Avatar name={user.display_name || user.username} avatarUrl={user.avatar_url} className="w-7 h-7 text-sm" />
-                    <Icons.ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isUserMenuOpen ? 'rotate-180' : ''}`} />
+                    <Avatar
+                      name={user.display_name || user.username}
+                      avatarUrl={user.avatar_url}
+                      className="w-7 h-7 text-xs"
+                    />
+                    <Icons.ChevronDown
+                      className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                        isUserMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
                   </button>
 
                   {isUserMenuOpen && (
                     <>
-                      <div className="fixed inset-0 z-10" onClick={() => setIsUserMenuOpen(false)}></div>
-                      <div className="absolute right-0 top-full mt-2 z-20 w-44 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-lg py-1.5">
-                        <div className="px-4 py-2 border-b border-slate-100 dark:border-slate-700 mb-1.5">
-                          <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{user.display_name || user.username}</p>
-                          <p className="text-xs text-slate-400 dark:text-slate-500 truncate">@{user.username}</p>
+                      <div className="fixed inset-0 z-10" onClick={() => setIsUserMenuOpen(false)} />
+                      <div className="absolute right-0 top-full mt-2 z-20 w-48 bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 shadow-xl py-1.5">
+                        <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 mb-1">
+                          <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {user.display_name || user.username}
+                          </p>
+                          <p className="text-xs text-slate-400 dark:text-slate-500 truncate">
+                            @{user.username}
+                          </p>
                         </div>
                         <Link
                           to="/user"
                           onClick={() => setIsUserMenuOpen(false)}
-                          className="block px-4 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                          className="block px-3.5 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
                         >
                           我的主页
                         </Link>
                         <Link
                           to="/write"
                           onClick={() => setIsUserMenuOpen(false)}
-                          className="block px-4 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                          className="block px-3.5 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
                         >
                           写文章
                         </Link>
@@ -200,15 +424,16 @@ const PublicLayoutInner: React.FC = () => {
                           <Link
                             to="/admin"
                             onClick={() => setIsUserMenuOpen(false)}
-                            className="block px-4 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                            className="block px-3.5 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
                           >
                             管理后台
                           </Link>
                         )}
-                        <div className="border-t border-slate-100 dark:border-slate-700 my-1.5"></div>
+                        <div className="border-t border-slate-100 dark:border-slate-800 my-1" />
                         <button
+                          type="button"
                           onClick={handleLogout}
-                          className="block w-full text-left px-4 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-red-500 dark:hover:text-red-400 transition-colors"
+                          className="block w-full text-left px-3.5 py-2 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
                         >
                           退出登录
                         </button>
@@ -217,60 +442,129 @@ const PublicLayoutInner: React.FC = () => {
                   )}
                 </div>
               ) : (
-                <>
-                  <Link to="/login" className="hidden sm:block">
-                    <Button size="sm" variant="ghost" className="text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700">
+                <div className="hidden sm:flex items-center gap-1.5">
+                  <Link to="/login" className="no-underline hover:no-underline">
+                    <Button size="sm" variant="ghost">
                       登录
                     </Button>
                   </Link>
-                  <Link to="/register" className="hidden sm:block">
+                  <Link to="/register" className="no-underline hover:no-underline">
                     <Button size="sm">注册</Button>
                   </Link>
-                </>
+                </div>
               )}
+
+              {/* Mobile Hamburger */}
               <button
-                className="md:hidden p-2 text-slate-600 dark:text-slate-400"
+                type="button"
+                className="lg:hidden flex items-center justify-center w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
+                aria-label={isMobileMenuOpen ? '关闭菜单' : '打开菜单'}
+                aria-expanded={isMobileMenuOpen}
               >
-                {isMobileMenuOpen ? <Icons.X /> : <Icons.Menu />}
+                {isMobileMenuOpen ? <Icons.X className="w-5 h-5" /> : <Icons.Menu className="w-5 h-5" />}
               </button>
             </div>
           </div>
         </div>
 
-        {/* Mobile Menu */}
+        {/* Mobile Drawer */}
         {isMobileMenuOpen && (
-          <div className="md:hidden bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 px-4 py-4 space-y-2 shadow-lg">
-            {navLinks.map((link) => (
+          <div className="lg:hidden bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 px-4 py-4 space-y-1.5 shadow-xl max-h-[80vh] overflow-y-auto">
+            {[
+              { label: '首页', path: '/' },
+              { label: '文章', path: '/articles' },
+              { label: '热点', path: '/hotspots' },
+            ].map((link) => (
               <Link
                 key={link.path}
                 to={link.path}
-                className="block py-3 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                className={`block py-2.5 px-3 rounded-lg text-sm font-medium no-underline hover:no-underline transition-colors ${
+                  isRouteActive(link.path)
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                }`}
                 onClick={() => setIsMobileMenuOpen(false)}
               >
                 {link.label}
               </Link>
             ))}
-            <div className="border-t border-slate-100 dark:border-slate-700 my-2 pt-2 space-y-2">
+
+            {/* AI 情报分组 */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-2.5 space-y-2 my-1">
+              <Link
+                to="/aihot"
+                onClick={() => setIsMobileMenuOpen(false)}
+                className="flex items-center justify-between px-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 no-underline hover:no-underline"
+              >
+                <span>AI 情报中心</span>
+                <Icons.ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+              </Link>
+              <div className="grid grid-cols-2 gap-1.5">
+                {AIHOT_SUB_ITEMS.map((sub) => {
+                  const SubIcon = sub.icon;
+                  return (
+                    <Link
+                      key={sub.path}
+                      to={sub.path}
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors"
+                    >
+                      <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                      <span className="truncate">{sub.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+
+            {[
+              { label: '提示词', path: '/prompts' },
+              { label: '论坛', path: '/forum' },
+              { label: '归档', path: '/archives' },
+            ].map((link) => (
+              <Link
+                key={link.path}
+                to={link.path}
+                className={`block py-2.5 px-3 rounded-lg text-sm font-medium no-underline hover:no-underline transition-colors ${
+                  isRouteActive(link.path)
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900'
+                }`}
+                onClick={() => setIsMobileMenuOpen(false)}
+              >
+                {link.label}
+              </Link>
+            ))}
+
+            <div className="border-t border-slate-200/80 dark:border-slate-800 my-2 pt-2.5 space-y-1">
               {isAuthenticated && user ? (
                 <>
-                  <div className="flex items-center gap-3 px-4 py-2">
-                    <Avatar name={user.display_name || user.username} avatarUrl={user.avatar_url} className="w-8 h-8 text-base" />
+                  <div className="flex items-center gap-3 px-3 py-2">
+                    <Avatar
+                      name={user.display_name || user.username}
+                      avatarUrl={user.avatar_url}
+                      className="w-8 h-8 text-xs"
+                    />
                     <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-800 dark:text-slate-100 truncate">{user.display_name || user.username}</p>
-                      <p className="text-xs text-slate-400 dark:text-slate-500 truncate">@{user.username}</p>
+                      <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                        {user.display_name || user.username}
+                      </p>
+                      <p className="text-xs text-slate-400 dark:text-slate-500 truncate">
+                        @{user.username}
+                      </p>
                     </div>
                   </div>
                   <Link
                     to="/user"
-                    className="block py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                    className="block py-2 px-3 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg no-underline hover:no-underline"
                     onClick={() => setIsMobileMenuOpen(false)}
                   >
                     我的主页
                   </Link>
                   <Link
                     to="/write"
-                    className="block py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                    className="block py-2 px-3 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg no-underline hover:no-underline"
                     onClick={() => setIsMobileMenuOpen(false)}
                   >
                     写文章
@@ -278,36 +572,39 @@ const PublicLayoutInner: React.FC = () => {
                   {isAdmin && (
                     <Link
                       to="/admin"
-                      className="block py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                      className="block py-2 px-3 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg no-underline hover:no-underline"
                       onClick={() => setIsMobileMenuOpen(false)}
                     >
                       管理后台
                     </Link>
                   )}
                   <button
+                    type="button"
                     onClick={handleLogout}
-                    className="block w-full text-left py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-red-500 rounded-xl transition-colors"
+                    className="block w-full text-left py-2 px-3 text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-slate-50 dark:hover:bg-slate-900 rounded-lg"
                   >
                     退出登录
                   </button>
                 </>
               ) : (
-                <>
+                <div className="grid grid-cols-2 gap-2 pt-1">
                   <Link
                     to="/login"
-                    className="block py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                    className="no-underline hover:no-underline"
                     onClick={() => setIsMobileMenuOpen(false)}
                   >
-                    登录
+                    <Button variant="outline" className="w-full">
+                      登录
+                    </Button>
                   </Link>
                   <Link
                     to="/register"
-                    className="block py-2.5 px-4 text-base font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-primary-600 rounded-xl transition-colors"
+                    className="no-underline hover:no-underline"
                     onClick={() => setIsMobileMenuOpen(false)}
                   >
-                    注册
+                    <Button className="w-full">注册</Button>
                   </Link>
-                </>
+                </div>
               )}
             </div>
           </div>
@@ -321,27 +618,83 @@ const PublicLayoutInner: React.FC = () => {
         </div>
       </main>
 
-      <footer className="bg-white dark:bg-slate-800 border-t border-slate-100 dark:border-slate-700 mt-auto transition-colors">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
-          <div className="flex flex-col md:flex-row justify-between items-center gap-6">
-            <div className="flex flex-col gap-1">
+      <footer className="bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 mt-auto transition-colors">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+          <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-5">
+            <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="font-bold text-slate-800 dark:text-slate-200">{settings?.site_title || '千禧的个人博客'}.</span>
-                <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-400">v2.0</span>
+                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {settings?.site_title || '千禧的个人博客'}
+                  <span className="text-primary-500">.</span>
+                </span>
+                <span className="text-[11px] font-medium px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 tabular-nums">
+                  v2.0
+                </span>
               </div>
-              <span className="text-sm text-slate-500 dark:text-slate-400">{settings?.site_description || '记录技术与生活的点滴'}</span>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {settings?.site_description || '专注 AI 大模型研发、论文精读与工程实践'}
+              </p>
             </div>
-            <div className="flex gap-8 text-sm text-slate-500 dark:text-slate-400 font-medium">
+
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <a
+                href="/feed.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                <Rss className="w-3.5 h-3.5" />
+                RSS
+              </a>
+              <a
+                href="/sitemap.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                Sitemap
+              </a>
+              <a
+                href="/llms.txt"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono"
+              >
+                llms.txt
+              </a>
+              {(settings?.contact?.github || settings?.contact?.bilibili) && (
+                <span className="w-px h-3 bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+              )}
               {settings?.contact?.github && (
-                <a href={settings.contact.github} className="hover:text-slate-900 dark:hover:text-white transition-colors" target="_blank" rel="noreferrer">GitHub</a>
+                <a
+                  href={settings.contact.github}
+                  className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  GitHub
+                </a>
               )}
               {settings?.contact?.bilibili && (
-                <a href={settings.contact.bilibili} className="hover:text-slate-900 dark:hover:text-white transition-colors" target="_blank" rel="noreferrer">Bilibili</a>
+                <a
+                  href={settings.contact.bilibili}
+                  className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Bilibili
+                </a>
               )}
             </div>
           </div>
         </div>
       </footer>
+
+      {hasOpenedCmd && (
+        <Suspense fallback={null}>
+          <CommandPalette open={isCmdOpen} onClose={() => setIsCmdOpen(false)} />
+        </Suspense>
+      )}
 
       {showDesktopPet && (
         <Suspense fallback={null}>

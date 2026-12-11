@@ -8,11 +8,26 @@
  * 刷新时按本地会话的 role 选择正确的端点，否则普通用户一刷新就被判定失效并登出。
  */
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { AdminInfo, getCurrentAdmin, getStoredAdmin, isLoggedIn, login as apiLogin, logout as apiLogout, LoginRequest, LoginResponse } from '../api/auth';
-import { Role, UserProfile, register as apiRegister, RegisterRequest, getCurrentUser } from '../api/users';
+import {
+    AdminInfo,
+    EmailLoginCodeVerifyRequest,
+    getCurrentAdmin,
+    getStoredAdmin,
+    isLoggedIn,
+    login as apiLogin,
+    logout as apiLogout,
+    LoginRequest,
+    LoginResponse,
+    verifyLoginCode as apiVerifyLoginCode,
+} from '../api/auth';
+import { Role, register as apiRegister, RegisterRequest, getCurrentUser } from '../api/users';
 
 // 会话用户：在原有 AdminInfo 基础上放宽 role（注册用户为 'user'），is_active 对普通用户可缺省
-export type UserSession = Omit<AdminInfo, 'role' | 'is_active'> & { role: Role; is_active?: boolean };
+export type UserSession = Omit<AdminInfo, 'role' | 'is_active'> & {
+    role: Role;
+    is_active?: boolean;
+    is_new_user?: boolean;
+};
 
 interface AuthContextType {
     admin: UserSession | null;
@@ -21,6 +36,7 @@ interface AuthContextType {
     isAuthenticated: boolean;
     isLoading: boolean;
     login: (data: LoginRequest) => Promise<UserSession | null>;
+    loginWithCode: (data: EmailLoginCodeVerifyRequest) => Promise<UserSession | null>;
     register: (data: RegisterRequest) => Promise<UserSession | null>;
     logout: () => Promise<void>;
     refreshAdmin: () => Promise<void>;
@@ -62,7 +78,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                     const currentUser = await fetchSession(storedAdmin?.role);
                     setAdmin(currentUser);
                     persistSession(localStorage.getItem('access_token')!, currentUser);
-                } catch (error) {
+                } catch {
                     // Token 无效（或账号被封禁），清除状态
                     localStorage.removeItem('access_token');
                     localStorage.removeItem('admin');
@@ -85,17 +101,40 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         };
     }, []);
 
+    // 密码登录与邮箱免密登录共享同一套会话持久化流程
+    const finalizeLoginResponse = async (response: LoginResponse): Promise<UserSession | null> => {
+        localStorage.setItem('access_token', response.access_token);
+        let user: UserSession | null = (response.admin as UserSession | undefined) ?? null;
+        if (!user) {
+            user = await fetchSession(response.admin?.role);
+        }
+        if (user) {
+            const enriched: UserSession = {
+                ...user,
+                ...(response.is_new_user !== undefined ? { is_new_user: response.is_new_user } : {}),
+                ...(response.has_password !== undefined && user.has_password === undefined
+                    ? { has_password: response.has_password }
+                    : {}),
+                ...(response.username_customized !== undefined && user.username_customized === undefined
+                    ? { username_customized: response.username_customized }
+                    : {}),
+            };
+            persistSession(response.access_token, enriched);
+            setAdmin(enriched);
+            return enriched;
+        }
+        setAdmin(null);
+        return null;
+    };
+
     const login = async (data: LoginRequest): Promise<UserSession | null> => {
         const response = await apiLogin(data);
-        localStorage.setItem('access_token', response.access_token);
-        // 登录响应已带用户对象（admin 字段）；缺失才回源（管理员走的 /auth/me）
-        let user: UserSession | null = (response as LoginResponse).admin as UserSession | undefined ?? null;
-        if (!user) {
-            user = await fetchSession((response as LoginResponse).admin?.role);
-        }
-        persistSession(response.access_token, user);
-        setAdmin(user);
-        return user;
+        return finalizeLoginResponse(response);
+    };
+
+    const loginWithCode = async (data: EmailLoginCodeVerifyRequest): Promise<UserSession | null> => {
+        const response = await apiVerifyLoginCode(data);
+        return finalizeLoginResponse(response);
     };
 
     const register = async (data: RegisterRequest): Promise<UserSession | null> => {
@@ -134,6 +173,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 isAuthenticated: !!admin,
                 isLoading,
                 login,
+                loginWithCode,
                 register,
                 logout,
                 refreshAdmin,

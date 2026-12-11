@@ -1,343 +1,487 @@
 /**
- * 注册页面（2026-09-26 二期：邮箱验证码强制，两步）
- * 第一步：邮箱 + 发送验证码（60 秒冷却）
- * 第二步：用户名/密码/确认密码/昵称(选填) + 验证码，成功后自动登录并跳 /user
+ * 注册页面
+ * 动态适配公开站点配置 registration_enabled 与 email_verification_required
+ * 支持安全 ?redirect= 回跳与实时密码强度检测
  */
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Lock } from 'lucide-react';
+import AuthShell from '../components/AuthShell';
+import PasswordInput from '../components/PasswordInput';
 import { useAuth } from '../contexts/AuthContext';
 import { sendRegisterCode } from '../api/auth';
+import { getPublicSettings, PublicSiteSettings } from '../api/settings';
+import { errorText } from '../utils/errors';
+
+type PublicSettingsWithAuth = PublicSiteSettings & {
+  registration_enabled?: boolean;
+  email_verification_required?: boolean;
+};
+
+const getSafeRedirect = (raw: string | null): string | null => {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return null;
+  }
+  return trimmed;
+};
+
+const INPUT_CLS =
+  'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
 const Register: React.FC = () => {
-    const [step, setStep] = useState<1 | 2>(1);
-    const [email, setEmail] = useState('');
-    const [code, setCode] = useState('');
-    const [username, setUsername] = useState('');
-    const [password, setPassword] = useState('');
-    const [confirmPassword, setConfirmPassword] = useState('');
-    const [displayName, setDisplayName] = useState('');
-    const [error, setError] = useState('');
-    const [info, setInfo] = useState('');
-    const [loading, setLoading] = useState(false);
-    const [sending, setSending] = useState(false);
-    const [cooldown, setCooldown] = useState(0);
-    const { register } = useAuth();
-    const navigate = useNavigate();
-    const timerRef = useRef<number | null>(null);
+  const [searchParams] = useSearchParams();
+  const safeRedirect = useMemo(
+    () => getSafeRedirect(searchParams.get('redirect')),
+    [searchParams],
+  );
+  const loginLink = safeRedirect
+    ? `/login?redirect=${encodeURIComponent(safeRedirect)}`
+    : '/login';
 
-    useEffect(() => {
-        return () => {
-            if (timerRef.current) window.clearInterval(timerRef.current);
-        };
-    }, []);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [registrationEnabled, setRegistrationEnabled] = useState(true);
+  const [emailVerificationRequired, setEmailVerificationRequired] = useState(true);
 
-    const startCooldown = (seconds: number) => {
-        setCooldown(seconds);
-        if (timerRef.current) window.clearInterval(timerRef.current);
-        timerRef.current = window.setInterval(() => {
-            setCooldown((c) => {
-                if (c <= 1 && timerRef.current) {
-                    window.clearInterval(timerRef.current);
-                    return 0;
-                }
-                return c - 1;
-            });
-        }, 1000);
+  const [step, setStep] = useState<1 | 2>(1);
+  const [email, setEmail] = useState('');
+  const [code, setCode] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [displayName, setDisplayName] = useState('');
+
+  const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  const { register, isAuthenticated, isAdmin } = useAuth();
+  const navigate = useNavigate();
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (isAuthenticated) {
+      navigate(safeRedirect || (isAdmin ? '/admin' : '/user'), { replace: true });
+    }
+  }, [isAuthenticated, isAdmin, navigate, safeRedirect]);
+
+  useEffect(() => {
+    let alive = true;
+    getPublicSettings()
+      .then((res) => {
+        if (!alive) return;
+        const s = res as PublicSettingsWithAuth;
+        if (typeof s.registration_enabled === 'boolean') {
+          setRegistrationEnabled(s.registration_enabled);
+        }
+        if (typeof s.email_verification_required === 'boolean') {
+          setEmailVerificationRequired(s.email_verification_required);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setSettingsLoading(false);
+      });
+    return () => {
+      alive = false;
     };
+  }, []);
 
-    const handleSendCode = async () => {
-        setError('');
-        setInfo('');
-        if (!email.trim() || !email.includes('@')) {
-            setError('请输入正确的邮箱地址');
-            return;
-        }
-        setSending(true);
-        try {
-            const res = await sendRegisterCode(email.trim());
-            setInfo(res.message || '验证码已发送，请查收邮件');
-            setStep(2);
-            startCooldown(res.expires_in ? Math.min(res.expires_in, 60) : 60);
-        } catch (err: any) {
-            const detail = err.response?.data?.detail;
-            setError(typeof detail === 'string' ? detail : (detail?.msg || JSON.stringify(detail) || '验证码发送失败，请稍后再试'));
-        } finally {
-            setSending(false);
-        }
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearInterval(timerRef.current);
     };
+  }, []);
 
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setError('');
-
-        if (password !== confirmPassword) {
-            setError('两次输入的密码不一致');
-            return;
+  const startCooldown = (seconds = 60) => {
+    setCooldown(seconds);
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(() => {
+      setCooldown((prev) => {
+        if (prev <= 1) {
+          if (timerRef.current) window.clearInterval(timerRef.current);
+          timerRef.current = null;
+          return 0;
         }
+        return prev - 1;
+      });
+    }, 1000);
+  };
 
-        setLoading(true);
-        try {
-            await register({
-                username,
-                password,
-                display_name: displayName.trim() || undefined,
-                email: email.trim(),
-                code: code.trim(),
-            });
-            // 注册成功即自动登录，普通用户跳用户中心
-            navigate('/user');
-        } catch (err: any) {
-            const detail = err.response?.data?.detail;
-            setError(typeof detail === 'string' ? detail : (detail?.msg || JSON.stringify(detail) || '注册失败，请稍后再试'));
-        } finally {
-            setLoading(false);
-        }
-    };
+  const handleSendCode = async () => {
+    setError('');
+    setInfo('');
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      setError('请输入正确的邮箱地址');
+      return;
+    }
+    setSending(true);
+    try {
+      const res = await sendRegisterCode(trimmedEmail, username.trim() || undefined);
+      setInfo(res.message || '验证码已发送，请查收邮件');
+      setStep(2);
+      startCooldown(res.expires_in ? Math.min(res.expires_in, 60) : 60);
+    } catch (err: any) {
+      setError(errorText(err, '验证码发送失败，请稍后重试'));
+    } finally {
+      setSending(false);
+    }
+  };
 
-    const inputCls = "w-full px-4 py-3 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-cyan-500/70 focus:border-transparent focus:shadow-[0_0_0_4px_rgba(6,182,212,0.12)] focus:bg-white dark:focus:bg-slate-700 transition-all";
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
 
-    return (
-        <div className="min-h-screen relative flex items-center justify-center p-4 transition-colors overflow-hidden
-            bg-slate-50 dark:bg-slate-950">
-            {/* 十一期美化：与 Login 同一套径向渐变夜空 */}
-            <div aria-hidden className="pointer-events-none absolute inset-0
-                bg-[radial-gradient(ellipse_60%_50%_at_50%_38%,rgba(6,182,212,0.10),transparent_70%)]
-                dark:bg-[radial-gradient(ellipse_60%_50%_at_50%_38%,rgba(6,182,212,0.16),transparent_70%)]" />
-            <div aria-hidden className="pointer-events-none absolute inset-0
-                bg-[radial-gradient(ellipse_45%_40%_at_65%_75%,rgba(147,51,234,0.08),transparent_70%)]
-                dark:bg-[radial-gradient(ellipse_45%_40%_at_65%_75%,rgba(147,51,234,0.14),transparent_70%)]" />
+    if (password.length < 8) {
+      setError('密码长度至少为 8 位字符');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('两次输入的密码不一致');
+      return;
+    }
+    if (emailVerificationRequired && code.trim().length < 4) {
+      setError('请填写邮箱验证码');
+      return;
+    }
 
-            <div className="w-full max-w-md relative">
-                {/* Logo */}
-                <div className="text-center mb-8">
-                    <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-gradient-to-br from-cyan-500 to-purple-600 shadow-lg shadow-cyan-500/25 dark:shadow-cyan-500/40 mb-4">
-                        <span className="text-3xl">🚀</span>
-                    </div>
-                    <h1 className="text-4xl font-black bg-gradient-to-r from-cyan-500 via-blue-500 to-purple-600 bg-clip-text text-transparent tracking-tight">
-                        千禧的博客
-                    </h1>
-                    <p className="text-slate-500 dark:text-slate-400 mt-2 text-sm">
-                        {step === 1 ? '创建账号，开始你的创作之旅' : `第 2 步：完成 ${email} 的验证`}
-                    </p>
-                </div>
+    setLoading(true);
+    try {
+      await register({
+        username: username.trim(),
+        password,
+        display_name: displayName.trim() || undefined,
+        email: email.trim(),
+        ...(emailVerificationRequired ? { code: code.trim() } : {}),
+      });
+      navigate(safeRedirect || '/user', { replace: true });
+    } catch (err: any) {
+      setError(errorText(err, '注册失败，请检查填写内容后重试'));
+    } finally {
+      setLoading(false);
+    }
+  };
 
-                {/* Register Form —— 毛玻璃卡片（与 Login 同体系） */}
-                <div className="bg-white/70 dark:bg-slate-800/70 backdrop-blur-xl rounded-2xl p-8 border border-white/60 dark:border-slate-700/60 shadow-xl shadow-slate-200/50 dark:shadow-black/40">
-                    {/* Step indicator —— 编号节点点亮式：节点圆 + 连接线，当前步放大 */}
-                    <div className="flex items-center mb-8">
-                        {[1, 2].map((n, idx) => (
-                            <React.Fragment key={n}>
-                                <div className="flex flex-col items-center">
-                                    <span className={`flex items-center justify-center rounded-full font-bold text-xs transition-all duration-300
-                                        ${step >= n
-                                            ? 'w-8 h-8 bg-gradient-to-br from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/40 scale-110'
-                                            : 'w-7 h-7 bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400'}`}>
-                                        {n}
-                                    </span>
-                                    <span className={`mt-1.5 text-[10px] font-medium whitespace-nowrap ${step >= n ? 'text-cyan-600 dark:text-cyan-400' : 'text-slate-400 dark:text-slate-500'}`}>
-                                        {n === 1 ? '填写信息' : '邮箱验证'}
-                                    </span>
-                                </div>
-                                {idx === 0 && (
-                                    <div className={`flex-1 h-0.5 mx-3 mb-5 rounded-full transition-colors duration-300 ${step >= 2 ? 'bg-gradient-to-r from-cyan-400 to-blue-500' : 'bg-slate-200 dark:bg-slate-700'}`} />
-                                )}
-                            </React.Fragment>
-                        ))}
-                    </div>
+  const subtitle = !registrationEnabled
+    ? '当前站点暂未开放公开注册'
+    : emailVerificationRequired
+      ? step === 1
+        ? '第 1 步：验证你的邮箱地址'
+        : `第 2 步：完善账号信息（${email}）`
+      : '创建个人账号，加入技术社区与创作空间';
 
-                    {step === 1 ? (
-                        <form
-                            onSubmit={(e) => { e.preventDefault(); handleSendCode(); }}
-                            className="space-y-6"
-                        >
-                            {error && (
-                                <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 px-4 py-3 rounded-lg text-sm">
-                                    {error}
-                                </div>
-                            )}
-
-                            <div>
-                                <label htmlFor="reg-email" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    邮箱 <span className="text-red-500">*</span>
-                                </label>
-                                <input
-                                    type="email"
-                                    id="reg-email"
-                                    value={email}
-                                    onChange={(e) => setEmail(e.target.value)}
-                                    className={inputCls}
-                                    placeholder="用于接收验证码（QQ / 163 / Gmail 等）"
-                                    required
-                                    autoFocus
-                                />
-                                <p className="text-xs text-slate-400 dark:text-slate-500 mt-2">
-                                    注册需要邮箱验证：我们会向该邮箱发送 6 位验证码，10 分钟内有效。
-                                </p>
-                            </div>
-
-                            <button
-                                type="submit"
-                                disabled={sending}
-                                className="w-full py-3 px-4 bg-gradient-to-r from-cyan-500 to-purple-600 text-white font-medium rounded-lg hover:from-cyan-600 hover:to-purple-700 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-800 shadow-md disabled:opacity-50 disabled:cursor-not-allowed transition-all hover:shadow-lg"
-                            >
-                                {sending ? '发送中...' : '发送验证码'}
-                            </button>
-                        </form>
-                    ) : (
-                        <form onSubmit={handleSubmit} className="space-y-6">
-                            {/* Error / Info Message */}
-                            {error && (
-                                <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 px-4 py-3 rounded-lg text-sm">
-                                    {error}
-                                </div>
-                            )}
-                            {info && !error && (
-                                <div className="bg-cyan-50 dark:bg-cyan-900/20 border border-cyan-200 dark:border-cyan-800 text-cyan-600 dark:text-cyan-400 px-4 py-3 rounded-lg text-sm">
-                                    {info}
-                                </div>
-                            )}
-
-                            {/* Code + resend */}
-                            <div>
-                                <label htmlFor="reg-code" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    邮箱验证码 <span className="text-red-500">*</span>
-                                </label>
-                                <div className="flex gap-3">
-                                    <input
-                                        type="text"
-                                        id="reg-code"
-                                        value={code}
-                                        onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
-                                        className={`${inputCls} font-mono tracking-[0.3em]`}
-                                        placeholder="6 位数字"
-                                        required
-                                        maxLength={6}
-                                        autoFocus
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={handleSendCode}
-                                        disabled={sending || cooldown > 0}
-                                        className="shrink-0 px-4 py-3 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-300 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-sm transition-colors"
-                                    >
-                                        {cooldown > 0 ? `${cooldown}s` : (sending ? '...' : '重新发送')}
-                                    </button>
-                                </div>
-                            </div>
-
-                            {/* Username */}
-                            <div>
-                                <label htmlFor="reg-username" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    用户名 <span className="text-red-500">*</span>
-                                </label>
-                                <input
-                                    type="text"
-                                    id="reg-username"
-                                    value={username}
-                                    onChange={(e) => setUsername(e.target.value)}
-                                    className={inputCls}
-                                    placeholder="字母 / 数字 / 下划线 / 连字符，3-30 位"
-                                    required
-                                    minLength={3}
-                                    maxLength={30}
-                                />
-                            </div>
-
-                            {/* Password */}
-                            <div>
-                                <label htmlFor="reg-password" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    密码 <span className="text-red-500">*</span>
-                                </label>
-                                <input
-                                    type="password"
-                                    id="reg-password"
-                                    value={password}
-                                    onChange={(e) => setPassword(e.target.value)}
-                                    className={inputCls}
-                                    placeholder="至少 8 位字符"
-                                    required
-                                    minLength={8}
-                                />
-                            </div>
-
-                            {/* Confirm Password */}
-                            <div>
-                                <label htmlFor="reg-confirm" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    确认密码 <span className="text-red-500">*</span>
-                                </label>
-                                <input
-                                    type="password"
-                                    id="reg-confirm"
-                                    value={confirmPassword}
-                                    onChange={(e) => setConfirmPassword(e.target.value)}
-                                    className={inputCls}
-                                    placeholder="再次输入密码"
-                                    required
-                                    minLength={8}
-                                />
-                            </div>
-
-                            {/* Display Name */}
-                            <div>
-                                <label htmlFor="reg-display-name" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                    昵称 <span className="text-slate-400 dark:text-slate-500 text-xs">(选填)</span>
-                                </label>
-                                <input
-                                    type="text"
-                                    id="reg-display-name"
-                                    value={displayName}
-                                    onChange={(e) => setDisplayName(e.target.value)}
-                                    className={inputCls}
-                                    placeholder="对外展示的昵称"
-                                    maxLength={32}
-                                />
-                            </div>
-
-                            {/* Submit Button */}
-                            <button
-                                type="submit"
-                                disabled={loading}
-                                className="w-full py-3 px-4 bg-gradient-to-r from-cyan-500 to-purple-600 text-white font-medium rounded-lg hover:from-cyan-600 hover:to-purple-700 focus:outline-none focus:ring-2 focus:ring-cyan-500 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-800 shadow-md disabled:opacity-50 disabled:cursor-not-allowed transition-all hover:shadow-lg"
-                            >
-                                {loading ? (
-                                    <span className="flex items-center justify-center">
-                                        <svg className="animate-spin -ml-1 mr-3 h-5 w-5 text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
-                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                        </svg>
-                                        注册中...
-                                    </span>
-                                ) : '注 册'}
-                            </button>
-
-                            <button
-                                type="button"
-                                onClick={() => { setStep(1); setError(''); }}
-                                className="w-full text-center text-sm text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors"
-                            >
-                                ← 换一个邮箱
-                            </button>
-                        </form>
-                    )}
-
-                    {/* Login Link */}
-                    <div className="mt-6 text-center text-sm text-slate-500 dark:text-slate-400">
-                        已有账号？
-                        <Link to="/login" className="text-cyan-600 dark:text-cyan-400 hover:text-cyan-700 dark:hover:text-cyan-300 font-medium transition-colors">
-                            去登录
-                        </Link>
-                    </div>
-
-                    {/* Back Link */}
-                    <div className="mt-4 text-center">
-                        <Link to="/" className="text-sm text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 transition-colors">
-                            ← 返回首页
-                        </Link>
-                    </div>
-                </div>
-            </div>
+  return (
+    <AuthShell
+      title="创建账号"
+      subtitle={subtitle}
+      footer={
+        <div className="text-center text-xs text-slate-500 dark:text-slate-400">
+          已有账号？{' '}
+          <Link
+            to={loginLink}
+            className="font-medium text-primary-600 dark:text-primary-400 hover:underline"
+          >
+            直接登录
+          </Link>
         </div>
-    );
+      }
+    >
+      {settingsLoading ? (
+        <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <Loader2 className="h-4 w-4 animate-spin text-primary-500" />
+          正在读取站点注册配置...
+        </div>
+      ) : !registrationEnabled ? (
+        <div className="py-4 text-center space-y-4">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400">
+            <Lock className="h-5 w-5" />
+          </div>
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              暂未开放新用户注册
+            </h2>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              管理员已暂时关闭注册通道。如已有账号，请直接返回登录页使用密码或邮箱验证码登录。
+            </p>
+          </div>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            <Link
+              to={loginLink}
+              className="inline-flex items-center justify-center rounded-lg bg-primary-500 hover:bg-primary-600 px-4 py-2 text-xs font-medium text-white transition-colors motion-reduce:transition-none"
+            >
+              前往登录
+            </Link>
+            <Link
+              to="/"
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors motion-reduce:transition-none"
+            >
+              返回首页
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Stepper when email verification is enabled */}
+          {emailVerificationRequired && (
+            <div className="mb-6">
+              <div className="flex items-center justify-between text-xs mb-2">
+                <span
+                  className={`font-medium ${
+                    step === 1
+                      ? 'text-primary-600 dark:text-primary-400'
+                      : 'text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  1. 验证邮箱
+                </span>
+                <span
+                  className={`font-medium ${
+                    step === 2
+                      ? 'text-primary-600 dark:text-primary-400'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }`}
+                >
+                  2. 设置账号资料
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="h-1 rounded-full bg-primary-500" />
+                <div
+                  className={`h-1 rounded-full transition-colors motion-reduce:transition-none ${
+                    step === 2 ? 'bg-primary-500' : 'bg-slate-200 dark:bg-slate-800'
+                  }`}
+                />
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-rose-700 dark:text-rose-300"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {info && !error && (
+            <div
+              role="status"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-primary-200 dark:border-primary-900/70 bg-primary-50/80 dark:bg-primary-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-primary-700 dark:text-primary-300"
+            >
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{info}</span>
+            </div>
+          )}
+
+          {emailVerificationRequired && step === 1 ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSendCode();
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label
+                  htmlFor="reg-email"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  邮箱地址 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="reg-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="用于接收 6 位验证码（QQ / 163 / Gmail 等）"
+                  autoComplete="email"
+                  required
+                  autoFocus
+                />
+                <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+                  我们将向该邮箱发送 6 位数字验证码，10 分钟内有效。
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={sending}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 active:bg-primary-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm focus:outline-none focus:ring-2 focus:ring-primary-500/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none"
+              >
+                {sending && <Loader2 className="h-4 w-4 animate-spin" />}
+                {sending ? '发送中...' : '发送验证码'}
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {!emailVerificationRequired && (
+                <div>
+                  <label
+                    htmlFor="reg-email-direct"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    邮箱地址 <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="reg-email-direct"
+                    type="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className={INPUT_CLS}
+                    placeholder="name@example.com"
+                    autoComplete="email"
+                    required
+                    autoFocus
+                  />
+                </div>
+              )}
+
+              {emailVerificationRequired && (
+                <div>
+                  <label
+                    htmlFor="reg-code"
+                    className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                  >
+                    6 位邮箱验证码 <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="reg-code"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={code}
+                      onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      className={`${INPUT_CLS} font-mono tracking-[0.28em] tabular-nums`}
+                      placeholder="000000"
+                      maxLength={6}
+                      required
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendCode}
+                      disabled={sending || cooldown > 0}
+                      className="shrink-0 inline-flex items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3.5 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 tabular-nums transition-colors motion-reduce:transition-none"
+                    >
+                      {cooldown > 0 ? `${cooldown}s` : sending ? '发送中' : '重新发送'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <label
+                  htmlFor="reg-username"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  用户名 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="reg-username"
+                  type="text"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="3-30 位字母、数字、下划线或连字符"
+                  autoComplete="username"
+                  required
+                  minLength={3}
+                  maxLength={30}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-password"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  登录密码 <span className="text-rose-500">*</span>
+                </label>
+                <PasswordInput
+                  id="reg-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="至少 8 位字符"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  showStrength
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-confirm"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  确认密码 <span className="text-rose-500">*</span>
+                </label>
+                <PasswordInput
+                  id="reg-confirm"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="再次输入密码"
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="reg-display-name"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  显示昵称{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">（选填）</span>
+                </label>
+                <input
+                  id="reg-display-name"
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="对外展示的名称，默认同用户名"
+                  maxLength={32}
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 active:bg-primary-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm focus:outline-none focus:ring-2 focus:ring-primary-500/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none"
+              >
+                {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+                {loading ? '正在创建账号...' : '完成注册'}
+              </button>
+
+              {emailVerificationRequired && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStep(1);
+                    setError('');
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-1 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors motion-reduce:transition-none"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  更换邮箱地址
+                </button>
+              )}
+            </form>
+          )}
+        </>
+      )}
+    </AuthShell>
+  );
 };
 
 export default Register;

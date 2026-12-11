@@ -1,9 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  ArrowLeft,
+  BarChart3,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  GitCompare,
+  Link2,
+  Lock,
+  Search,
+  Unlock,
+  X,
+} from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
-import { Icons } from '../components/Icons';
-import { getLeaderboard, LeaderboardPayload } from '../api/aiLeaderboard';
+import {
+  getLeaderboard,
+  LeaderboardEntry,
+  LeaderboardModel,
+  LeaderboardPayload,
+} from '../api/aiLeaderboard';
+
+export interface LeaderboardProps {
+  embedded?: boolean;
+}
+
+type OpennessFilter = 'all' | 'open' | 'closed';
+type PriceTierFilter = 'all' | 'free' | 'budget' | 'standard' | 'premium';
 
 const PAGE_SIZE = 20;
+const MAX_COMPARE = 4;
 
 const fmtScore = (value?: number | null) => (typeof value === 'number' ? value.toFixed(1) : '—');
 
@@ -25,53 +53,96 @@ const fmtPrice = (value?: number | null) => {
 
 const fmtDate = (value?: string | null) => (value ? value.slice(0, 10) : '—');
 
-const rankTone = (rank: number) => {
-  if (rank === 1) return 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300';
-  if (rank === 2) return 'bg-slate-200 text-slate-700 dark:bg-slate-500/20 dark:text-slate-200';
-  if (rank === 3) return 'bg-orange-100 text-orange-700 dark:bg-orange-500/15 dark:text-orange-300';
-  return 'bg-slate-100 text-slate-500 dark:bg-slate-700/60 dark:text-slate-300';
+const isOpenSourceModel = (model?: LeaderboardModel): boolean =>
+  Boolean(model?.access?.weightsUrl);
+
+const getPriceTier = (model?: LeaderboardModel): Exclude<PriceTierFilter, 'all'> | 'unknown' => {
+  const input = model?.price?.inputCny;
+  const output = model?.price?.outputCny;
+  if (typeof input !== 'number' && typeof output !== 'number') return 'unknown';
+  if ((input ?? 0) === 0 && (output ?? 0) === 0) return 'free';
+  const ref = typeof output === 'number' ? output : (input ?? 0);
+  if (ref <= 15) return 'budget';
+  if (ref <= 60) return 'standard';
+  return 'premium';
 };
 
-const PODIUM = [
-  {
-    label: '冠军',
-    card: 'border-amber-200/80 bg-gradient-to-br from-amber-50 via-white to-white dark:border-amber-700/50 dark:from-amber-900/20 dark:via-slate-900 dark:to-slate-900',
-    badge: 'bg-gradient-to-br from-amber-400 to-amber-500 text-white',
-    accent: 'text-amber-600 dark:text-amber-300',
-  },
-  {
-    label: '亚军',
-    card: 'border-slate-200 bg-gradient-to-br from-slate-100 via-white to-white dark:border-slate-600 dark:from-slate-800 dark:via-slate-900 dark:to-slate-900',
-    badge: 'bg-gradient-to-br from-slate-300 to-slate-400 text-white',
-    accent: 'text-slate-500 dark:text-slate-300',
-  },
-  {
-    label: '季军',
-    card: 'border-orange-200/80 bg-gradient-to-br from-orange-50 via-white to-white dark:border-orange-700/50 dark:from-orange-900/20 dark:via-slate-900 dark:to-slate-900',
-    badge: 'bg-gradient-to-br from-orange-300 to-orange-400 text-white',
-    accent: 'text-orange-500 dark:text-orange-300',
-  },
+const rankBadgeTone = (rank: number) => {
+  if (rank === 1) {
+    return 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30';
+  }
+  if (rank === 2) {
+    return 'bg-slate-100 text-slate-700 border-slate-300/80 dark:bg-slate-700/60 dark:text-slate-200 dark:border-slate-600';
+  }
+  if (rank === 3) {
+    return 'bg-orange-50 text-orange-700 border-orange-200/80 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-500/30';
+  }
+  return 'bg-slate-50 text-slate-500 border-slate-200/70 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700/80';
+};
+
+const PRICE_TIER_OPTIONS: { key: PriceTierFilter; label: string }[] = [
+  { key: 'all', label: '全部价位' },
+  { key: 'free', label: '免费' },
+  { key: 'budget', label: '经济 ≤¥15' },
+  { key: 'standard', label: '标准 ¥15–60' },
+  { key: 'premium', label: '旗舰 >¥60' },
 ];
 
-const ProviderMark = ({ provider }: { provider?: string | null }) => (
-  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900/5 text-xs font-black text-slate-600 dark:bg-white/10 dark:text-slate-200">
+const OPENNESS_OPTIONS: { key: OpennessFilter; label: string }[] = [
+  { key: 'all', label: '全部开源性' },
+  { key: 'open', label: '开源权重' },
+  { key: 'closed', label: '闭源商用' },
+];
+
+interface HydratedRow extends LeaderboardEntry {
+  model?: LeaderboardModel;
+  openSource: boolean;
+  priceTier: ReturnType<typeof getPriceTier>;
+}
+
+const ProviderMark: React.FC<{ provider?: string | null }> = ({ provider }) => (
+  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold text-slate-700 dark:text-slate-200">
     {(provider || '?').slice(0, 1).toUpperCase()}
   </span>
 );
 
-const Stat = ({ label, value }: { label: string; value: string | number }) => (
-  <div className="rounded-xl border border-white/80 bg-white/75 px-3 py-1.5 shadow-sm backdrop-blur dark:border-slate-700 dark:bg-slate-800/70">
-    <div className="text-sm font-black leading-5 text-slate-900 dark:text-white">{value}</div>
-    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{label}</div>
-  </div>
+const CompareCheckbox: React.FC<{
+  checked: boolean;
+  disabled?: boolean;
+  label: string;
+  onToggle: () => void;
+}> = ({ checked, disabled, label, onToggle }) => (
+  <button
+    type="button"
+    role="checkbox"
+    aria-checked={checked}
+    aria-label={`选择 ${label} 进行对比`}
+    disabled={disabled}
+    onClick={onToggle}
+    className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors ${
+      checked
+        ? 'border-primary-500 bg-primary-500 text-white'
+        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 hover:border-primary-400 disabled:opacity-40 disabled:cursor-not-allowed'
+    }`}
+  >
+    {checked && <Check className="h-3.5 w-3.5 stroke-[2.5]" />}
+  </button>
 );
 
-export default function Leaderboard() {
+const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
   const [payload, setPayload] = useState<LeaderboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [activeBoard, setActiveBoard] = useState('overall');
   const [page, setPage] = useState(1);
+
+  const [query, setQuery] = useState('');
+  const [openness, setOpenness] = useState<OpennessFilter>('all');
+  const [priceTier, setPriceTier] = useState<PriceTierFilter>('all');
+
+  const [compareSlugs, setCompareSlugs] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareHint, setCompareHint] = useState('');
 
   useEffect(() => {
     let alive = true;
@@ -81,7 +152,7 @@ export default function Leaderboard() {
         if (!alive) return;
         setPayload(data);
         setError('');
-        if (data.boards?.length && !data.boards.some((board) => board.key === activeBoard)) {
+        if (data.boards?.length && !data.boards.some((b) => b.key === activeBoard)) {
           setActiveBoard(data.boards[0].key);
         }
       })
@@ -93,167 +164,381 @@ export default function Leaderboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!compareOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCompareOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [compareOpen]);
+
+  useEffect(() => {
+    if (!compareHint) return;
+    const timer = window.setTimeout(() => setCompareHint(''), 2500);
+    return () => window.clearTimeout(timer);
+  }, [compareHint]);
+
   const board = useMemo(() => {
     if (!payload?.boards?.length) return null;
     return payload.boards.find((item) => item.key === activeBoard) || payload.boards[0];
   }, [payload, activeBoard]);
 
-  const rows = useMemo(() => {
+  const allBoardRows = useMemo<HydratedRow[]>(() => {
     if (!board || !payload) return [];
-    return board.entries.map((entry) => ({
-      ...entry,
-      model: payload.models?.[entry.slug],
-    }));
+    return board.entries.map((entry) => {
+      const model = payload.models?.[entry.slug];
+      return {
+        ...entry,
+        model,
+        openSource: isOpenSourceModel(model),
+        priceTier: getPriceTier(model),
+      };
+    });
   }, [board, payload]);
 
-  const maxScore = useMemo(() => (rows.length ? Math.max(...rows.map((row) => row.score || 0)) : 0), [rows]);
-  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  const pageRows = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-  const podium = rows.slice(0, 3);
+  const filteredRows = useMemo(() => {
+    const kw = query.trim().toLowerCase();
+    return allBoardRows.filter((row) => {
+      if (openness === 'open' && !row.openSource) return false;
+      if (openness === 'closed' && row.openSource) return false;
+      if (priceTier !== 'all' && row.priceTier !== priceTier) return false;
+      if (kw) {
+        const hay = `${row.model?.name || ''} ${row.model?.provider || ''} ${row.slug}`.toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+  }, [allBoardRows, openness, priceTier, query]);
+
+  const hasActiveFilter = query.trim() !== '' || openness !== 'all' || priceTier !== 'all';
+  const maxScore = useMemo(
+    () => (allBoardRows.length ? Math.max(...allBoardRows.map((row) => row.score || 0)) : 0),
+    [allBoardRows],
+  );
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const pageRows = filteredRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  const podium = !hasActiveFilter && page === 1 ? filteredRows.slice(0, 3) : [];
 
   useEffect(() => {
     setPage(1);
-  }, [activeBoard]);
+  }, [activeBoard, query, openness, priceTier]);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
 
+  const toggleCompare = (slug: string) => {
+    setCompareSlugs((prev) => {
+      if (prev.includes(slug)) {
+        return prev.filter((item) => item !== slug);
+      }
+      if (prev.length >= MAX_COMPARE) {
+        setCompareHint(`最多同时对比 ${MAX_COMPARE} 个模型`);
+        return prev;
+      }
+      return [...prev, slug];
+    });
+  };
+
+  const comparedItems = useMemo(() => {
+    if (!payload) return [];
+    return compareSlugs.map((slug) => {
+      const model = payload.models?.[slug];
+      const currentEntry = board?.entries.find((e) => e.slug === slug);
+      const boardScores: Record<string, { rank: number; score: number } | undefined> = {};
+      payload.boards.forEach((b) => {
+        const found = b.entries.find((e) => e.slug === slug);
+        if (found) boardScores[b.key] = { rank: found.rank, score: found.score };
+      });
+      return {
+        slug,
+        model,
+        openSource: isOpenSourceModel(model),
+        currentEntry,
+        boardScores,
+      };
+    });
+  }, [compareSlugs, payload, board]);
+
   const generatedAt = payload?.run?.generatedAt;
   const fx = payload?.run?.fx;
   const modelCount = Object.keys(payload?.models || {}).length;
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10">
-      <section className="relative overflow-hidden rounded-3xl border border-slate-100 dark:border-slate-700 bg-gradient-to-br from-slate-50 via-white to-cyan-50 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800 p-6 md:p-8 mb-6 shadow-sm">
-        <div className="absolute -top-24 -right-16 w-72 h-72 rounded-full bg-cyan-200/30 blur-3xl" />
-        <div className="relative max-w-4xl space-y-3">
-          <div className="inline-flex items-center gap-2 rounded-full bg-white/80 dark:bg-slate-800/80 px-3 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
-            <Icons.TrendingUp className="w-3.5 h-3.5" /> AIHOT · 大模型排行榜
-          </div>
-          <h1 className="text-3xl md:text-5xl font-black tracking-tight text-slate-900 dark:text-white">
-            大模型<span className="text-primary-500">实测榜单</span>
-          </h1>
-          <p className="text-sm md:text-base text-slate-600 dark:text-slate-300 leading-7">
-            汇总公开实测成绩，按能力维度分榜排名；价格为每百万 token 的人民币参考价，随汇率浮动。
-          </p>
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Stat label="覆盖模型" value={modelCount || '—'} />
-            <Stat label="能力榜单" value={payload?.boards?.length || '—'} />
-            <Stat label="生成时间" value={fmtDate(generatedAt)} />
-          </div>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-            {payload?.run?.methodologyVersion && <span>方法学 {payload.run.methodologyVersion}</span>}
-            {fx?.rate && <span>汇率 1 USD ≈ {fx.rate} CNY（{fx.asOf || '—'}）</span>}
-            <a
-              className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400 hover:underline"
-              href={payload?.sourceUrl || 'https://aihot.news/leaderboard'}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              数据来源：AIHOT <Icons.ExternalLink className="w-3.5 h-3.5" />
-            </a>
-          </div>
-        </div>
-      </section>
+  const wrapperClass = embedded
+    ? 'space-y-5'
+    : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6';
 
-      {loading && (
-        <div className="py-10">
-          <ListSkeleton rows={3} />
-        </div>
+  return (
+    <div className={`${wrapperClass} ${compareSlugs.length > 0 ? 'pb-24' : ''}`}>
+      {!embedded && (
+        <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 md:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <Link
+              to="/aihot/leaderboard"
+              className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              返回 AI 情报中心
+            </Link>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {payload?.run?.methodologyVersion && <span>方法学 {payload.run.methodologyVersion}</span>}
+              {fx?.rate && <span>1 USD ≈ {fx.rate} CNY</span>}
+              <a
+                className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400 hover:underline"
+                href={payload?.sourceUrl || 'https://aihot.news/leaderboard'}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                Data source: AIHOT <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          </div>
+
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div>
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary-600 dark:text-primary-400">
+                <BarChart3 className="w-3.5 h-3.5" /> Model Benchmark Index
+              </div>
+              <h1 className="mt-1.5 text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+                大模型实测榜单
+              </h1>
+              <p className="mt-2 max-w-2xl text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                汇总公开实测成绩，按能力维度排名；支持按开源性、价格区间筛选，并可勾选 2–4 个模型横向对比。
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums shrink-0">
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
+                <div className="text-slate-500 dark:text-slate-400">覆盖模型</div>
+                <div className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
+                  {modelCount || '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
+                <div className="text-slate-500 dark:text-slate-400">能力分榜</div>
+                <div className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
+                  {payload?.boards?.length || '—'}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
+                <div className="text-slate-500 dark:text-slate-400">更新日期</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+                  {fmtDate(generatedAt)}
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
       )}
 
+      {loading && <ListSkeleton rows={4} />}
+
       {!loading && error && (
-        <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 py-16 text-center">
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white mb-2">榜单暂时不可用</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400">{error}，请稍后再试。</p>
+        <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-14 text-center">
+          <h2 className="text-base font-semibold text-slate-900 dark:text-white">榜单暂时不可用</h2>
+          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{error}，请稍后再试。</p>
         </div>
       )}
 
       {!loading && !error && payload && board && (
         <>
-          <div className="flex flex-wrap items-center gap-2 mb-4">
-            {payload.boards.map((item) => {
-              const active = item.key === board.key;
-              return (
+          {/* Board Switcher + Meta */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {payload.boards.map((item) => {
+                const active = item.key === board.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setActiveBoard(item.key)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
+                      active
+                        ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {item.name}
+                    <span className="ml-1.5 text-[11px] opacity-65">{item.entries.length}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <Clock className="w-3.5 h-3.5" />
+              <span>更新于 {fmtDate(payload.updatedAt || generatedAt)}</span>
+              {fx?.rate && <span className="hidden sm:inline">· 1 USD ≈ {fx.rate} CNY</span>}
+            </div>
+          </div>
+
+          {/* Filter & Search Toolbar */}
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-semibold text-slate-900 dark:text-white">
+                  {board.title || board.name}
+                </h2>
+                {(board.focus || board.description) && (
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    {board.focus || board.description}
+                  </p>
+                )}
+              </div>
+              <div className="relative w-full lg:w-64 shrink-0">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索模型或厂商..."
+                  className="w-full rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 pl-8 pr-8 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-primary-500"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label="清空搜索"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-0.5">
+                {OPENNESS_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setOpenness(opt.key)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                      openness === opt.key
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1">
+                {PRICE_TIER_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setPriceTier(opt.key)}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors tabular-nums ${
+                      priceTier === opt.key
+                        ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {hasActiveFilter && (
                 <button
-                  key={item.key}
                   type="button"
-                  onClick={() => setActiveBoard(item.key)}
-                  className={`rounded-full border px-4 py-1.5 text-sm transition-all ${
-                    active
-                      ? 'border-cyan-300 bg-cyan-50 font-bold text-cyan-700 ring-1 ring-cyan-200 dark:border-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-200 dark:ring-cyan-900'
-                      : 'border-slate-200 bg-white/70 text-slate-600 hover:border-cyan-200 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300 dark:hover:border-cyan-700'
-                  }`}
+                  onClick={() => {
+                    setQuery('');
+                    setOpenness('all');
+                    setPriceTier('all');
+                  }}
+                  className="ml-auto text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
                 >
-                  {item.name}
-                  <span className="ml-1.5 text-xs opacity-60">{item.entries.length}</span>
+                  重置筛选
                 </button>
-              );
-            })}
-            <span className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-400 dark:text-slate-500">
-              <Icons.Clock className="w-3.5 h-3.5" /> 更新于 {fmtDate(payload.updatedAt || generatedAt)}
-            </span>
+              )}
+            </div>
           </div>
 
-          <div className="mb-5 rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-800/60 md:px-6">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-white">{board.title || board.name}</h2>
-            <p className="mt-1 text-xs leading-6 text-slate-500 dark:text-slate-400 md:text-sm">{board.focus || board.description}</p>
-          </div>
+          {compareHint && (
+            <div className="rounded-lg border border-amber-200/80 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2 text-xs font-medium text-amber-800 dark:text-amber-300">
+              {compareHint}
+            </div>
+          )}
 
+          {/* Top 3 Podium (unfiltered page 1) */}
           {podium.length === 3 && (
-            <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-3">
-              {[1, 0, 2].map((idx, order) => {
-                const row = podium[idx];
-                const tone = PODIUM[idx];
-                if (!row) return null;
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              {podium.map((row) => {
+                const selected = compareSlugs.includes(row.slug);
                 return (
                   <div
                     key={row.slug}
-                    className={`relative overflow-hidden rounded-2xl border p-5 shadow-sm transition-transform hover:-translate-y-0.5 ${tone.card} ${order === 1 ? 'sm:-mt-2 sm:mb-2' : ''}`}
+                    className={`rounded-xl border p-4 bg-white dark:bg-slate-900 transition-colors ${
+                      selected
+                        ? 'border-primary-500 ring-1 ring-primary-500/20'
+                        : 'border-slate-200/80 dark:border-slate-800'
+                    }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-black ${tone.badge}`}>
-                        <Icons.TrendingUp className="h-3.5 w-3.5" /> TOP {row.rank}
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-xs font-bold tabular-nums ${rankBadgeTone(row.rank)}`}
+                      >
+                        #{String(row.rank).padStart(2, '0')}
                       </span>
-                      <span className={`text-[11px] font-bold ${tone.accent}`}>{tone.label}</span>
-                    </div>
-
-                    <div className="mt-4 flex items-baseline gap-1.5">
-                      <span className="text-4xl font-black tracking-tight text-slate-900 dark:text-white">{fmtScore(row.score)}</span>
-                      <span className="text-xs font-bold text-slate-400">分</span>
-                    </div>
-
-                    <div className="mt-2 truncate text-lg font-black text-slate-900 dark:text-white">{row.model?.name || row.slug}</div>
-                    <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{row.model?.provider || '—'}</div>
-
-                    <div className="mt-4 grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-lg bg-white/70 px-2.5 py-1.5 dark:bg-slate-900/50">
-                        <div className="text-slate-400">输入 / 百万</div>
-                        <div className="mt-0.5 font-bold text-slate-700 dark:text-slate-200">{fmtPrice(row.model?.price?.inputCny)}</div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                            row.openSource
+                              ? 'border-emerald-200/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+                              : 'border-slate-200/80 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                          }`}
+                        >
+                          {row.openSource ? (
+                            <Unlock className="w-2.5 h-2.5" />
+                          ) : (
+                            <Lock className="w-2.5 h-2.5" />
+                          )}
+                          {row.openSource ? '开源' : '闭源'}
+                        </span>
+                        <CompareCheckbox
+                          checked={selected}
+                          label={row.model?.name || row.slug}
+                          onToggle={() => toggleCompare(row.slug)}
+                        />
                       </div>
-                      <div className="rounded-lg bg-white/70 px-2.5 py-1.5 dark:bg-slate-900/50">
-                        <div className="text-slate-400">输出 / 百万</div>
-                        <div className="mt-0.5 font-bold text-slate-700 dark:text-slate-200">{fmtPrice(row.model?.price?.outputCny)}</div>
+                    </div>
+
+                    <div className="mt-3 flex items-baseline justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-base font-bold text-slate-900 dark:text-white">
+                          {row.model?.name || row.slug}
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                          {row.model?.provider || '—'}
+                        </div>
+                      </div>
+                      <div className="shrink-0 font-mono text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                        {fmtScore(row.score)}
                       </div>
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
-                      <span>上下文 {fmtContext(row.model?.contextWindowTokens)}</span>
-                      <span>{fmtDate(row.model?.releasedAt)}</span>
-                    </div>
-
-                    <div className="mt-3 flex items-center gap-3 text-[11px]">
-                      {row.model?.url && (
-                        <a href={row.model.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 font-semibold text-primary-600 hover:underline dark:text-primary-400">
-                          AIHOT <Icons.ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                      {row.model?.price?.officialUrl && (
-                        <a href={row.model.price.officialUrl} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-slate-500 hover:underline dark:text-slate-400">
-                          官方文档 <Icons.Link className="h-3 w-3" />
-                        </a>
-                      )}
+                    <div className="mt-3.5 grid grid-cols-3 gap-2 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 text-[11px] tabular-nums">
+                      <div>
+                        <div className="text-slate-400 dark:text-slate-500">输入/M</div>
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                          {fmtPrice(row.model?.price?.inputCny)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400 dark:text-slate-500">输出/M</div>
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                          {fmtPrice(row.model?.price?.outputCny)}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-slate-400 dark:text-slate-500">上下文</div>
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                          {fmtContext(row.model?.contextWindowTokens)}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 );
@@ -261,168 +546,583 @@ export default function Leaderboard() {
             </div>
           )}
 
-          <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800/60">
-            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-700 md:px-6">
-              <div className="text-xs font-semibold text-slate-400 dark:text-slate-500">
-                第 {rows.length ? (page - 1) * PAGE_SIZE + 1 : 0}–{Math.min(page * PAGE_SIZE, rows.length)} 条 · 共 {rows.length} 条
+          {/* Crisp Linear Data Table */}
+          <div className="overflow-hidden rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 px-4 py-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>
+                显示第 {filteredRows.length ? (page - 1) * PAGE_SIZE + 1 : 0}–
+                {Math.min(page * PAGE_SIZE, filteredRows.length)} 条 · 共 {filteredRows.length} 个模型
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <GitCompare className="w-3.5 h-3.5 text-primary-500" />
+                勾选 2–4 个模型可横向对比
+              </span>
+            </div>
+
+            {filteredRows.length === 0 ? (
+              <div className="py-14 text-center text-sm text-slate-500 dark:text-slate-400">
+                当前筛选条件下暂无匹配模型，请放宽条件或清空搜索。
               </div>
-              <div className="text-[11px] text-slate-400 dark:text-slate-500">按得分从高到低</div>
-            </div>
-
-            {/* 桌面表格 */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/70 text-left text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-900/40 dark:text-slate-400">
-                    <th className="w-16 px-4 py-3 font-medium">排名</th>
-                    <th className="px-4 py-3 font-medium">模型</th>
-                    <th className="w-40 px-4 py-3 text-right font-medium">得分</th>
-                    <th className="w-24 px-4 py-3 text-right font-medium">上下文</th>
-                    <th className="w-44 px-4 py-3 text-right font-medium">价格（¥/百万 token）</th>
-                    <th className="w-28 px-4 py-3 font-medium">发布</th>
-                    <th className="w-24 px-4 py-3 text-right font-medium">链接</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {pageRows.map((row) => (
-                    <tr
-                      key={row.slug}
-                      className="border-b border-slate-50 transition-colors last:border-0 odd:bg-white even:bg-slate-50/40 hover:bg-cyan-50/40 dark:border-slate-700/60 dark:odd:bg-slate-800/40 dark:even:bg-slate-800/20 dark:hover:bg-slate-700/30"
-                    >
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-xs font-black ${rankTone(row.rank)}`}>
-                          {row.rank}
-                        </span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center gap-3">
-                          <ProviderMark provider={row.model?.provider} />
-                          <div className="min-w-0">
-                            <div className="truncate font-semibold text-slate-900 dark:text-white">{row.model?.name || row.slug}</div>
-                            <div className="text-xs text-slate-500 dark:text-slate-400">{row.model?.provider || '—'}</div>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-2">
-                          <div className="hidden h-1.5 w-20 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-700 xl:block">
-                            <div
-                              className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-primary-500"
-                              style={{ width: `${maxScore ? Math.max(4, (row.score / maxScore) * 100) : 0}%` }}
-                            />
-                          </div>
-                          <span className="font-mono font-bold text-slate-900 dark:text-white">{fmtScore(row.score)}</span>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300">{fmtContext(row.model?.contextWindowTokens)}</td>
-                      <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300">
-                        <span className="font-semibold text-slate-700 dark:text-slate-200">{fmtPrice(row.model?.price?.inputCny)}</span>
-                        <span className="mx-1 text-slate-300 dark:text-slate-600">/</span>
-                        <span>{fmtPrice(row.model?.price?.outputCny)}</span>
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 dark:text-slate-300">{fmtDate(row.model?.releasedAt)}</td>
-                      <td className="px-4 py-3 text-right">
-                        <div className="inline-flex items-center gap-2">
-                          {row.model?.url && (
-                            <a href={row.model.url} target="_blank" rel="noreferrer noopener" className="text-slate-400 hover:text-primary-600 dark:hover:text-primary-400" title="AIHOT 模型页">
-                              <Icons.ExternalLink className="h-4 w-4" />
-                            </a>
-                          )}
-                          {row.model?.price?.officialUrl && (
-                            <a href={row.model.price.officialUrl} target="_blank" rel="noreferrer noopener" className="text-slate-400 hover:text-primary-600 dark:hover:text-primary-400" title="官方文档">
-                              <Icons.Link className="h-4 w-4" />
-                            </a>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* 移动端卡片 */}
-            <div className="divide-y divide-slate-100 dark:divide-slate-700 md:hidden">
-              {pageRows.map((row) => (
-                <div key={row.slug} className="flex items-start gap-3 p-4">
-                  <span className={`inline-flex h-7 min-w-7 items-center justify-center rounded-lg px-1.5 text-xs font-black ${rankTone(row.rank)}`}>
-                    {row.rank}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="truncate font-semibold text-slate-900 dark:text-white">{row.model?.name || row.slug}</div>
-                      <div className="font-mono font-bold text-slate-900 dark:text-white">{fmtScore(row.score)}</div>
-                    </div>
-                    <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      {row.model?.provider || '—'} · {fmtDate(row.model?.releasedAt)} · 上下文 {fmtContext(row.model?.contextWindowTokens)}
-                    </div>
-                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      价格 {fmtPrice(row.model?.price?.inputCny)} / {fmtPrice(row.model?.price?.outputCny)}（¥/百万 token）
-                    </div>
-                    <div className="mt-2 flex items-center gap-3 text-xs">
-                      {row.model?.url && (
-                        <a href={row.model.url} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400">
-                          AIHOT <Icons.ExternalLink className="h-3 w-3" />
-                        </a>
-                      )}
-                      {row.model?.price?.officialUrl && (
-                        <a href={row.model.price.officialUrl} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                          官方文档 <Icons.Link className="h-3 w-3" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
+            ) : (
+              <>
+                {/* Desktop Table */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-left text-xs font-medium text-slate-500 dark:text-slate-400">
+                        <th className="w-12 px-4 py-2.5">对比</th>
+                        <th className="w-16 px-3 py-2.5">排名</th>
+                        <th className="px-3 py-2.5">模型 / 厂商</th>
+                        <th className="w-40 px-3 py-2.5 text-right">综合得分</th>
+                        <th className="w-24 px-3 py-2.5 text-right">上下文</th>
+                        <th className="w-44 px-3 py-2.5 text-right">输入 / 输出（¥/M）</th>
+                        <th className="w-28 px-3 py-2.5">发布日期</th>
+                        <th className="w-24 px-4 py-2.5 text-right">外链</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
+                      {pageRows.map((row) => {
+                        const selected = compareSlugs.includes(row.slug);
+                        return (
+                          <tr
+                            key={row.slug}
+                            className={`transition-colors ${
+                              selected
+                                ? 'bg-primary-50/40 dark:bg-primary-950/20'
+                                : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                            }`}
+                          >
+                            <td className="px-4 py-3">
+                              <CompareCheckbox
+                                checked={selected}
+                                label={row.model?.name || row.slug}
+                                onToggle={() => toggleCompare(row.slug)}
+                              />
+                            </td>
+                            <td className="px-3 py-3">
+                              <span
+                                className={`inline-flex h-6 min-w-7 items-center justify-center rounded-md border px-1.5 font-mono text-xs font-bold ${rankBadgeTone(row.rank)}`}
+                              >
+                                {row.rank}
+                              </span>
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <ProviderMark provider={row.model?.provider} />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="truncate font-semibold text-slate-900 dark:text-white">
+                                      {row.model?.name || row.slug}
+                                    </span>
+                                    <span
+                                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                        row.openSource
+                                          ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                                      }`}
+                                    >
+                                      {row.openSource ? '开源' : '闭源'}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                                    {row.model?.provider || '—'}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-3 py-3">
+                              <div className="flex items-center justify-end gap-2.5">
+                                <div className="hidden xl:block h-1.5 w-20 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                                  <div
+                                    className="h-full rounded-full bg-primary-500"
+                                    style={{
+                                      width: `${maxScore ? Math.max(4, (row.score / maxScore) * 100) : 0}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                                  {fmtScore(row.score)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono text-xs text-slate-600 dark:text-slate-300">
+                              {fmtContext(row.model?.contextWindowTokens)}
+                            </td>
+                            <td className="px-3 py-3 text-right font-mono text-xs text-slate-600 dark:text-slate-300">
+                              <span className="font-semibold text-slate-800 dark:text-slate-100">
+                                {fmtPrice(row.model?.price?.inputCny)}
+                              </span>
+                              <span className="mx-1 text-slate-300 dark:text-slate-600">/</span>
+                              <span>{fmtPrice(row.model?.price?.outputCny)}</span>
+                            </td>
+                            <td className="px-3 py-3 font-mono text-xs text-slate-500 dark:text-slate-400">
+                              {fmtDate(row.model?.releasedAt)}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-2">
+                                {row.model?.url && (
+                                  <a
+                                    href={row.model.url}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="text-slate-400 hover:text-primary-600 dark:hover:text-primary-400"
+                                    title="AIHOT 模型页"
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </a>
+                                )}
+                                {row.model?.price?.officialUrl && (
+                                  <a
+                                    href={row.model.price.officialUrl}
+                                    target="_blank"
+                                    rel="noreferrer noopener"
+                                    className="text-slate-400 hover:text-primary-600 dark:hover:text-primary-400"
+                                    title="官方定价文档"
+                                  >
+                                    <Link2 className="h-3.5 w-3.5" />
+                                  </a>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
-              ))}
-            </div>
+
+                {/* Mobile Cards */}
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 md:hidden tabular-nums">
+                  {pageRows.map((row) => {
+                    const selected = compareSlugs.includes(row.slug);
+                    return (
+                      <div
+                        key={row.slug}
+                        className={`flex items-start gap-3 p-4 ${
+                          selected ? 'bg-primary-50/40 dark:bg-primary-950/20' : ''
+                        }`}
+                      >
+                        <div className="flex flex-col items-center gap-2 pt-0.5">
+                          <span
+                            className={`inline-flex h-6 min-w-7 items-center justify-center rounded-md border px-1.5 font-mono text-xs font-bold ${rankBadgeTone(row.rank)}`}
+                          >
+                            {row.rank}
+                          </span>
+                          <CompareCheckbox
+                            checked={selected}
+                            label={row.model?.name || row.slug}
+                            onToggle={() => toggleCompare(row.slug)}
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="truncate font-semibold text-slate-900 dark:text-white">
+                              {row.model?.name || row.slug}
+                            </div>
+                            <div className="font-mono font-bold text-slate-900 dark:text-white">
+                              {fmtScore(row.score)}
+                            </div>
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                            <span>{row.model?.provider || '—'}</span>
+                            <span>·</span>
+                            <span
+                              className={
+                                row.openSource
+                                  ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                                  : ''
+                              }
+                            >
+                              {row.openSource ? '开源' : '闭源'}
+                            </span>
+                            <span>·</span>
+                            <span>上下文 {fmtContext(row.model?.contextWindowTokens)}</span>
+                          </div>
+                          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                            ¥/M: {fmtPrice(row.model?.price?.inputCny)} / {fmtPrice(row.model?.price?.outputCny)} · {fmtDate(row.model?.releasedAt)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
 
             {totalPages > 1 && (
-              <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 dark:border-slate-700 md:px-6">
+              <div className="flex items-center justify-between border-t border-slate-100 dark:border-slate-800 px-4 py-3 tabular-nums">
                 <button
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((prev) => Math.max(1, prev - 1))}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
                 >
-                  <Icons.ChevronLeft className="h-3.5 w-3.5" /> 上一页
+                  <ChevronLeft className="h-3.5 w-3.5" /> 上一页
                 </button>
-                <div className="flex items-center gap-1.5">
-                  {Array.from({ length: totalPages }).map((_, index) => {
-                    const pageNumber = index + 1;
-                    return (
-                      <button
-                        key={pageNumber}
-                        type="button"
-                        onClick={() => setPage(pageNumber)}
-                        className={`h-7 min-w-7 rounded-lg px-2 text-xs font-bold transition-colors ${
-                          pageNumber === page
-                            ? 'bg-cyan-600 text-white'
-                            : 'text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {pageNumber}
-                      </button>
-                    );
-                  })}
-                </div>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {page} / {totalPages}
+                </span>
                 <button
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((prev) => Math.min(totalPages, prev + 1))}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 transition-colors hover:border-slate-300 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:text-slate-300"
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors"
                 >
-                  下一页 <Icons.ChevronRight className="h-3.5 w-3.5" />
+                  下一页 <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
           </div>
 
-          <p className="mt-4 text-xs leading-6 text-slate-400 dark:text-slate-500">
-            数据来源：AIHOT 大模型排行榜（{payload.boards.reduce((sum, item) => sum + item.entries.length, 0)} 条分榜记录、{modelCount} 个模型）。
-            排名与得分由 AIHOT 依据公开实测成绩计算，本站仅展示并外链原始页面；价格随汇率浮动，仅供参考。
+          <p className="text-xs text-slate-400 dark:text-slate-500 leading-relaxed tabular-nums">
+            Data source:{' '}
+            <a
+              href={payload.sourceUrl || 'https://aihot.news/leaderboard'}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-primary-600 dark:text-primary-400 hover:underline"
+            >
+              AIHOT
+            </a>{' '}
+            （覆盖 {modelCount} 个模型、{payload.boards.length} 个能力分榜；价格为每百万 token 人民币参考价，随汇率浮动）。
           </p>
         </>
       )}
+
+      {/* Sticky Bottom Compare Bar */}
+      {compareSlugs.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-4xl">
+          <div className="rounded-xl border border-slate-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-4 py-3 flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0 tabular-nums">
+              <GitCompare className="w-4 h-4 text-primary-500" />
+              <span>已选 {compareSlugs.length} / {MAX_COMPARE}</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-0">
+              {comparedItems.map((item) => (
+                <span
+                  key={item.slug}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 max-w-[160px]"
+                >
+                  <span className="truncate">{item.model?.name || item.slug}</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleCompare(item.slug)}
+                    aria-label={`移除 ${item.model?.name || item.slug}`}
+                    className="text-slate-400 hover:text-slate-700 dark:hover:text-white shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2 ml-auto shrink-0">
+              <button
+                type="button"
+                onClick={() => setCompareSlugs([])}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                清空
+              </button>
+              <button
+                type="button"
+                disabled={compareSlugs.length < 2}
+                onClick={() => setCompareOpen(true)}
+                className="rounded-lg bg-primary-500 hover:bg-primary-600 disabled:opacity-40 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-semibold text-white transition-colors"
+              >
+                {compareSlugs.length < 2 ? '再选 1 个对比' : '横向对比'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Side-by-Side Comparison Modal */}
+      {compareOpen && payload && comparedItems.length >= 2 && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="模型横向对比"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-6"
+          onClick={() => setCompareOpen(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-200/80 dark:border-slate-800 px-5 py-4">
+              <div className="flex items-center gap-2">
+                <GitCompare className="w-4 h-4 text-primary-500" />
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  模型横向对比（{comparedItems.length} 个模型）
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                aria-label="关闭对比弹窗"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="overflow-auto p-5">
+              <table className="w-full text-xs sm:text-sm border-collapse tabular-nums">
+                <thead>
+                  <tr className="border-b border-slate-200/80 dark:border-slate-800">
+                    <th className="w-32 py-3 pr-3 text-left text-xs font-semibold text-slate-500 dark:text-slate-400 align-top">
+                      对比维度
+                    </th>
+                    {comparedItems.map((item) => (
+                      <th
+                        key={item.slug}
+                        className="min-w-[160px] px-3 py-3 text-left align-top"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {item.model?.name || item.slug}
+                            </div>
+                            <div className="mt-0.5 text-xs font-normal text-slate-500 dark:text-slate-400">
+                              {item.model?.provider || '—'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = compareSlugs.filter((s) => s !== item.slug);
+                              setCompareSlugs(next);
+                              if (next.length < 2) setCompareOpen(false);
+                            }}
+                            aria-label={`移除 ${item.model?.name || item.slug}`}
+                            className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  {/* Openness */}
+                  <tr>
+                    <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      开源状态
+                    </td>
+                    {comparedItems.map((item) => (
+                      <td key={item.slug} className="px-3 py-3">
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium ${
+                            item.openSource
+                              ? 'border-emerald-200/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-300'
+                              : 'border-slate-200/80 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {item.openSource ? '开源权重' : '闭源商用'}
+                        </span>
+                      </td>
+                    ))}
+                  </tr>
+
+                  {/* Context Window */}
+                  {(() => {
+                    const maxCtx = Math.max(
+                      ...comparedItems.map((i) => i.model?.contextWindowTokens || 0),
+                    );
+                    return (
+                      <tr>
+                        <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                          上下文窗口
+                        </td>
+                        {comparedItems.map((item) => {
+                          const val = item.model?.contextWindowTokens || 0;
+                          const isBest = maxCtx > 0 && val === maxCtx;
+                          return (
+                            <td
+                              key={item.slug}
+                              className={`px-3 py-3 font-mono ${
+                                isBest
+                                  ? 'font-bold text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {fmtContext(item.model?.contextWindowTokens)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })()}
+
+                  {/* Input Price */}
+                  {(() => {
+                    const validPrices = comparedItems
+                      .map((i) => i.model?.price?.inputCny)
+                      .filter((v): v is number => typeof v === 'number');
+                    const minPrice = validPrices.length ? Math.min(...validPrices) : null;
+                    return (
+                      <tr>
+                        <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                          输入价格 (¥/M)
+                        </td>
+                        {comparedItems.map((item) => {
+                          const val = item.model?.price?.inputCny;
+                          const isBest = minPrice !== null && val === minPrice;
+                          return (
+                            <td
+                              key={item.slug}
+                              className={`px-3 py-3 font-mono ${
+                                isBest
+                                  ? 'font-bold text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {fmtPrice(val)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })()}
+
+                  {/* Output Price */}
+                  {(() => {
+                    const validPrices = comparedItems
+                      .map((i) => i.model?.price?.outputCny)
+                      .filter((v): v is number => typeof v === 'number');
+                    const minPrice = validPrices.length ? Math.min(...validPrices) : null;
+                    return (
+                      <tr>
+                        <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                          输出价格 (¥/M)
+                        </td>
+                        {comparedItems.map((item) => {
+                          const val = item.model?.price?.outputCny;
+                          const isBest = minPrice !== null && val === minPrice;
+                          return (
+                            <td
+                              key={item.slug}
+                              className={`px-3 py-3 font-mono ${
+                                isBest
+                                  ? 'font-bold text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-700 dark:text-slate-200'
+                              }`}
+                            >
+                              {fmtPrice(val)}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })()}
+
+                  {/* Release Date */}
+                  <tr>
+                    <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      发布日期
+                    </td>
+                    {comparedItems.map((item) => (
+                      <td
+                        key={item.slug}
+                        className="px-3 py-3 font-mono text-slate-600 dark:text-slate-300"
+                      >
+                        {fmtDate(item.model?.releasedAt)}
+                      </td>
+                    ))}
+                  </tr>
+
+                  {/* All Board Scores */}
+                  {payload.boards.map((b) => {
+                    const scores = comparedItems
+                      .map((i) => i.boardScores[b.key]?.score)
+                      .filter((v): v is number => typeof v === 'number');
+                    const bestScore = scores.length ? Math.max(...scores) : null;
+                    return (
+                      <tr key={b.key}>
+                        <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                          {b.name}
+                        </td>
+                        {comparedItems.map((item) => {
+                          const entry = item.boardScores[b.key];
+                          const isBest = bestScore !== null && entry?.score === bestScore;
+                          return (
+                            <td key={item.slug} className="px-3 py-3 font-mono">
+                              {entry ? (
+                                <span
+                                  className={
+                                    isBest
+                                      ? 'font-bold text-primary-600 dark:text-primary-400'
+                                      : 'text-slate-800 dark:text-slate-200'
+                                  }
+                                >
+                                  {fmtScore(entry.score)}{' '}
+                                  <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                    (#{entry.rank})
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="text-slate-400 dark:text-slate-600">—</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
+
+                  {/* External Links */}
+                  <tr>
+                    <td className="py-3 pr-3 text-xs font-medium text-slate-500 dark:text-slate-400">
+                      相关链接
+                    </td>
+                    {comparedItems.map((item) => (
+                      <td key={item.slug} className="px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                          {item.model?.url && (
+                            <a
+                              href={item.model.url}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="inline-flex items-center gap-1 text-primary-600 dark:text-primary-400 hover:underline"
+                            >
+                              AIHOT <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                          {item.model?.price?.officialUrl && (
+                            <a
+                              href={item.model.price.officialUrl}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:underline"
+                            >
+                              官方文档 <Link2 className="w-3 h-3" />
+                            </a>
+                          )}
+                          {item.model?.access?.weightsUrl && (
+                            <a
+                              href={item.model.access.weightsUrl}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 hover:underline"
+                            >
+                              开源权重 <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                    ))}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
-}
+};
+
+export default Leaderboard;

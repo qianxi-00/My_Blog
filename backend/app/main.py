@@ -15,6 +15,7 @@ try:
 except ImportError:  # pragma: no cover - fallback when orjson is absent
     from fastapi.responses import JSONResponse as DefaultJSONResponse
 
+from .api.v1.feeds import router as feeds_router
 from .api.v1.router import api_router
 from .api.v1.stats import start_view_beacon_flusher, stop_view_beacon_flusher
 from .core.config import settings
@@ -98,8 +99,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 注册 API 路由
+# 注册 API 路由与根路径开放订阅/发现路由（/feed.xml, /sitemap.xml, /llms.txt）
 app.include_router(api_router, prefix="/api/v1")
+app.include_router(feeds_router)
 
 # 兼容开发期本地直接访问 /uploads（线上持久化读取主要走 /api/v1/upload/files/）
 upload_path = resolve_upload_root()

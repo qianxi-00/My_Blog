@@ -1,130 +1,551 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { DetailSkeleton } from '../components/Skeleton';
+/**
+ * ForumThreadDetail — 技术社区讨论详情页
+ * 支持：点赞、引用回复、采纳最佳回答、作者/管理员行内编辑与删除、管理员快捷治理条、举报弹窗、混合身份回复框
+ */
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Badge, Button, Card, Input } from '../components/Shared';
-import { Icons } from '../components/Icons';
-import MarkdownContent from '../components/MarkdownContent';
 import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Eye,
+  EyeOff,
+  Flag,
+  Flame,
+  Loader2,
+  Lock,
+  LogIn,
+  MessageCircle,
+  MessageSquarePlus,
+  Pencil,
+  Pin,
+  Quote,
+  Send,
+  Shield,
+  Sparkles,
+  ThumbsUp,
+  Trash2,
+  Unlock,
+  X,
+} from 'lucide-react';
+import Avatar from '../components/Avatar';
+import { useConfirm } from '../components/ConfirmDialog';
+import ForumMarkdownEditor from '../components/ForumMarkdownEditor';
+import { DetailSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  acceptBestAnswer,
+  adminHideForumPost,
+  adminHideForumThread,
+  adminUpdateForumThread,
+  deleteForumPost,
+  deleteForumThread,
+  ForumCategory,
   ForumPost,
   ForumThreadDetail,
+  getForumCategories,
   getForumThread,
   getForumThreadPosts,
   replyForumThread,
+  reportPost,
+  reportThread,
+  togglePostLike,
+  toggleThreadLike,
+  updateForumPost,
+  updateForumThread,
 } from '../api/forum';
-import { useToast } from '../components/Toast';
 import { errorText } from '../utils/errors';
+
+const LazyMarkdownContent = React.lazy(() => import('../components/MarkdownContent'));
+
+const REPORT_REASONS = [
+  '垃圾广告或推广',
+  '不友善或人身攻击',
+  '内容与技术社区无关',
+  '涉嫌侵权或违规信息',
+  '其他原因',
+];
+
+const INPUT_CLS =
+  'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
 const formatDateTime = (v?: string | null) => {
   if (!v) return '';
   const d = new Date(v);
   if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 };
+
+const renderRoleBadge = (role?: string | null, isAdminPost?: boolean) => {
+  if (role === 'super_admin') {
+    return (
+      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/70">
+        博主
+      </span>
+    );
+  }
+  if (role === 'admin' || isAdminPost) {
+    return (
+      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
+        管理员
+      </span>
+    );
+  }
+  return null;
+};
+
+interface ReportTarget {
+  type: 'thread' | 'post';
+  id: number;
+  label: string;
+}
 
 const ForumThreadDetailPage: React.FC = () => {
   const { id } = useParams();
   const threadId = id ? Number(id) : NaN;
-
   const navigate = useNavigate();
+  const { user, isAuthenticated, isAdmin } = useAuth();
   const { showToast } = useToast();
+  const { confirm, confirmDialog } = useConfirm();
 
   const [thread, setThread] = useState<ForumThreadDetail | null>(null);
   const [posts, setPosts] = useState<ForumPost[]>([]);
+  const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
-  const [total, setTotal] = useState(0);
+  const [totalPosts, setTotalPosts] = useState(0);
 
+  // 互动状态
+  const [likingThread, setLikingThread] = useState(false);
+  const [likingPostIds, setLikingPostIds] = useState<Record<number, boolean>>({});
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [acceptingId, setAcceptingId] = useState<number | null>(null);
+
+  // 行内编辑（主帖或任意楼层）
+  const [editingPostId, setEditingPostId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editCategoryId, setEditCategoryId] = useState<number | ''>('');
+  const [editContent, setEditContent] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  // 回复框状态
   const [replyNickname, setReplyNickname] = useState('');
   const [replyEmail, setReplyEmail] = useState('');
   const [replyContent, setReplyContent] = useState('');
   const [replyHoneypot, setReplyHoneypot] = useState('');
+  const [replyToPost, setReplyToPost] = useState<ForumPost | null>(null);
+  const [submittingReply, setSubmittingReply] = useState(false);
 
-  const [replyToFloor, setReplyToFloor] = useState<number | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  // 举报弹窗状态
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
+  const [reportDesc, setReportDesc] = useState('');
+  const [submittingReport, setSubmittingReport] = useState(false);
 
-  const threadLocked = thread?.is_locked;
+  const fetchAll = useCallback(
+    async (targetPage: number, silent = false) => {
+      if (!Number.isFinite(threadId)) return;
+      if (!silent) setLoading(true);
+      try {
+        const [t, p] = await Promise.all([
+          getForumThread(threadId),
+          getForumThreadPosts(threadId, { page: targetPage, page_size: 30 }),
+        ]);
+        setThread(t);
+        setPosts(p.data);
+        setTotalPosts(p.total);
+        setTotalPages(Math.max(1, p.total_pages || 1));
+        setPage(targetPage);
+      } catch (err: any) {
+        showToast(errorText(err, '加载讨论详情失败'), 'error');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [threadId, showToast],
+  );
 
-  const firstPost = posts.find(p => p.floor === 1);
-  const replies = posts.filter(p => p.floor !== 1);
-  const answered = replies.some(p => p.is_admin_post);
+  useEffect(() => {
+    void fetchAll(1);
+    window.scrollTo(0, 0);
+  }, [fetchAll]);
 
-  const replyToPost = useMemo(() => {
-    if (!replyToFloor) return null;
-    return posts.find(p => p.floor === replyToFloor) || null;
-  }, [posts, replyToFloor]);
-
-  const fetchAll = async (targetPage: number) => {
-    if (!Number.isFinite(threadId)) return;
-
-    setLoading(true);
+  // 仅当用户进入编辑主帖时按需拉取版块列表
+  const ensureCategoriesLoaded = async () => {
+    if (categories.length > 0) return;
     try {
-      const [t, p] = await Promise.all([
-        getForumThread(threadId),
-        getForumThreadPosts(threadId, { page: targetPage, page_size: 30 }),
-      ]);
-
-      setThread(t);
-      setPosts(p.data);
-      setTotal(p.total);
-      setTotalPages(p.total_pages || 1);
-      setPage(targetPage);
-    } catch (e: any) {
-      const msg = errorText(e, '加载失败');
-      showToast(msg, 'error');
-    } finally {
-      setLoading(false);
+      const cats = await getForumCategories();
+      setCategories(cats);
+    } catch {
+      // 忽略，保留当前分类
     }
   };
 
-  useEffect(() => {
-    fetchAll(1);
-    window.scrollTo(0, 0);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId]);
+  const postsById = useMemo(() => {
+    const map = new Map<number, ForumPost>();
+    posts.forEach((p) => map.set(p.id, p));
+    return map;
+  }, [posts]);
 
-  const handleSubmitReply = async () => {
-    if (!thread || threadLocked) return;
+  const firstPost = useMemo(() => posts.find((p) => p.floor === 1) || null, [posts]);
+  const replies = useMemo(() => posts.filter((p) => p.floor !== 1), [posts]);
+
+  const isThreadOwner = Boolean(
+    isAuthenticated && user && thread?.user_id && user.id === thread.user_id,
+  );
+  const canManageThread = isAdmin || isThreadOwner;
+  const canAcceptBest = isAdmin || isThreadOwner;
+
+  // 点赞主题
+  const handleToggleThreadLike = async () => {
+    if (!thread) return;
+    if (!isAuthenticated) {
+      showToast('请先登录后即可点赞', 'info');
+      return;
+    }
+    if (likingThread) return;
+    setLikingThread(true);
+    try {
+      const res = await toggleThreadLike(thread.id);
+      setThread((prev) =>
+        prev ? { ...prev, viewer_liked: res.liked, like_count: res.like_count } : prev,
+      );
+    } catch (err: any) {
+      showToast(errorText(err, '点赞操作失败'), 'error');
+    } finally {
+      setLikingThread(false);
+    }
+  };
+
+  // 点赞楼层
+  const handleTogglePostLike = async (post: ForumPost) => {
+    if (!isAuthenticated) {
+      showToast('请先登录后即可点赞', 'info');
+      return;
+    }
+    if (likingPostIds[post.id]) return;
+    setLikingPostIds((prev) => ({ ...prev, [post.id]: true }));
+    try {
+      const res = await togglePostLike(post.id);
+      setPosts((prev) =>
+        prev.map((item) =>
+          item.id === post.id
+            ? { ...item, viewer_liked: res.liked, like_count: res.like_count }
+            : item,
+        ),
+      );
+    } catch (err: any) {
+      showToast(errorText(err, '点赞操作失败'), 'error');
+    } finally {
+      setLikingPostIds((prev) => ({ ...prev, [post.id]: false }));
+    }
+  };
+
+  // 采纳 / 取消采纳最佳回答
+  const handleAcceptBest = async (post: ForumPost) => {
+    if (!thread || !canAcceptBest || post.floor === 1) return;
+    const isCurrentlyAccepted = thread.accepted_post_id === post.id;
+    setAcceptingId(post.id);
+    try {
+      const res = await acceptBestAnswer(thread.id, isCurrentlyAccepted ? null : post.id);
+      setThread((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_solved: res.is_solved,
+              accepted_post_id: res.accepted_post_id,
+            }
+          : prev,
+      );
+      showToast(
+        res.is_solved ? `已采纳 #${post.floor} 楼为最佳回答` : '已取消采纳最佳回答',
+        'success',
+      );
+    } catch (err: any) {
+      showToast(errorText(err, '采纳操作失败'), 'error');
+    } finally {
+      setAcceptingId(null);
+    }
+  };
+
+  // 管理员快捷操作（置顶 / 加精 / 锁定）
+  const handleAdminToggleFlag = async (
+    field: 'is_pinned' | 'is_featured' | 'is_locked',
+    nextVal: boolean,
+    label: string,
+  ) => {
+    if (!thread || !isAdmin || adminBusy) return;
+    setAdminBusy(true);
+    try {
+      const updated = await adminUpdateForumThread(thread.id, { [field]: nextVal });
+      setThread(updated);
+      showToast(label, 'success');
+    } catch (err: any) {
+      showToast(errorText(err, '管理操作失败'), 'error');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  // 管理员隐藏/恢复主题
+  const handleAdminToggleHideThread = async () => {
+    if (!thread || !isAdmin || adminBusy) return;
+    const nextHidden = !thread.is_hidden;
+    setAdminBusy(true);
+    try {
+      const res = await adminHideForumThread(thread.id, nextHidden);
+      setThread((prev) => (prev ? { ...prev, is_hidden: res.is_hidden } : prev));
+      showToast(res.message || (res.is_hidden ? '已隐藏主题' : '已恢复显示'), 'success');
+    } catch (err: any) {
+      showToast(errorText(err, '操作失败'), 'error');
+    } finally {
+      setAdminBusy(false);
+    }
+  };
+
+  // 管理员隐藏/恢复楼层
+  const handleAdminToggleHidePost = async (post: ForumPost) => {
+    if (!isAdmin) return;
+    try {
+      const res = await adminHideForumPost(post.id, !post.is_hidden);
+      setPosts((prev) =>
+        prev.map((item) => (item.id === post.id ? { ...item, is_hidden: res.is_hidden } : item)),
+      );
+      showToast(res.message || (res.is_hidden ? '已隐藏楼层' : '已恢复显示'), 'success');
+    } catch (err: any) {
+      showToast(errorText(err, '操作失败'), 'error');
+    }
+  };
+
+  // 开始行内编辑楼层（1 楼同时可改标题与分类）
+  const startEditPost = async (post: ForumPost) => {
+    if (post.floor === 1 && thread) {
+      await ensureCategoriesLoaded();
+      setEditTitle(thread.title);
+      setEditCategoryId(thread.category_id);
+    }
+    setEditingPostId(post.id);
+    setEditContent(post.content);
+  };
+
+  const cancelEditPost = () => {
+    setEditingPostId(null);
+    setEditContent('');
+    setEditTitle('');
+    setEditCategoryId('');
+  };
+
+  const handleSaveEdit = async (post: ForumPost) => {
+    if (!thread || savingEdit) return;
+    const trimmedContent = editContent.trim();
+    if (!trimmedContent) {
+      showToast('正文内容不能为空', 'error');
+      return;
+    }
+
+    setSavingEdit(true);
+    try {
+      if (post.floor === 1) {
+        const trimmedTitle = editTitle.trim();
+        if (!trimmedTitle) {
+          showToast('标题不能为空', 'error');
+          setSavingEdit(false);
+          return;
+        }
+        const updatedThread = await updateForumThread(thread.id, {
+          title: trimmedTitle,
+          category_id: editCategoryId ? Number(editCategoryId) : undefined,
+          content: trimmedContent,
+        });
+        setThread(updatedThread);
+        setPosts((prev) =>
+          prev.map((item) =>
+            item.id === post.id
+              ? { ...item, content: trimmedContent, edited_at: updatedThread.edited_at || new Date().toISOString() }
+              : item,
+          ),
+        );
+        showToast('主题已更新', 'success');
+      } else {
+        const updatedPost = await updateForumPost(post.id, trimmedContent);
+        setPosts((prev) => prev.map((item) => (item.id === post.id ? updatedPost : item)));
+        showToast('回复已更新', 'success');
+      }
+      cancelEditPost();
+    } catch (err: any) {
+      showToast(errorText(err, '保存修改失败'), 'error');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  // 删除整个主题
+  const handleDeleteThread = async () => {
+    if (!thread || !canManageThread) return;
+    const ok = await confirm({
+      title: '删除讨论主题',
+      message: `确定要删除「${thread.title}」吗？删除后主题与楼层将不再对外显示。`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+
+    try {
+      await deleteForumThread(thread.id);
+      showToast('主题已删除', 'success');
+      navigate('/forum', { replace: true });
+    } catch (err: any) {
+      showToast(errorText(err, '删除主题失败'), 'error');
+    }
+  };
+
+  // 删除单条回复
+  const handleDeletePost = async (post: ForumPost) => {
+    const ok = await confirm({
+      title: `删除 #${post.floor} 楼回复`,
+      message: '删除后不可恢复，确定继续吗？',
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+
+    try {
+      await deleteForumPost(post.id);
+      setPosts((prev) => prev.filter((item) => item.id !== post.id));
+      setThread((prev) =>
+        prev
+          ? {
+              ...prev,
+              reply_count: Math.max(0, prev.reply_count - 1),
+              ...(prev.accepted_post_id === post.id
+                ? { accepted_post_id: null, is_solved: false }
+                : {}),
+            }
+          : prev,
+      );
+      showToast('回复已删除', 'success');
+    } catch (err: any) {
+      showToast(errorText(err, '删除回复失败'), 'error');
+    }
+  };
+
+  // 引用回复某楼
+  const handleQuoteReply = (post: ForumPost) => {
+    setReplyToPost(post);
+    const author = post.author_display_name || post.nickname;
+    const snippet = post.content.replace(/\s+/g, ' ').trim().slice(0, 90);
+    const quotePrefix = `> 引用 #${post.floor} ${author}：${snippet}${post.content.length > 90 ? '…' : ''}\n\n`;
+    setReplyContent((prev) => (prev.trim() ? prev : quotePrefix));
+    setTimeout(() => {
+      document.getElementById('reply-box')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 50);
+  };
+
+  // 提交回复
+  const handleSubmitReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!thread || thread.is_locked || submittingReply) return;
     const v = replyContent.trim();
     if (!v) {
       showToast('请输入回复内容', 'error');
       return;
     }
 
-    setSubmitting(true);
+    setSubmittingReply(true);
     try {
-      await replyForumThread(thread.id, {
+      const created = await replyForumThread(thread.id, {
         content: v,
-        nickname: replyNickname.trim() || undefined,
-        email: replyEmail.trim() || undefined,
+        ...(!isAuthenticated
+          ? {
+              nickname: replyNickname.trim() || undefined,
+              email: replyEmail.trim() || undefined,
+            }
+          : {}),
         parent_id: replyToPost?.id || undefined,
         honeypot: replyHoneypot.trim() || undefined,
       });
 
-      showToast('回复成功', 'success');
+      showToast('回复发布成功', 'success');
       setReplyContent('');
-      setReplyToFloor(null);
-      await fetchAll(1);
+      setReplyToPost(null);
 
-      // 滚动到底部（延迟等渲染）
+      // 计算新回复所在页（每页 30 条）
+      const nextTotal = totalPosts + 1;
+      const targetPage = Math.max(1, Math.ceil(nextTotal / 30));
+      await fetchAll(targetPage, true);
+
       setTimeout(() => {
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        const el = document.getElementById(`post-${created.id}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        }
       }, 150);
-    } catch (e: any) {
-      const msg = errorText(e, '回复失败');
-      showToast(msg, 'error');
+    } catch (err: any) {
+      showToast(errorText(err, '回复失败，请稍后重试'), 'error');
     } finally {
-      setSubmitting(false);
+      setSubmittingReply(false);
+    }
+  };
+
+  // 提交举报
+  const handleSubmitReport = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!reportTarget || submittingReport) return;
+    setSubmittingReport(true);
+    try {
+      const payload = {
+        reason: reportReason,
+        description: reportDesc.trim() || undefined,
+      };
+      const res =
+        reportTarget.type === 'thread'
+          ? await reportThread(reportTarget.id, payload)
+          : await reportPost(reportTarget.id, payload);
+      showToast(res.message || '举报已提交，我们会尽快核查', 'success');
+      setReportTarget(null);
+      setReportDesc('');
+      setReportReason(REPORT_REASONS[0]);
+    } catch (err: any) {
+      showToast(errorText(err, '举报提交失败'), 'error');
+    } finally {
+      setSubmittingReport(false);
+    }
+  };
+
+  const scrollToPost = (postId: number) => {
+    const el = document.getElementById(`post-${postId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else {
+      showToast('目标楼层位于其他分页，请翻页查看', 'info');
     }
   };
 
   if (!Number.isFinite(threadId)) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-20 text-center">
-        <div className="text-slate-500 dark:text-slate-400">无效的主题 ID</div>
-        <div className="mt-6">
-          <Link to="/forum"><Button>返回论坛</Button></Link>
+        <div className="text-sm text-slate-500 dark:text-slate-400">无效的主题 ID</div>
+        <div className="mt-5">
+          <Link
+            to="/forum"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary-500 hover:bg-primary-600 px-4 py-2 text-xs font-medium text-white"
+          >
+            返回技术社区
+          </Link>
         </div>
       </div>
     );
@@ -137,298 +558,937 @@ const ForumThreadDetailPage: React.FC = () => {
   if (!thread) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-20 text-center">
-        <div className="text-slate-500 dark:text-slate-400">主题不存在或已删除</div>
-        <div className="mt-6">
-          <Link to="/forum"><Button>返回论坛</Button></Link>
+        <div className="text-sm text-slate-500 dark:text-slate-400">主题不存在或已被删除</div>
+        <div className="mt-5">
+          <Link
+            to="/forum"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary-500 hover:bg-primary-600 px-4 py-2 text-xs font-medium text-white"
+          >
+            返回技术社区
+          </Link>
         </div>
       </div>
     );
   }
 
-  return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-      <div className="flex flex-col xl:flex-row gap-12">
-        {/* Main */}
-        <div className="flex-1 min-w-0">
-          <div className="mb-6">
-            <button
-              onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/forum')}
-              className="inline-flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 group transition-colors"
-            >
-              <Icons.ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-              返回
-            </button>
-          </div>
+  const threadAuthorName = thread.author_display_name || thread.author_nickname;
+  const currentUserDisplayName = user?.display_name || user?.username || '';
 
-          <Card className="p-6 sm:p-8 mb-8">
-            <div className="flex items-start justify-between gap-4">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 mb-3 flex-wrap">
-                  <Badge>{thread.category_name || '未分类'}</Badge>
-                  {thread.is_locked && (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-100 dark:border-amber-800">
-                      已锁定
-                    </span>
-                  )}
-                  {thread.is_pinned && (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium bg-slate-50 dark:bg-slate-900/40 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
-                      置顶
-                    </span>
-                  )}
-                  {answered ? (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-gradient-to-r from-emerald-500 to-teal-600 text-white">
-                      ✓ 千禧已回答
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium border-2 border-dashed border-amber-300 text-amber-600 dark:text-amber-400">
-                      等待千禧回复
-                    </span>
-                  )}
-                </div>
-                <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-tight">
-                  {thread.title}
-                </h1>
-                <div className="mt-3 text-sm text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-4">
-                  <span className="flex items-center gap-1"><Icons.User className="w-4 h-4" /> {thread.author_nickname}</span>
-                  <span className="flex items-center gap-1"><Icons.Clock className="w-4 h-4" /> {formatDateTime(thread.created_at)}</span>
-                  <span className="flex items-center gap-1"><Icons.MessageCircle className="w-4 h-4" /> {thread.reply_count}</span>
-                  <span className="flex items-center gap-1"><Icons.Eye className="w-4 h-4" /> {thread.view_count}</span>
-                </div>
+  const renderFloorCard = (p: ForumPost, isMainPost: boolean) => {
+    const authorName = p.author_display_name || p.nickname;
+    const isAccepted = thread.accepted_post_id === p.id;
+    const isOwner = Boolean(isAuthenticated && user && p.user_id && user.id === p.user_id);
+    const canEdit = isAdmin || isOwner;
+    const canDelete = !isMainPost && (isAdmin || isOwner);
+    const isEditing = editingPostId === p.id;
+    const isPostAuthorOp =
+      isMainPost || Boolean(thread.user_id && p.user_id && thread.user_id === p.user_id);
+    const parentPost = p.parent_id ? postsById.get(p.parent_id) : null;
+
+    return (
+      <article
+        key={p.id}
+        id={`post-${p.id}`}
+        className={`rounded-xl border bg-white dark:bg-slate-900 p-5 sm:p-6 transition-colors motion-reduce:transition-none ${
+          isAccepted
+            ? 'border-emerald-300 dark:border-emerald-700/80 ring-1 ring-emerald-500/20'
+            : p.is_hidden
+              ? 'border-amber-300/80 dark:border-amber-800/70 opacity-85'
+              : 'border-slate-200/80 dark:border-slate-800'
+        }`}
+      >
+        {/* Accepted header strip */}
+        {isAccepted && (
+          <div className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>已采纳为最佳回答</span>
+          </div>
+        )}
+
+        {/* Floor Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 mb-4 border-b border-slate-100 dark:border-slate-800/80">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Avatar
+              name={authorName}
+              avatarUrl={p.author_avatar || undefined}
+              className="w-8 h-8 text-xs"
+            />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {p.username ? (
+                  <Link
+                    to={`/user/${encodeURIComponent(p.username)}`}
+                    className="text-sm font-semibold text-slate-900 dark:text-slate-100 hover:text-primary-600 dark:hover:text-primary-400 truncate transition-colors motion-reduce:transition-none"
+                  >
+                    {authorName}
+                  </Link>
+                ) : (
+                  <span className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
+                    {authorName}
+                  </span>
+                )}
+                {isPostAuthorOp && (
+                  <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
+                    楼主
+                  </span>
+                )}
+                {renderRoleBadge(p.author_role, p.is_admin_post)}
+                {p.is_hidden && (
+                  <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                    <EyeOff className="h-2.5 w-2.5" />
+                    已隐藏
+                  </span>
+                )}
               </div>
-              <div className="flex-shrink-0">
-                <Link to="/forum/new"><Button size="sm" variant="outline" className="gap-1.5"><Icons.Send className="w-4 h-4" /> 发主题</Button></Link>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                <span>{formatDateTime(p.created_at)}</span>
+                {p.edited_at && (
+                  <span title={`最后编辑于 ${formatDateTime(p.edited_at)}`}>· 已编辑</span>
+                )}
               </div>
             </div>
-          </Card>
+          </div>
 
-          {/* First post */}
-          {firstPost && (
-            <Card className="p-6 sm:p-8 mb-8">
-              <div className="flex items-start justify-between gap-4 mb-4">
-                <div className="text-sm font-bold text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                  <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200">1</span>
-                  楼主 · {firstPost.nickname}
-                  {firstPost.is_admin_post && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300">管理员</span>
-                  )}
+          <a
+            href={`#post-${p.id}`}
+            onClick={(e) => {
+              e.preventDefault();
+              scrollToPost(p.id);
+            }}
+            className="font-mono text-xs tabular-nums text-slate-400 hover:text-primary-500 dark:text-slate-500 dark:hover:text-primary-400"
+          >
+            #{p.floor}
+          </a>
+        </div>
+
+        {/* Quoted parent preview */}
+        {p.parent_id && (
+          <button
+            type="button"
+            onClick={() => scrollToPost(p.parent_id!)}
+            className="mb-4 w-full text-left rounded-lg border-l-2 border-primary-500/80 border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-3.5 py-2.5 hover:bg-slate-100/70 dark:hover:bg-slate-800/60 transition-colors motion-reduce:transition-none"
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              <Quote className="h-3 w-3 text-primary-500" />
+              {parentPost ? (
+                <span>
+                  引用 #{parentPost.floor} {parentPost.author_display_name || parentPost.nickname}
+                </span>
+              ) : (
+                <span>引用前序楼层</span>
+              )}
+            </div>
+            {parentPost && (
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                {parentPost.content}
+              </p>
+            )}
+          </button>
+        )}
+
+        {/* Body or Inline Editor */}
+        {isEditing ? (
+          <div className="space-y-3">
+            {isMainPost && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    标题
+                  </label>
+                  <input
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className={INPUT_CLS}
+                    maxLength={200}
+                  />
                 </div>
-                <div className="text-xs text-slate-400 dark:text-slate-500">{formatDateTime(firstPost.created_at)}</div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    版块
+                  </label>
+                  <select
+                    value={editCategoryId}
+                    onChange={(e) => setEditCategoryId(Number(e.target.value))}
+                    className={INPUT_CLS}
+                  >
+                    {categories.length > 0 ? (
+                      categories.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))
+                    ) : (
+                      <option value={thread.category_id}>
+                        {thread.category_name || '当前版块'}
+                      </option>
+                    )}
+                  </select>
+                </div>
               </div>
-              <article className="prose prose-slate dark:prose-invert max-w-none">
-                <MarkdownContent allowHtml={false} className="!max-w-none">{firstPost.content}</MarkdownContent>
-              </article>
-            </Card>
+            )}
+
+            <ForumMarkdownEditor
+              value={editContent}
+              onChange={setEditContent}
+              allowImageUpload={isAuthenticated}
+              compact={!isMainPost}
+              minHeightClass={isMainPost ? 'min-h-[220px]' : 'min-h-[140px]'}
+              autoFocus
+            />
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelEditPost}
+                disabled={savingEdit}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleSaveEdit(p)}
+                disabled={savingEdit || !editContent.trim()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary-500 hover:bg-primary-600 px-4 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              >
+                {savingEdit && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                保存修改
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed">
+            <Suspense
+              fallback={
+                <div className="py-4 text-xs text-slate-400">正在渲染正文...</div>
+              }
+            >
+              <LazyMarkdownContent
+                allowHtml={false}
+                compact={!isMainPost}
+                className="!max-w-none"
+              >
+                {p.content}
+              </LazyMarkdownContent>
+            </Suspense>
+          </div>
+        )}
+
+        {/* Floor Action Bar */}
+        {!isEditing && (
+          <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Like floor */}
+              <button
+                type="button"
+                onClick={() => void handleTogglePostLike(p)}
+                disabled={!!likingPostIds[p.id]}
+                aria-pressed={!!p.viewer_liked}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-mono tabular-nums transition-colors motion-reduce:transition-none ${
+                  p.viewer_liked
+                    ? 'border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/60 text-primary-600 dark:text-primary-400'
+                    : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400'
+                }`}
+              >
+                <ThumbsUp className="h-3.5 w-3.5" />
+                <span>{p.like_count ?? 0}</span>
+              </button>
+
+              {/* Quote reply */}
+              {!thread.is_locked && (
+                <button
+                  type="button"
+                  onClick={() => handleQuoteReply(p)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors motion-reduce:transition-none"
+                >
+                  <Quote className="h-3.5 w-3.5" />
+                  引用回复
+                </button>
+              )}
+
+              {/* Accept / Unaccept Best Answer */}
+              {!isMainPost && canAcceptBest && (
+                <button
+                  type="button"
+                  onClick={() => void handleAcceptBest(p)}
+                  disabled={acceptingId === p.id}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    isAccepted
+                      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/80'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 hover:text-emerald-700 dark:hover:text-emerald-300'
+                  }`}
+                >
+                  {acceptingId === p.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Award className="h-3.5 w-3.5" />
+                  )}
+                  {isAccepted ? '取消采纳' : '采纳为最佳'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => void startEditPost(p)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors motion-reduce:transition-none"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  编辑
+                </button>
+              )}
+
+              {!isMainPost && isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => void handleAdminToggleHidePost(p)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:bg-amber-50 dark:hover:bg-amber-950/40 hover:text-amber-700 dark:hover:text-amber-300 transition-colors motion-reduce:transition-none"
+                >
+                  {p.is_hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                  {p.is_hidden ? '恢复' : '隐藏'}
+                </button>
+              )}
+
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeletePost(p)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-500 dark:text-slate-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 transition-colors motion-reduce:transition-none"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  删除
+                </button>
+              )}
+
+              {isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReportTarget({
+                      type: isMainPost ? 'thread' : 'post',
+                      id: isMainPost ? thread.id : p.id,
+                      label: isMainPost ? `主题「${thread.title}」` : `#${p.floor} 楼回复`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-slate-400 dark:text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-rose-600 dark:hover:text-rose-400 transition-colors motion-reduce:transition-none"
+                >
+                  <Flag className="h-3.5 w-3.5" />
+                  举报
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      {/* Breadcrumb */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <Link
+            to="/forum"
+            className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100 transition-colors motion-reduce:transition-none"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            技术社区
+          </Link>
+          <span>/</span>
+          <Link
+            to={`/forum?category_id=${thread.category_id}`}
+            className="hover:text-primary-600 dark:hover:text-primary-400 transition-colors motion-reduce:transition-none"
+          >
+            {thread.category_name || '未分类'}
+          </Link>
+          <span>/</span>
+          <span className="font-mono tabular-nums text-slate-400">#{thread.id}</span>
+        </div>
+
+        <Link
+          to="/forum/new"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors motion-reduce:transition-none"
+        >
+          <MessageSquarePlus className="h-3.5 w-3.5" />
+          发起新讨论
+        </Link>
+      </div>
+
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Main Column */}
+        <div className="xl:col-span-9 min-w-0 space-y-5">
+          {/* Thread Header Card */}
+          <header className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
+            <div className="flex flex-wrap items-center gap-1.5 mb-3">
+              <Link
+                to={`/forum?category_id=${thread.category_id}`}
+                className="inline-flex items-center rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700"
+              >
+                {thread.category_name || '未分类'}
+              </Link>
+              {thread.is_pinned && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-primary-200/90 dark:border-primary-800/70 bg-primary-50 dark:bg-primary-950/60 px-2 py-0.5 text-xs font-medium text-primary-700 dark:text-primary-300">
+                  <Pin className="h-3 w-3" />
+                  置顶
+                </span>
+              )}
+              {thread.is_featured && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-200/90 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                  <Flame className="h-3 w-3" />
+                  精华
+                </span>
+              )}
+              {thread.is_solved && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" />
+                  已解决
+                </span>
+              )}
+              {thread.is_locked && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+                  <Lock className="h-3 w-3" />
+                  已锁定
+                </span>
+              )}
+              {thread.is_hidden && (
+                <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300">
+                  <EyeOff className="h-3 w-3" />
+                  已隐藏
+                </span>
+              )}
+            </div>
+
+            <h1 className="text-xl sm:text-2xl font-semibold tracking-tight leading-snug text-slate-900 dark:text-slate-50">
+              {thread.title}
+            </h1>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-2">
+                  <Avatar
+                    name={threadAuthorName}
+                    avatarUrl={thread.author_avatar || undefined}
+                    className="w-6 h-6 text-[11px]"
+                  />
+                  {thread.username ? (
+                    <Link
+                      to={`/user/${encodeURIComponent(thread.username)}`}
+                      className="font-medium text-slate-800 dark:text-slate-200 hover:text-primary-600 dark:hover:text-primary-400"
+                    >
+                      {threadAuthorName}
+                    </Link>
+                  ) : (
+                    <span className="font-medium text-slate-700 dark:text-slate-300">
+                      {threadAuthorName}
+                    </span>
+                  )}
+                  {renderRoleBadge(thread.author_role)}
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="h-3.5 w-3.5" />
+                  {formatDateTime(thread.created_at)}
+                </span>
+                {thread.edited_at && <span>已编辑</span>}
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <MessageCircle className="h-3.5 w-3.5" />
+                  {thread.reply_count}
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                  <Eye className="h-3.5 w-3.5" />
+                  {thread.view_count}
+                </span>
+              </div>
+
+              {/* Header quick actions */}
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleToggleThreadLike()}
+                  disabled={likingThread}
+                  aria-pressed={!!thread.viewer_liked}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-mono tabular-nums transition-colors motion-reduce:transition-none ${
+                    thread.viewer_liked
+                      ? 'border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/60 text-primary-600 dark:text-primary-400'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400'
+                  }`}
+                >
+                  <ThumbsUp className="h-3.5 w-3.5" />
+                  <span>{thread.like_count ?? 0}</span>
+                </button>
+
+                {canManageThread && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteThread()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 hover:border-rose-300 dark:hover:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 transition-colors motion-reduce:transition-none"
+                    title="删除主题"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">删除主题</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Inline Admin Quick Bar */}
+            {isAdmin && (
+              <div className="mt-4 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                  <Shield className="h-3.5 w-3.5 text-primary-500" />
+                  管理操作：
+                </span>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminToggleFlag(
+                      'is_pinned',
+                      !thread.is_pinned,
+                      thread.is_pinned ? '已取消置顶' : '已置顶主题',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    thread.is_pinned
+                      ? 'border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Pin className="h-3 w-3" />
+                  {thread.is_pinned ? '取消置顶' : '置顶'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminToggleFlag(
+                      'is_featured',
+                      !thread.is_featured,
+                      thread.is_featured ? '已取消加精' : '已设为精华',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    thread.is_featured
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Flame className="h-3 w-3" />
+                  {thread.is_featured ? '取消加精' : '加精'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() =>
+                    void handleAdminToggleFlag(
+                      'is_locked',
+                      !thread.is_locked,
+                      thread.is_locked ? '已解锁主题' : '已锁定主题',
+                    )
+                  }
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    thread.is_locked
+                      ? 'border-slate-400 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {thread.is_locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+                  {thread.is_locked ? '解锁' : '锁定'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={adminBusy}
+                  onClick={() => void handleAdminToggleHideThread()}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    thread.is_hidden
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {thread.is_hidden ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  {thread.is_hidden ? '恢复显示' : '隐藏主题'}
+                </button>
+              </div>
+            )}
+          </header>
+
+          {/* Accepted Best Answer Banner */}
+          {thread.is_solved && thread.accepted_post_id && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-emerald-800 dark:text-emerald-200">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>该问题已有被采纳为最佳回答的解决方案</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => scrollToPost(thread.accepted_post_id!)}
+                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-emerald-950/60 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/60 transition-colors motion-reduce:transition-none"
+              >
+                跳转至最佳回答
+              </button>
+            </div>
           )}
 
-          {/* Replies */}
-          <div className="mb-10">
-            <div className="flex items-center justify-between mb-4">
-              <div className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Icons.MessageSquare className="w-5 h-5 text-primary-500" />
-                回复
-                <span className="text-sm font-medium text-slate-400 dark:text-slate-500">({total})</span>
-              </div>
+          {/* Main Post (Floor #1) */}
+          {firstPost && renderFloorCard(firstPost, true)}
+
+          {/* Replies Section */}
+          <section className="space-y-3.5">
+            <div className="flex items-center justify-between pt-2">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                全部回复
+                <span className="font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500">
+                  ({thread.reply_count})
+                </span>
+              </h2>
             </div>
 
             {replies.length === 0 ? (
-              <Card className="p-8">
-                <div className="text-center text-slate-500 dark:text-slate-400">
-                  <div className="text-3xl opacity-60 mb-3">💬</div>
-                  还没有回复，来抢个沙发吧。
-                </div>
-              </Card>
-            ) : (
-              <div className="space-y-4">
-                {replies.map(p => (
-                  <Card key={p.id} className={`p-5${p.is_admin_post ? ' border-l-4 !border-cyan-500 !bg-cyan-50/40 dark:!bg-cyan-900/10' : ''}`}>
-                    <div className="flex items-start justify-between gap-4 mb-3">
-                      <div className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                        <span className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200">
-                          {p.floor}
-                        </span>
-                        {p.nickname}
-                        {p.is_admin_post && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] bg-primary-100 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300">管理员</span>
-                        )}
-                        {p.parent_id && (
-                          <span className="text-xs text-slate-400 dark:text-slate-500">（回复某楼）</span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <div className="text-xs text-slate-400 dark:text-slate-500">{formatDateTime(p.created_at)}</div>
-                        {!threadLocked && (
-                          <button
-                            onClick={() => {
-                              setReplyToFloor(p.floor);
-                              setTimeout(() => {
-                                document.getElementById('reply-box')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                              }, 50);
-                            }}
-                            className="text-xs font-bold text-primary-600 dark:text-primary-400 hover:underline"
-                          >
-                            回复
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="text-sm text-slate-700 dark:text-slate-200">
-                      <MarkdownContent allowHtml={false} compact className="dark:text-slate-200">{p.content}</MarkdownContent>
-                    </div>
-                  </Card>
-                ))}
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
+                <MessageCircle className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-700" />
+                <p className="mt-3 text-sm text-slate-500 dark:text-slate-400">
+                  还没有回复，欢迎分享你的见解或解决方案。
+                </p>
               </div>
+            ) : (
+              <div className="space-y-3">{replies.map((p) => renderFloorCard(p, false))}</div>
             )}
 
+            {/* Posts Pagination */}
             {totalPages > 1 && (
-              <div className="flex justify-center gap-2 mt-10">
+              <nav aria-label="楼层分页" className="flex items-center justify-center gap-1.5 pt-3">
                 <button
-                  onClick={() => fetchAll(Math.max(1, page - 1))}
-                  disabled={page === 1}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm"
+                  type="button"
+                  onClick={() => void fetchAll(Math.max(1, page - 1))}
+                  disabled={page <= 1}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 disabled:opacity-40"
                 >
-                  <Icons.ArrowLeft className="w-5 h-5" />
+                  <ChevronLeft className="h-4 w-4" />
                 </button>
-                {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((pNum) => (
                   <button
-                    key={p}
-                    onClick={() => fetchAll(p)}
-                    className={`w-11 h-11 rounded-xl font-bold transition-all ${page === p
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xl scale-110'
-                      : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-700 shadow-sm'
-                      }`}
+                    key={pNum}
+                    type="button"
+                    onClick={() => void fetchAll(pNum)}
+                    className={`inline-flex h-8 min-w-[2rem] items-center justify-center rounded-lg border px-2 text-xs font-mono tabular-nums ${
+                      page === pNum
+                        ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400'
+                    }`}
                   >
-                    {p}
+                    {pNum}
                   </button>
                 ))}
                 <button
-                  onClick={() => fetchAll(Math.min(totalPages, page + 1))}
-                  disabled={page === totalPages}
-                  className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm"
+                  type="button"
+                  onClick={() => void fetchAll(Math.min(totalPages, page + 1))}
+                  disabled={page >= totalPages}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 disabled:opacity-40"
                 >
-                  <Icons.ChevronRight className="w-5 h-5" />
+                  <ChevronRight className="h-4 w-4" />
                 </button>
-              </div>
+              </nav>
             )}
-          </div>
+          </section>
 
-          {/* Reply box */}
-          <div id="reply-box">
-            <Card className="p-6 sm:p-8">
-            <div className="flex items-center justify-between mb-4">
-              <div className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Icons.Send className="w-5 h-5 text-primary-500" />
+          {/* Bottom Reply Composer */}
+          <section
+            id="reply-box"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6"
+          >
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
                 发表回复
-              </div>
-              {threadLocked ? (
-                <span className="text-xs font-bold text-amber-600 dark:text-amber-400">该主题已锁定</span>
-              ) : replyToFloor ? (
+              </h3>
+              {replyToPost && !thread.is_locked && (
                 <button
-                  onClick={() => setReplyToFloor(null)}
-                  className="text-xs font-bold text-primary-600 dark:text-primary-400 hover:underline"
+                  type="button"
+                  onClick={() => setReplyToPost(null)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
                 >
-                  取消引用 #{replyToFloor}
+                  <X className="h-3.5 w-3.5" />
+                  取消引用 #{replyToPost.floor}
                 </button>
-              ) : null}
+              )}
             </div>
 
-            {replyToFloor && (
-              <div className="mb-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/40 p-4">
-                <div className="text-xs font-bold text-slate-500 dark:text-slate-400 mb-2">引用楼层 #{replyToFloor}</div>
-                <div className="text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
-                  {replyToPost?.content || ''}
+            {thread.is_locked ? (
+              <div className="flex items-center gap-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-4 py-4 text-xs text-slate-600 dark:text-slate-400">
+                <Lock className="h-4 w-4 text-slate-400 shrink-0" />
+                <span>该主题已被管理员锁定，当前不再接受新的回复。</span>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitReply} className="space-y-4">
+                {replyToPost && (
+                  <div className="rounded-lg border-l-2 border-primary-500 border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-3.5 py-2.5">
+                    <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                      正在引用 #{replyToPost.floor}{' '}
+                      {replyToPost.author_display_name || replyToPost.nickname}
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {replyToPost.content}
+                    </p>
+                  </div>
+                )}
+
+                {/* Hybrid identity bar */}
+                {isAuthenticated && user ? (
+                  <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    <Avatar
+                      name={currentUserDisplayName}
+                      avatarUrl={user.avatar_url}
+                      className="w-6 h-6 text-[11px]"
+                    />
+                    <span>
+                      以 <strong className="font-medium text-slate-900 dark:text-slate-100">{currentUserDisplayName}</strong> 身份回复
+                    </span>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary-200/80 dark:border-primary-900/70 bg-primary-50/50 dark:bg-primary-950/30 px-3.5 py-2.5">
+                      <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <Sparkles className="h-3.5 w-3.5 text-primary-500 shrink-0" />
+                        <span>登录后可编辑回复、点赞并接收站内提醒</span>
+                      </div>
+                      <Link
+                        to={`/login?redirect=${encodeURIComponent(`/forum/threads/${thread.id}`)}`}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
+                      >
+                        <LogIn className="h-3.5 w-3.5" />
+                        去登录
+                      </Link>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <input
+                        type="text"
+                        value={replyNickname}
+                        onChange={(e) => setReplyNickname(e.target.value)}
+                        className={INPUT_CLS}
+                        placeholder="昵称（选填，留空自动生成游客编号）"
+                        maxLength={50}
+                      />
+                      <input
+                        type="email"
+                        value={replyEmail}
+                        onChange={(e) => setReplyEmail(e.target.value)}
+                        className={INPUT_CLS}
+                        placeholder="邮箱（选填，不公开展示）"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Honeypot */}
+                <div className="hidden" aria-hidden="true">
+                  <input
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={replyHoneypot}
+                    onChange={(e) => setReplyHoneypot(e.target.value)}
+                  />
                 </div>
-              </div>
+
+                <ForumMarkdownEditor
+                  value={replyContent}
+                  onChange={setReplyContent}
+                  allowImageUpload={isAuthenticated}
+                  compact
+                  minHeightClass="min-h-[160px]"
+                  placeholder="写下你的解答、补充或代码片段（支持 Markdown）..."
+                />
+
+                <div className="flex items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReplyContent('');
+                      setReplyToPost(null);
+                    }}
+                    disabled={submittingReply || (!replyContent && !replyToPost)}
+                    className="rounded-lg border border-slate-200/90 dark:border-slate-800 px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submittingReply || !replyContent.trim()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-primary-500 hover:bg-primary-600 active:bg-primary-700 px-4 py-2 text-xs font-medium text-white shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none"
+                  >
+                    {submittingReply ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    {submittingReply ? '发送中...' : '发表回复'}
+                  </button>
+                </div>
+              </form>
             )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-4">
-              <div>
-                <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">昵称（选填）</div>
-                <Input value={replyNickname} onChange={(e) => setReplyNickname(e.target.value)} placeholder="不填将生成 游客xxxx" />
-              </div>
-              <div>
-                <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">邮箱（选填）</div>
-                <Input value={replyEmail} onChange={(e) => setReplyEmail(e.target.value)} placeholder="name@example.com" />
-              </div>
-            </div>
-
-            {/* Honeypot */}
-            <div className="hidden">
-              <Input value={replyHoneypot} onChange={(e) => setReplyHoneypot(e.target.value)} />
-            </div>
-
-            <textarea
-              value={replyContent}
-              onChange={(e) => setReplyContent(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl p-4 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none resize-y min-h-[140px] dark:text-white transition-colors"
-              placeholder={threadLocked ? '该主题已锁定，无法回复' : '写下你的回复（支持 Markdown，默认禁用 HTML）...'}
-              disabled={threadLocked}
-              maxLength={20000}
-            />
-
-            <div className="flex items-center justify-end gap-3 mt-4">
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setReplyContent('');
-                  setReplyToFloor(null);
-                }}
-                disabled={threadLocked}
-              >
-                清空
-              </Button>
-              <Button
-                onClick={handleSubmitReply}
-                disabled={threadLocked || submitting || !replyContent.trim()}
-                className="gap-2"
-              >
-                <Icons.Send className="w-4 h-4" />
-                {submitting ? '发送中...' : '发送回复'}
-              </Button>
-            </div>
-            </Card>
-          </div>
+          </section>
         </div>
 
-        {/* Sidebar */}
-        <aside className="w-full xl:w-72 flex-shrink-0 space-y-6">
-          <div className="sticky top-24 space-y-6">
-            <Card className="p-5">
-              <div className="text-sm font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-4 flex items-center gap-2">
-                <Icons.TrendingUp className="w-4 h-4" /> 主题信息
+        {/* Right Sidebar (Desktop) */}
+        <aside className="xl:col-span-3 space-y-4 xl:sticky xl:top-20">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-3">
+              讨论概览
+            </div>
+            <dl className="space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-500 dark:text-slate-400">所属版块</dt>
+                <dd className="font-medium text-slate-900 dark:text-slate-100">
+                  {thread.category_name || '未分类'}
+                </dd>
               </div>
-              <div className="space-y-3 text-sm text-slate-600 dark:text-slate-300">
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 dark:text-slate-500">分类</span>
-                  <span className="font-bold">{thread.category_name || '未分类'}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 dark:text-slate-500">回复</span>
-                  <span className="font-bold">{thread.reply_count}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 dark:text-slate-500">浏览</span>
-                  <span className="font-bold">{thread.view_count}</span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-slate-400 dark:text-slate-500">最后回复</span>
-                  <span className="font-bold">{formatDateTime(thread.last_post_at) || '—'}</span>
-                </div>
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-500 dark:text-slate-400">当前状态</dt>
+                <dd className="font-medium text-slate-900 dark:text-slate-100">
+                  {thread.is_solved ? '已解决' : thread.is_locked ? '已锁定' : '讨论中'}
+                </dd>
               </div>
-            </Card>
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-500 dark:text-slate-400">点赞数</dt>
+                <dd className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                  {thread.like_count ?? 0}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-500 dark:text-slate-400">回复数</dt>
+                <dd className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                  {thread.reply_count}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between">
+                <dt className="text-slate-500 dark:text-slate-400">浏览量</dt>
+                <dd className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                  {thread.view_count}
+                </dd>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800">
+                <dt className="text-slate-500 dark:text-slate-400">最后活跃</dt>
+                <dd className="font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
+                  {formatDateTime(thread.last_post_at) || '—'}
+                </dd>
+              </div>
+            </dl>
+          </div>
 
-            <Card className="p-5 bg-gradient-to-br from-slate-50 to-primary-50 dark:from-slate-800 dark:to-primary-950/30">
-              <div className="text-sm font-bold text-slate-700 dark:text-slate-200 flex items-center gap-2">
-                <Icons.Sparkles className="w-4 h-4 text-primary-500" /> 小提示
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-3 leading-relaxed">
-                发帖/回帖会做最小限频（Redis 可用时生效），并使用蜜罐字段拦截机器人。
-                Markdown 默认禁用 HTML。
-              </div>
-            </Card>
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+            <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              参与提示
+            </div>
+            <p className="mt-2 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+              点击任意楼层的「引用回复」可建立楼层关联并提醒原作者；楼主与管理员可采纳有效回复为最佳回答。
+            </p>
           </div>
         </aside>
       </div>
+
+      {/* Report Modal */}
+      {reportTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="举报内容"
+          onClick={() => !submittingReport && setReportTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                举报违规内容
+              </h3>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setReportTarget(null)}
+                className="rounded-md p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
+              举报对象：<span className="font-medium text-slate-700 dark:text-slate-200">{reportTarget.label}</span>
+            </p>
+
+            <form onSubmit={handleSubmitReport} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
+                  选择原因
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {REPORT_REASONS.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setReportReason(r)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                        reportReason === r
+                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="report-desc"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                >
+                  补充说明{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">（选填）</span>
+                </label>
+                <textarea
+                  id="report-desc"
+                  value={reportDesc}
+                  onChange={(e) => setReportDesc(e.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  placeholder="简要说明具体情况，便于管理员更快核查..."
+                  className={INPUT_CLS}
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReportTarget(null)}
+                  disabled={submittingReport}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingReport}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  {submittingReport && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  提交举报
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {confirmDialog}
     </div>
   );
 };

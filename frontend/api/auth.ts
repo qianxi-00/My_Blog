@@ -8,12 +8,20 @@ export interface LoginRequest {
     password: string;
 }
 
+export interface EmailLoginCodeVerifyRequest {
+    email: string;
+    code: string;
+}
+
 export interface LoginResponse {
     access_token: string;
     token_type: string;
     expires_in?: number;
     /** 登录响应附带当前用户对象（后端 AdminLoginResponse.admin，字段与 AdminInfo 一致，role 放宽） */
     admin?: LoginUserInfo;
+    is_new_user?: boolean;
+    has_password?: boolean;
+    username_customized?: boolean;
 }
 
 /** 登录/注册响应里的用户对象：管理员与注册用户共用 */
@@ -31,16 +39,33 @@ export interface AdminInfo {
     bio?: string;
     role: 'super_admin' | 'admin';
     is_active: boolean;
+    email_verified?: boolean;
+    has_password?: boolean;
+    username_customized?: boolean;
     created_at: string;
+    updated_at?: string;
     qq?: string;
     wechat?: string;
     github?: string;
     bilibili?: string;
+    website?: string;
 }
 
-// 登录
+// 账号/邮箱 + 密码登录
 export const login = async (data: LoginRequest): Promise<LoginResponse> => {
     const response = await api.post<LoginResponse>('/auth/login', data);
+    return response.data;
+};
+
+// 发送邮箱免密登录验证码
+export const sendLoginCode = async (email: string): Promise<{ message: string; expires_in: number }> => {
+    const response = await api.post<{ message: string; expires_in: number }>('/auth/login/code', { email });
+    return response.data;
+};
+
+// 邮箱验证码免密登录 / 自动建号
+export const verifyLoginCode = async (data: EmailLoginCodeVerifyRequest): Promise<LoginResponse> => {
+    const response = await api.post<LoginResponse>('/auth/login/code/verify', data);
     return response.data;
 };
 
@@ -93,11 +118,18 @@ export const isLoggedIn = (): boolean => {
     return !!localStorage.getItem('access_token');
 };
 
-// ===== 2026-09-26 二期：邮箱认证 =====
+// ===== 邮箱验证码注册与重置密码 =====
 
-// 发送注册验证码
-export const sendRegisterCode = async (email: string): Promise<{ message: string; expires_in: number }> => {
-    const response = await api.post('/auth/register/code', { email });
+// 发送注册验证码（可选带 username 做唯一性预检）
+export const sendRegisterCode = async (
+    email: string,
+    username?: string,
+): Promise<{ message: string; expires_in: number }> => {
+    const payload: { email: string; username?: string } = { email };
+    if (username && username.trim()) {
+        payload.username = username.trim();
+    }
+    const response = await api.post('/auth/register/code', payload);
     return response.data;
 };
 

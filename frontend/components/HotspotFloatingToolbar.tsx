@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Icons } from './Icons';
 
 export interface HotspotFloatingToolbarNavItem {
@@ -18,55 +18,32 @@ interface HotspotFloatingToolbarProps {
   nextItem?: HotspotFloatingToolbarNavItem | null;
 }
 
-const PANEL_WIDTH = 72;
-const PANEL_HEIGHT = 360;
-const STORAGE_KEY = 'hotspot_floating_toolbar_state_v2';
+const STORAGE_KEY = 'hotspot_floating_toolbar_collapsed_v3';
 
-type ToolbarPosition = {
-  x: number;
-  y: number;
-};
-
-type ToolbarState = {
-  hidden?: boolean;
-  x?: number;
-  y?: number;
-};
-
-const getViewportPosition = () => {
-  if (typeof window === 'undefined') return { width: 1440, height: 900 };
-  return { width: window.innerWidth, height: window.innerHeight };
-};
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-
-const clampPosition = (position: ToolbarPosition, hidden = false) => {
-  const { width, height } = getViewportPosition();
-  const boxWidth = hidden ? 56 : PANEL_WIDTH;
-  const boxHeight = hidden ? 56 : PANEL_HEIGHT;
-
-  return {
-    x: clamp(position.x, 12, Math.max(12, width - boxWidth - 12)),
-    y: clamp(position.y, 12, Math.max(12, height - boxHeight - 12)),
-  };
-};
-
-const readStoredState = (): ToolbarState | null => {
-  if (typeof window === 'undefined') return null;
+const readCollapsed = (): boolean => {
+  if (typeof window === 'undefined') return false;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw) as ToolbarState;
+    return window.localStorage.getItem(STORAGE_KEY) === '1';
   } catch {
-    return null;
+    return false;
   }
 };
 
-const writeStoredState = (state: ToolbarState) => {
+const writeCollapsed = (collapsed: boolean) => {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    window.localStorage.setItem(STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
 };
 
+/**
+ * 热点详情浮动阅读工具栏（Wave 2 重构）：
+ * - < lg (<1024px)：底部紧凑操作条
+ * - lg ~ 1719px（含 1280px / 1440px / 1536px）：底部居中水平胶囊 Dock，彻底避免遮挡右侧「来源列表」卡片与右下角桌宠
+ * - >= 1720px 超宽屏（max-w-screen-2xl 外侧有充足留白）：右侧极简竖排轨道
+ */
 const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
   onBackToList,
   onScrollToTop,
@@ -77,13 +54,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
   const [showScrollTop, setShowScrollTop] = useState(false);
-  const [desktopHidden, setDesktopHidden] = useState(false);
-  const [desktopPosition, setDesktopPosition] = useState<ToolbarPosition>(() => clampPosition({
-    x: Math.max(12, getViewportPosition().width - PANEL_WIDTH - 24),
-    y: Math.max(12, Math.round(getViewportPosition().height * 0.34)),
-  }));
-  const [dragging, setDragging] = useState(false);
-  const dragStateRef = useRef<{ startX: number; startY: number; originX: number; originY: number } | null>(null);
+  const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
 
   useEffect(() => {
     const handleScroll = () => setShowScrollTop(window.scrollY > 280);
@@ -92,193 +63,226 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  useEffect(() => {
-    const stored = readStoredState();
-    if (!stored) return;
-    const hidden = Boolean(stored.hidden);
-    setDesktopHidden(hidden);
-    if (typeof stored.x === 'number' && typeof stored.y === 'number') {
-      setDesktopPosition(clampPosition({ x: stored.x, y: stored.y }, hidden));
-    }
-  }, []);
-
-  useEffect(() => {
-    const handleResize = () => {
-      setDesktopPosition((prev) => clampPosition(prev, desktopHidden));
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [desktopHidden]);
-
-  const persistState = (hidden: boolean, position: ToolbarPosition) => {
-    const next = clampPosition(position, hidden);
-    writeStoredState({ hidden, x: next.x, y: next.y });
-  };
-
   const handleCopy = async () => {
     await onCopyLink();
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   };
 
-  const handleHideDesktop = () => {
-    setDesktopHidden(true);
-    setDesktopPosition((prev) => {
-      const next = clampPosition(prev, true);
-      persistState(true, next);
+  const toggleCollapsed = () => {
+    setCollapsed((prev) => {
+      const next = !prev;
+      writeCollapsed(next);
       return next;
     });
   };
 
-  const handleShowDesktop = () => {
-    setDesktopHidden(false);
-    setDesktopPosition((prev) => {
-      const next = clampPosition(prev, false);
-      persistState(false, next);
-      return next;
-    });
-  };
-
-  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    dragStateRef.current = {
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: desktopPosition.x,
-      originY: desktopPosition.y,
-    };
-    setDragging(true);
-
-    const handleMove = (moveEvent: PointerEvent) => {
-      if (!dragStateRef.current) return;
-      const next = clampPosition({
-        x: dragStateRef.current.originX + (moveEvent.clientX - dragStateRef.current.startX),
-        y: dragStateRef.current.originY + (moveEvent.clientY - dragStateRef.current.startY),
-      }, desktopHidden);
-      setDesktopPosition(next);
-    };
-
-    const handleUp = () => {
-      setDragging(false);
-      dragStateRef.current = null;
-      persistState(desktopHidden, desktopPosition);
-      window.removeEventListener('pointermove', handleMove);
-      window.removeEventListener('pointerup', handleUp);
-    };
-
-    window.addEventListener('pointermove', handleMove);
-    window.addEventListener('pointerup', handleUp, { once: true });
-  };
-
-  const actionClass = 'w-11 h-11 rounded-full border border-white/55 bg-white/72 dark:bg-slate-800/72 dark:border-slate-700/80 backdrop-blur-xl shadow-md flex items-center justify-center text-slate-600 dark:text-slate-200 hover:text-cyan-600 dark:hover:text-cyan-300 hover:border-cyan-200 dark:hover:border-cyan-700 transition-all';
+  const dockBtnClass =
+    'inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-primary-600 dark:hover:text-primary-400 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 disabled:opacity-35 disabled:pointer-events-none';
 
   return (
     <>
-      <div className="lg:hidden fixed inset-x-4 bottom-5 z-40">
-        <div className="rounded-2xl border border-white/60 dark:border-slate-700/80 bg-white/78 dark:bg-slate-800/82 backdrop-blur-2xl shadow-xl px-4 py-3">
-          <div className="grid grid-cols-3 gap-2">
-            <button type="button" onClick={onBackToList} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+      {/* Mobile / Tablet (<1024px): compact bottom bar */}
+      <div className="lg:hidden fixed inset-x-3 bottom-4 z-40">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-2 py-2">
+          <div className="grid grid-cols-6 gap-1">
+            <button
+              type="button"
+              onClick={onBackToList}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
               <Icons.ArrowLeft className="w-4 h-4" />
               列表
             </button>
-            <button type="button" onClick={onScrollToComments} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-              <Icons.MessageSquare className="w-4 h-4" />
-              评论
-            </button>
-            <button type="button" onClick={onScrollToTop} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-              <Icons.ChevronUp className="w-4 h-4" />
-              顶部
-            </button>
-            <button type="button" onClick={handleCopy} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300">
-              <Icons.Link className="w-4 h-4" />
-              {copied ? '已复制' : '链接'}
-            </button>
-            <button type="button" onClick={previousItem?.onClick} disabled={!previousItem} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300 disabled:opacity-35 disabled:cursor-not-allowed">
+            <button
+              type="button"
+              onClick={previousItem?.onClick}
+              disabled={!previousItem}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+            >
               <Icons.ChevronLeft className="w-4 h-4" />
               上一篇
             </button>
-            <button type="button" onClick={nextItem?.onClick} disabled={!nextItem} className="inline-flex flex-col items-center justify-center gap-1 rounded-xl bg-slate-50 dark:bg-slate-900/50 px-2 py-2.5 text-xs text-slate-600 dark:text-slate-300 disabled:opacity-35 disabled:cursor-not-allowed">
+            <button
+              type="button"
+              onClick={nextItem?.onClick}
+              disabled={!nextItem}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+            >
               <Icons.ChevronRight className="w-4 h-4" />
               下一篇
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToComments}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Icons.MessageSquare className="w-4 h-4" />
+              评论
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" /> : <Icons.Copy className="w-4 h-4" />}
+              {copied ? '已复制' : '链接'}
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToTop}
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Icons.ChevronUp className="w-4 h-4" />
+              顶部
             </button>
           </div>
         </div>
       </div>
 
-      <div className="hidden lg:block fixed z-40" style={{ left: desktopPosition.x, top: desktopPosition.y }}>
-        {desktopHidden ? (
-          <div
-            onPointerDown={startDrag}
-            className="rounded-full border border-white/60 dark:border-slate-700/80 bg-white/78 dark:bg-slate-800/82 backdrop-blur-2xl shadow-lg p-1.5 cursor-grab select-none"
-            title="拖动或打开阅读工具"
+      {/* Desktop 1024px–1719px (covers 1280 / 1440 / 1536): unobtrusive bottom-center dock, zero overlap with right sidebar cards */}
+      <div className="hidden lg:flex min-[1720px]:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-40">
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="展开阅读工具栏"
+            aria-label="展开阅读工具栏"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-full border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
           >
+            <Icons.PanelRightOpen className="w-3.5 h-3.5" />
+            阅读工具
+          </button>
+        ) : (
+          <div className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg">
+            <button type="button" onClick={onBackToList} className={dockBtnClass} title="返回热点列表" aria-label="返回热点列表">
+              <Icons.ArrowLeft className="w-4 h-4" />
+            </button>
+
+            <span className="w-px h-4 bg-slate-200/80 dark:bg-slate-800 mx-0.5" aria-hidden="true" />
+
             <button
               type="button"
-              onClick={handleShowDesktop}
-              className="w-10 h-10 rounded-full border border-white/55 bg-white/72 dark:bg-slate-800/72 dark:border-slate-700/80 backdrop-blur-xl shadow-sm flex items-center justify-center text-slate-600 dark:text-slate-200 hover:text-cyan-600 dark:hover:text-cyan-300 hover:border-cyan-200 dark:hover:border-cyan-700 transition-all"
-              title="显示阅读工具"
+              onClick={previousItem?.onClick}
+              disabled={!previousItem}
+              className={dockBtnClass}
+              title={previousItem?.title ? `上一篇：${previousItem.title}` : '没有上一篇'}
+              aria-label="上一篇"
             >
-              <Icons.PanelRightOpen className="w-4.5 h-4.5" />
+              <Icons.ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={nextItem?.onClick}
+              disabled={!nextItem}
+              className={dockBtnClass}
+              title={nextItem?.title ? `下一篇：${nextItem.title}` : '没有下一篇'}
+              aria-label="下一篇"
+            >
+              <Icons.ChevronRight className="w-4 h-4" />
+            </button>
+
+            <span className="w-px h-4 bg-slate-200/80 dark:bg-slate-800 mx-0.5" aria-hidden="true" />
+
+            <button type="button" onClick={onScrollToComments} className={dockBtnClass} title="跳转到评论区" aria-label="跳转到评论区">
+              <Icons.MessageSquare className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className={dockBtnClass}
+              title={copied ? '链接已复制' : '复制当前链接'}
+              aria-label={copied ? '链接已复制' : '复制当前链接'}
+            >
+              {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" /> : <Icons.Copy className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToTop}
+              className={`${dockBtnClass} ${showScrollTop ? 'opacity-100' : 'opacity-45'}`}
+              title="回到顶部"
+              aria-label="回到顶部"
+            >
+              <Icons.ChevronUp className="w-4 h-4" />
+            </button>
+
+            <span className="w-px h-4 bg-slate-200/80 dark:bg-slate-800 mx-0.5" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={toggleCollapsed}
+              className={dockBtnClass}
+              title="收起阅读工具栏"
+              aria-label="收起阅读工具栏"
+            >
+              <Icons.PanelRightClose className="w-4 h-4" />
             </button>
           </div>
-        ) : (
-          <div
-            onPointerDown={startDrag}
-            className={`rounded-[28px] border border-white/60 dark:border-slate-700/80 bg-white/78 dark:bg-slate-800/82 backdrop-blur-2xl shadow-xl p-3 cursor-grab select-none ${dragging ? 'cursor-grabbing' : ''}`}
-            title="拖动阅读工具"
+        )}
+      </div>
+
+      {/* Ultra-wide (>=1720px): clean exterior right-edge rail well outside max-w-screen-2xl */}
+      <div className="hidden min-[1720px]:flex fixed right-4 top-1/2 -translate-y-1/2 z-40">
+        {collapsed ? (
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="展开阅读工具栏"
+            aria-label="展开阅读工具栏"
+            className="w-10 h-10 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
           >
-            <div className="flex flex-col gap-2 items-center">
-              <button
-                type="button"
-                onClick={handleHideDesktop}
-                className={actionClass}
-                title="关闭阅读工具"
-              >
-                <Icons.PanelRightClose className="w-4.5 h-4.5" />
-              </button>
-
-              <button type="button" onClick={onBackToList} className={actionClass} title="返回热点列表">
-                <Icons.ArrowLeft className="w-4.5 h-4.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={previousItem?.onClick}
-                disabled={!previousItem}
-                className={`${actionClass} ${previousItem ? '' : 'opacity-35 cursor-not-allowed'}`}
-                title={previousItem?.title || '没有上一篇'}
-              >
-                <Icons.ChevronLeft className="w-4.5 h-4.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={nextItem?.onClick}
-                disabled={!nextItem}
-                className={`${actionClass} ${nextItem ? '' : 'opacity-35 cursor-not-allowed'}`}
-                title={nextItem?.title || '没有下一篇'}
-              >
-                <Icons.ChevronRight className="w-4.5 h-4.5" />
-              </button>
-
-              <button type="button" onClick={onScrollToComments} className={actionClass} title="跳转到评论区">
-                <Icons.MessageSquare className="w-4.5 h-4.5" />
-              </button>
-
-              <button type="button" onClick={handleCopy} className={actionClass} title={copied ? '链接已复制' : '复制当前链接'}>
-                <Icons.Copy className="w-4.5 h-4.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={onScrollToTop}
-                className={`${actionClass} ${showScrollTop ? 'opacity-100' : 'opacity-45'}`}
-                title="回到顶部"
-              >
-                <Icons.ChevronUp className="w-4.5 h-4.5" />
-              </button>
-            </div>
+            <Icons.PanelRightOpen className="w-4 h-4" />
+          </button>
+        ) : (
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-md p-1.5 flex flex-col items-center gap-1">
+            <button type="button" onClick={toggleCollapsed} className={dockBtnClass} title="收起阅读工具栏" aria-label="收起阅读工具栏">
+              <Icons.PanelRightClose className="w-4 h-4" />
+            </button>
+            <span className="w-5 h-px bg-slate-200/80 dark:bg-slate-800 my-0.5" aria-hidden="true" />
+            <button type="button" onClick={onBackToList} className={dockBtnClass} title="返回热点列表" aria-label="返回热点列表">
+              <Icons.ArrowLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={previousItem?.onClick}
+              disabled={!previousItem}
+              className={dockBtnClass}
+              title={previousItem?.title ? `上一篇：${previousItem.title}` : '没有上一篇'}
+              aria-label="上一篇"
+            >
+              <Icons.ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={nextItem?.onClick}
+              disabled={!nextItem}
+              className={dockBtnClass}
+              title={nextItem?.title ? `下一篇：${nextItem.title}` : '没有下一篇'}
+              aria-label="下一篇"
+            >
+              <Icons.ChevronRight className="w-4 h-4" />
+            </button>
+            <button type="button" onClick={onScrollToComments} className={dockBtnClass} title="跳转到评论区" aria-label="跳转到评论区">
+              <Icons.MessageSquare className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className={dockBtnClass}
+              title={copied ? '链接已复制' : '复制当前链接'}
+              aria-label={copied ? '链接已复制' : '复制当前链接'}
+            >
+              {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" /> : <Icons.Copy className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={onScrollToTop}
+              className={`${dockBtnClass} ${showScrollTop ? 'opacity-100' : 'opacity-45'}`}
+              title="回到顶部"
+              aria-label="回到顶部"
+            >
+              <Icons.ChevronUp className="w-4 h-4" />
+            </button>
           </div>
         )}
       </div>

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import AiHotRankCard from '../components/AiHotRankCard';
+import { EmptyState } from '../components/Shared';
 import { CardSkeleton } from '../components/Skeleton';
 import {
   getFeaturedHotspots,
@@ -66,7 +67,8 @@ const parsePositiveInt = (value: string | null, fallback = 1) => {
 };
 
 const isSortMode = (value: string | null): value is HotspotSort => value === 'latest' || value === 'hottest';
-const isTimeRange = (value: string | null): value is TimeRange => value === 'all' || value === 'today' || value === 'week' || value === 'month';
+const isTimeRange = (value: string | null): value is TimeRange =>
+  value === 'all' || value === 'today' || value === 'week' || value === 'month';
 
 const formatMonthLabel = (month: string) => {
   const [year, mon] = month.split('-');
@@ -153,7 +155,6 @@ const getCardSourceBadges = (item: HotTopicListItem): string[] => {
 const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
   const slides = useMemo(() => items.slice(0, 3), [items]);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [direction, setDirection] = useState<'next' | 'prev'>('next');
 
   useEffect(() => {
     setActiveIndex(0);
@@ -161,12 +162,9 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
 
   useEffect(() => {
     if (slides.length <= 1) return undefined;
-
     const timer = window.setInterval(() => {
-      setDirection('next');
       setActiveIndex((current) => (current + 1) % slides.length);
-    }, 4500);
-
+    }, 5500);
     return () => window.clearInterval(timer);
   }, [slides.length]);
 
@@ -177,98 +175,97 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
   const activeItem = slides[Math.min(activeIndex, slides.length - 1)];
 
   return (
-    <section className="rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm overflow-hidden">
-      <div className="border-b border-slate-100 dark:border-slate-700 px-6 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="inline-flex items-center gap-2 text-sm font-semibold text-slate-800 dark:text-slate-100">
-            <Icons.TrendingUp className="w-4 h-4 text-cyan-500" />
-            本周焦点
-          </div>
-          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            精选高热 AI 技术动态，快速进入重点内容。
-          </p>
+    <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <div className="border-b border-slate-200/80 dark:border-slate-800 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60 dark:bg-slate-950/40">
+        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+          <Icons.TrendingUp className="w-4 h-4 text-primary-500" />
+          <span>本周焦点</span>
+          <span className="text-xs font-normal text-slate-400 dark:text-slate-500 hidden sm:inline">
+            精选高热 AI 论文与工程动态
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {slides.map((item, index) => (
             <button
               key={item.id}
               type="button"
-              onClick={() => {
-                setDirection(index > activeIndex ? 'next' : 'prev');
-                setActiveIndex(index);
-              }}
-              className={`h-2.5 rounded-full transition-all ${activeIndex === index ? 'w-8 bg-cyan-500' : 'w-2.5 bg-slate-200 dark:bg-slate-600 hover:bg-slate-300 dark:hover:bg-slate-500'}`}
+              onClick={() => setActiveIndex(index)}
+              className={`h-1.5 rounded-full transition-all duration-200 ${
+                activeIndex === index
+                  ? 'w-6 bg-primary-500'
+                  : 'w-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600'
+              }`}
               aria-label={`切换到第 ${index + 1} 条焦点`}
             />
           ))}
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_280px] gap-0">
-        <div className="relative overflow-hidden p-6 md:p-7 bg-gradient-to-br from-slate-50 via-white to-cyan-50 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800">
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(34,211,238,0.10),transparent_28%),radial-gradient(circle_at_bottom_left,rgba(99,102,241,0.08),transparent_26%)]" />
-          <div className={`pointer-events-none absolute inset-y-0 left-0 w-20 bg-gradient-to-r from-white/55 to-transparent dark:from-slate-900/55 ${direction === 'next' ? 'animate-fade-in-down' : 'opacity-0'}`} />
-          <div className={`pointer-events-none absolute inset-y-0 right-0 w-20 bg-gradient-to-l from-white/55 to-transparent dark:from-slate-900/55 ${direction === 'prev' ? 'animate-fade-in-down' : 'opacity-0'}`} />
-
-          <div key={`${activeItem.id}-${direction}`} className={`relative space-y-5 ${direction === 'next' ? 'animate-[slide-in-right_420ms_ease]' : 'animate-[slide-in-left_420ms_ease]'}`}>
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="p-6 md:p-7 flex flex-col justify-between gap-5">
+          <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-500/10 dark:text-rose-300 px-2.5 py-1 font-medium">
-                焦点 {activeIndex + 1}
+              <span className="inline-flex items-center rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 px-2 py-0.5 font-semibold tabular-nums">
+                焦点 0{activeIndex + 1}
               </span>
-              <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 px-2.5 py-1 font-medium">
+              <span className="inline-flex items-center rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 px-2 py-0.5 font-medium">
                 {activeItem.primary_category || '未分类'}
               </span>
-              <span className="inline-flex items-center rounded-full bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 px-2.5 py-1 font-medium">
+              <span className="inline-flex items-center rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 px-2 py-0.5 font-medium tabular-nums">
                 热度 {getHeatScore(activeItem)}
               </span>
             </div>
 
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <Link
                 to={`/hotspots/${activeItem.id}`}
                 onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
                 onFocus={() => prefetchHotspotDetail(activeItem.id)}
-                className="block text-2xl md:text-3xl font-black tracking-tight text-slate-900 dark:text-white hover:text-cyan-600 transition-colors"
+                className="block text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors leading-snug"
               >
                 {activeItem.title}
               </Link>
-              <p className="text-sm md:text-[15px] leading-7 text-slate-600 dark:text-slate-300 max-w-3xl">
+              <p className="text-sm leading-7 text-slate-600 dark:text-slate-400 max-w-3xl">
                 {activeItem.summary || '这条热点暂无摘要，点击进入详情页查看完整内容。'}
               </p>
             </div>
 
-            <div className="flex flex-wrap gap-2">
-              {(activeItem.tags || []).slice(0, 5).map((tag) => (
-                <span
-                  key={tag}
-                  className="rounded-full border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800/80 px-3 py-1 text-xs text-slate-600 dark:text-slate-300"
-                >
-                  #{tag}
-                </span>
-              ))}
-            </div>
+            {(activeItem.tags || []).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {(activeItem.tags || []).slice(0, 5).map((tag) => (
+                  <span
+                    key={tag}
+                    className="rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 px-2.5 py-0.5 text-xs text-slate-600 dark:text-slate-400"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-sm text-slate-500 dark:text-slate-400">
-              <span className="inline-flex items-center gap-1.5">
-                <Icons.Calendar className="w-4 h-4" />
-                {formatDisplayDate(activeItem.published_at || activeItem.topic_date)}
-              </span>
-              <Link
-                to={`/hotspots/${activeItem.id}`}
-                onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
-                onFocus={() => prefetchHotspotDetail(activeItem.id)}
-                className="inline-flex items-center gap-1.5 font-semibold text-cyan-600 dark:text-cyan-300 hover:text-cyan-700 dark:hover:text-cyan-200"
-              >
-                查看详情
-                <Icons.ArrowRight className="w-4 h-4" />
-              </Link>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Icons.Calendar className="w-3.5 h-3.5" />
+              {formatDisplayDate(activeItem.published_at || activeItem.topic_date)}
+            </span>
+            <Link
+              to={`/hotspots/${activeItem.id}`}
+              onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
+              onFocus={() => prefetchHotspotDetail(activeItem.id)}
+              className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 no-underline hover:no-underline"
+            >
+              阅读深度解读
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
         </div>
 
-        <div className="border-t xl:border-t-0 xl:border-l border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 md:p-5 space-y-3">
-          <div className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">焦点导航</div>
+        <div className="border-t xl:border-t-0 xl:border-l border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 space-y-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 px-1 pb-1">
+            焦点切换
+          </div>
           {slides.map((item, index) => {
             const isActive = index === activeIndex;
             return (
@@ -276,25 +273,33 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
                 key={item.id}
                 type="button"
                 onMouseEnter={() => prefetchHotspotDetail(item.id)}
-                onClick={() => {
-                  setDirection(index > activeIndex ? 'next' : 'prev');
-                  setActiveIndex(index);
-                }}
-                className={`w-full text-left rounded-2xl border px-4 py-3 transition-all ${isActive
-                  ? 'border-cyan-500 bg-cyan-50 dark:bg-cyan-500/10 dark:border-cyan-500 shadow-sm'
-                  : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-900'
+                onClick={() => setActiveIndex(index)}
+                className={`w-full text-left rounded-xl border px-3.5 py-3 transition-colors duration-150 ${
+                  isActive
+                    ? 'border-primary-300 dark:border-primary-500/40 bg-white dark:bg-slate-900'
+                    : 'border-transparent hover:border-slate-200/80 dark:hover:border-slate-800 hover:bg-white/70 dark:hover:bg-slate-900/60'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-xs text-slate-400 mb-1">第 {index + 1} 条</div>
-                    <div className={`text-sm font-semibold line-clamp-2 ${isActive ? 'text-slate-900 dark:text-white' : 'text-slate-700 dark:text-slate-200'}`}>
+                    <div className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums mb-0.5">
+                      0{index + 1}
+                    </div>
+                    <div
+                      className={`text-xs font-semibold line-clamp-2 leading-relaxed ${
+                        isActive
+                          ? 'text-slate-900 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
                       {item.title}
                     </div>
                   </div>
-                  <div className="shrink-0 text-right">
-                    <div className="text-xs text-slate-400">热度</div>
-                    <div className="text-sm font-bold text-slate-800 dark:text-slate-100">{getHeatScore(item)}</div>
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div className="text-[10px] text-slate-400">热度</div>
+                    <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                      {getHeatScore(item)}
+                    </div>
                   </div>
                 </div>
               </button>
@@ -323,71 +328,71 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
   onReset,
 }) => {
   return (
-    <section id="hotspot-filters" className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl p-4 md:p-5 shadow-sm space-y-4">
+    <section
+      id="hotspot-filters"
+      className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 md:p-5 space-y-4"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">筛选条件</h2>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">可按关键词、分类、来源、时间与排序方式快速缩小范围。</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">时段</span>
+          <div className="inline-flex p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+            {([
+              { value: 'all', label: '全部' },
+              { value: 'today', label: '今天' },
+              { value: 'week', label: '近 7 天' },
+              { value: 'month', label: '近 30 天' },
+            ] as Array<{ value: TimeRange; label: string }>).map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onTimeRangeChange(option.value)}
+                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                  timeRange === option.value
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onReset}
-          className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
-        >
-          清空筛选
-        </button>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-slate-500 dark:text-slate-400">时间：</span>
-        {([
-          { value: 'all', label: '全部' },
-          { value: 'today', label: '今天' },
-          { value: 'week', label: '近 7 天' },
-          { value: 'month', label: '近 30 天' },
-        ] as Array<{ value: TimeRange; label: string }>).map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            onClick={() => onTimeRangeChange(option.value)}
-            className={`px-3 py-1.5 rounded-lg text-sm border transition ${timeRange === option.value
-              ? 'bg-primary-500 border-primary-500 text-white'
-              : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            {option.label}
-          </button>
-        ))}
-
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-sm text-slate-500 dark:text-slate-400">排序：</span>
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => onSortChange(sort === 'latest' ? 'hottest' : 'latest')}
-            className="px-3 py-1.5 rounded-lg text-sm border bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+            className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 transition-colors"
           >
-            <Icons.ArrowUpDown className="w-4 h-4" />
+            <Icons.ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
             {sort === 'latest' ? '最新优先' : '热度优先'}
+          </button>
+
+          <button
+            type="button"
+            onClick={onReset}
+            className="px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+          >
+            重置筛选
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-2.5">
         <form onSubmit={onSubmit} className="xl:col-span-5 relative">
           <Icons.Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
-            placeholder="全文搜索标题、摘要、正文..."
-            className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+            placeholder="全文检索标题、摘要、正文 (FTS5)..."
+            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
           />
         </form>
 
         <select
           value={selectedCategory}
           onChange={(event) => onCategoryChange(event.target.value)}
-          className="xl:col-span-3 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+          className="xl:col-span-3 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-primary-500 transition-colors"
         >
           <option value="all">全部分类</option>
           {categoryStats.map((item) => (
@@ -400,7 +405,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
         <select
           value={selectedSource}
           onChange={(event) => onSourceChange(event.target.value)}
-          className="xl:col-span-3 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+          className="xl:col-span-3 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-primary-500 transition-colors"
         >
           <option value="all">全部来源</option>
           {sourceStats.map((item) => (
@@ -414,27 +419,29 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
           <button
             type="submit"
             onClick={onSubmit}
-            className="w-full xl:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
+            className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-sm font-medium hover:bg-slate-800 dark:hover:bg-white transition-colors"
           >
-            <Icons.Search className="w-4 h-4" />
+            <Icons.Search className="w-3.5 h-3.5" />
             搜索
           </button>
         </div>
       </div>
 
       {(categoryStats.length > 0 || sourceStats.length > 0) && (
-        <div className="space-y-3 pt-1">
+        <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80">
           {categoryStats.length > 0 && (
-            <div className="flex flex-wrap items-start gap-2">
-              <span className="inline-flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 min-w-fit py-1">
-                <Icons.Folder className="w-4 h-4" /> 分类：
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">
+                <Icons.Folder className="w-3.5 h-3.5" />
+                分类
               </span>
               <button
                 type="button"
                 onClick={() => onCategoryChange('all')}
-                className={`px-3 py-1.5 rounded-full text-sm border transition ${selectedCategory === 'all'
-                  ? 'bg-primary-500 border-primary-500 text-white'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                  selectedCategory === 'all'
+                    ? 'bg-primary-600 border-primary-600 text-white'
+                    : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 全部
@@ -444,9 +451,10 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
                   key={item.value}
                   type="button"
                   onClick={() => onCategoryChange(item.value)}
-                  className={`px-3 py-1.5 rounded-full text-sm border transition ${selectedCategory === item.value
-                    ? 'bg-primary-500 border-primary-500 text-white'
-                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-200'
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors tabular-nums ${
+                    selectedCategory === item.value
+                      ? 'bg-primary-600 border-primary-600 text-white'
+                      : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40'
                   }`}
                 >
                   {item.label} <span className="opacity-70">{item.count}</span>
@@ -456,16 +464,18 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
           )}
 
           {sourceStats.length > 0 && (
-            <div className="flex flex-wrap items-start gap-2">
-              <span className="inline-flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 min-w-fit py-1">
-                <Icons.Link className="w-4 h-4" /> 来源：
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 mr-1">
+                <Icons.Link className="w-3.5 h-3.5" />
+                来源
               </span>
               <button
                 type="button"
                 onClick={() => onSourceChange('all')}
-                className={`px-3 py-1.5 rounded-full text-sm border transition ${selectedSource === 'all'
-                  ? 'bg-primary-500 border-primary-500 text-white'
-                  : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                  selectedSource === 'all'
+                    ? 'bg-primary-600 border-primary-600 text-white'
+                    : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 全部
@@ -475,9 +485,10 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
                   key={item.value}
                   type="button"
                   onClick={() => onSourceChange(item.value)}
-                  className={`px-3 py-1.5 rounded-full text-sm border transition ${selectedSource === item.value
-                    ? 'bg-primary-500 border-primary-500 text-white'
-                    : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-200'
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors tabular-nums ${
+                    selectedSource === item.value
+                      ? 'bg-primary-600 border-primary-600 text-white'
+                      : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40'
                   }`}
                 >
                   {item.label} <span className="opacity-70">{item.count}</span>
@@ -498,24 +509,26 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
   onArchiveChange,
 }) => {
   return (
-    <div id="hotspot-archive" className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl p-4 shadow-sm sticky top-24 space-y-4">
+    <div
+      id="hotspot-archive"
+      className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-xl p-4 sticky top-24 space-y-3"
+    >
       <div>
-        <h3 className="font-bold text-slate-900 dark:text-white mb-1 inline-flex items-center gap-2">
-          <Icons.Archive className="w-4 h-4" />
+        <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+          <Icons.Archive className="w-3.5 h-3.5 text-primary-500" />
           时间归档
         </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          按月份快速回看历史热点。
-        </p>
+        <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">按月份快速回看历史热点</p>
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-0.5">
         <button
           type="button"
           onClick={() => onArchiveChange('all')}
-          className={`w-full text-left px-3 py-2 rounded-lg text-sm ${selectedArchive === 'all'
-            ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 font-semibold'
-            : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
+          className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium transition-colors ${
+            selectedArchive === 'all'
+              ? 'bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 font-semibold'
+              : 'hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-600 dark:text-slate-300'
           }`}
         >
           全部时段
@@ -528,13 +541,14 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
               key={month.value}
               type="button"
               onClick={() => onArchiveChange(month.value)}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center justify-between ${selectedArchive === month.value
-                ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 font-semibold'
-                : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
+              className={`w-full text-left px-3 py-2 rounded-lg text-xs font-medium flex items-center justify-between transition-colors ${
+                selectedArchive === month.value
+                  ? 'bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 font-semibold'
+                  : 'hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-600 dark:text-slate-300'
               }`}
             >
               <span>{month.label}</span>
-              <span className="text-xs opacity-70 tabular-nums">{count > 0 ? count : '—'}</span>
+              <span className="text-[11px] opacity-75 tabular-nums">{count > 0 ? count : '—'}</span>
             </button>
           );
         })}
@@ -639,7 +653,7 @@ const HotspotsList: React.FC = () => {
     return { from: fromDate, to: toDate };
   }, [selectedArchive, timeRange]);
 
-  // 2) 服务端分页拉取当前页（单次 12 条，彻底淘汰 10 页全量 while 循环）
+  // 2) 服务端分页拉取当前页
   useEffect(() => {
     let alive = true;
     setLoading(true);
@@ -688,8 +702,9 @@ const HotspotsList: React.FC = () => {
   }, [meta]);
 
   const sourceStats = useMemo<StatItem[]>(() => {
-    const domains = (meta?.source_domain_counts || [])
-      .filter((item) => item.name && item.name.toLowerCase() !== 'manual' && item.count > 0);
+    const domains = (meta?.source_domain_counts || []).filter(
+      (item) => item.name && item.name.toLowerCase() !== 'manual' && item.count > 0,
+    );
     if (domains.length > 0) {
       return domains.slice(0, 12).map((item) => ({
         value: item.name,
@@ -770,152 +785,160 @@ const HotspotsList: React.FC = () => {
 
   const hasActiveFilters = Boolean(
     search.trim() ||
-    selectedCategory !== 'all' ||
-    selectedSource !== 'all' ||
-    selectedArchive !== 'all' ||
-    timeRange !== 'all' ||
-    sort !== 'latest'
+      selectedCategory !== 'all' ||
+      selectedSource !== 'all' ||
+      selectedArchive !== 'all' ||
+      timeRange !== 'all' ||
+      sort !== 'latest',
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10">
-      <section className="relative overflow-hidden rounded-3xl border border-slate-100 dark:border-slate-700 bg-gradient-to-br from-sky-50 via-cyan-50 to-indigo-50 text-slate-900 p-6 md:p-8 mb-6 shadow-lg">
-        <div className="absolute -top-20 -right-16 w-64 h-64 bg-cyan-200/40 rounded-full blur-3xl" />
-        <div className="absolute -bottom-24 left-10 w-72 h-72 bg-indigo-200/40 rounded-full blur-3xl" />
-
-        <div className="relative max-w-5xl mx-auto">
-          <div className="rounded-[28px] border border-white/60 bg-white/78 backdrop-blur-sm shadow-sm px-5 md:px-6 py-4 md:py-5 space-y-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/70 text-xs font-semibold tracking-wide text-slate-700 border border-white/70">
-                <Icons.TrendingUp className="w-3.5 h-3.5" /> 热点频道
-              </div>
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/70 text-xs font-semibold tracking-wide text-slate-700 border border-white/70">
-                <Icons.Calendar className="w-3.5 h-3.5" /> {dateRangeLabel}
-              </div>
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6">
+      {/* Editorial Hero (Full Light/Dark Parity) */}
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Icons.TrendingUp className="w-3.5 h-3.5 text-primary-500" />
+                HOTSPOTS · 每日技术热点
+              </span>
+              <span className="text-slate-300 dark:text-slate-700">/</span>
+              <span className="font-sans tracking-normal normal-case text-slate-600 dark:text-slate-300">
+                {dateRangeLabel}
+              </span>
             </div>
-
-            <div className="space-y-3 max-w-4xl">
-              <h1 className="text-3xl md:text-5xl font-black leading-tight tracking-tight">每日精选技术热点</h1>
-              <p className="text-sm md:text-base text-slate-600 leading-7">
-                聚合优质论文、开源项目与技术动态，提供结构化深度解读与极速阅读体验。
-              </p>
-            </div>
-
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 max-w-4xl">
-              <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">已发布总数</div>
-                <div className="text-xl font-black tabular-nums">{pageStats.totalPublished}</div>
-              </div>
-              <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">当前命中</div>
-                <div className="text-xl font-black tabular-nums">{pageStats.visibleCount}</div>
-              </div>
-              <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">本页均热</div>
-                <div className="text-xl font-black tabular-nums">{pageStats.avgHeat}</div>
-              </div>
-              <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">本页来源数</div>
-                <div className="text-xl font-black tabular-nums">{pageStats.pageSources}</div>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-white/75 px-4 py-3 max-w-4xl">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <div className="flex flex-wrap gap-2 text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-3 py-1.5 border border-slate-200 text-slate-600">
-                    <Icons.Calendar className="w-3.5 h-3.5" /> 当前范围：{dateRangeLabel}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-3 py-1.5 border border-slate-200 text-slate-600">
-                    <Icons.Folder className="w-3.5 h-3.5" /> 分类数 {categoryStats.length}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-3 py-1.5 border border-slate-200 text-slate-600">
-                    <Icons.Link className="w-3.5 h-3.5" /> 热门来源 {sourceStats.length}
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => document.getElementById('hotspot-filters')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
-                  >
-                    <Icons.Search className="w-4 h-4" /> 快速筛选
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => document.getElementById('hotspot-archive')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-slate-200 text-slate-700 text-sm font-semibold hover:bg-slate-50 transition-colors"
-                  >
-                    <Icons.Archive className="w-4 h-4" /> 查看归档
-                  </button>
-                </div>
-              </div>
-            </div>
+            <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+              每日精选 AI 论文与工程热点
+            </h1>
+            <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-2xl">
+              聚合 arXiv 论文、开源仓库与核心行业发布，提供结构化深度解读、图表与多源引用。
+            </p>
           </div>
 
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 w-full lg:w-auto lg:min-w-[440px]">
+            {[
+              { label: '已发布总数', value: pageStats.totalPublished },
+              { label: '当前命中', value: pageStats.visibleCount },
+              { label: '本页均热', value: pageStats.avgHeat },
+              { label: '本页来源数', value: pageStats.pageSources },
+            ].map((stat) => (
+              <div
+                key={stat.label}
+                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-3"
+              >
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {stat.label}
+                </div>
+                <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
+                  {stat.value}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="px-6 md:px-8 py-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <span className="inline-flex items-center gap-1.5">
+              <Icons.Folder className="w-3.5 h-3.5 text-slate-400" />
+              标准分类 {categoryStats.length}
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">/</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Icons.Link className="w-3.5 h-3.5 text-slate-400" />
+              热门来源 {sourceStats.length}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                document.getElementById('hotspot-filters')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium hover:bg-slate-800 dark:hover:bg-white transition-colors"
+            >
+              <Icons.Search className="w-3.5 h-3.5" />
+              快速筛选
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                document.getElementById('hotspot-archive')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <Icons.Archive className="w-3.5 h-3.5" />
+              查看归档
+            </button>
+          </div>
         </div>
       </section>
 
-      <div className="space-y-6">
-        <AiHotRankCard />
+      <AiHotRankCard />
 
-        <HotspotTop3Carousel items={featuredItems} />
+      <HotspotTop3Carousel items={featuredItems} />
 
-        <HotspotFilters
-          search={searchInput}
-          onSearchChange={handleSearchInputChange}
-          onSubmit={handleSearchSubmit}
-          sort={sort}
-          onSortChange={(value) => updateQuery({ sort: value, page: null })}
-          timeRange={timeRange}
-          onTimeRangeChange={(value) => updateQuery({ range: value, archive: null, page: null })}
-          selectedCategory={selectedCategory}
-          onCategoryChange={(value) => updateQuery({ category: value === 'all' ? null : value, page: null })}
-          selectedSource={selectedSource}
-          onSourceChange={(value) => updateQuery({ source: value === 'all' ? null : value, source_type: null, page: null })}
-          categoryStats={categoryStats}
-          sourceStats={sourceStats}
-          onReset={handleReset}
-        />
-      </div>
+      <HotspotFilters
+        search={searchInput}
+        onSearchChange={handleSearchInputChange}
+        onSubmit={handleSearchSubmit}
+        sort={sort}
+        onSortChange={(value) => updateQuery({ sort: value, page: null })}
+        timeRange={timeRange}
+        onTimeRangeChange={(value) => updateQuery({ range: value, archive: null, page: null })}
+        selectedCategory={selectedCategory}
+        onCategoryChange={(value) => updateQuery({ category: value === 'all' ? null : value, page: null })}
+        selectedSource={selectedSource}
+        onSourceChange={(value) =>
+          updateQuery({ source: value === 'all' ? null : value, source_type: null, page: null })
+        }
+        categoryStats={categoryStats}
+        sourceStats={sourceStats}
+        onReset={handleReset}
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 mt-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
         <section className="lg:col-span-3 space-y-4">
           {loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <CardSkeleton key={idx} />
               ))}
             </div>
           ) : items.length === 0 ? (
-            <div className="text-center py-16 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
-              当前筛选条件下暂无热点
-            </div>
+            <EmptyState
+              icon={<Icons.TrendingUp className="w-5 h-5" />}
+              title="当前筛选条件下暂无热点"
+              description="尝试放宽时间范围或清除部分筛选条件"
+            />
           ) : (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <div className="text-sm text-slate-500 dark:text-slate-400">
-                  当前页展示 <span className="font-semibold text-slate-900 dark:text-white">{items.length}</span> 条，本次筛选共 <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条，范围：{dateRangeLabel}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+                  本页 <span className="font-semibold text-slate-900 dark:text-white">{items.length}</span> 条 · 共{' '}
+                  <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条 · {dateRangeLabel}
                 </div>
                 {hasActiveFilters && (
-                  <div className="flex flex-wrap gap-2 text-xs">
+                  <div className="flex flex-wrap gap-1.5 text-xs">
                     {selectedArchive !== 'all' && (
-                      <span className="px-2.5 py-1 rounded-full bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
+                      <span className="px-2 py-0.5 rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
                         归档：{formatMonthLabel(selectedArchive)}
                       </span>
                     )}
                     {selectedCategory !== 'all' && (
-                      <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
                         分类：{selectedCategory}
                       </span>
                     )}
                     {selectedSource !== 'all' && (
-                      <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
                         来源：{formatSourceLabel(selectedSource)}
                       </span>
                     )}
                     {search.trim() && (
-                      <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
                         搜索：{search.trim()}
                       </span>
                     )}
@@ -923,7 +946,7 @@ const HotspotsList: React.FC = () => {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {items.map((item, index) => {
                   const sourceBadges = getCardSourceBadges(item);
                   const globalRank = (page - 1) * PAGE_SIZE + index + 1;
@@ -932,63 +955,81 @@ const HotspotsList: React.FC = () => {
                       key={item.id}
                       onMouseEnter={() => prefetchHotspotDetail(item.id)}
                       onFocus={() => prefetchHotspotDetail(item.id)}
-                      className="group card-lift bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 overflow-hidden shadow-sm hover:shadow-lg"
+                      className="group card-lift bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-5 flex flex-col justify-between gap-3.5"
                     >
-                      <div className="h-2 bg-gradient-to-r from-indigo-500 via-primary-500 to-cyan-400" />
-                      <div className="p-5 space-y-3">
-                        <div className="flex items-center justify-between gap-3 text-xs">
-                          <div className="flex gap-2 flex-wrap">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             {globalRank <= 3 && (
-                              <span className="px-2 py-1 rounded-md bg-rose-50 text-rose-600 border border-rose-200">
+                              <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
                                 NO.{globalRank}
                               </span>
                             )}
-                            <span className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                            <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">
                               {item.primary_category || '未分类'}
                             </span>
-                            <span className="px-2 py-1 rounded-md bg-cyan-50 dark:bg-cyan-900/30 text-cyan-600 dark:text-cyan-300">
+                            <span className="px-2 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 tabular-nums">
                               热度 {getHeatScore(item)}
                             </span>
                           </div>
-                          <span className="text-slate-400 shrink-0">{formatDisplayDate(item.published_at || item.topic_date)}</span>
+                          <span className="text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
+                            {formatDisplayDate(item.published_at || item.topic_date)}
+                          </span>
                         </div>
 
-                        <h2 className="text-lg font-bold text-slate-900 dark:text-white line-clamp-2">
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
                           <Link
                             to={`/hotspots/${item.id}`}
-                            className="hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                            className="text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 no-underline hover:no-underline transition-colors"
                           >
                             {item.title}
                           </Link>
                         </h2>
-                        <p className="text-sm text-slate-500 dark:text-slate-400 line-clamp-3 min-h-[60px]">
+
+                        <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-3 min-h-[56px]">
                           {item.summary || '暂无摘要'}
                         </p>
+                      </div>
 
-                        <div className="flex flex-wrap gap-2 min-h-[26px]">
-                          {(item.tags || []).slice(0, 5).map((tag) => (
-                            <span key={tag} className="text-xs px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-300">
-                              #{tag}
-                            </span>
-                          ))}
-                        </div>
+                      <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-slate-800/80">
+                        {(item.tags || []).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {(item.tags || []).slice(0, 4).map((tag) => (
+                              <span
+                                key={tag}
+                                className="text-[11px] px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-slate-500 dark:text-slate-400"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
 
-                        <div className="flex flex-wrap gap-2 text-xs text-slate-500 dark:text-slate-400">
-                          {sourceBadges.length > 0 ? sourceBadges.map((source) => (
-                            <span key={source} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                              <Icons.Link className="w-3.5 h-3.5" /> {source}
-                            </span>
-                          )) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
-                              <Icons.Link className="w-3.5 h-3.5" /> 暂无来源信息
-                            </span>
-                          )}
-                        </div>
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            {sourceBadges.length > 0 ? (
+                              sourceBadges.map((source) => (
+                                <span
+                                  key={source}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400"
+                                >
+                                  <Icons.Link className="w-3 h-3" />
+                                  {source}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11px] tabular-nums">
+                                来源 {Number(item.source_count || 0)}
+                              </span>
+                            )}
+                          </div>
 
-                        <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
-                          <span>来源 {Number(item.source_count || 0)}</span>
-                          <Link to={`/hotspots/${item.id}`} className="font-bold text-primary-600 dark:text-primary-400 group-hover:translate-x-0.5 transition-transform inline-flex items-center gap-1">
-                            查看详情 <Icons.ArrowRight className="w-3.5 h-3.5" />
+                          <Link
+                            to={`/hotspots/${item.id}`}
+                            className="shrink-0 font-semibold text-primary-600 dark:text-primary-400 inline-flex items-center gap-1 no-underline hover:no-underline"
+                          >
+                            详情
+                            <Icons.ArrowRight className="w-3.5 h-3.5" />
                           </Link>
                         </div>
                       </div>
@@ -1002,17 +1043,21 @@ const HotspotsList: React.FC = () => {
           {totalPages > 1 && (
             <div className="flex flex-wrap justify-center items-center gap-2 mt-6">
               <button
+                type="button"
                 disabled={page <= 1}
                 onClick={() => updateQuery({ page: String(Math.max(1, page - 1)) })}
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm disabled:opacity-40"
+                className="h-9 px-3.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors"
               >
                 上一页
               </button>
-              <span className="text-sm text-slate-500 dark:text-slate-400 px-2">第 {page} / {totalPages} 页</span>
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400 px-3 tabular-nums">
+                第 {page} / {totalPages} 页
+              </span>
               <button
+                type="button"
                 disabled={page >= totalPages}
                 onClick={() => updateQuery({ page: String(Math.min(totalPages, page + 1)) })}
-                className="px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm disabled:opacity-40"
+                className="h-9 px-3.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:pointer-events-none transition-colors"
               >
                 下一页
               </button>
@@ -1025,7 +1070,9 @@ const HotspotsList: React.FC = () => {
             monthOptions={monthOptions}
             archiveCounts={archiveCounts}
             selectedArchive={selectedArchive}
-            onArchiveChange={(value) => updateQuery({ archive: value === 'all' ? null : value, range: null, page: null })}
+            onArchiveChange={(value) =>
+              updateQuery({ archive: value === 'all' ? null : value, range: null, page: null })
+            }
           />
         </aside>
       </div>

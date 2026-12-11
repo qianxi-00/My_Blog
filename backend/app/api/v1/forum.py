@@ -2,7 +2,8 @@
 
 能力概览：
 - 公开读：版块列表（含帖子计数）、主题列表（置顶/排序/已解决筛选/关键词）、主题详情、楼层分页
-- 登录写：发主题、回复楼层（含引用 parent_id）、点赞主题/楼层、采纳最佳回答、举报主题/楼层
+- 混合写：发主题、回复楼层支持登录用户（自动绑定账号与通知）与访客（蜜罐 + 严格 IP 限流 + 可选昵称/内部邮箱）
+- 登录互动：点赞主题/楼层、采纳最佳回答、举报主题/楼层
 - 自治改删：作者本人（或管理员）编辑、删除自己的主题与楼层（编辑写入 edited_at）
 - 管理员管理：版块增删改、置顶/加精/锁定/隐藏主题与楼层、管理视角全量主题列表、举报队列审结
 - 兼容保留：`/forum/categories`、`/forum/threads`（含 q/category_id/page/page_size）、`/forum/posts/{id}`，保障既有 Agent 技能零退化
@@ -12,6 +13,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
+import time
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -55,6 +58,9 @@ from ...services.notification_service import create_notification
 
 router = APIRouter()
 
+# Redis 未启用时的进程内滑动窗口限流桶（action -> ip -> timestamps）
+_memory_rl_buckets: Dict[str, Dict[str, List[float]]] = {}
+
 
 # -------------------------
 # 工具函数：身份展示与反滥用
@@ -68,12 +74,29 @@ def _get_user_identifier(request: Request) -> str:
     return hashlib.md5(raw.encode()).hexdigest()[:32]
 
 
+def _memory_rate_limit(action: str, ip: str, limit: int, window_seconds: int) -> None:
+    now = time.monotonic()
+    store = _memory_rl_buckets.setdefault(action, {})
+    if len(store) > 1024:
+        for k in [k for k, ts in store.items() if not ts or now - ts[-1] >= window_seconds]:
+            store.pop(k, None)
+    hits = [t for t in store.get(ip, []) if now - t < window_seconds]
+    if len(hits) >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="操作过于频繁，请稍后再试",
+        )
+    hits.append(now)
+    store[ip] = hits
+
+
 async def _rate_limit(request: Request, action: str, limit: int, window_seconds: int) -> None:
+    ip = request.client.host if request.client else "unknown"
     redis = get_redis()
     if not redis:
+        _memory_rate_limit(action, ip, limit, window_seconds)
         return
 
-    ip = request.client.host if request.client else "unknown"
     key = f"rl:forum:{action}:{ip}"
     try:
         current = await redis.incr(key)
@@ -87,6 +110,7 @@ async def _rate_limit(request: Request, action: str, limit: int, window_seconds:
     except HTTPException:
         raise
     except Exception:
+        _memory_rate_limit(action, ip, limit, window_seconds)
         return
 
 
@@ -702,12 +726,15 @@ async def list_threads(
 async def create_thread(
     payload: ForumThreadCreateRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """创建论坛主题（强制登录，绑定当前账号）"""
+    """创建论坛主题（支持登录用户绑定账号与访客发帖）"""
     _reject_if_honeypot_filled(payload.honeypot)
-    await _rate_limit(request, action="thread", limit=5, window_seconds=60)
+    if current_user is not None:
+        await _rate_limit(request, action="thread", limit=5, window_seconds=60)
+    else:
+        await _rate_limit(request, action="thread_guest", limit=3, window_seconds=120)
 
     category = await db.scalar(
         select(ForumCategory).where(
@@ -724,7 +751,17 @@ async def create_thread(
     if not payload.content.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="内容不能为空")
 
-    display_name = (current_user.display_name or current_user.username)[:50]
+    if current_user is not None:
+        display_name = (current_user.display_name or current_user.username)[:50]
+        author_user_id: Optional[int] = current_user.id
+        author_email: Optional[str] = current_user.email
+        is_admin_post = current_user.is_admin_role
+    else:
+        display_name = (payload.nickname or "").strip()[:50] or f"游客{secrets.token_hex(2).upper()}"
+        author_user_id = None
+        author_email = str(payload.email).strip()[:100] if payload.email else None
+        is_admin_post = False
+
     now = utc_now_naive()
 
     thread = ForumThread(
@@ -741,9 +778,9 @@ async def create_thread(
         like_count=0,
         last_post_at=now,
         last_floor=0,
-        user_id=current_user.id,
+        user_id=author_user_id,
         author_nickname=display_name,
-        author_email=current_user.email,
+        author_email=author_email,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
         user_identifier=_get_user_identifier(request),
@@ -755,12 +792,12 @@ async def create_thread(
         thread_id=thread.id,
         parent_id=None,
         floor=1,
-        user_id=current_user.id,
+        user_id=author_user_id,
         nickname=display_name,
-        email=current_user.email,
+        email=author_email,
         content=payload.content,
         status="approved",
-        is_admin_post=current_user.is_admin_role,
+        is_admin_post=is_admin_post,
         admin_id=None,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
@@ -886,12 +923,15 @@ async def create_post(
     thread_id: int,
     payload: ForumPostCreateRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """回复论坛主题（强制登录，绑定当前账号；自动给主题作者/被引用楼层作者发站内通知）"""
+    """回复论坛主题（支持登录用户绑定账号与访客回复；自动给主题作者/被引用楼层作者发站内通知）"""
     _reject_if_honeypot_filled(payload.honeypot)
-    await _rate_limit(request, action="post", limit=10, window_seconds=30)
+    if current_user is not None:
+        await _rate_limit(request, action="post", limit=10, window_seconds=30)
+    else:
+        await _rate_limit(request, action="post_guest", limit=6, window_seconds=60)
 
     thread = (
         await db.execute(select(ForumThread).where(ForumThread.id == thread_id))
@@ -916,7 +956,19 @@ async def create_post(
     if not payload.content.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="回复内容不能为空")
 
-    display_name = (current_user.display_name or current_user.username)[:50]
+    if current_user is not None:
+        display_name = (current_user.display_name or current_user.username)[:50]
+        author_user_id: Optional[int] = current_user.id
+        author_email: Optional[str] = current_user.email
+        is_admin_post = current_user.is_admin_role
+        actor_name = current_user.display_name or current_user.username
+    else:
+        display_name = (payload.nickname or "").strip()[:50] or f"游客{secrets.token_hex(2).upper()}"
+        author_user_id = None
+        author_email = str(payload.email).strip()[:100] if payload.email else None
+        is_admin_post = False
+        actor_name = display_name
+
     now = utc_now_naive()
 
     await db.execute(
@@ -937,12 +989,12 @@ async def create_post(
         thread_id=thread_id,
         parent_id=payload.parent_id,
         floor=next_floor,
-        user_id=current_user.id,
+        user_id=author_user_id,
         nickname=display_name,
-        email=current_user.email,
+        email=author_email,
         content=payload.content,
         status="approved",
-        is_admin_post=current_user.is_admin_role,
+        is_admin_post=is_admin_post,
         admin_id=None,
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
@@ -952,11 +1004,10 @@ async def create_post(
     await db.flush()
     thread.last_post_id = post.id
 
-    # 发送站内通知（跳过本人；同一回帖若同时回复主帖与被引用楼层，对同一个人只发一条）
+    # 发送站内通知（跳过本人；访客回复注册用户时 actor=None 仍安全下发通知；对同一个人只发一条）
     notified_ids: set[int] = set()
     link = f"/forum/threads/{thread.id}"
-    actor_name = current_user.display_name or current_user.username
-    if parent_post is not None and parent_post.user_id and parent_post.user_id != current_user.id:
+    if parent_post is not None and parent_post.user_id and parent_post.user_id != author_user_id:
         await create_notification(
             db,
             user_id=parent_post.user_id,
@@ -965,12 +1016,13 @@ async def create_post(
             snippet=payload.content,
             link=link,
             actor=current_user,
+            actor_name=actor_name,
             target_type="thread",
             target_id=thread.id,
         )
         notified_ids.add(parent_post.user_id)
 
-    if thread.user_id and thread.user_id != current_user.id and thread.user_id not in notified_ids:
+    if thread.user_id and thread.user_id != author_user_id and thread.user_id not in notified_ids:
         await create_notification(
             db,
             user_id=thread.user_id,
@@ -979,6 +1031,7 @@ async def create_post(
             snippet=payload.content,
             link=link,
             actor=current_user,
+            actor_name=actor_name,
             target_type="thread",
             target_id=thread.id,
         )

@@ -1,53 +1,77 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { Badge, Button, Card, Input } from '../components/Shared';
-import { Icons } from '../components/Icons';
-import MarkdownContent from '../components/MarkdownContent';
-import { createForumThread, ForumCategory, getForumCategories } from '../api/forum';
+/**
+ * ForumNewThread — 发起技术讨论页
+ * 支持登录态身份自动绑定 & 游客混合发帖体验、可视化版块选择卡与 ForumMarkdownEditor
+ */
+import React, { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeft,
+  Check,
+  Loader2,
+  LogIn,
+  Send,
+  Sparkles,
+} from 'lucide-react';
+import Avatar from '../components/Avatar';
+import ForumMarkdownEditor from '../components/ForumMarkdownEditor';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../components/Toast';
+import { createForumThread, ForumCategory, getForumCategories } from '../api/forum';
 import { errorText } from '../utils/errors';
+
+const INPUT_CLS =
+  'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
 const ForumNewThread: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const { user, isAuthenticated } = useAuth();
   const { showToast } = useToast();
 
   const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [loadingCats, setLoadingCats] = useState(true);
 
-  const [categoryId, setCategoryId] = useState<number | ''>('');
+  const initialCatParam = Number(searchParams.get('category_id') || '');
+  const [categoryId, setCategoryId] = useState<number | ''>(
+    Number.isFinite(initialCatParam) && initialCatParam > 0 ? initialCatParam : '',
+  );
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [nickname, setNickname] = useState('');
   const [email, setEmail] = useState('');
   const [honeypot, setHoneypot] = useState('');
-
-  const [preview, setPreview] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    const fetchCats = async () => {
-      setLoadingCats(true);
-      try {
-        const res = await getForumCategories();
+    let alive = true;
+    setLoadingCats(true);
+    getForumCategories()
+      .then((res) => {
+        if (!alive) return;
         setCategories(res);
-      } catch (e) {
-        console.error('获取分类失败:', e);
-      } finally {
-        setLoadingCats(false);
-      }
+        setCategoryId((prev) => {
+          if (prev && res.some((c) => c.id === prev)) return prev;
+          const defaultCat = res.find((c) => c.is_default) || res[0];
+          return defaultCat ? defaultCat.id : '';
+        });
+      })
+      .catch((err) => {
+        if (alive) showToast(errorText(err, '获取社区版块失败'), 'error');
+      })
+      .finally(() => {
+        if (alive) setLoadingCats(false);
+      });
+    return () => {
+      alive = false;
     };
-    fetchCats();
-  }, []);
+  }, [showToast]);
 
-  const selectedCategory = useMemo(() => {
-    if (!categoryId) return null;
-    return categories.find(c => c.id === categoryId) || null;
-  }, [categories, categoryId]);
+  const canSubmit =
+    Boolean(categoryId) && title.trim().length > 0 && content.trim().length > 0 && !submitting;
 
-  const canSubmit = Boolean(categoryId) && title.trim().length > 0 && content.trim().length > 0;
-
-  const handleSubmit = async () => {
-    if (!canSubmit || submitting) return;
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSubmit) return;
 
     setSubmitting(true);
     try {
@@ -55,141 +79,283 @@ const ForumNewThread: React.FC = () => {
         category_id: categoryId as number,
         title: title.trim(),
         content: content.trim(),
-        nickname: nickname.trim() || undefined,
-        email: email.trim() || undefined,
+        ...(!isAuthenticated
+          ? {
+              nickname: nickname.trim() || undefined,
+              email: email.trim() || undefined,
+            }
+          : {}),
         honeypot: honeypot.trim() || undefined,
       });
 
-      showToast('发布成功', 'success');
+      showToast('讨论发布成功', 'success');
       navigate(`/forum/threads/${thread.id}`);
-    } catch (e: any) {
-      const msg = errorText(e, '发布失败');
-      showToast(msg, 'error');
+    } catch (err: any) {
+      showToast(errorText(err, '发布失败，请检查输入后重试'), 'error');
     } finally {
       setSubmitting(false);
     }
   };
 
+  const displayName = user?.display_name || user?.username || '';
+
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
-      <div className="mb-8">
+    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      {/* Back breadcrumb */}
+      <div className="mb-6">
         <Link
           to="/forum"
-          className="inline-flex items-center gap-1 text-sm text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 group transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors motion-reduce:transition-none"
         >
-          <Icons.ArrowLeft className="w-4 h-4 group-hover:-translate-x-1 transition-transform" />
-          返回论坛
+          <ArrowLeft className="h-3.5 w-3.5" />
+          返回技术社区
         </Link>
       </div>
 
-      <div className="flex items-start justify-between gap-4 mb-6">
-        <h1 className="text-3xl font-bold text-slate-900 dark:text-white flex items-center gap-3 transition-colors">
-          <span className="w-2 h-8 bg-primary-500 rounded-full"></span>
-          提交问题
+      {/* Header */}
+      <div className="mb-6">
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+          发起新讨论
         </h1>
-        <div className="flex items-center gap-2">
-          <Button
-            variant={preview ? 'outline' : 'primary'}
-            size="sm"
-            onClick={() => setPreview(false)}
-            className="gap-1.5"
-          >
-            <Icons.FileText className="w-4 h-4" /> 编辑
-          </Button>
-          <Button
-            variant={preview ? 'primary' : 'outline'}
-            size="sm"
-            onClick={() => setPreview(true)}
-            className="gap-1.5"
-          >
-            <Icons.Eye className="w-4 h-4" /> 预览
-          </Button>
-        </div>
+        <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
+          分享技术方案、架构疑问或实践复盘，支持完整 Markdown 与代码块高亮。
+        </p>
       </div>
 
-      <Card className="p-6 sm:p-8">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
-          <div>
-            <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">分类（必选）</div>
-            <div className="relative">
-              <select
-                value={categoryId}
-                onChange={(e) => setCategoryId(e.target.value ? Number(e.target.value) : '')}
-                className="w-full bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-900 dark:text-slate-100 text-sm rounded-xl focus:ring-primary-500 focus:border-primary-500 block p-2.5 transition-colors"
-                disabled={loadingCats}
-              >
-                <option value="">请选择分类</option>
-                {categories.map(c => (
-                  <option key={c.id} value={c.id}>{c.name}</option>
-                ))}
-              </select>
+      <form
+        onSubmit={handleSubmit}
+        className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 space-y-6"
+      >
+        {/* Hybrid Identity Section */}
+        {isAuthenticated && user ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-4 py-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <Avatar
+                name={displayName}
+                avatarUrl={user.avatar_url}
+                className="w-8 h-8 text-xs"
+              />
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                    {displayName}
+                  </span>
+                  <span className="text-xs font-mono text-slate-400 dark:text-slate-500 truncate">
+                    @{user.username}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  已绑定当前账号发布，收到回复或采纳将同步至站内通知。
+                </p>
+              </div>
             </div>
-            {selectedCategory && (
-              <div className="mt-2"><Badge>{selectedCategory.name}</Badge></div>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-primary-200/80 dark:border-primary-900/70 bg-primary-50/60 dark:bg-primary-950/30 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                <Sparkles className="h-4 w-4 text-primary-500 shrink-0" />
+                <span>登录后可编辑帖子、点赞并接收回复站内通知</span>
+              </div>
+              <Link
+                to="/login?redirect=/forum/new"
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary-500 hover:bg-primary-600 px-3 py-1.5 text-xs font-medium text-white transition-colors motion-reduce:transition-none shrink-0"
+              >
+                <LogIn className="h-3.5 w-3.5" />
+                去登录
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="guest-nickname"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+                >
+                  游客昵称{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">（选填）</span>
+                </label>
+                <input
+                  id="guest-nickname"
+                  type="text"
+                  value={nickname}
+                  onChange={(e) => setNickname(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="留空自动生成游客编号"
+                  maxLength={50}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="guest-email"
+                  className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+                >
+                  联系邮箱{' '}
+                  <span className="font-normal text-slate-400 dark:text-slate-500">
+                    （选填，不公开）
+                  </span>
+                </label>
+                <input
+                  id="guest-email"
+                  type="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className={INPUT_CLS}
+                  placeholder="name@example.com"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Honeypot */}
+        <div className="hidden" aria-hidden="true">
+          <input
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+          />
+        </div>
+
+        {/* Visual Category Selector Cards */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+              选择版块 <span className="text-rose-500">*</span>
+            </label>
+            {loadingCats && (
+              <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                加载版块中
+              </span>
             )}
           </div>
 
-          <div>
-            <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">昵称（选填）</div>
-            <Input value={nickname} onChange={(e) => setNickname(e.target.value)} placeholder="不填将生成 游客xxxx" />
-            <div className="mt-2 text-xs text-slate-400 dark:text-slate-500">匿名发帖；邮箱不会对外返回。</div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {categories.map((cat) => {
+              const selected = categoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategoryId(cat.id)}
+                  className={`relative rounded-xl border p-3.5 text-left transition-colors motion-reduce:transition-none ${
+                    selected
+                      ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-950/40 ring-1 ring-primary-500/20'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{
+                          backgroundColor: cat.color || (selected ? '#0ea5e9' : '#94a3b8'),
+                        }}
+                      />
+                      <span
+                        className={`text-sm font-medium truncate ${
+                          selected
+                            ? 'text-primary-700 dark:text-primary-300'
+                            : 'text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {cat.name}
+                      </span>
+                    </span>
+                    {selected ? (
+                      <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-primary-500 text-white shrink-0">
+                        <Check className="h-2.5 w-2.5" />
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500 shrink-0">
+                        {cat.thread_count ?? 0}
+                      </span>
+                    )}
+                  </div>
+                  {cat.description && (
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {cat.description}
+                    </p>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-5">
-          <div>
-            <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">邮箱（选填）</div>
-            <Input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
-          </div>
-
-          {/* Honeypot：隐藏字段 */}
-          <div className="hidden">
-            <label className="text-sm">hp</label>
-            <Input value={honeypot} onChange={(e) => setHoneypot(e.target.value)} placeholder="leave empty" />
-          </div>
-        </div>
-
-        <div className="mb-5">
-          <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">标题</div>
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="一句话概括你的问题/主题" maxLength={200} />
-        </div>
-
+        {/* Title */}
         <div>
-          <div className="text-sm font-bold text-slate-600 dark:text-slate-300 mb-2">内容（Markdown）</div>
-          {preview ? (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 p-5 bg-white dark:bg-slate-800">
-              {content.trim() ? (
-                <article className="prose prose-slate dark:prose-invert max-w-none">
-                  <MarkdownContent allowHtml={false} className="!max-w-none">{content}</MarkdownContent>
-                </article>
-              ) : (
-                <div className="text-sm text-slate-400 dark:text-slate-500">预览区：请输入内容</div>
-              )}
-            </div>
-          ) : (
-            <textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              className="w-full bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl p-4 text-sm focus:ring-2 focus:ring-primary-500 focus:outline-none resize-y min-h-[240px] dark:text-white transition-colors"
-              placeholder="支持 Markdown：\n\n- 列表\n- 代码块\n- 链接\n\n（默认禁用 HTML）"
-              maxLength={20000}
-            />
-          )}
+          <div className="flex items-center justify-between mb-1.5">
+            <label
+              htmlFor="thread-title"
+              className="text-xs font-semibold text-slate-700 dark:text-slate-300"
+            >
+              讨论标题 <span className="text-rose-500">*</span>
+            </label>
+            <span className="font-mono text-[11px] tabular-nums text-slate-400 dark:text-slate-500">
+              {title.length} / 200
+            </span>
+          </div>
+          <input
+            id="thread-title"
+            type="text"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className={INPUT_CLS}
+            placeholder="用一句话清晰概括你的问题或主题..."
+            maxLength={200}
+            required
+          />
         </div>
 
-        <div className="flex items-center justify-center gap-1.5 mt-6 text-xs text-slate-400">
-          千禧本人会亲自回复，无需注册
+        {/* Body Editor */}
+        <div>
+          <label
+            htmlFor="thread-content"
+            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5"
+          >
+            讨论正文 <span className="text-rose-500">*</span>
+          </label>
+          <ForumMarkdownEditor
+            id="thread-content"
+            value={content}
+            onChange={setContent}
+            allowImageUpload={isAuthenticated}
+            minHeightClass="min-h-[280px]"
+            placeholder="详细描述背景、复现步骤、代码片段或你的思考..."
+          />
         </div>
-        <div className="flex items-center justify-end gap-3 mt-6">
-          <Link to="/forum">
-            <Button variant="ghost">取消</Button>
-          </Link>
-          <Button onClick={handleSubmit} disabled={!canSubmit || submitting} className="gap-2">
-            <Icons.Send className="w-4 h-4" />
-            {submitting ? '投递中...' : '投递给千禧'}
-          </Button>
+
+        {/* Submit bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100 dark:border-slate-800">
+          <span className="text-xs text-slate-400 dark:text-slate-500">
+            发布即表示认同社区友善交流规范
+          </span>
+          <div className="flex items-center gap-2.5">
+            <Link
+              to="/forum"
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200/90 dark:border-slate-800 px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors motion-reduce:transition-none"
+            >
+              取消
+            </Link>
+            <button
+              type="submit"
+              disabled={!canSubmit}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 active:bg-primary-700 px-5 py-2 text-sm font-medium text-white shadow-sm disabled:opacity-50 disabled:cursor-not-allowed transition-colors motion-reduce:transition-none"
+            >
+              {submitting ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              {submitting ? '发布中...' : '发布讨论'}
+            </button>
+          </div>
         </div>
-      </Card>
+      </form>
     </div>
   );
 };

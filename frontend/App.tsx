@@ -24,6 +24,7 @@ const ForumNewThread = lazyWithRetry(() => import('./pages/ForumNewThread'));
 const ForumThreadDetail = lazyWithRetry(() => import('./pages/ForumThreadDetail'));
 const HotspotsList = lazyWithRetry(() => import('./pages/HotspotsList'));
 const HotspotDetail = lazyWithRetry(() => import('./pages/HotspotDetail'));
+const AiHotHub = lazyWithRetry(() => import('./pages/AiHotHub'));
 const AiDaily = lazyWithRetry(() => import('./pages/AiDaily'));
 const AiWeekly = lazyWithRetry(() => import('./pages/AiWeekly'));
 const Leaderboard = lazyWithRetry(() => import('./pages/Leaderboard'));
@@ -50,6 +51,9 @@ const HotspotManager = lazyWithRetry(() => import('./pages/HotspotManager'));
 const HotspotEditor = lazyWithRetry(() => import('./pages/HotspotEditor'));
 const HotspotUploadPage = lazyWithRetry(() => import('./pages/HotspotUploadPage'));
 const AdminAccounts = lazyWithRetry(() => import('./pages/AdminAccounts'));
+const ForumManager = lazyWithRetry(() => import('./pages/ForumManager'));
+const PipelineMonitor = lazyWithRetry(() => import('./pages/PipelineMonitor'));
+const AdminOps = lazyWithRetry(() => import('./pages/AdminOps'));
 
 // 路由切换 / 首次进入页面时的轻量占位：整页文字"加载中..."闪白难看，
 // 十三期改成居中 mini spinner（不占满屏，和 page-enter 淡入衔接）
@@ -127,6 +131,8 @@ const App: React.FC = () => {
                 <Route path="forum/new" element={<ForumNewThread />} />
                 <Route path="forum/threads/:id" element={<ForumThreadDetail />} />
                 <Route path="hotspots" element={<HotspotsList />} />
+                <Route path="aihot" element={<AiHotHub />} />
+                <Route path="aihot/:tab" element={<AiHotHub />} />
                 <Route path="ai-daily" element={<AiDaily />} />
                 <Route path="ai-weekly" element={<AiWeekly />} />
                 <Route path="leaderboard" element={<Leaderboard />} />
@@ -157,11 +163,14 @@ const App: React.FC = () => {
                 <Route path="posts/new" element={<ArticleEditor />} />
                 <Route path="posts/:id/edit" element={<ArticleEditor />} />
                 <Route path="comments" element={<CommentManager />} />
+                <Route path="forum" element={<ForumManager />} />
                 <Route path="users" element={<AdminAccounts />} />
                 <Route path="prompts" element={<PromptManager />} />
                 <Route path="subscribers" element={<SubscriberManager />} />
+                <Route path="pipeline" element={<PipelineMonitor />} />
                 <Route path="ai-agent" element={<AgentChat />} />
                 <Route path="settings" element={<Settings />} />
+                <Route path="ops" element={<AdminOps />} />
                 <Route path="hotspots" element={<HotspotManager />} />
                 <Route path="hotspots/upload" element={<HotspotUploadPage />} />
                 <Route path="hotspots/:id/edit" element={<HotspotEditor />} />

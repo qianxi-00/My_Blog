@@ -509,6 +509,16 @@ function escapeUnderscoresInTextCommands(expr) {
                 // KaTeX rejects math-mode `\|` inside \text{...} (renders red #cc0000)
                 escapedInner += '|';
                 p += 1;
+              } else if (
+                allowEmbeddedMath &&
+                !inInlineMath &&
+                ch === '\\' &&
+                inner[p + 1] === '*' &&
+                countPrecedingBackslashes(inner, p) % 2 === 0
+              ) {
+                // KaTeX rejects `\*` inside \text{...} (renders red #cc0000)
+                escapedInner += '*';
+                p += 1;
               } else if (ch === '_' && !inInlineMath && countPrecedingBackslashes(inner, p) % 2 === 0) {
                 escapedInner += '\\_';
               } else {
@@ -533,7 +543,7 @@ function escapeUnderscoresInTextCommands(expr) {
  * Repair control-char / newline-corrupted and double/triple-backslash LaTeX commands from LLM outputs
  * (e.g. `\\pi`, `\\mathbb`, `\\begin{cases} ... \\\\ ... \\end{cases}`, `\\\nabla`, `\\\nho` -> `\rho`,
  *  `\n`+`ight` -> `\right`, `\n`+`abla` -> `\nabla`, `\n`+`eq` -> `\neq`, `\f`+`rac` -> `\frac`,
- *  `\b`+`egin` -> `\begin`, `\\;` -> `\;`)
+ *  `\b`+`egin` -> `\begin`, `\\;` -> `\;`, `\*` -> `\ast`)
  * WITHOUT breaking valid `\\` line breaks inside `cases`/`align`/`matrix`.
  */
 function fixCorruptedLatex(body) {
@@ -598,8 +608,12 @@ function fixCorruptedLatex(body) {
     s = s.replace(/(?<!\\)\\{2}([{}|_])/g, '\\$1');
   }
 
-  // 3. Auto-escape unescaped `_` inside `\text{...}` and `\mathrm{...}` (and `\|` -> `|` in `\text*`)
+  // 3. Auto-escape unescaped `_` inside `\text{...}` and `\mathrm{...}` (and `\|` -> `|`, `\*` -> `*` in `\text*`)
   s = escapeUnderscoresInTextCommands(s);
+
+  // 4. Convert unsupported math-mode `\*` -> `\ast` (preserves valid row break `\\*`)
+  s = s.replace(/(?<!\\)\\\*(?=[A-Za-z])/g, '\\ast ');
+  s = s.replace(/(?<!\\)\\\*/g, '\\ast');
 
   return s;
 }
@@ -698,6 +712,22 @@ function extractAndStripLabels(snippet) {
 }
 
 /**
+ * Collapse duplicated display-math delimiters (`$$$$`) before `\begin{...}`,
+ * after `\end{...}`, or on standalone lines into canonical `$$` so tokenizer
+ * never treats `$$$$` as an empty math block that desynchronizes subsequent blocks.
+ */
+function normalizeRedundantDisplayDelimiters(src) {
+  let s = src;
+  // `$$$$` directly before `\begin{...}` (with optional whitespace/newline) -> `$$`
+  s = s.replace(/(?<!\\)\${4,}(?=[ \t]*(?:\r?\n[ \t]*)?\\begin\{)/g, '$$$$');
+  // `$$$$` directly after `\end{...}` (with optional whitespace/newline) -> `$$`
+  s = s.replace(/(\\end\{[^}]+\}[ \t]*(?:\r?\n[ \t]*)?)\${4,}/g, '$1$$$$');
+  // Standalone `$$$$` on its own line (including inside blockquotes) -> `$$`
+  s = s.replace(/(^|\r?\n)([ \t]*(?:>[ \t]*)*)\${4,}([ \t]*(?=\r?\n|$))/g, '$1$2$$$$$3');
+  return s;
+}
+
+/**
  * Document-level LaTeX preprocessor (two-pass):
  *  - Skips fenced code blocks and inline backtick code spans
  *  - Repairs corrupted double-backslash commands & unescaped underscores in \text/\mathrm
@@ -707,7 +737,9 @@ function extractAndStripLabels(snippet) {
 function preprocessLatexDocument(md) {
   const segments = splitMarkdownProtectedSegments(md);
   const tokenizedSegments = segments.map((seg) =>
-    seg.type === 'code' ? seg : { type: 'tokens', tokens: tokenizeMathInSegment(seg.value) }
+    seg.type === 'code'
+      ? seg
+      : { type: 'tokens', tokens: tokenizeMathInSegment(normalizeRedundantDisplayDelimiters(seg.value)) }
   );
 
   // Step 1: Repair corrupted LaTeX in every math token
@@ -849,31 +881,40 @@ function preprocessLatexDocument(md) {
     return t.startsWith('(') && t.endsWith(')') ? t : `(${t})`;
   };
 
+  const lookupLabel = (rawKey) => {
+    const key = String(rawKey ?? '').trim();
+    if (!key) return { key: '', hit: undefined };
+    const hit =
+      labelMap.get(key) ||
+      labelMap.get(key.replace(/\\_/g, '_')) ||
+      labelMap.get(key.replace(/_/g, '\\_'));
+    return { key: key.replace(/\\_/g, '_'), hit };
+  };
+
   const resolveMathRefs = (expr) =>
     expr
       .replace(/(?<!\\)\\eqref\s*\{([^}]*)\}/g, (_, rawKey) => {
-        const key = rawKey.trim();
-        const hit = labelMap.get(key);
+        const { key, hit } = lookupLabel(rawKey);
         const display = hit ? formatEqrefText(hit.num) : `(${key || '?'})`;
         return `\\text{${escapeLatexText(display)}}`;
       })
       .replace(/(?<!\\)\\ref\s*\{([^}]*)\}/g, (_, rawKey) => {
-        const key = rawKey.trim();
-        const hit = labelMap.get(key);
+        const { key, hit } = lookupLabel(rawKey);
         const display = hit ? String(hit.num) : key || '?';
         return `\\text{${escapeLatexText(display)}}`;
       });
 
+  const PROSE_EQREF_RE = /(?<!\\)\\{1,2}eqref\s*(?:\\\{([^}\\]*(?:\\(?!\})[^}\\]*)*)\\\}|\{([^}]*)\})/g;
+  const PROSE_REF_RE = /(?<!\\)\\{1,2}ref\s*(?:\\\{([^}\\]*(?:\\(?!\})[^}\\]*)*)\\\}|\{([^}]*)\})/g;
+
   const resolveProseRefs = (text) =>
     text
-      .replace(/(?<!\\)\\eqref\s*\{([^}]*)\}/g, (_, rawKey) => {
-        const key = rawKey.trim();
-        const hit = labelMap.get(key);
+      .replace(PROSE_EQREF_RE, (_, escKey, plainKey) => {
+        const { key, hit } = lookupLabel(escKey !== undefined ? escKey : plainKey);
         return hit ? formatEqrefText(hit.num) : `(${key || '?'})`;
       })
-      .replace(/(?<!\\)\\ref\s*\{([^}]*)\}/g, (_, rawKey) => {
-        const key = rawKey.trim();
-        const hit = labelMap.get(key);
+      .replace(PROSE_REF_RE, (_, escKey, plainKey) => {
+        const { key, hit } = lookupLabel(escKey !== undefined ? escKey : plainKey);
         return hit ? String(hit.num) : key || '?';
       });
 
