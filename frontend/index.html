@@ -17,9 +17,18 @@
   <link rel="stylesheet" href="/index.css">
 
   <!-- 五十三期：主题引导脚本。必须在样式之前执行，避免暗色用户先看到一帧白底。
-       同时探测 View Transitions 支持，供路由过渡降级使用。 -->
+       Phase 3 路由升级：在 React 启动前将旧 /#/... 路由无缝转换为标准路径，保证所有历史外链与邮件链接零失效。 -->
   <script>
     (function () {
+      try {
+        var h = window.location.hash || '';
+        if (h.indexOf('#/') === 0) {
+          var target = h.slice(1);
+          if (target.charAt(0) === '/') {
+            window.history.replaceState(null, '', target);
+          }
+        }
+      } catch (e) { /* ignore history API restrictions */ }
       try {
         var stored = localStorage.getItem('blog-theme');
         var theme = stored === 'dark' || stored === 'light'

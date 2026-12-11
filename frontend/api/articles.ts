@@ -2,6 +2,13 @@
  * 文章相关 API
  */
 import api, { PaginatedResponse } from './config';
+import {
+    fetchStaticJson,
+    getCachedValue,
+    invalidateCache,
+    prefetch,
+    swrFetch,
+} from '../utils/swrCache';
 
 export interface Tag {
     id: number;
@@ -23,6 +30,18 @@ export interface Author {
     email?: string;
 }
 
+export interface ArticleTocItem {
+    id: string;
+    text: string;
+    level: number;
+}
+
+export interface AdjacentArticleItem {
+    id: number;
+    title: string;
+    slug?: string;
+}
+
 export interface Article {
     id: number;
     title: string;
@@ -31,6 +50,13 @@ export interface Article {
     content_md?: string;  // 后端字段名
     content_html?: string;
     toc_html?: string;
+    /** 方案 A 发布期预渲染并消毒后的静态 HTML/SVG */
+    rendered_html?: string | null;
+    /** 预提取目录树 */
+    toc?: ArticleTocItem[];
+    /** 内嵌上一篇/下一篇（消除全量拉取文章列表） */
+    prev?: AdjacentArticleItem | null;
+    next?: AdjacentArticleItem | null;
     cover_image?: string;
     category?: string;
     author?: Author;
@@ -131,8 +157,14 @@ export const getArticles = async (params?: {
 
 // 获取标签列表（仅返回有已发布文章的标签）
 export const getTags = async (): Promise<Tag[]> => {
-    const response = await api.get('/articles/tags');
-    return response.data;
+    return swrFetch<Tag[]>(
+        'articles:tags',
+        async () => {
+            const response = await api.get('/articles/tags');
+            return response.data;
+        },
+        3 * 60 * 1000,
+    );
 };
 
 // 获取所有文章（不分页）
@@ -155,8 +187,55 @@ export const getArticle = async (id: number): Promise<Article> => {
 
 // 获取文章（通过 slug）
 export const getArticleBySlug = async (slug: string): Promise<Article> => {
-    const response = await api.get(`/articles/slug/${slug}`);
-    return response.data;
+    return swrFetch<Article>(
+        `article:slug:${slug}`,
+        async () => {
+            const response = await api.get(`/articles/slug/${slug}`);
+            return response.data;
+        },
+        5 * 60 * 1000,
+    );
+};
+
+const articleDetailCacheKey = (id: number) => `article:detail:${id}`;
+
+/** 同步读取已预取的文章详情（命中则 0ms 瞬开） */
+export const getCachedArticleDetail = (id: number): Article | undefined =>
+    getCachedValue<Article>(articleDetailCacheKey(id));
+
+/**
+ * 极速读取公开文章详情：
+ * 优先读发布期静态物化 JSON（/content/articles/{id}.json，含 rendered_html/toc/prev/next），
+ * 缺失时无缝降级到 GET /api/v1/articles/{id}，并走 5 分钟客户端 SWR 内存缓存。
+ */
+export const getArticleFast = async (id: number): Promise<Article> => {
+    return swrFetch<Article>(
+        articleDetailCacheKey(id),
+        async () => {
+            const staticData = await fetchStaticJson<Article>(`/content/articles/${id}.json`);
+            if (staticData && typeof staticData.id === 'number' && staticData.status === 'published') {
+                return staticData;
+            }
+            return getArticle(id);
+        },
+        5 * 60 * 1000,
+    );
+};
+
+/** 悬停/聚焦静默预取文章详情 */
+export const prefetchArticleDetail = (id: number): void => {
+    if (!Number.isFinite(id) || id <= 0) return;
+    prefetch(
+        articleDetailCacheKey(id),
+        async () => {
+            const staticData = await fetchStaticJson<Article>(`/content/articles/${id}.json`);
+            if (staticData && typeof staticData.id === 'number' && staticData.status === 'published') {
+                return staticData;
+            }
+            return getArticle(id);
+        },
+        5 * 60 * 1000,
+    );
 };
 
 // 创建文章
@@ -173,6 +252,8 @@ export const createArticle = async (data: ArticleCreate): Promise<Article> => {
         status: 'draft',  // 默认保存为草稿
     };
     const response = await api.post('/articles', payload);
+    invalidateCache('articles:');
+    invalidateCache('site:home-bootstrap');
     return response.data;
 };
 
@@ -191,27 +272,39 @@ export const updateArticle = async (id: number, data: ArticleUpdate): Promise<Ar
     if (data.status !== undefined) payload.status = data.status;
 
     const response = await api.put(`/articles/${id}`, payload);
+    invalidateCache(articleDetailCacheKey(id));
+    invalidateCache('article:slug:');
+    invalidateCache('articles:');
+    invalidateCache('site:home-bootstrap');
     return response.data;
 };
 
 // 更新文章发布时间
 export const updateArticlePublishedAt = async (id: number, publishedAt: string): Promise<Article> => {
     const response = await api.put(`/articles/${id}`, { published_at: publishedAt });
+    invalidateCache(articleDetailCacheKey(id));
+    invalidateCache('site:home-bootstrap');
     return response.data;
 };
 
 // 删除文章
 export const deleteArticle = async (id: number): Promise<void> => {
     await api.delete(`/articles/${id}`);
+    invalidateCache(articleDetailCacheKey(id));
+    invalidateCache('article:slug:');
+    invalidateCache('articles:');
+    invalidateCache('site:home-bootstrap');
 };
 
 // 发布文章
 export const publishArticle = async (id: number, data?: ArticlePublish): Promise<Article> => {
     const response = await api.post(`/articles/${id}/publish`, data || {});
+    invalidateCache(articleDetailCacheKey(id));
+    invalidateCache('article:slug:');
+    invalidateCache('articles:');
+    invalidateCache('site:home-bootstrap');
     return response.data;
 };
-
-
 
 // 获取分类统计
 export const getCategories = async (): Promise<CategoryCount[]> => {
@@ -231,7 +324,6 @@ export const getSeriesArticles = async (category: string): Promise<ArticleSeries
     return response.data;
 };
 
-
 // 点赞文章
 export const likeArticle = async (articleId: number): Promise<{ message: string; like_count: number; liked: boolean }> => {
     const response = await api.post(`/articles/${articleId}/like`);
@@ -249,4 +341,3 @@ export const generateSummary = async (contentMd: string): Promise<{ summary: str
     const response = await api.post('/articles/generate-summary', { content_md: contentMd });
     return response.data;
 };
-

@@ -67,6 +67,10 @@ class HotTopicDetailResponse(BaseModel):
     source_domains: List[str] = Field(default_factory=list)
     tags: List[str] = Field(default_factory=list)
     sources: List[HotTopicSourceResponse] = Field(default_factory=list)
+    rendered_html: Optional[str] = None
+    toc: List[Dict[str, Any]] = Field(default_factory=list)
+    prev: Optional[Dict[str, Any]] = None
+    next: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: datetime
 
@@ -85,6 +89,7 @@ class HotTopicMetaResponse(BaseModel):
     total_published: int = 0
     featured_ids: List[int] = Field(default_factory=list)
     category_counts: List[HotTopicFacetCount] = Field(default_factory=list)
+    topic_tag_counts: List[HotTopicFacetCount] = Field(default_factory=list)
     tag_counts: List[HotTopicFacetCount] = Field(default_factory=list)
     source_type_counts: List[HotTopicFacetCount] = Field(default_factory=list)
     source_domain_counts: List[HotTopicFacetCount] = Field(default_factory=list)

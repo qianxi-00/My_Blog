@@ -3,7 +3,7 @@
 """
 
 from datetime import datetime
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
 
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 
@@ -135,6 +135,10 @@ class ArticleResponse(BaseModel):
     # 十期 B3 导读卡：仅当站长采纳后才有值；访客侧读它渲染"可追问导读"
     ai_intro: Optional[str] = None
     ai_intro_adopted: bool = False
+    rendered_html: Optional[str] = None
+    toc: List[Dict[str, Any]] = Field(default_factory=list)
+    prev: Optional[Dict[str, Any]] = None
+    next: Optional[Dict[str, Any]] = None
     created_at: datetime
     updated_at: Optional[datetime] = None
 

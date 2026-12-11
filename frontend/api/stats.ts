@@ -1,7 +1,10 @@
 /**
  * 统计和站点配置相关 API
  */
-import api from './config';
+import api, { API_BASE_URL } from './config';
+import type { ArticleListItem, Tag } from './articles';
+import type { HotTopicListItem } from './hotspots';
+import { fetchStaticJson, swrFetch } from '../utils/swrCache';
 
 export interface StatsOverview {
     today_views: number;
@@ -53,6 +56,64 @@ export interface PublicSettings {
     contact: ContactInfo;
 }
 
+export interface HomeBootstrapData {
+    settings: PublicSettings;
+    articles: ArticleListItem[];
+    hotspots: HotTopicListItem[];
+    tags: Tag[];
+}
+
+/**
+ * 首页与 PublicLayout 共享的 1-RTT 启动聚合数据：
+ * 优先读静态物化 /data/home-bootstrap.json（CF 边缘命中），失败自动降级到 GET /api/v1/stats/home-bootstrap。
+ */
+export const getHomeBootstrap = async (): Promise<HomeBootstrapData> => {
+    return swrFetch<HomeBootstrapData>(
+        'site:home-bootstrap',
+        async () => {
+            const staticData = await fetchStaticJson<HomeBootstrapData>('/data/home-bootstrap.json');
+            if (staticData && staticData.settings && Array.isArray(staticData.articles)) {
+                return staticData;
+            }
+            const response = await api.get('/stats/home-bootstrap');
+            return response.data as HomeBootstrapData;
+        },
+        3 * 60 * 1000,
+    );
+};
+
+/**
+ * 零阻塞浏览量上报：走 navigator.sendBeacon('/api/v1/stats/beacon')，
+ * 让 GET /articles/{id} 和 GET /hotspots/{id} 保持 100% 纯只读可缓存。
+ */
+export const sendViewBeacon = (targetType: 'article' | 'hotspot', targetId: number): void => {
+    if (!Number.isFinite(targetId) || targetId <= 0) return;
+    const url = `${API_BASE_URL}/api/v1/stats/beacon`;
+    const payload = JSON.stringify({ target_type: targetType, target_id: targetId });
+
+    try {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+            const blob = new Blob([payload], { type: 'application/json' });
+            if (navigator.sendBeacon(url, blob)) {
+                return;
+            }
+        }
+    } catch {
+        // fallback to keepalive fetch
+    }
+
+    try {
+        void fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload,
+            keepalive: true,
+        }).catch(() => {});
+    } catch {
+        // ignore network errors for analytics beacon
+    }
+};
+
 // 记录页面访问
 export const recordPageView = async (data: {
     page_path: string;
@@ -82,8 +143,14 @@ export const getPopularArticles = async (limit?: number): Promise<PopularArticle
 
 // 获取公开站点设置
 export const getPublicSettings = async (): Promise<PublicSettings> => {
-    const response = await api.get('/settings/public');
-    return response.data;
+    return swrFetch<PublicSettings>(
+        'settings:public',
+        async () => {
+            const response = await api.get('/settings/public');
+            return response.data;
+        },
+        5 * 60 * 1000,
+    );
 };
 
 // 获取所有设置（管理员）

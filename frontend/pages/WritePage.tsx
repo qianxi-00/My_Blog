@@ -236,7 +236,7 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
                         <ol className="list-decimal ml-5 space-y-0.5">
                             <li><span className="font-medium">粘入 Markdown 笔记</span> —— mermaid 图、LaTeX 公式、代码块、Xmind 思维导图全部照常渲染，编辑器即预览</li>
                             <li><span className="font-medium">一键生成摘要</span> —— 站长同款 LLM 摘要管线帮你把"随手记"整理成"能读的文章"</li>
-                            <li><span className="font-medium">提交审核，过审即发布</span> —— 署你自己的名字，挂在你的公开主页 <code className="px-1 rounded bg-slate-100 dark:bg-slate-700 text-[12px]">/#/你的用户名</code> 上</li>
+                            <li><span className="font-medium">提交审核，过审即发布</span> —— 署你自己的名字，挂在你的公开主页 <code className="px-1 rounded bg-slate-100 dark:bg-slate-700 text-[12px]">/user/你的用户名</code> 上</li>
                         </ol>
                         <div className="mt-1.5 text-slate-500 dark:text-slate-400">
                             这不是投稿给一个平台，是投稿给一个有品味的人——每一篇都会被认真读过。

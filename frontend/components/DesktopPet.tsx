@@ -260,7 +260,7 @@ const EscalateToQianxi: React.FC<{ messages: ChatMessage[]; theme: PetTheme }> =
             <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 ✅ 已转给千禧：{' '}
                 <a
-                    href={`#/forum/threads/${result.id}`}
+                    href={`/forum/threads/${result.id}`}
                     className={`underline underline-offset-2 ${theme.messageAssistantText} font-medium hover:opacity-80`}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -738,12 +738,12 @@ const DesktopPet: React.FC = () => {
       });
     };
 
-    const handleHashChange = () => {
+    const handleRouteChange = () => {
       if (isOpen || isDragging) return;
-      const hash = window.location.hash || '';
-      if (hash === lastHashRef.current) return;
-      lastHashRef.current = hash;
-      if (hash.includes('/article/')) {
+      const path = window.location.pathname || '';
+      if (path === lastHashRef.current) return;
+      lastHashRef.current = path;
+      if (path.includes('/article/') || path.includes('/articles/') || path.includes('/hotspots/')) {
         if (!triggerFlagsRef.current.article) {
           showBubble(BUBBLE_TEMPLATES.article, 'article', true).then((shown) => {
             if (shown) {
@@ -767,13 +767,13 @@ const DesktopPet: React.FC = () => {
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     document.addEventListener('copy', handleCopy);
-    window.addEventListener('hashchange', handleHashChange);
+    window.addEventListener('popstate', handleRouteChange);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.removeEventListener('scroll', handleScroll);
       document.removeEventListener('copy', handleCopy);
-      window.removeEventListener('hashchange', handleHashChange);
+      window.removeEventListener('popstate', handleRouteChange);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isOpen, isDragging]);
@@ -1083,8 +1083,12 @@ const DesktopPet: React.FC = () => {
   };
 
   const buildBehaviorSummary = (reason: string) => {
-    const hash = window.location.hash || '';
-    const pageType = hash.includes('/article/') ? '文章页' : hash.includes('/forum') ? '论坛页' : '列表页';
+    const pathname = window.location.pathname || '';
+    const pageType = (pathname.includes('/article/') || pathname.includes('/articles/') || pathname.includes('/hotspots/'))
+      ? '文章页'
+      : pathname.includes('/forum')
+        ? '论坛页'
+        : '列表页';
     const scrollHeight = document.documentElement.scrollHeight || 1;
     const scrollTop = window.scrollY || document.documentElement.scrollTop;
     const progress = Math.min(1, (scrollTop + window.innerHeight) / scrollHeight);

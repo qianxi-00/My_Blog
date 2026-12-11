@@ -2,7 +2,7 @@
  * 管理员登录页面
  */
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 
@@ -120,9 +120,9 @@ const AdminLogin: React.FC = () => {
 
                     {/* Back Link */}
                     <div className="mt-6 text-center">
-                        <a href="#/" className="text-sm text-slate-500 hover:text-cyan-600 transition-colors">
+                        <Link to="/" className="text-sm text-slate-500 hover:text-cyan-600 transition-colors">
                             ← 返回首页
-                        </a>
+                        </Link>
                     </div>
                 </div>
             </div>

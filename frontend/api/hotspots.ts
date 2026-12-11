@@ -1,7 +1,37 @@
 import api, { PaginatedResponse } from './config';
+import {
+  fetchStaticJson,
+  getCachedValue,
+  invalidateCache,
+  prefetch,
+  swrFetch,
+} from '../utils/swrCache';
 
 export type HotspotStatus = 'draft' | 'published' | 'hidden';
 export type HotspotSort = 'latest' | 'hottest';
+
+export interface TocItem {
+  id: string;
+  text: string;
+  level: number;
+}
+
+export interface AdjacentHotspotItem {
+  id: number;
+  title: string;
+  slug?: string;
+}
+
+export interface HotTopicSource {
+  id: number;
+  source_type: string;
+  source_name: string;
+  source_domain?: string;
+  source_url: string;
+  original_title?: string;
+  published_at?: string;
+  content_snippet?: string;
+}
 
 export interface HotTopicListItem {
   id: number;
@@ -27,9 +57,39 @@ export interface HotTopicListItem {
 
 export interface HotTopicDetail extends HotTopicListItem {
   analysis_md?: string;
+  /** 方案 A 发布期预渲染并消毒后的静态 HTML/SVG */
+  rendered_html?: string | null;
+  /** 预提取目录树 */
+  toc?: TocItem[];
+  /** 内嵌来源列表（消除重复 /sources 请求） */
+  sources?: HotTopicSource[];
+  /** 内嵌上一篇（更新的已发布热点）与下一篇（更早的已发布热点） */
+  prev?: AdjacentHotspotItem | null;
+  next?: AdjacentHotspotItem | null;
   key_points_json?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+}
+
+export interface HotTopicFacetCount {
+  name: string;
+  count: number;
+}
+
+export interface HotTopicArchiveCount {
+  month: string;
+  count: number;
+}
+
+export interface HotTopicMeta {
+  total_published: number;
+  featured_ids: number[];
+  category_counts: HotTopicFacetCount[];
+  tag_counts: HotTopicFacetCount[];
+  topic_tag_counts?: HotTopicFacetCount[];
+  source_type_counts: HotTopicFacetCount[];
+  source_domain_counts: HotTopicFacetCount[];
+  archive_month_counts: HotTopicArchiveCount[];
 }
 
 export interface HotspotUpsertPayload {
@@ -77,11 +137,14 @@ export interface HotspotListParams {
   status?: HotspotStatus;
   search?: string;
   tag?: string;
+  topic_tag?: string;
   source?: string;
   source_type?: string;
   topic_date?: string;
   topic_date_from?: string;
   topic_date_to?: string;
+  from?: string;
+  to?: string;
   primary_category?: string;
   sort?: HotspotSort;
   admin?: boolean;
@@ -110,66 +173,73 @@ export const getHotspots = async (params: HotspotListParams = {}): Promise<Pagin
   return response.data;
 };
 
-export const getFeaturedHotspots = async (limit = 3): Promise<HotTopicListItem[]> => {
-  try {
-    const response = await api.get('/hotspots/featured', {
-      params: { limit },
-    });
+/**
+ * 获取热点聚合元信息（分类、来源、月归档、LLM 主题计数）。
+ * 未带筛选条件时优先读静态物化 /data/hotspots-meta.json，失败秒级降级到 /api/v1/hotspots/meta。
+ */
+export const getHotspotsMeta = async (params?: {
+  search?: string;
+  from?: string;
+  to?: string;
+}): Promise<HotTopicMeta> => {
+  const hasFilters = Boolean(params?.search || params?.from || params?.to);
+  const cacheKey = hasFilters
+    ? `hotspots:meta:${params?.search || ''}:${params?.from || ''}:${params?.to || ''}`
+    : 'hotspots:meta:global';
 
-    const payload = response.data;
-    const data = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
-
-    return data
-      .filter((item: HotTopicListItem) => item?.status === 'published')
-      .slice(0, limit);
-  } catch (error: any) {
-    const status = error?.response?.status;
-    if (status && status !== 404 && status !== 405) {
-      throw error;
-    }
-
-    const fallback = await getHotspots({
-      page: 1,
-      page_size: Math.max(limit, 3),
-      status: 'published',
-      sort: 'hottest',
-      admin: false,
-    });
-
-    return (fallback.data || [])
-      .filter((item) => item.status === 'published')
-      .sort((a, b) => Number(b.heat_score || 0) - Number(a.heat_score || 0))
-      .slice(0, limit);
-  }
+  return swrFetch<HotTopicMeta>(
+    cacheKey,
+    async () => {
+      if (!hasFilters) {
+        const staticData = await fetchStaticJson<HotTopicMeta>('/data/hotspots-meta.json');
+        if (staticData && typeof staticData.total_published === 'number') {
+          return staticData;
+        }
+      }
+      const response = await api.get('/hotspots/meta', { params });
+      return response.data as HotTopicMeta;
+    },
+    3 * 60 * 1000,
+  );
 };
 
-export const getAdjacentPublishedHotspots = async (id: number): Promise<{ newer: HotTopicListItem | null; older: HotTopicListItem | null; orderedItems: HotTopicListItem[] }> => {
-  const response = await api.get('/hotspots', {
-    params: {
-      page: 1,
-      page_size: 100,
-      status: 'published',
-      admin: false,
-      sort: 'latest',
+export const getFeaturedHotspots = async (limit = 3): Promise<HotTopicListItem[]> => {
+  return swrFetch<HotTopicListItem[]>(
+    `hotspots:featured:${limit}`,
+    async () => {
+      try {
+        const response = await api.get('/hotspots/featured', {
+          params: { limit },
+        });
+
+        const payload = response.data;
+        const data = Array.isArray(payload) ? payload : Array.isArray(payload?.data) ? payload.data : [];
+
+        return data
+          .filter((item: HotTopicListItem) => item?.status === 'published')
+          .slice(0, limit);
+      } catch (error: any) {
+        const status = error?.response?.status;
+        if (status && status !== 404 && status !== 405) {
+          throw error;
+        }
+
+        const fallback = await getHotspots({
+          page: 1,
+          page_size: Math.max(limit, 3),
+          status: 'published',
+          sort: 'hottest',
+          admin: false,
+        });
+
+        return (fallback.data || [])
+          .filter((item) => item.status === 'published')
+          .sort((a, b) => Number(b.heat_score || 0) - Number(a.heat_score || 0))
+          .slice(0, limit);
+      }
     },
-  });
-
-  const payload = response.data;
-  const items: HotTopicListItem[] = (Array.isArray(payload) ? payload : payload?.data || [])
-    .filter((item: HotTopicListItem) => item?.status === 'published')
-    .sort((a: HotTopicListItem, b: HotTopicListItem) => {
-      const at = new Date(a.published_at || a.topic_date || a.created_at || 0).getTime();
-      const bt = new Date(b.published_at || b.topic_date || b.created_at || 0).getTime();
-      return bt - at;
-    });
-
-  const index = items.findIndex((item) => item.id === id);
-
-  return {
-    newer: index > 0 ? items[index - 1] : null,
-    older: index >= 0 && index < items.length - 1 ? items[index + 1] : null,
-    orderedItems: items,
-  };
+    2 * 60 * 1000,
+  );
 };
 
 const normalizeMarkdownPayload = (value?: string) => {
@@ -188,13 +258,55 @@ const normalizeMarkdownPayload = (value?: string) => {
   return value;
 };
 
+const normalizeHotspotDetail = (data: HotTopicDetail): HotTopicDetail => ({
+  ...data,
+  analysis_md: normalizeMarkdownPayload(data.analysis_md),
+});
+
 export const getHotspotDetail = async (id: number): Promise<HotTopicDetail> => {
   const response = await api.get(`/hotspots/${id}`);
-  const data = response.data as HotTopicDetail;
-  return {
-    ...data,
-    analysis_md: normalizeMarkdownPayload(data.analysis_md),
-  };
+  return normalizeHotspotDetail(response.data as HotTopicDetail);
+};
+
+const hotspotDetailCacheKey = (id: number) => `hotspot:detail:${id}`;
+
+/** 同步读取已预取的热点详情（命中则 0ms 瞬开，无骨架闪烁） */
+export const getCachedHotspotDetail = (id: number): HotTopicDetail | undefined =>
+  getCachedValue<HotTopicDetail>(hotspotDetailCacheKey(id));
+
+/**
+ * 极速读取公开热点详情：
+ * 优先读发布期静态物化 JSON（/content/hotspots/{id}.json，带 rendered_html/toc/sources/prev/next），
+ * 缺失或异常时无缝降级到 GET /api/v1/hotspots/{id}，并走 5 分钟客户端 SWR 内存缓存。
+ */
+export const getHotspotDetailFast = async (id: number): Promise<HotTopicDetail> => {
+  return swrFetch<HotTopicDetail>(
+    hotspotDetailCacheKey(id),
+    async () => {
+      const staticData = await fetchStaticJson<HotTopicDetail>(`/content/hotspots/${id}.json`);
+      if (staticData && typeof staticData.id === 'number' && staticData.status === 'published') {
+        return normalizeHotspotDetail(staticData);
+      }
+      return getHotspotDetail(id);
+    },
+    5 * 60 * 1000,
+  );
+};
+
+/** 悬停/聚焦静默预取热点详情 */
+export const prefetchHotspotDetail = (id: number): void => {
+  if (!Number.isFinite(id) || id <= 0) return;
+  prefetch(
+    hotspotDetailCacheKey(id),
+    async () => {
+      const staticData = await fetchStaticJson<HotTopicDetail>(`/content/hotspots/${id}.json`);
+      if (staticData && typeof staticData.id === 'number' && staticData.status === 'published') {
+        return normalizeHotspotDetail(staticData);
+      }
+      return getHotspotDetail(id);
+    },
+    5 * 60 * 1000,
+  );
 };
 
 export const createHotspot = async (data: HotspotCreatePayload): Promise<HotTopicDetail> => {
@@ -203,6 +315,8 @@ export const createHotspot = async (data: HotspotCreatePayload): Promise<HotTopi
     tag_names: data.tag_names || [],
   };
   const response = await api.post('/hotspots', payload);
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
   return response.data;
 };
 
@@ -213,34 +327,35 @@ export const updateHotspot = async (id: number, data: HotspotUpsertPayload): Pro
     delete payload.tags;
   }
   const response = await api.put(`/hotspots/${id}`, payload);
+  invalidateCache(hotspotDetailCacheKey(id));
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
   return response.data;
 };
 
 export const publishHotspot = async (id: number): Promise<HotTopicDetail> => {
   const response = await api.post(`/hotspots/${id}/publish`, {});
+  invalidateCache(hotspotDetailCacheKey(id));
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
   return response.data;
 };
 
 export const hideHotspot = async (id: number): Promise<HotTopicDetail> => {
   const response = await api.post(`/hotspots/${id}/hide`, {});
+  invalidateCache(hotspotDetailCacheKey(id));
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
   return response.data;
 };
 
 export const deleteHotspot = async (id: number): Promise<{ message: string }> => {
   const response = await api.delete(`/hotspots/${id}`);
+  invalidateCache(hotspotDetailCacheKey(id));
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
   return response.data;
 };
-
-export interface HotTopicSource {
-  id: number;
-  source_type: string;
-  source_name: string;
-  source_domain?: string;
-  source_url: string;
-  original_title?: string;
-  published_at?: string;
-  content_snippet?: string;
-}
 
 export const getHotspotSources = async (id: number): Promise<HotTopicSource[]> => {
   const response = await api.get(`/hotspots/${id}/sources`);

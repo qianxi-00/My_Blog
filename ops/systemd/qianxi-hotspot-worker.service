@@ -1,0 +1,50 @@
+# /etc/systemd/system/qianxi-hotspot-worker.service
+#
+# Isolated low-priority container for the hotspot bulk worker pool.
+# Decouples background LLM/rendering workload from the foreground `qianxi-blog`
+# web container so foreground API /health never sees CPU/RAM tail-latency spikes,
+# and web deploys never kill in-flight hotspot generation jobs.
+#
+# Install on host:
+#   sudo cp ops/systemd/qianxi-hotspot-worker.service /etc/systemd/system/qianxi-hotspot-worker.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl disable --now blog-hotspot-worker.service   # stop legacy docker-exec unit
+#   sudo systemctl enable --now qianxi-hotspot-worker.service
+
+[Unit]
+Description=Qianxi Blog Hotspot Worker (Isolated Low-Priority Container)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Restart=always
+RestartSec=30
+TimeoutStopSec=45
+
+# Clean up any leftover container with the same name before starting
+ExecStartPre=-/usr/bin/docker rm -f qianxi-hotspot-worker
+ExecStartPre=/usr/bin/mkdir -p /data/blog/static-cache/content /data/blog/static-cache/data /data/blog/static-cache/seo /data/blog/static-cache/_template
+
+# Low CPU priority (--cpu-shares 256 vs web container's 1024) + capped memory (768m)
+# Reuses `qianxi-blog:current` image tagged by scripts/ci/deploy_backend.sh
+ExecStart=/usr/bin/docker run --rm \
+    --name qianxi-hotspot-worker \
+    --network blog-net \
+    --cpu-shares 256 \
+    --memory 768m \
+    --env-file /data/blog/runtime.env \
+    -e HOTSPOT_WORKERS=4 \
+    -e HOTSPOT_IDLE_SLEEP=15 \
+    -e MATERIALIZE_DIR=/data/static-cache \
+    -v /data/blog/data:/data \
+    -v /data/blog/static-cache:/data/static-cache \
+    qianxi-blog:current \
+    python3 -m app.workers.hotspot_worker
+
+ExecStop=/usr/bin/docker stop -t 30 qianxi-hotspot-worker
+
+[Install]
+WantedBy=multi-user.target
+Alias=blog-hotspot-worker.service

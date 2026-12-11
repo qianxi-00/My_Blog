@@ -1,0 +1,86 @@
+{
+  "name": "blog-qianxi7988-cache-rules",
+  "description": "Declarative Cloudflare Cache Rules (http_request_cache_settings) for blog.qianxi7988.me",
+  "kind": "zone",
+  "phase": "http_request_cache_settings",
+  "rules": [
+    {
+      "description": "Bypass cache for authenticated, admin, auth, chat, and agent API requests",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and (len(http.request.headers[\"authorization\"]) > 0 or starts_with(http.request.uri.path, \"/api/v1/admin\") or starts_with(http.request.uri.path, \"/api/v1/auth\") or starts_with(http.request.uri.path, \"/api/v1/chat/\") or starts_with(http.request.uri.path, \"/api/v1/agent/\") or starts_with(http.request.uri.path, \"/api/v1/user\")))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      },
+      "enabled": true
+    },
+    {
+      "description": "Cache immutable /figures/* and /assets/* at edge for 1 year (respects origin so 404s are never cached)",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and (starts_with(http.request.uri.path, \"/figures/\") or starts_with(http.request.uri.path, \"/assets/\")))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        }
+      },
+      "enabled": true
+    },
+    {
+      "description": "Cache static materialized JSON under /content/* and /data/* respecting origin Cache-Control",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and (starts_with(http.request.uri.path, \"/content/\") or starts_with(http.request.uri.path, \"/data/\")))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        }
+      },
+      "enabled": true
+    },
+    {
+      "description": "Cache public unauthenticated read-only API GETs respecting origin Cache-Control",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and len(http.request.headers[\"authorization\"]) == 0 and (starts_with(http.request.uri.path, \"/api/v1/hotspots\") or starts_with(http.request.uri.path, \"/api/v1/articles\") or starts_with(http.request.uri.path, \"/api/v1/prompts\") or http.request.uri.path eq \"/api/v1/settings/public\" or http.request.uri.path eq \"/api/v1/stats/home-bootstrap\"))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        }
+      },
+      "enabled": true
+    },
+    {
+      "description": "Cache Phase 3 SEO static detail HTML pages (/hotspots/*, /articles/*) respecting origin Cache-Control",
+      "expression": "(http.host eq \"blog.qianxi7988.me\" and http.request.method in {\"GET\" \"HEAD\"} and len(http.request.headers[\"authorization\"]) == 0 and (starts_with(http.request.uri.path, \"/hotspots/\") or starts_with(http.request.uri.path, \"/articles/\") or starts_with(http.request.uri.path, \"/article/\")))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": true,
+        "edge_ttl": {
+          "mode": "respect_origin"
+        },
+        "browser_ttl": {
+          "mode": "respect_origin"
+        },
+        "serve_stale": {
+          "disable_stale_while_updating": false
+        }
+      },
+      "enabled": true
+    }
+  ]
+}

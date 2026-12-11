@@ -13,13 +13,16 @@ SubAgentMiddleware），本期先不引依赖。
 from __future__ import annotations
 
 import asyncio
+import difflib
+import os
 import re
+import weakref
 from typing import Any
 
 import yaml
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .graph import _chinese_chars, _extract_json, _llm, _log
+from .graph import RUN_CTX, _chinese_chars, _extract_json, _llm, _log
 from .prompts import PRIMARY_CATEGORIES
 from .tools import validate_mermaid_blocks
 
@@ -68,22 +71,69 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 """
 
 
-# 二十三期实测：stepfun 渠道并发上限 5，实测 3 并发在有其他请求时仍会 429
-# （current: 6）。留足余量用 2——章节多写几十秒无所谓，429 重试反而更慢。
-MAX_CONCURRENT_SECTIONS = 2
+# 解封并发（全站已切至 magpie 统一网关，不再受历史 stepfun 5 并发限制）：
+# - 单篇章节并发：HOTSPOT_SECTION_CONCURRENCY（默认 bulk=6、常规=3）
+# - 进程级全局 LLM 信号量：HOTSPOT_LLM_CONCURRENCY（默认 12），跨 4 worker 共享防打爆 magpie
+DEFAULT_BULK_SECTION_CONCURRENCY = 6
+DEFAULT_REGULAR_SECTION_CONCURRENCY = 3
+DEFAULT_GLOBAL_LLM_CONCURRENCY = 12
+MAX_CONCURRENT_SECTIONS = int(os.environ.get("HOTSPOT_SECTION_CONCURRENCY", str(DEFAULT_REGULAR_SECTION_CONCURRENCY)))
+
+_GLOBAL_LLM_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def get_section_concurrency(plan: dict[str, Any] | None = None) -> int:
+    """单篇文章章节并发上限：环境变量优先，否则 bulk=6、常规=3。"""
+    raw = (os.environ.get("HOTSPOT_SECTION_CONCURRENCY") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    is_bulk = bool((plan or {}).get("_bulk") or RUN_CTX.get("profile") == "bulk")
+    return DEFAULT_BULK_SECTION_CONCURRENCY if is_bulk else DEFAULT_REGULAR_SECTION_CONCURRENCY
+
+
+def get_global_llm_concurrency() -> int:
+    raw = (os.environ.get("HOTSPOT_LLM_CONCURRENCY") or "").strip()
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return DEFAULT_GLOBAL_LLM_CONCURRENCY
+
+
+def get_global_llm_semaphore() -> asyncio.Semaphore:
+    """进程级共享信号量（按事件循环绑定，兼容多 worker 共享与单测多 loop）。"""
+    limit = get_global_llm_concurrency()
+    loop = asyncio.get_running_loop()
+    entry = _GLOBAL_LLM_SEMS.get(loop)
+    if entry is None or entry[0] != limit:
+        sem = asyncio.Semaphore(limit)
+        _GLOBAL_LLM_SEMS[loop] = (limit, sem)
+        return sem
+    return entry[1]
 
 
 async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "") -> list[dict[str, Any]]:
-    """并发写所有章节，返回每节结果 [{heading, md, chars, figure_used}]。
+    """并发写所有章节，返回每节结果 [{heading, md, chars, figure_kind}]。
 
-    信号量限流（3 并发，留余量）+ 每节最多 2 次尝试，429 自动退避重试。
+    单篇章节信号量（bulk 默认 6 / 常规默认 3）+ 进程级全局 LLM 信号量（默认 12）双重保护；
+    每节最多 2 次尝试，429/超时指数退避重试。
     fix_hint：闸/审稿意见（第二轮带进每节，让 agent 针对性修而不是盲改）。
     """
     sections = plan.get("sections") or []
     if not isinstance(sections, list) or not sections:
         raise ValueError("规划层没有章节，无法写作")
-    _log(f"执行层：并发写 {len(sections)} 个章节（每节一个 agent，并发上限 {MAX_CONCURRENT_SECTIONS}）")
-    sem = asyncio.Semaphore(MAX_CONCURRENT_SECTIONS)
+    conc = get_section_concurrency(plan)
+    _log(
+        f"执行层：并发写 {len(sections)} 个章节"
+        f"（单篇并发 {conc} / 全局 LLM 上限 {get_global_llm_concurrency()}）"
+    )
+    sem = asyncio.Semaphore(conc)
 
     async def run_one(idx: int, section: dict) -> dict[str, Any]:
         async with sem:
@@ -105,48 +155,208 @@ async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "
     return results
 
 
-async def _llm_with_retry(temperature: float, messages: list, attempts: int = 6) -> str:
-    """带退避的 LLM 调用：429/限流/超时都退避重试（stepfun 渠道高频触发）。
+def _match_section_heading(target: str, headings: list[str]) -> int | None:
+    """把审稿给出的章节标题匹配到 plan.sections 下标（精确 → 去标点/包含 → 相似度 >= 0.6）。"""
+    needle = re.sub(r"^[#\s]+", "", str(target or "")).strip()
+    if not needle:
+        return None
+    norm = re.sub(r"[\s：:「」『』《》\"'()（）]+", "", needle).lower()
+    if not norm:
+        return None
 
-    attempts=6、退避 10s×attempt：429 在 3-4 次后才稳（实测 8/16/24s 三次
-    退避才过），章节级失败等于整篇缺一块，不能省。
-    二十四期末补超时分支：单节要吐 800-1000 汉字技术正文，step-5-preview
-    偶发 3 分钟以上；以前超时会走到 break 直接放弃该节，现在按 429 同样
-    退避重试（超时多发生在渠道拥挤时，等一会儿就好）。
+    for i, h in enumerate(headings):
+        if h.strip() == needle:
+            return i
+    for i, h in enumerate(headings):
+        hn = re.sub(r"[\s：:「」『』《》\"'()（）]+", "", h).lower()
+        if hn == norm:
+            return i
+    for i, h in enumerate(headings):
+        hn = re.sub(r"[\s：:「」『』《》\"'()（）]+", "", h).lower()
+        if len(norm) >= 2 and (norm in hn or hn in norm):
+            return i
+    best_i, best_r = None, 0.0
+    for i, h in enumerate(headings):
+        r = difflib.SequenceMatcher(None, norm, re.sub(r"\s+", "", h).lower()).ratio()
+        if r > best_r:
+            best_i, best_r = i, r
+    return best_i if best_r >= 0.6 else None
+
+
+def select_surgical_targets(
+    plan: dict[str, Any],
+    prev_results: list[dict[str, Any]] | None,
+    review_notes: str = "",
+    section_fixes: list[dict[str, Any]] | None = None,
+    mermaid_errors: list[str] | None = None,
+    is_bulk: bool = False,
+) -> dict[int, str] | None:
+    """高产档局部修订路由器：返回 `{section_idx: fix_note}` 表示只重修这 1-3 节；返回 `None` 走全篇重写。
+
+    回退全篇重写的条件：
+    - 非 bulk 档，或没有可复用的上一轮章节结果；
+    - review_notes 含「【重写】」；
+    - 存在非局部的结构闸全局错误（字数不足 / 标题 / 配图 / 表格缺口）；
+    - 无法定位具体章节，或被点名章节 > 50% 或 > 3 节。
     """
-    import asyncio as _a
+    if not is_bulk:
+        return None
+    sections = plan.get("sections") or []
+    if not sections or not prev_results or len(prev_results) != len(sections):
+        return None
+    if not all(isinstance(r, dict) and str(r.get("md") or "").strip() for r in prev_results):
+        return None
+    if "【重写】" in (review_notes or ""):
+        return None
 
+    headings = [str((s or {}).get("heading") or "") for s in sections]
+    targeted: dict[int, list[str]] = {}
+
+    # 1) 结构闸错误：若是全局错误（字数/表格/配图/标题），保守回退全篇重写；
+    # 若仅为个别章节的 mermaid 语法错误，只定向修含非法 mermaid 的章节。
+    errs = [str(e) for e in (mermaid_errors or []) if str(e).strip()]
+    if errs:
+        global_markers = ("正文中文字数", "Markdown 表格", "mermaid 图只有", "标题", "正文没有配图", "需合计至少")
+        if any(any(mk in e for mk in global_markers) for e in errs):
+            return None
+        for idx, res in enumerate(prev_results):
+            sec_md = str(res.get("md") or "")
+            if "```mermaid" in sec_md:
+                mm = validate_mermaid_blocks(sec_md)
+                if mm:
+                    targeted.setdefault(idx, []).append("mermaid 校验失败：" + "; ".join(mm[:3]))
+
+    # 2) 优先消费审稿结构化 section_fixes: [{"heading": "...", "issue": "..."}]
+    for item in (section_fixes or []):
+        if not isinstance(item, dict):
+            continue
+        idx: int | None = None
+        if item.get("section_index") is not None:
+            try:
+                cand = int(item["section_index"])
+                if 0 <= cand < len(sections):
+                    idx = cand
+            except (TypeError, ValueError):
+                pass
+        if idx is None:
+            idx = _match_section_heading(str(item.get("heading") or ""), headings)
+        issue = str(item.get("issue") or item.get("note") or "").strip()
+        if idx is not None and issue:
+            targeted.setdefault(idx, []).append(issue)
+
+    # 3) 从 review_notes 文本里识别明确点名的章节标题（兼容未填 section_fixes 的审稿返回）
+    if review_notes:
+        for raw_ln in review_notes.splitlines():
+            ln = raw_ln.strip().lstrip("-*• ").strip()
+            if not ln:
+                continue
+            matched_line_idxs: list[int] = []
+            for idx, h in enumerate(headings):
+                h_clean = h.strip()
+                if len(h_clean) < 2:
+                    continue
+                if (
+                    h_clean in ln
+                    or f"「{h_clean}」" in ln
+                    or f"## {h_clean}" in ln
+                ):
+                    matched_line_idxs.append(idx)
+            for idx in matched_line_idxs:
+                if ln not in targeted.get(idx, []):
+                    targeted.setdefault(idx, []).append(ln)
+
+    if not targeted:
+        return None
+    # 超过 50% 或超过 3 节 → 直接全篇重写更省心且一致性更好
+    if len(targeted) > len(sections) / 2 or len(targeted) > 3:
+        return None
+
+    return {idx: "\n".join(f"- {note}" for note in notes) for idx, notes in sorted(targeted.items())}
+
+
+async def patch_sections(
+    plan: dict[str, Any],
+    prev_results: list[dict[str, Any]],
+    targets: dict[int, str],
+    materials: str,
+) -> list[dict[str, Any]]:
+    """手术刀式局部修订：只重跑被点名的 1-3 个章节，其余章节原样复用。"""
+    sections = plan.get("sections") or []
+    merged = [dict(r) for r in prev_results]
+    conc = min(get_section_concurrency(plan), max(1, len(targets)))
+    names = [str(sections[i].get("heading") or f"第{i + 1}节")[:18] for i in targets]
+    _log(f"执行层（局部修订）：仅重修 {len(targets)}/{len(sections)} 节 -> {names}")
+    sem = asyncio.Semaphore(conc)
+
+    async def run_patch(idx: int, fix_note: str) -> tuple[int, dict[str, Any]]:
+        async with sem:
+            existing = str(prev_results[idx].get("md") or "")
+            res = await _write_one(
+                plan,
+                sections[idx],
+                materials,
+                idx,
+                fix_hint=fix_note,
+                existing_draft=existing,
+            )
+            return idx, res
+
+    patched = await asyncio.gather(*[run_patch(i, note) for i, note in targets.items()])
+    for idx, res in patched:
+        if res.get("md"):
+            merged[idx] = res
+        else:
+            _log(f"局部修订第{idx + 1}节返回空，保留上一稿兜底")
+    return merged
+
+
+async def _llm_with_retry(temperature: float, messages: list, attempts: int = 6) -> str:
+    """带全局并发限流与指数退避的 LLM 调用：429/限流/超时均释放信号量后指数退避重试。"""
     last_exc: Exception | None = None
+    sem = get_global_llm_semaphore()
     for i in range(attempts):
         try:
-            resp = await _llm(temperature=temperature).ainvoke(messages)
+            async with sem:
+                resp = await _llm(temperature=temperature).ainvoke(messages)
             return resp.content if isinstance(resp.content, str) else str(resp.content)
         except Exception as exc:
             last_exc = exc
             msg = str(exc)
             low = msg.lower()
             if "429" in msg or "rate_limit" in low or "concurrency" in low:
-                wait = 10 * (i + 1)
+                wait = min(60, 5 * (2 ** i))
                 _log(f"章节调用限流（{msg[:50]}）——{wait}s 后重试({i + 2}/{attempts})")
-                await _a.sleep(wait)
+                await asyncio.sleep(wait)
                 continue
             if "timed out" in low or "timeout" in low:
-                wait = 10 * (i + 1)
+                wait = min(60, 5 * (2 ** i))
                 _log(f"章节调用超时（{msg[:50]}）——{wait}s 后重试({i + 2}/{attempts})")
-                await _a.sleep(wait)
+                await asyncio.sleep(wait)
                 continue
             if i == attempts - 1:
                 break
-            await _a.sleep(3)
+            await asyncio.sleep(min(15, 2 * (i + 1)))
     raise last_exc  # type: ignore[misc]
 
 
-async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hint: str = "") -> dict[str, Any]:
+async def _write_one(
+    plan: dict,
+    section: dict,
+    materials: str,
+    idx: int,
+    fix_hint: str = "",
+    existing_draft: str = "",
+) -> dict[str, Any]:
     heading = str(section.get("heading") or f"第{idx + 1}节")
     target = int(section.get("target_chars") or 0)
     fig = section.get("figure") or {}
     key_points = section.get("key_points") or []
 
+    draft_block = (
+        f"\n【本节上一稿草稿（请在此基础上定向修订，保留未提及的扎实论证与具体数字，不要无故缩短字数）】\n{existing_draft[:5000]}\n"
+        if existing_draft
+        else ""
+    )
     human = f"""文章标题: {plan.get('title')}
 文章目标: {plan.get('goal')}
 本章任务: 写「{heading}」
@@ -162,7 +372,7 @@ async def _write_one(plan: dict, section: dict, materials: str, idx: int, fix_hi
 
 可用论文材料（来自主锚论文全文/摘要，仅供引用事实）:
 {materials[:6000]}
-{('多方调研资料（GitHub / 官方文档 / 技术博客；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}
+{('多方调研资料（GitHub / 官方文档 / 技术博客；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}{draft_block}
 {('【本轮必须修的问题（来自结构校验/审稿）】' + chr(10) + fix_hint) if fix_hint else ''}
 
 输出本节正文（Markdown，不要 ## 标题）："""
@@ -588,7 +798,337 @@ def assemble(
     parts.append("")
 
     text = "\n".join(parts)
-    # 占位符留到汇总层替换成真实图片，残留由 _inject_figures 统一清理
+    # 占位符留到汇总层替换成真实图片，残留由 _inject_figures 与 postprocess_draft 统一清理
     text = _tidy_figures(text)
     text = _drop_dangling_refs(text)
     return text
+
+
+# ---------------------------------------------------------------------------
+# 确定性后处理器（10ms、零 LLM 成本）：在 check_mermaid 与 review 前自动消机械瑕疵
+# ---------------------------------------------------------------------------
+
+_MERMAID_SKIP_LINE_RE = re.compile(
+    r"^\s*(?:%%|subgraph\b|end\b|style\b|classDef\b|class\b|linkStyle\b|click\b|direction\b)"
+)
+_CJK_OR_SPECIAL_BRACKET_RE = re.compile(r"[\u4e00-\u9fff{}():;/%&+=,<>|@#!?~`]")
+_CJK_OR_SPECIAL_CURLY_RE = re.compile(r"[\u4e00-\u9fff()\[\]:;/%&+=,<>|@#!?~`]")
+_CJK_OR_SPECIAL_PAREN_RE = re.compile(r"[\u4e00-\u9fff{}\[\]:;/%&+=,<>|@#!?~`]")
+_TABLE_CAPTION_RE = re.compile(
+    r"^(\s*(?:#{3,6}\s+)?(?:\*\*|\*)?(?:表|Table)\s*)(\d+)(\s*(?:[：:.、\-—].*|\*{1,2})?)\s*$"
+)
+_MD_TABLE_HEADER_RE = re.compile(r"^\s*\|.+\|\s*$")
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|[\s:|-]+\|\s*$")
+
+
+def _split_frontmatter_raw(markdown: str) -> tuple[str, str]:
+    """按原文切分 frontmatter（包含 --- 分隔符）与正文，保证 YAML 头逐字节不变。"""
+    if not markdown.startswith("---"):
+        return "", markdown
+    m = re.match(r"^---\r?\n.*?\r?\n---(?:\r?\n|$)", markdown, flags=re.S)
+    if not m:
+        return "", markdown
+    return markdown[: m.end()], markdown[m.end() :]
+
+
+def _in_double_quotes(text: str, pos: int) -> bool:
+    """判断 pos 位置是否位于未转义的双引号字符串内部。"""
+    in_q = False
+    esc = False
+    for ch in text[:pos]:
+        if esc:
+            esc = False
+            continue
+        if ch == "\\":
+            esc = True
+            continue
+        if ch == '"':
+            in_q = not in_q
+    return in_q
+
+
+def _quote_mermaid_line(line: str) -> str:
+    """对单行 flowchart/graph 语句中含中文或特殊字符的未加引号节点标签自动加引号。"""
+    if not line.strip() or _MERMAID_SKIP_LINE_RE.match(line):
+        return line
+
+    def _safe(text: str) -> str:
+        return text.replace('"', "'")
+
+    # 1) 方括号节点 ID[label]（保留 [[子流程]]、[(数据库)]、[/平行四边形/]、已加引号 ["..."]）
+    def _repl_bracket(m: re.Match[str]) -> str:
+        if _in_double_quotes(line, m.start()):
+            return m.group(0)
+        node_id, inner = m.group(1), m.group(2)
+        if m.end() < len(line) and line[m.end()] == "]":
+            return m.group(0)
+        s = inner.strip()
+        if not s:
+            return m.group(0)
+        if s.startswith('"') and s.endswith('"'):
+            return m.group(0)
+        if (
+            (s.startswith("(") and s.endswith(")"))
+            or (s.startswith("/") and s.endswith("/"))
+            or (s.startswith("\\") and s.endswith("\\"))
+            or (s.startswith("/") and s.endswith("\\"))
+            or (s.startswith("\\") and s.endswith("/"))
+        ):
+            return m.group(0)
+        if _CJK_OR_SPECIAL_BRACKET_RE.search(s):
+            return f'{node_id}["{_safe(s)}"]'
+        return m.group(0)
+
+    out = re.sub(r"(?<![A-Za-z0-9_\[])([A-Za-z0-9_]+)\[([^\]\[\n]+)\]", _repl_bracket, line)
+
+    # 2) 花括号判定节点 ID{label}（保留 {{六边形}}、已加引号 {"..."}，跳过已位于引号内的内容）
+    def _repl_curly(m: re.Match[str]) -> str:
+        if _in_double_quotes(out, m.start()):
+            return m.group(0)
+        node_id, inner = m.group(1), m.group(2)
+        if m.end() < len(out) and out[m.end()] == "}":
+            return m.group(0)
+        s = inner.strip()
+        if not s or (s.startswith('"') and s.endswith('"')):
+            return m.group(0)
+        if _CJK_OR_SPECIAL_CURLY_RE.search(s):
+            return f'{node_id}{{"{_safe(s)}"}}'
+        return m.group(0)
+
+    out = re.sub(r"(?<![A-Za-z0-9_\{])([A-Za-z0-9_]+)\{([^\}\{\n]+)\}", _repl_curly, out)
+
+    # 3) 圆括号圆角节点 ID(label)（保留 ((圆形))、([跑道形])、[(数据库)]、已加引号 ("...")，跳过引号内）
+    def _repl_paren(m: re.Match[str]) -> str:
+        if _in_double_quotes(out, m.start()):
+            return m.group(0)
+        node_id, inner = m.group(1), m.group(2)
+        if m.end() < len(out) and out[m.end()] in (")", "]"):
+            return m.group(0)
+        s = inner.strip()
+        if not s or (s.startswith('"') and s.endswith('"')):
+            return m.group(0)
+        if s.startswith("[") and s.endswith("]"):
+            return m.group(0)
+        if _CJK_OR_SPECIAL_PAREN_RE.search(s):
+            return f'{node_id}("{_safe(s)}")'
+        return m.group(0)
+
+    out = re.sub(r"(?<![A-Za-z0-9_\[\(])([A-Za-z0-9_]+)\(([^\)\(\n]+)\)", _repl_paren, out)
+    return out
+
+
+def fix_mermaid_node_labels(body: str) -> str:
+    """自动给 flowchart/graph mermaid 中未加引号的中文/特殊字符节点标签套上双引号。"""
+    def _fix_block(m: re.Match[str]) -> str:
+        fence_open, code, fence_close = m.group(1), m.group(2), m.group(3)
+        lines = code.splitlines(keepends=True)
+        head_idx = -1
+        head = ""
+        for idx, ln in enumerate(lines):
+            if ln.strip():
+                head_idx = idx
+                head = ln.strip()
+                break
+        if head_idx < 0 or not (head.startswith("flowchart ") or head.startswith("graph ")):
+            return m.group(0)
+        fixed = list(lines[: head_idx + 1])
+        for ln in lines[head_idx + 1 :]:
+            eol = "\r\n" if ln.endswith("\r\n") else ("\n" if ln.endswith("\n") else "")
+            core = ln[: -len(eol)] if eol else ln
+            fixed.append(_quote_mermaid_line(core) + eol)
+        return fence_open + "".join(fixed) + fence_close
+
+    return re.sub(r"(```mermaid[ \t]*\r?\n)(.*?)(```)", _fix_block, body, flags=re.S)
+
+
+def renumber_markdown_tables(body: str) -> str:
+    """若正文里的「表 1 / 表 1」编号出现重复或乱序，确定性按出现顺序重排为表 1、表 2…"""
+    lines = body.splitlines(keepends=True)
+    in_fence = False
+    sec_idx = 0
+    captions: list[tuple[int, int, str, int, str, str]] = []  # (line_i, sec_idx, prefix, orig_num, suffix, eol)
+
+    for i, raw in enumerate(lines):
+        eol = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        ln = raw[: -len(eol)] if eol else raw
+        stripped = ln.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        if stripped.startswith("## "):
+            sec_idx += 1
+            continue
+        m = _TABLE_CAPTION_RE.match(ln)
+        if not m:
+            continue
+        prefix, num_str, suffix = m.group(1), m.group(2), m.group(3)
+        # 裸「表 1」（无冒号说明）只在紧邻 Markdown 表格（前后 3 行内）时视为表题，避免误伤普通句子
+        has_punct = bool(re.search(r"[：:.、\-—]", suffix))
+        if not has_punct:
+            near_table = False
+            for j in range(max(0, i - 3), min(len(lines), i + 4)):
+                if _MD_TABLE_HEADER_RE.match(lines[j]) and j + 1 < len(lines) and _MD_TABLE_SEP_RE.match(lines[j + 1]):
+                    near_table = True
+                    break
+            if not near_table:
+                continue
+        captions.append((i, sec_idx, prefix, int(num_str), suffix, eol))
+
+    if len(captions) < 2:
+        return body
+
+    orig_nums = [c[3] for c in captions]
+    if orig_nums == list(range(1, len(captions) + 1)):
+        return body
+
+    # 记录每节的表号变化（仅当该节唯一一张表改号时，保守同步本节内局部指代）
+    sec_changes: dict[int, list[tuple[int, int]]] = {}
+    for new_num, (line_i, s_idx, prefix, old_num, suffix, eol) in enumerate(captions, 1):
+        lines[line_i] = f"{prefix}{new_num}{suffix}{eol}"
+        if old_num != new_num:
+            sec_changes.setdefault(s_idx, []).append((old_num, new_num))
+
+    # 保守更新同一小节内的局部指代（排除「前文/前述/上文/上述表 N」这类跨节回指）
+    single_map = {s: chg[0] for s, chg in sec_changes.items() if len(chg) == 1}
+    if single_map:
+        caption_lines = {c[0] for c in captions}
+        in_fence = False
+        cur_sec = 0
+        for i, raw in enumerate(lines):
+            stripped = raw.strip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+            if stripped.startswith("## "):
+                cur_sec += 1
+                continue
+            if i in caption_lines or cur_sec not in single_map:
+                continue
+            old_n, new_n = single_map[cur_sec]
+            lines[i] = re.sub(
+                rf"(?<!前文)(?<!前述)(?<!上文)(?<!上述)(本节表|下表|见表|如表)(\s*){old_n}(?!\d)",
+                rf"\g<1>\g<2>{new_n}",
+                raw,
+            )
+
+    return "".join(lines)
+
+
+def strip_stray_artifacts(body: str) -> str:
+    """清理残留 <!-- FIGURE --> 占位符与悬空未展开的冒号引导句/空子标题。"""
+    lines = body.splitlines(keepends=True)
+    cleaned_lines: list[str] = []
+    in_fence = False
+
+    # 1) 去除代码块之外的残留 <!-- FIGURE ... --> 占位符
+    for raw in lines:
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            cleaned_lines.append(raw)
+            continue
+        if in_fence:
+            cleaned_lines.append(raw)
+            continue
+        if re.fullmatch(r"<!--\s*FIGURE\b[^>]*-->", stripped, flags=re.I):
+            continue
+        if re.search(r"<!--\s*FIGURE\b[^>]*-->", raw, flags=re.I):
+            raw = re.sub(r"[ \t]*<!--\s*FIGURE\b[^>]*-->[ \t]*", "", raw, flags=re.I)
+        cleaned_lines.append(raw)
+
+    # 2) 清理悬空冒号引导句或空子标题（后面仅跟空行，紧接着下一个 # 标题 / --- / EOF）
+    in_fence_flags: list[bool] = []
+    in_fence = False
+    for raw in cleaned_lines:
+        if raw.strip().startswith("```"):
+            in_fence_flags.append(True)
+            in_fence = not in_fence
+        else:
+            in_fence_flags.append(in_fence)
+
+    def _next_nonblank(start: int) -> str:
+        for k in range(start, len(cleaned_lines)):
+            s = cleaned_lines[k].strip()
+            if s:
+                return s
+        return ""
+
+    out: list[str] = []
+    for i, raw in enumerate(cleaned_lines):
+        if in_fence_flags[i]:
+            out.append(raw)
+            continue
+        eol = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        ln = raw[: -len(eol)] if eol else raw
+        s = ln.strip()
+        if not s:
+            out.append(raw)
+            continue
+        # 去掉包裹加粗/斜体后检查是否以冒号结尾
+        unwrapped = re.sub(r"\*{1,2}$", "", s).rstrip()
+        ends_colon = unwrapped.endswith("：") or unwrapped.endswith(":")
+        # 排除纯 URL / 时间戳 / 表格 / 列表项 / 引用块 / 二级章节大标题（##）
+        is_excluded = (
+            s.startswith(("## ", "|", "- ", "* ", "> ", "!["))
+            or bool(re.match(r"^\d+\.\s", s))
+            or unwrapped.endswith(("http:", "https:"))
+        )
+        if ends_colon and not is_excluded:
+            nxt = _next_nonblank(i + 1)
+            if (not nxt) or nxt.startswith("#") or nxt == "---":
+                # 空子标题（### xxx：）或纯加粗引导行（**要点如下：**）整行删
+                if s.startswith("#") or (s.startswith("**") and s.endswith("**")):
+                    continue
+                # 普通段落：若有多句，仅删最后一句悬空引导句；仅一句则整行删
+                sents = re.split(r"(?<=[。！？])", ln)
+                if len(sents) > 1:
+                    kept = "".join(sents[:-1]).rstrip()
+                    if kept:
+                        out.append(kept + eol)
+                continue
+        out.append(raw)
+
+    # 3) 压缩代码块之外的 3+ 连续空行为 2 换行
+    final_lines: list[str] = []
+    in_fence = False
+    blank_run = 0
+    for raw in out:
+        s = raw.strip()
+        if s.startswith("```"):
+            in_fence = not in_fence
+            blank_run = 0
+            final_lines.append(raw)
+            continue
+        if in_fence:
+            final_lines.append(raw)
+            continue
+        if not s:
+            blank_run += 1
+            if blank_run <= 1:
+                final_lines.append(raw)
+            continue
+        blank_run = 0
+        final_lines.append(raw)
+
+    return "".join(final_lines)
+
+
+def postprocess_draft(markdown: str) -> str:
+    """汇总后、结构闸与审稿前的确定性 Python 后处理器（10ms、零 LLM 成本）。
+
+    1. 保留 YAML frontmatter 原样；
+    2. 自动给 flowchart/graph mermaid 中未加引号的中文/特殊字符节点标签加引号；
+    3. 自动重排重复/乱序的 Markdown 表编号（表 1 / 表 1 → 表 1 / 表 2）；
+    4. 清理残留 <!-- FIGURE --> 占位符与悬空未展开的冒号引导句/空子标题。
+    """
+    if not markdown:
+        return markdown
+    fm, body = _split_frontmatter_raw(markdown)
+    body = fix_mermaid_node_labels(body)
+    body = renumber_markdown_tables(body)
+    body = strip_stray_artifacts(body)
+    return fm + body

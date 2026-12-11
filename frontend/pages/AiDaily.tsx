@@ -191,8 +191,10 @@ const AiDaily: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [selectedError, setSelectedError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
-  // 十五期：支持 ?p= 归档深链——归档页的日期按钮跳 #/ai-daily?p=<encoded path>
+  // 十五期 + Phase 3：支持 ?p= 归档深链（BrowserRouter 优先读 search，保留 hash 兜底兼容老链接）
   const initialPath = useMemo(() => {
+    const searchParam = new URLSearchParams(window.location.search).get('p');
+    if (searchParam) return searchParam;
     const match = window.location.hash.match(/[?&]p=([^&]+)/);
     return match ? decodeURIComponent(match[1]) : '/data/ai-daily.json';
   }, []);

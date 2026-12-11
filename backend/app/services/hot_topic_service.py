@@ -13,13 +13,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, bindparam, func, literal_column, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, noload, selectinload
 from slugify import slugify
 
+from ..core.config import settings
 from ..models.article import Article, Tag
-from ..models.hot_topic import HotTopic, HotTopicSource, HotFetchJob
+from ..models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotFetchJob
 from ..models.settings import SiteSetting
 from ..services.openai_service import OpenAIService
 
@@ -526,6 +527,26 @@ async def create_hot_topics_from_sources(
     }
 
 
+def build_hotspot_search_clause(search: str):
+    """构造热点全文检索条件：SQLite 且关键词 ≥ 3 字符走 FTS5 trigram，否则回退 LIKE。"""
+    cleaned = (search or "").strip()
+    if settings.DB_TYPE == "sqlite" and len(cleaned) >= 3:
+        escaped = '"' + cleaned.replace('"', '""') + '"'
+        fts_subquery = (
+            select(literal_column("rowid"))
+            .select_from(text("hot_topics_fts"))
+            .where(text("hot_topics_fts MATCH :fts_q").bindparams(fts_q=escaped))
+        )
+        return HotTopic.id.in_(fts_subquery)
+
+    like = f"%{cleaned}%"
+    return or_(
+        HotTopic.title.ilike(like),
+        HotTopic.summary.ilike(like),
+        HotTopic.analysis_md.ilike(like),
+    )
+
+
 async def list_hot_topics(
     db: AsyncSession,
     page: int,
@@ -538,6 +559,7 @@ async def list_hot_topics(
     from_date: Optional[date] = None,
     to_date: Optional[date] = None,
     primary_category: Optional[str] = None,
+    topic_tag: Optional[str] = None,
     sort: Optional[str] = None,
     admin_mode: bool = False,
 ):
@@ -545,7 +567,8 @@ async def list_hot_topics(
     normalized_page_size = max(1, min(page_size or HOTSPOT_PAGE_SIZE_DEFAULT, HOTSPOT_PAGE_SIZE_MAX))
     normalized_sort = _normalize_sort(sort)
 
-    base_query = select(HotTopic.id, HotTopic.heat_score, HotTopic.published_at, HotTopic.topic_date)
+    # 仅投影 HotTopic.id 以 100% 命中复合覆盖索引，避免扫主表大行
+    base_query = select(HotTopic.id)
     requires_dedup = False
 
     if not admin_mode:
@@ -554,14 +577,7 @@ async def list_hot_topics(
         base_query = base_query.where(HotTopic.status == status_filter)
 
     if search:
-        like = f"%{search.strip()}%"
-        base_query = base_query.where(
-            or_(
-                HotTopic.title.ilike(like),
-                HotTopic.summary.ilike(like),
-                HotTopic.analysis_md.ilike(like),
-            )
-        )
+        base_query = base_query.where(build_hotspot_search_clause(search))
 
     if tag:
         requires_dedup = True
@@ -588,20 +604,17 @@ async def list_hot_topics(
         base_query = base_query.where(HotTopic.topic_date <= to_date)
     if primary_category:
         base_query = base_query.where(HotTopic.primary_category == primary_category.strip())
+    if topic_tag:
+        base_query = base_query.where(HotTopic.topic_tag == topic_tag.strip())
 
     if requires_dedup:
-        base_query = base_query.group_by(
-            HotTopic.id,
-            HotTopic.heat_score,
-            HotTopic.published_at,
-            HotTopic.topic_date,
-        )
+        base_query = base_query.group_by(HotTopic.id)
 
     if normalized_sort == "hottest":
+        # 严格对齐复合覆盖索引 ix_hot_topics_status_heat_pub_id，消除 TEMP B-TREE
         ordered_ids_query = base_query.order_by(
             HotTopic.heat_score.desc(),
             HotTopic.published_at.desc(),
-            HotTopic.topic_date.desc(),
             HotTopic.id.desc(),
         )
     else:
@@ -617,19 +630,41 @@ async def list_hot_topics(
             HotTopic.id.desc(),
         )
 
-    total = await db.scalar(select(func.count()).select_from(ordered_ids_query.order_by(None).subquery())) or 0
+    if requires_dedup:
+        total = await db.scalar(select(func.count()).select_from(base_query.subquery())) or 0
+    else:
+        total = await db.scalar(base_query.with_only_columns(func.count(HotTopic.id))) or 0
 
     offset = (normalized_page - 1) * normalized_page_size
     page_ids_result = await db.execute(ordered_ids_query.offset(offset).limit(normalized_page_size))
-    page_rows = page_ids_result.all()
-    page_ids = [row[0] for row in page_rows]
+    page_ids = [row[0] for row in page_ids_result.all()]
 
     if not page_ids:
         return [], int(total)
 
+    # 显式列投影：严禁在列表查询读取 analysis_md / key_points_json 及无用关联
     query = (
         select(HotTopic)
-        .options(selectinload(HotTopic.sources), selectinload(HotTopic.tags))
+        .options(
+            load_only(
+                HotTopic.id,
+                HotTopic.topic_date,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.summary,
+                HotTopic.heat_score,
+                HotTopic.status,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.published_at,
+                HotTopic.article_id,
+                HotTopic.created_at,
+            ),
+            selectinload(HotTopic.sources),
+            selectinload(HotTopic.tags),
+            noload(HotTopic.article),
+            noload(HotTopic.creator),
+        )
         .where(HotTopic.id.in_(page_ids))
     )
     result = await db.execute(query)
@@ -639,10 +674,57 @@ async def list_hot_topics(
     return ordered_items, int(total)
 
 
+async def get_hot_topic_body(db: AsyncSession, topic_id: int) -> Optional[HotTopicBody]:
+    """按主键读取垂直正文表 hot_topic_bodies（未回填时返回 None）。"""
+    result = await db.execute(select(HotTopicBody).where(HotTopicBody.topic_id == topic_id))
+    return result.scalar_one_or_none()
+
+
+async def get_adjacent_hot_topics(
+    db: AsyncSession,
+    topic: HotTopic,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """通过复合索引快速点查上一篇（更新）/ 下一篇（更旧）已发布热点。"""
+    prev_stmt = (
+        select(HotTopic.id, HotTopic.title, HotTopic.slug)
+        .where(HotTopic.status == "published")
+        .where(
+            or_(
+                HotTopic.created_at > topic.created_at,
+                and_(HotTopic.created_at == topic.created_at, HotTopic.id > topic.id),
+            )
+        )
+        .order_by(HotTopic.created_at.asc(), HotTopic.id.asc())
+        .limit(1)
+    )
+    next_stmt = (
+        select(HotTopic.id, HotTopic.title, HotTopic.slug)
+        .where(HotTopic.status == "published")
+        .where(
+            or_(
+                HotTopic.created_at < topic.created_at,
+                and_(HotTopic.created_at == topic.created_at, HotTopic.id < topic.id),
+            )
+        )
+        .order_by(HotTopic.created_at.desc(), HotTopic.id.desc())
+        .limit(1)
+    )
+    prev_row = (await db.execute(prev_stmt)).first()
+    next_row = (await db.execute(next_stmt)).first()
+    prev_item = {"id": prev_row.id, "title": prev_row.title, "slug": prev_row.slug} if prev_row else None
+    next_item = {"id": next_row.id, "title": next_row.title, "slug": next_row.slug} if next_row else None
+    return prev_item, next_item
+
+
 async def get_hot_topic_detail(db: AsyncSession, topic_id: int, admin_mode: bool = False) -> Optional[HotTopic]:
     result = await db.execute(
         select(HotTopic)
-        .options(selectinload(HotTopic.sources), selectinload(HotTopic.tags))
+        .options(
+            selectinload(HotTopic.sources),
+            selectinload(HotTopic.tags),
+            noload(HotTopic.article),
+            noload(HotTopic.creator),
+        )
         .where(HotTopic.id == topic_id)
     )
     topic = result.scalar_one_or_none()

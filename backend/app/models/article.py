@@ -182,3 +182,26 @@ class ArticleLike(Base):
     
     # 关联
     article: Mapped["Article"] = relationship("Article", back_populates="likes")
+
+
+class ArticleBody(Base):
+    """文章垂直正文与预渲染表（与元数据主表物理分离）"""
+
+    __tablename__ = "article_bodies"
+
+    article_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("articles.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    content_md: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rendered_html: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    toc_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.now,
+        onupdate=datetime.now,
+        nullable=False,
+    )
+

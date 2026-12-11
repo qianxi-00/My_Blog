@@ -2,22 +2,31 @@
 文章 API
 """
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from datetime import datetime
 import asyncio
 import hashlib
+import json
+import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_
-from sqlalchemy.orm import selectinload
+from sqlalchemy import and_, delete, select, func, or_
+from sqlalchemy.orm import load_only, noload, selectinload
 
+from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.database import get_db
 from ...core.deps import get_current_admin, get_current_admin_optional
 from ...core.config import settings
-from ...core.redis import cache_get, cache_set, cache_delete, cache_delete_pattern, CacheKeys
+from ...core.redis import (
+    CacheKeys,
+    cache_delete,
+    cache_delete_pattern,
+    cache_get_bytes,
+    cache_set_bytes,
+)
 from ...models.user import User
-from ...models.article import Article, Tag, ArticleTag, ArticleLike
+from ...models.article import Article, ArticleBody, Tag, ArticleTag, ArticleLike
 from ...models.subscriber import Subscriber
 from ...schemas.article import (
     ArticleCreate, ArticleUpdate, ArticlePublish,
@@ -27,24 +36,145 @@ from ...schemas.article import (
     ArticleSeriesItem, ArticleReviewAction,
 )
 from ...schemas.common import PaginatedResponse
+from ...services.cache_purge import purge_article, schedule_purge
 from ...services.markdown_service import parse_markdown, extract_frontmatter, estimate_read_time
 from ...services.email_service import email_service
 from ...services.notification_service import create_notification
 from ...services.openai_service import OpenAIService
 from ...core.prompt import SYSTEM_PROMPT_ARTICLE_SUMMARY
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def _invalidate_article_caches(article_id: int = None):
+def _article_list_options():
+    """文章列表显式列投影：禁止读取 content_md / content_html / toc_html / ai_intro 及多余关联。"""
+    return (
+        load_only(
+            Article.id,
+            Article.title,
+            Article.slug,
+            Article.summary,
+            Article.cover_image,
+            Article.category,
+            Article.author_id,
+            Article.status,
+            Article.review_note,
+            Article.is_pinned,
+            Article.published_at,
+            Article.read_time_minutes,
+            Article.view_count,
+            Article.like_count,
+            Article.comment_count,
+            Article.created_at,
+        ),
+        selectinload(Article.author),
+        selectinload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _article_detail_options():
+    """文章详情关联选项：避免 Article.comments/images/likes 触发无用 selectin 查询。"""
+    return (
+        selectinload(Article.author),
+        selectinload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _parse_toc_json(raw: Any) -> List[Dict[str, Any]]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+async def _get_article_body(db: AsyncSession, article_id: int) -> Optional[ArticleBody]:
+    result = await db.execute(select(ArticleBody).where(ArticleBody.article_id == article_id))
+    return result.scalar_one_or_none()
+
+
+async def _get_adjacent_articles(
+    db: AsyncSession,
+    article: Article,
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """基于复合索引快速点查上一篇（更新）/ 下一篇（更旧）已发布文章。"""
+    ref_dt = article.published_at or article.created_at
+    if ref_dt is None:
+        return None, None
+
+    prev_stmt = (
+        select(Article.id, Article.title, Article.slug)
+        .where(Article.status == "published")
+        .where(Article.published_at.isnot(None))
+        .where(
+            or_(
+                Article.published_at > ref_dt,
+                and_(Article.published_at == ref_dt, Article.id > article.id),
+            )
+        )
+        .order_by(Article.published_at.asc(), Article.created_at.asc(), Article.id.asc())
+        .limit(1)
+    )
+    next_stmt = (
+        select(Article.id, Article.title, Article.slug)
+        .where(Article.status == "published")
+        .where(Article.published_at.isnot(None))
+        .where(
+            or_(
+                Article.published_at < ref_dt,
+                and_(Article.published_at == ref_dt, Article.id < article.id),
+            )
+        )
+        .order_by(Article.published_at.desc(), Article.created_at.desc(), Article.id.desc())
+        .limit(1)
+    )
+    prev_row = (await db.execute(prev_stmt)).first()
+    next_row = (await db.execute(next_stmt)).first()
+    prev_item = {"id": prev_row.id, "title": prev_row.title, "slug": prev_row.slug} if prev_row else None
+    next_item = {"id": next_row.id, "title": next_row.title, "slug": next_row.slug} if next_row else None
+    return prev_item, next_item
+
+
+async def _invalidate_article_caches(article_id: int = None, slug: Optional[str] = None):
     """清除文章相关缓存"""
     await cache_delete_pattern("articles:list:*")
     await cache_delete_pattern("articles:series:*")
+    await cache_delete_pattern("articles:slug:*")
     await cache_delete(CacheKeys.ARTICLES_TAGS)
     await cache_delete(CacheKeys.ARTICLES_CATEGORIES)
     await cache_delete(CacheKeys.ARTICLES_ARCHIVES)
+    await cache_delete(CacheKeys.STATS_HOME_BOOTSTRAP)
+    await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
     if article_id:
         await cache_delete(CacheKeys.article_detail(article_id))
+    if slug:
+        await cache_delete(CacheKeys.article_slug(slug))
+
+
+async def _best_effort_materialize_article(db: AsyncSession, article_id: Optional[int] = None) -> None:
+    try:
+        from ...services import prerender_service
+        if article_id is not None:
+            await prerender_service.materialize_article(db, article_id)
+        else:
+            await prerender_service.materialize_global_snapshots(db)
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("materialize_article(%s) 失败: %s", article_id, exc)
 
 
 def get_user_identifier(request: Request) -> str:
@@ -57,6 +187,8 @@ def get_user_identifier(request: Request) -> str:
 
 @router.get("", response_model=PaginatedResponse[ArticleListResponse])
 async def get_articles(
+    request: Request,
+    response: Response,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     category: Optional[str] = None,
@@ -72,45 +204,49 @@ async def get_articles(
     获取文章列表（分页）
     公开访问只能看到已发布的文章，管理员可以看到所有文章
     """
-    # 仅对公开访问缓存
     cache_key = None
-    if admin is None:
+    if admin is not None:
+        set_private_no_store(response)
+    else:
         cache_key = CacheKeys.articles_list(
             page=page, page_size=page_size, category=category,
             tag=tag, search=search, sort_by=sort_by, sort_order=sort_order
         )
-        cached = await cache_get(cache_key)
-        if cached:
-            return cached
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
 
-    query = select(Article).options(
-        selectinload(Article.author),
-        selectinload(Article.tags)
-    )
-    
+    # 先按轻量条件统计总数与排序分页，严禁把大正文包进 count 子查询
+    base_id_query = select(Article.id)
+    query = select(Article).options(*_article_list_options())
+
     # 权限过滤：非管理员只能看已发布的文章
     if admin is None:
+        base_id_query = base_id_query.where(Article.status == "published")
         query = query.where(Article.status == "published")
     elif status_filter:
+        base_id_query = base_id_query.where(Article.status == status_filter)
         query = query.where(Article.status == status_filter)
-    
+
     # 分类过滤
     if category:
+        base_id_query = base_id_query.where(Article.category == category)
         query = query.where(Article.category == category)
-    
+
     # 标签过滤
     if tag:
+        base_id_query = base_id_query.join(ArticleTag).join(Tag).where(Tag.name == tag)
         query = query.join(ArticleTag).join(Tag).where(Tag.name == tag)
-    
+
     # 搜索
     if search:
-        query = query.where(
-            or_(
-                Article.title.ilike(f"%{search}%"),
-                Article.summary.ilike(f"%{search}%")
-            )
+        search_cond = or_(
+            Article.title.ilike(f"%{search}%"),
+            Article.summary.ilike(f"%{search}%")
         )
-    
+        base_id_query = base_id_query.where(search_cond)
+        query = query.where(search_cond)
+
     # 排序
     is_asc = sort_order == "asc"
     if sort_by == "views":
@@ -118,77 +254,79 @@ async def get_articles(
     elif sort_by == "likes":
         query = query.order_by(Article.like_count.asc() if is_asc else Article.like_count.desc())
     else:
-        # 默认按发布时间/创建时间
         if is_asc:
             query = query.order_by(Article.published_at.asc(), Article.created_at.asc())
         else:
             query = query.order_by(Article.published_at.desc(), Article.created_at.desc())
-    
+
     # 统计总数
-    count_query = select(func.count()).select_from(query.subquery())
-    total_result = await db.execute(count_query)
-    total = total_result.scalar() or 0
-    
+    if tag:
+        total = await db.scalar(select(func.count()).select_from(base_id_query.subquery())) or 0
+    else:
+        total = await db.scalar(base_id_query.with_only_columns(func.count(Article.id))) or 0
+
     # 分页
     offset = (page - 1) * page_size
     query = query.offset(offset).limit(page_size)
-    
+
     result = await db.execute(query)
     articles = result.scalars().all()
-    
+
     resp = PaginatedResponse(
         data=[ArticleListResponse.model_validate(a) for a in articles],
-        total=total,
+        total=int(total),
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size
+        total_pages=(int(total) + page_size - 1) // page_size
     )
     if cache_key:
-        await cache_set(cache_key, resp.model_dump(), ttl=120)
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
+        return build_public_json_response(request, raw_bytes, etag)
     return resp
 
 
 @router.get("/tags", response_model=List[TagResponse])
 async def get_tags(
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """
     获取所有标签（仅返回至少有一篇已发布文章的标签）
     """
-    cached = await cache_get(CacheKeys.ARTICLES_TAGS)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(CacheKeys.ARTICLES_TAGS)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
-    # NOTE: 使用纯 ORM 查询过滤掉没有已发布文章的标签
     from sqlalchemy import column, table
     article_tags = table("article_tags", column("article_id"), column("tag_id"))
-    
+
     subquery = (
         select(article_tags.c.tag_id)
         .join(Article, Article.id == article_tags.c.article_id)
         .where(Article.status == "published")
         .distinct()
     )
-    
+
     result = await db.execute(
         select(Tag).where(Tag.id.in_(subquery)).order_by(Tag.name)
     )
     tags = result.scalars().all()
-    resp = [TagResponse.model_validate(t).model_dump() for t in tags]
-    await cache_set(CacheKeys.ARTICLES_TAGS, resp, ttl=300)
-    return resp
+    resp = [TagResponse.model_validate(t).model_dump(mode="json") for t in tags]
+    raw_bytes, etag = await cache_set_bytes(CacheKeys.ARTICLES_TAGS, resp, ttl=300)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/categories", response_model=List[CategoryCount])
 async def get_categories(
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """
     获取所有分类及文章数
     """
-    cached = await cache_get(CacheKeys.ARTICLES_CATEGORIES)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(CacheKeys.ARTICLES_CATEGORIES)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
     result = await db.execute(
         select(Article.category, func.count(Article.id))
@@ -197,68 +335,64 @@ async def get_categories(
         .group_by(Article.category)
     )
     categories = result.all()
-    resp = [CategoryCount(category=c[0], count=c[1]).model_dump() for c in categories]
-    await cache_set(CacheKeys.ARTICLES_CATEGORIES, resp, ttl=300)
-    return resp
+    resp = [CategoryCount(category=c[0], count=int(c[1])).model_dump(mode="json") for c in categories]
+    raw_bytes, etag = await cache_set_bytes(CacheKeys.ARTICLES_CATEGORIES, resp, ttl=300)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/archives", response_model=List[ArchiveGroup])
 async def get_archives(
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """
     获取归档数据（按年月分组）
     """
-    cached = await cache_get(CacheKeys.ARTICLES_ARCHIVES)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(CacheKeys.ARTICLES_ARCHIVES)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
+    # 显式列投影：只取 5 个归档字段，绝不读 5MB content_md/content_html/toc_html 及关联表
     result = await db.execute(
-        select(Article)
+        select(Article.id, Article.title, Article.slug, Article.published_at, Article.category)
         .where(Article.status == "published")
-        .order_by(Article.published_at.desc())
+        .order_by(Article.published_at.desc(), Article.created_at.desc())
     )
-    articles = result.scalars().all()
-    
-    # 按年月分组
-    archives_dict = {}
-    for article in articles:
-        if article.published_at:
-            year = article.published_at.year
-            month = article.published_at.month
-            key = (year, month)
-            
-            if key not in archives_dict:
-                archives_dict[key] = []
-            
-            archives_dict[key].append(ArchiveItem(
-                id=article.id,
-                title=article.title,
-                slug=article.slug,
-                published_at=article.published_at,
-                category=article.category
+    rows = result.all()
+
+    archives_dict: Dict[Tuple[int, int], List[ArchiveItem]] = {}
+    for row in rows:
+        if row.published_at:
+            key = (row.published_at.year, row.published_at.month)
+            archives_dict.setdefault(key, []).append(ArchiveItem(
+                id=row.id,
+                title=row.title,
+                slug=row.slug,
+                published_at=row.published_at,
+                category=row.category
             ))
-    
+
     resp = [
-        ArchiveGroup(year=key[0], month=key[1], articles=items).model_dump()
+        ArchiveGroup(year=key[0], month=key[1], articles=items).model_dump(mode="json")
         for key, items in sorted(archives_dict.items(), reverse=True)
     ]
-    await cache_set(CacheKeys.ARTICLES_ARCHIVES, resp, ttl=600)
-    return resp
+    raw_bytes, etag = await cache_set_bytes(CacheKeys.ARTICLES_ARCHIVES, resp, ttl=600)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/series/{category}", response_model=List[ArticleSeriesItem])
 async def get_series_articles(
     category: str,
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     """
     获取指定分类下的系列文章列表
     """
     cache_key = f"articles:series:{category}"
-    cached = await cache_get(cache_key)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
     result = await db.execute(
         select(Article.id, Article.title, Article.slug, Article.published_at, Article.category)
@@ -267,7 +401,7 @@ async def get_series_articles(
         .order_by(Article.published_at.asc())
     )
     articles = result.all()
-    
+
     resp = [
         ArticleSeriesItem(
             id=a.id,
@@ -275,16 +409,17 @@ async def get_series_articles(
             slug=a.slug,
             published_at=a.published_at,
             category=a.category
-        ).model_dump()
+        ).model_dump(mode="json")
         for a in articles
     ]
-    
-    await cache_set(cache_key, resp, ttl=600)
-    return resp
+
+    raw_bytes, etag = await cache_set_bytes(cache_key, resp, ttl=600)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/review/pending", response_model=PaginatedResponse[ArticleListResponse])
 async def get_pending_review_articles(
+    response: Response,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -294,26 +429,27 @@ async def get_pending_review_articles(
     待审核用户投稿列表（2026-09-24 用户系统改造）
     注意：本路由必须注册在 /{article_id} 之前，否则 "review" 会被当成文章 ID
     """
-    query = (
-        select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
-        .where(Article.status == "pending_review")
-    )
-
+    set_private_no_store(response)
     total = (await db.execute(
-        select(func.count()).select_from(query.order_by(None).subquery())
+        select(func.count(Article.id)).where(Article.status == "pending_review")
     )).scalar() or 0
 
-    query = query.order_by(Article.updated_at.asc(), Article.id.asc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
+    query = (
+        select(Article)
+        .options(*_article_list_options())
+        .where(Article.status == "pending_review")
+        .order_by(Article.updated_at.asc(), Article.id.asc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    )
     articles = (await db.execute(query)).scalars().all()
 
     return PaginatedResponse(
         data=[ArticleListResponse.model_validate(a) for a in articles],
-        total=total,
+        total=int(total),
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size
+        total_pages=(int(total) + page_size - 1) // page_size
     )
 
 
@@ -322,6 +458,7 @@ async def review_article(
     article_id: int,
     review_data: ArticleReviewAction,
     background_tasks: BackgroundTasks,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
@@ -331,6 +468,7 @@ async def review_article(
     - approve：渲染 markdown、补 published_at、置 published，并按既有发布流程通知订阅者
     - reject：必须带 review_note，置 rejected（用户可在用户中心看到驳回理由并重新编辑）
     """
+    set_private_no_store(response)
     action = (review_data.action or "").strip().lower()
     if action not in ("approve", "reject"):
         raise HTTPException(
@@ -345,7 +483,7 @@ async def review_article(
 
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article_id)
     )
     article = result.scalar_one_or_none()
@@ -424,25 +562,40 @@ async def review_article(
             )
 
     await db.commit()
-    await _invalidate_article_caches(article.id)
+    await _invalidate_article_caches(article.id, article.slug)
+    await _best_effort_materialize_article(db, article.id)
+    schedule_purge(purge_article(article.id, article.slug))
 
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
-    return ArticleResponse.model_validate(article)
+    body = await _get_article_body(db, article.id)
+    return _article_response(article, admin, body=body)
 
 
-def _article_response(article: Article, admin: Optional[User]) -> ArticleResponse:
+def _article_response(
+    article: Article,
+    admin: Optional[User],
+    body: Optional[ArticleBody] = None,
+    prev_item: Optional[Dict[str, Any]] = None,
+    next_item: Optional[Dict[str, Any]] = None,
+) -> ArticleResponse:
     """构造文章详情响应。
 
-    公开访客不下发 content_html / toc_html：这两个字段是服务端渲染产物，
-    前端一律用 content_md 客户端渲染（MarkdownContent），带上只是白传
-    ~170KB（单篇响应 280KB → 110KB）。管理员保留，便于后台排查。
+    公开访客不下发遗留的 content_html / toc_html（改为由预渲染表提供 rendered_html / toc）。
+    管理员保留遗留字段便于后台排查。
     """
     resp = ArticleResponse.model_validate(article)
+    if body is not None:
+        if body.content_md:
+            resp.content_md = body.content_md
+        resp.rendered_html = body.rendered_html
+        resp.toc = _parse_toc_json(body.toc_json)
+    resp.prev = prev_item
+    resp.next = next_item
     if admin is None:
         resp.content_html = None
         resp.toc_html = None
@@ -452,23 +605,26 @@ def _article_response(article: Article, admin: Optional[User]) -> ArticleRespons
 @router.get("/slug/{slug}", response_model=ArticleResponse)
 async def get_article_by_slug(
     slug: str,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: Optional[User] = Depends(get_current_admin_optional)
 ):
     """
-    按 slug 获取文章详情
-
-    2026-09-30 补：前端 api/articles.ts 的 getArticleBySlug 与 ArticleDetail 的
-    `/#/article/:slug` 路由一直在调这个地址，但后端此前**没有这条路由**（恒 404）。
-
-    ⚠️ 必须注册在 `/{article_id}` 之前：后者声明为 int，会先把 "/slug/xxx" 吃掉并报 422。
-
-    另注：articles.slug 目前全站没有写入路径（建文时不设值，恒为 null），
-    所以在 slug 被真正启用前这条路由同样查不到东西——先补齐契约，别让前端静默失败。
+    按 slug 获取文章详情（纯只读 GET，浏览量改由 POST /api/v1/stats/beacon 异步批量落盘）
     """
+    cache_key: Optional[str] = None
+    if admin is not None:
+        set_private_no_store(response)
+    else:
+        cache_key = CacheKeys.article_slug(slug)
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
+
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.slug == slug)
     )
     article = result.scalar_one_or_none()
@@ -485,97 +641,108 @@ async def get_article_by_slug(
             detail="文章不存在"
         )
 
-    if article.status == "published":
-        article.view_count = int(article.view_count or 0) + 1
-        await db.commit()
-        # commit 后实例属性过期，序列化 updated_at 会触发懒加载（MissingGreenlet），
-        # 必须 refresh 一次把字段读回来。这是 DB 本地读，不走网络。
-        await db.refresh(article)
-
-    return _article_response(article, admin)
+    body = await _get_article_body(db, article.id)
+    prev_item, next_item = await _get_adjacent_articles(db, article)
+    resp = _article_response(article, admin, body=body, prev_item=prev_item, next_item=next_item)
+    if cache_key:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
+        return build_public_json_response(request, raw_bytes, etag)
+    return resp
 
 
 @router.get("/{article_id}", response_model=ArticleResponse)
 async def get_article(
     article_id: int,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: Optional[User] = Depends(get_current_admin_optional)
 ):
     """
-    获取文章详情
+    获取文章详情（纯只读 GET，严禁同步写 view_count 抢占 SQLite 写锁）
     """
+    cache_key: Optional[str] = None
+    if admin is not None:
+        set_private_no_store(response)
+    else:
+        cache_key = CacheKeys.article_detail(article_id)
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
+
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article_id)
     )
     article = result.scalar_one_or_none()
-    
+
     if not article:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
+
     # 非管理员只能查看已发布的文章
     if admin is None and article.status != "published":
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
-    # 增加浏览次数
-    if article.status == "published":
-        article.view_count = int(article.view_count or 0) + 1
-        await db.commit()
-        # commit 后实例属性过期，序列化 updated_at 会触发懒加载（MissingGreenlet），
-        # 必须 refresh 一次把字段读回来。这是 DB 本地读，不走网络。
-        await db.refresh(article)
 
-    return _article_response(article, admin)
+    body = await _get_article_body(db, article.id)
+    prev_item, next_item = await _get_adjacent_articles(db, article)
+    resp = _article_response(article, admin, body=body, prev_item=prev_item, next_item=next_item)
+    if cache_key:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
+        return build_public_json_response(request, raw_bytes, etag)
+    return resp
 
 
 @router.post("/{article_id}/like")
 async def like_article(
     article_id: int,
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db)
 ):
     """点赞文章"""
-    # 检查文章是否存在且已发布
+    set_private_no_store(response)
     result = await db.execute(
-        select(Article).where(Article.id == article_id).where(Article.status == "published")
+        select(Article)
+        .options(load_only(Article.id, Article.slug, Article.status, Article.like_count), noload(Article.author), noload(Article.tags), noload(Article.comments), noload(Article.images), noload(Article.likes))
+        .where(Article.id == article_id)
+        .where(Article.status == "published")
     )
     article = result.scalar_one_or_none()
-    
+
     if not article:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="文章不存在"
         )
-    
+
     user_id = get_user_identifier(request)
-    
-    # 检查是否已经点赞
+
     result = await db.execute(
         select(ArticleLike)
         .where(ArticleLike.article_id == article_id)
         .where(ArticleLike.user_identifier == user_id)
     )
     existing_like = result.scalar_one_or_none()
-    
+
     if existing_like:
-        # 取消点赞
         await db.delete(existing_like)
         article.like_count = max(0, article.like_count - 1)
         await db.commit()
+        await _invalidate_article_caches(article.id, article.slug)
         return {"message": "已取消点赞", "like_count": article.like_count, "liked": False}
     else:
-        # 添加点赞
         like = ArticleLike(article_id=article_id, user_identifier=user_id)
         db.add(like)
         article.like_count += 1
         await db.commit()
+        await _invalidate_article_caches(article.id, article.slug)
         return {"message": "点赞成功", "like_count": article.like_count, "liked": True}
 
 
@@ -583,36 +750,39 @@ async def like_article(
 async def get_article_like_status(
     article_id: int,
     request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db)
 ):
-    """获取文章点赞状态"""
+    """获取文章点赞状态（与访客 IP/UA 相关，严禁公共缓存）"""
+    set_private_no_store(response)
     user_id = get_user_identifier(request)
-    
+
     result = await db.execute(
         select(ArticleLike)
         .where(ArticleLike.article_id == article_id)
         .where(ArticleLike.user_identifier == user_id)
     )
     existing_like = result.scalar_one_or_none()
-    
-    # 获取当前点赞数
+
     result = await db.execute(
         select(Article.like_count).where(Article.id == article_id)
     )
     like_count = result.scalar() or 0
-    
+
     return {"liked": existing_like is not None, "like_count": like_count}
 
 
 @router.post("", response_model=ArticleResponse)
 async def create_article(
     article_data: ArticleCreate,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
     """
     创建文章
     """
+    set_private_no_store(response)
     # 解析 Markdown
     content_html, toc_html = parse_markdown(article_data.content_md)
     
@@ -672,25 +842,30 @@ async def create_article(
     # 重新加载关联
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
     
-    await _invalidate_article_caches(article.id)
-    return ArticleResponse.model_validate(article)
+    await _invalidate_article_caches(article.id, article.slug)
+    await _best_effort_materialize_article(db, article.id)
+    schedule_purge(purge_article(article.id, article.slug))
+    body = await _get_article_body(db, article.id)
+    return _article_response(article, admin, body=body)
 
 
 @router.put("/{article_id}", response_model=ArticleResponse)
 async def update_article(
     article_id: int,
     article_data: ArticleUpdate,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
     """
     更新文章（作者或超级管理员）
     """
+    set_private_no_store(response)
     result = await db.execute(
         select(Article)
         .options(selectinload(Article.tags))
@@ -748,24 +923,29 @@ async def update_article(
     # 重新加载关联
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
     
-    await _invalidate_article_caches(article.id)
-    return ArticleResponse.model_validate(article)
+    await _invalidate_article_caches(article.id, article.slug)
+    await _best_effort_materialize_article(db, article.id)
+    schedule_purge(purge_article(article.id, article.slug))
+    body = await _get_article_body(db, article.id)
+    return _article_response(article, admin, body=body)
 
 
 @router.delete("/{article_id}")
 async def delete_article(
     article_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
     """
     删除文章（作者或超级管理员）
     """
+    set_private_no_store(response)
     result = await db.execute(select(Article).where(Article.id == article_id))
     article = result.scalar_one_or_none()
     
@@ -782,10 +962,14 @@ async def delete_article(
             detail="权限不足"
         )
     
+    article_slug = article.slug
+    await db.execute(delete(ArticleBody).where(ArticleBody.article_id == article_id))
     await db.delete(article)
     await db.commit()
     
-    await _invalidate_article_caches(article_id)
+    await _invalidate_article_caches(article_id, article_slug)
+    await _best_effort_materialize_article(db, None)
+    schedule_purge(purge_article(article_id, article_slug))
     return {"message": "删除成功"}
 
 
@@ -794,15 +978,17 @@ async def publish_article(
     article_id: int,
     publish_data: ArticlePublish,
     background_tasks: BackgroundTasks,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
 ):
     """
     发布文章（作者或超级管理员）
     """
+    set_private_no_store(response)
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article_id)
     )
     article = result.scalar_one_or_none()
@@ -863,12 +1049,16 @@ async def publish_article(
     await db.commit()
     await db.refresh(article)
     
-    await _invalidate_article_caches(article.id)
-    return ArticleResponse.model_validate(article)
+    await _invalidate_article_caches(article.id, article.slug)
+    await _best_effort_materialize_article(db, article.id)
+    schedule_purge(purge_article(article.id, article.slug))
+    body = await _get_article_body(db, article.id)
+    return _article_response(article, admin, body=body)
 
 
 @router.post("/upload-markdown", response_model=ArticleResponse)
 async def upload_markdown(
+    response: Response,
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin)
@@ -876,6 +1066,7 @@ async def upload_markdown(
     """
     上传 Markdown 文件创建文章
     """
+    set_private_no_store(response)
     if not file.filename.endswith(".md"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -978,13 +1169,16 @@ async def upload_markdown(
     # 重新加载关联
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
     
-    await _invalidate_article_caches(article.id)
-    return ArticleResponse.model_validate(article)
+    await _invalidate_article_caches(article.id, article.slug)
+    await _best_effort_materialize_article(db, article.id)
+    schedule_purge(purge_article(article.id, article.slug))
+    article_body = await _get_article_body(db, article.id)
+    return _article_response(article, admin, body=article_body)
 
 
 @router.post("/generate-summary", response_model=SummaryGenerateResponse)

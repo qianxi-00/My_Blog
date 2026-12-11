@@ -1,20 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
-import MarkdownContent from '../components/MarkdownContent';
-import { extractHeadingsFromMarkdown } from '../components/MarkdownRenderer';
+import PreRenderedArticle from '../components/PreRenderedArticle';
 import HotspotFloatingToolbar from '../components/HotspotFloatingToolbar';
-import HotspotComments from '../components/HotspotComments';
+import { extractHeadingsFromMarkdown } from '../utils/headings';
 import { formatCompactNumber } from '../utils/helpers';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { sendViewBeacon } from '../api/stats';
 import {
-  getAdjacentPublishedHotspots,
-  getHotspotDetail,
-  getHotspotSources,
+  AdjacentHotspotItem,
+  getCachedHotspotDetail,
+  getHotspotDetailFast,
   HotTopicDetail,
-  HotTopicListItem,
   HotTopicSource,
+  prefetchHotspotDetail,
 } from '../api/hotspots';
+
+// 仅在缺失预渲染 rendered_html 时才按需加载重型 Markdown 解析器
+const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
+// 评论区依赖 MarkdownContent，延后到正文渲染后再挂载加载，绝不阻塞阅读首屏
+const LazyHotspotComments = lazyWithRetry(() => import('../components/HotspotComments'));
 
 const formatDateTime = (value?: string) => {
   if (!value) return '暂无';
@@ -23,15 +29,11 @@ const formatDateTime = (value?: string) => {
   return date.toLocaleString('zh-CN');
 };
 
-// 三十七期：详情页头部日期只显示到「日」。这里用字符串截取而不是 new Date()——
-// 后端返回的 ISO 串不带时区后缀，new Date() 会按本地时间解析（见 formatDateTime 的既有偏差）。
 const formatDateOnly = (value?: string) => {
   if (!value) return '';
   const datePart = value.slice(0, 10);
   return /^\d{4}-\d{2}-\d{2}$/.test(datePart) ? datePart.replace(/-/g, '/') : value;
 };
-
-// 热度会到几万且带小数（53632.82），压成 53.6K 避免溢出（千禧要求）
 
 const stripFrontmatter = (markdown?: string) => {
   if (!markdown) return '';
@@ -42,64 +44,102 @@ const HotspotDetail: React.FC = () => {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const [hotspot, setHotspot] = useState<HotTopicDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const numericId = id && !Number.isNaN(Number(id)) ? Number(id) : null;
+  const cachedInitial = numericId ? getCachedHotspotDetail(numericId) : undefined;
+
+  const [hotspot, setHotspot] = useState<HotTopicDetail | null>(
+    cachedInitial && cachedInitial.status === 'published' ? cachedInitial : null,
+  );
+  const [loading, setLoading] = useState(!cachedInitial);
   const [error, setError] = useState('');
-  const [sources, setSources] = useState<HotTopicSource[]>([]);
   const [copied, setCopied] = useState(false);
   const [activeHeading, setActiveHeading] = useState('');
-  const [previousItem, setPreviousItem] = useState<HotTopicListItem | null>(null);
-  const [nextItem, setNextItem] = useState<HotTopicListItem | null>(null);
+  const [commentsReady, setCommentsReady] = useState(false);
 
   useEffect(() => {
-    const fetchDetail = async () => {
-      if (!id || Number.isNaN(Number(id))) {
-        setError('无效的热点 ID');
-        setLoading(false);
-        return;
-      }
+    let alive = true;
+    setCommentsReady(false);
 
-      setLoading(true);
+    if (!numericId) {
+      setHotspot(null);
+      setError('无效的热点 ID');
+      setLoading(false);
+      return;
+    }
+
+    const cached = getCachedHotspotDetail(numericId);
+    if (cached && cached.status === 'published') {
+      setHotspot(cached);
       setError('');
+      setLoading(false);
+      sendViewBeacon('hotspot', cached.id);
+      return;
+    }
 
-      try {
-        const topicId = Number(id);
-        const data = await getHotspotDetail(topicId);
+    setLoading(true);
+    setError('');
 
+    getHotspotDetailFast(numericId)
+      .then((data) => {
+        if (!alive) return;
         if (data.status !== 'published') {
           setHotspot(null);
           setError('该热点暂未公开');
           return;
         }
-
         setHotspot(data);
-
-        const [sourceItems, adjacent] = await Promise.all([
-          getHotspotSources(topicId).catch(() => []),
-          getAdjacentPublishedHotspots(topicId).catch(() => ({ newer: null, older: null, orderedItems: [] })),
-        ]);
-
-        setSources(sourceItems || []);
-        setPreviousItem(adjacent.newer || null);
-        setNextItem(adjacent.older || null);
-      } catch (fetchError) {
+        sendViewBeacon('hotspot', data.id);
+      })
+      .catch((fetchError) => {
+        if (!alive) return;
         console.error('获取热点详情失败:', fetchError);
         setError('热点详情加载失败，请稍后重试');
-      } finally {
-        setLoading(false);
-      }
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+
+    return () => {
+      alive = false;
     };
+  }, [numericId]);
 
-    fetchDetail();
-    window.scrollTo(0, 0);
-  }, [id]);
+  // 正文可见后再异步挂载评论区（1 帧后开启），确保主正文优先绘制
+  useEffect(() => {
+    if (loading || !hotspot) return;
+    let rafId = 0;
+    rafId = window.requestAnimationFrame(() => {
+      setCommentsReady(true);
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [loading, hotspot?.id]);
 
-  const articleMarkdown = useMemo(() => stripFrontmatter(hotspot?.analysis_md), [hotspot?.analysis_md]);
+  // 更新页面标题
+  useEffect(() => {
+    if (hotspot?.title) {
+      document.title = `${hotspot.title} - AI 热点解读`;
+    }
+  }, [hotspot?.title]);
 
+  const sources: HotTopicSource[] = useMemo(() => hotspot?.sources || [], [hotspot?.sources]);
+  const previousItem: AdjacentHotspotItem | null = hotspot?.prev ?? null;
+  const nextItem: AdjacentHotspotItem | null = hotspot?.next ?? null;
+
+  const hasPreRendered = Boolean(hotspot?.rendered_html && hotspot.rendered_html.trim().length > 0);
+  const articleMarkdown = useMemo(
+    () => (hasPreRendered ? '' : stripFrontmatter(hotspot?.analysis_md)),
+    [hasPreRendered, hotspot?.analysis_md],
+  );
+
+  // 优先消费后端预提取的 data.toc，缺失时再回退到轻量正则提取
   const headingItems = useMemo(() => {
-    const allHeadings = extractHeadingsFromMarkdown(articleMarkdown);
-    return allHeadings.filter((item) => item.level >= 2 && item.level <= 4);
-  }, [articleMarkdown]);
+    if (Array.isArray(hotspot?.toc) && hotspot.toc.length > 0) {
+      return hotspot.toc.filter((item) => item.level >= 2 && item.level <= 4);
+    }
+    const rawMd = stripFrontmatter(hotspot?.analysis_md);
+    if (!rawMd) return [];
+    return extractHeadingsFromMarkdown(rawMd).filter((item) => item.level >= 2 && item.level <= 4);
+  }, [hotspot?.toc, hotspot?.analysis_md]);
 
   useEffect(() => {
     if (headingItems.length === 0) {
@@ -242,13 +282,6 @@ const HotspotDetail: React.FC = () => {
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/70 p-5 shadow-sm">
-        <div className="text-sm font-bold text-slate-900 dark:text-white mb-3">评论接入状态</div>
-        <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300 leading-6">
-          当前页面已真实接入热点评论接口，评论按热点维度独立读写，不再借道普通文章 <code>article_id</code>。
-        </div>
-      </div>
-
       <div id="hotspot-sources" className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/70 p-5 shadow-sm">
         <div className="text-sm font-bold text-slate-900 dark:text-white mb-3">来源列表</div>
         {sources.length > 0 ? (
@@ -277,7 +310,7 @@ const HotspotDetail: React.FC = () => {
               <button
                 key={source}
                 type="button"
-                onClick={() => navigate(`/hotspots?source_type=${encodeURIComponent(source)}`)}
+                onClick={() => navigate(`/hotspots?source=${encodeURIComponent(source)}`)}
                 className="inline-flex items-center gap-1 text-xs px-3 py-1.5 rounded-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
               >
                 <Icons.Link className="w-3.5 h-3.5" />
@@ -324,6 +357,8 @@ const HotspotDetail: React.FC = () => {
           {previousItem && (
             <button
               type="button"
+              onMouseEnter={() => prefetchHotspotDetail(previousItem.id)}
+              onFocus={() => prefetchHotspotDetail(previousItem.id)}
               onClick={() => navigate(`/hotspots/${previousItem.id}`)}
               className="w-full text-left rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-3 bg-slate-50 dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
             >
@@ -335,6 +370,8 @@ const HotspotDetail: React.FC = () => {
           {nextItem && (
             <button
               type="button"
+              onMouseEnter={() => prefetchHotspotDetail(nextItem.id)}
+              onFocus={() => prefetchHotspotDetail(nextItem.id)}
               onClick={() => navigate(`/hotspots/${nextItem.id}`)}
               className="w-full text-left rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-3 bg-slate-50 dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
             >
@@ -410,20 +447,10 @@ const HotspotDetail: React.FC = () => {
               </Link>
             </div>
 
-            {/* 三十七期：热点详情页头部重做。原结构有三个可测量的问题——
-                1) grid 的 260px 第二列只有一个子元素，白占宽度把标题挤到 532px；
-                2) 分类/热度/来源数在胶囊行和信息条里被念了两遍，中间夹 73px 死白；
-                3) AI HOTSPOT 黑胶囊 + ✓已发布 零信息量，却在抢标题的第一眼。
-                改后头部只留：标题、摘要、一行元信息（分类·日期·热度·复制）。
-                渐变顶条复用列表页 HotspotsList.tsx 的站内视觉签名。 */}
             <article className="relative overflow-hidden rounded-3xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm">
               <div className="h-1 bg-gradient-to-r from-indigo-500 via-primary-500 to-cyan-400" />
 
               <div className="px-6 md:px-10 pt-8 md:pt-10 pb-6 md:pb-8 border-b border-slate-100 dark:border-slate-700">
-                {/* 二十二期：热点标题自适应——旧 text-5xl font-black 配 40+ 字长标题视觉压迫过强。
-                    短标题（≤22 字）text-3xl/4xl bold 保冲击力；长标题降一档并收紧行高。
-                    纯 Tailwind 档位切换，热点是资讯流内容，不用文章头版级字号。
-                    三十七期：去掉 tracking-tight（中文负字距会挤字），标题与 ArticleDetail 一致用 font-bold。 */}
                 <h1 className={`font-bold leading-snug break-words text-slate-900 dark:text-white ${hotspot.title.length > 22 ? 'text-2xl md:text-3xl' : 'text-3xl md:text-4xl'}`}>{hotspot.title}</h1>
 
                 {hotspot.summary && (
@@ -481,34 +508,51 @@ const HotspotDetail: React.FC = () => {
                     <h2 className="text-xl font-black text-slate-900 dark:text-white">深度解读</h2>
                   </div>
 
-                  {articleMarkdown ? (
+                  {hasPreRendered ? (
                     <div className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm overflow-hidden">
                       <div className="px-4 sm:px-6 md:px-8 py-6 md:py-8">
-                        <MarkdownContent
-                          className="prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-normal prose-h1:text-3xl prose-h1:md:text-4xl prose-h2:text-2xl prose-h2:md:text-3xl prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-blockquote:border-cyan-300 dark:prose-blockquote:border-cyan-700 prose-pre:rounded-2xl prose-img:rounded-2xl"
-                        >
-                          {articleMarkdown}
-                        </MarkdownContent>
+                        <PreRenderedArticle
+                          html={hotspot.rendered_html as string}
+                          className="prose-headings:font-bold prose-headings:tracking-normal prose-h1:text-3xl prose-h1:md:text-4xl prose-h2:text-2xl prose-h2:md:text-3xl prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-blockquote:border-cyan-300 dark:prose-blockquote:border-cyan-700 prose-pre:rounded-2xl prose-img:rounded-2xl"
+                        />
+                      </div>
+                    </div>
+                  ) : articleMarkdown ? (
+                    <div className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm overflow-hidden">
+                      <div className="px-4 sm:px-6 md:px-8 py-6 md:py-8">
+                        <Suspense fallback={<div className="py-8 text-center text-sm text-slate-400">正在渲染内容...</div>}>
+                          <LazyMarkdownContent
+                            className="prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-normal prose-h1:text-3xl prose-h1:md:text-4xl prose-h2:text-2xl prose-h2:md:text-3xl prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-blockquote:border-cyan-300 dark:prose-blockquote:border-cyan-700 prose-pre:rounded-2xl prose-img:rounded-2xl"
+                          >
+                            {articleMarkdown}
+                          </LazyMarkdownContent>
+                        </Suspense>
                       </div>
                     </div>
                   ) : (
                     <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 p-6 text-sm text-slate-500 dark:text-slate-400">
-                      暂无 Markdown 正文内容。
+                      暂无正文内容。
                     </div>
                   )}
                 </section>
 
-                <div className="lg:hidden">
+                {/* 1024-1279px 屏下收进主栏底部，保证正文阅读宽度舒适 */}
+                <div className="xl:hidden">
                   {auxiliaryPanel}
                 </div>
 
-                <HotspotComments hotspotId={hotspot.id} hotspotTitle={hotspot.title} />
+                {commentsReady && (
+                  <Suspense fallback={<div id="hotspot-comments" className="py-8 text-center text-sm text-slate-400">正在加载评论区...</div>}>
+                    <LazyHotspotComments hotspotId={hotspot.id} hotspotTitle={hotspot.title} />
+                  </Suspense>
+                )}
               </div>
             </article>
           </div>
         </main>
 
-        <aside className="hidden lg:block w-80 flex-shrink-0 pt-12 pr-8">
+        {/* 右侧辅助面板由 lg:block 收紧为 xl:block，避免 1024-1279px 挤窄正文 */}
+        <aside className="hidden xl:block w-80 flex-shrink-0 pt-12 pr-8">
           <div className="sticky top-24">
             {auxiliaryPanel}
           </div>

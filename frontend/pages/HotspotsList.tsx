@@ -1,11 +1,16 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import AiHotRankCard from '../components/AiHotRankCard';
+import { CardSkeleton } from '../components/Skeleton';
 import {
+  getFeaturedHotspots,
   getHotspots,
+  getHotspotsMeta,
   HotTopicListItem,
+  HotTopicMeta,
   HotspotSort,
+  prefetchHotspotDetail,
 } from '../api/hotspots';
 
 type TimeRange = 'all' | 'today' | 'week' | 'month';
@@ -17,27 +22,9 @@ type MonthOption = {
   toDate: string;
 };
 
-type StackOption = {
-  value: string;
-  label: string;
-  count: number;
-};
-
-// 三十六期：分类归一后只剩 5 个规范值（后端 writer._normalize_primary_category
-// 白名单 + 419 行历史数据归一）。这张表原先列的是"技术栈"归组，用的是
-// AI多模态 / Agent工程 / 具身智能 这些**已不存在的分类值**——分组全部落空。
-// 现在按规范值对齐，每组只含自己（保留结构，方便将来再合并同义项）。
-const PRIMARY_CATEGORY_GROUPS: Record<string, string[]> = {
-  'AI模型': ['AI模型'],
-  'AI基础设施': ['AI基础设施'],
-  'AI应用': ['AI应用'],
-  'AI产品': ['AI产品'],
-  'AI安全': ['AI安全'],
-  '其他': ['其他'],
-};
-
 type StatItem = {
   value: string;
+  label: string;
   count: number;
 };
 
@@ -67,18 +54,11 @@ interface HotspotArchiveSidebarProps {
   archiveCounts: Map<string, number>;
   selectedArchive: string;
   onArchiveChange: (value: string) => void;
-  stackOptions: StackOption[];
-  selectedStack: string;
-  onStackChange: (value: string) => void;
 }
 
-const PAGE_SIZE = 10;
-// 十八期：20→100——快照链路删除后页面走 API 全量拉取（558 条），
-// 20/页要串行 28 次请求（3-5 秒），100/页 6 次秒级。
-const HOTSPOT_FETCH_PAGE_SIZE = 100;
-const MAX_ARCHIVE_MONTHS = 12;
+const PAGE_SIZE = 12;
 const ARCHIVE_MIN_MONTH = '2026-03';
-const STACK_COLLAPSED_LIMIT = 8;
+const SEARCH_DEBOUNCE_MS = 300;
 
 const parsePositiveInt = (value: string | null, fallback = 1) => {
   const parsed = Number(value || fallback);
@@ -93,27 +73,38 @@ const formatMonthLabel = (month: string) => {
   return `${year} 年 ${mon} 月`;
 };
 
-const getMonthOptions = (): MonthOption[] => {
-  const now = new Date();
-  const options: MonthOption[] = [];
+/** 避免 toISOString() 在 UTC+8 跨日偏移，始终按本地年月日格式化 YYYY-MM-DD */
+const toLocalYmd = (date: Date): string => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
-  for (let index = 0; index < MAX_ARCHIVE_MONTHS; index += 1) {
-    const date = new Date(now.getFullYear(), now.getMonth() - index, 1);
-    const year = date.getFullYear();
-    const month = date.getMonth();
-    const monthValue = `${year}-${String(month + 1).padStart(2, '0')}`;
-
-    if (monthValue < ARCHIVE_MIN_MONTH) continue;
-
-    options.push({
-      value: monthValue,
-      label: formatMonthLabel(monthValue),
-      fromDate: new Date(year, month, 1).toISOString().slice(0, 10),
-      toDate: new Date(year, month + 1, 0).toISOString().slice(0, 10),
-    });
+const getMonthBounds = (monthValue: string): { fromDate: string; toDate: string } => {
+  const [yearStr, monStr] = monthValue.split('-');
+  const year = Number(yearStr);
+  const month = Number(monStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return { fromDate: '', toDate: '' };
   }
+  const lastDay = new Date(year, month, 0).getDate();
+  return {
+    fromDate: `${yearStr}-${monStr}-01`,
+    toDate: `${yearStr}-${monStr}-${String(lastDay).padStart(2, '0')}`,
+  };
+};
 
-  return options;
+const getTimeRangeBounds = (range: TimeRange): { fromDate?: string; toDate?: string } => {
+  if (range === 'all') return {};
+  const now = new Date();
+  const toDate = toLocalYmd(now);
+  if (range === 'today') {
+    return { fromDate: toDate, toDate };
+  }
+  const daysBack = range === 'week' ? 6 : 29;
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysBack);
+  return { fromDate: toLocalYmd(start), toDate };
 };
 
 const normalizeDate = (value?: string) => {
@@ -124,98 +115,39 @@ const normalizeDate = (value?: string) => {
 
 const getHeatScore = (item: HotTopicListItem) => Number(item.heat_score || 0);
 
-const dedupeHotspots = (items: HotTopicListItem[]) => Array.from(new Map(items.map((item) => [item.id, item])).values());
-
-// 十八期：fetchHotspotSnapshot 与 HOTSPOT_SNAPSHOT_PATH 已删除（陈旧快照
-// 是"热点页看不到 DB 更新"的根因，且无生成链路）。数据源 = API 全量分页拉取。
-
-const fetchHotspotsFromApi = async (): Promise<HotTopicListItem[]> => {
-  let currentPage = 1;
-  let totalPages = 1;
-  const merged: HotTopicListItem[] = [];
-
-  while (currentPage <= totalPages) {
-    const response = await getHotspots({
-      page: currentPage,
-      page_size: HOTSPOT_FETCH_PAGE_SIZE,
-      status: 'published',
-      admin: false,
-    });
-
-    merged.push(...(response.data || []).filter((item) => item.status === 'published'));
-    totalPages = Math.max(1, Number(response.total_pages || 1));
-    currentPage += 1;
-  }
-
-  return dedupeHotspots(merged);
-};
-
-const getPublishedDate = (item: HotTopicListItem) => normalizeDate(item.published_at || item.topic_date || item.created_at);
-
-// 三十四期：'最新优先'排序改用 **created_at**（真实写作时间）。
-// 十八期的 redate 均摊脚本把老文章的 published_at 改到**未来日期**
-// （10-28 ~ 10-31），按 published_at 排等于按未来日期排——'最新'列表被
-// 23 篇 7 月的老文章占满，刚写的文章反被挤到第 23~31 位。
-// 后端 list_hot_topics 已同步改 created_at（见 hot_topic_service.py），
-// 前端这里不改就会出现"接口返回新文章、页面显示老文章"的两边不一致。
-// 注意：展示日期与月份归档仍用 getPublishedDate（published_at 是十八期
-// 刻意 redate 的编辑日期，展示上要保留）。
-const getCreatedDate = (item: HotTopicListItem) => normalizeDate(item.created_at || item.published_at || item.topic_date);
-
-const getArchiveKey = (item: HotTopicListItem) => {
-  const date = getPublishedDate(item);
-  if (!date) return '未知';
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
-};
-
-const normalizeSourceFamily = (value?: string) => {
-  const text = (value || '').trim().toLowerCase();
-  if (!text || text === 'manual') return null;
-  if (text.includes('arxiv') || text.includes('paper') || text.includes('论文')) return '论文';
-  if (text.includes('github') || text.includes('gitlab')) return 'GitHub';
-  if (text.includes('blog') || text.includes('substack') || text.includes('medium') || text.includes('csdn') || text.includes('infoq')) return '博客';
-  if (text.includes('openai') || text.includes('anthropic') || text.includes('google') || text.includes('meta') || text.includes('official') || text.includes('官网') || text.includes('官方')) return '官方公告';
-  if (text.includes('reddit') || text.includes('hacker news') || text.includes('x.com') || text.includes('twitter') || text.includes('社区') || text.includes('news')) return '社区媒体';
-  if (text.includes('launch') || text.includes('product') || text.includes('release') || text.includes('发布')) return '产品发布';
-  return '其他来源';
-};
-
-const getSourceValues = (item: HotTopicListItem) => {
-  const values = new Set<string>();
-
-  (item.source_domains || []).forEach((domain) => {
-    const family = normalizeSourceFamily(domain);
-    if (family) values.add(family);
-  });
-
-  const sourceTypeFamily = normalizeSourceFamily(item.source_type);
-  if (sourceTypeFamily) values.add(sourceTypeFamily);
-
-  (item.source_types || []).forEach((source) => {
-    const family = normalizeSourceFamily(source);
-    if (family) values.add(family);
-  });
-
-  return Array.from(values);
-};
-
-const getStackValues = (item: HotTopicListItem) => {
-  const category = item.primary_category?.trim();
-  if (!category) return [];
-
-  for (const [groupName, members] of Object.entries(PRIMARY_CATEGORY_GROUPS)) {
-    if (members.includes(category)) {
-      return [groupName];
-    }
-  }
-
-  return [category];
-};
-
 const formatDisplayDate = (value?: string) => {
   const date = normalizeDate(value);
   if (!date) return '暂无日期';
   return date.toLocaleDateString('zh-CN');
+};
+
+const formatSourceLabel = (value: string): string => {
+  const lower = value.toLowerCase();
+  if (lower === 'arxiv.org') return 'arXiv';
+  if (lower === 'github.com') return 'GitHub';
+  if (lower === 'huggingface.co') return 'HuggingFace';
+  if (lower === 'openai.com') return 'OpenAI';
+  if (lower === 'anthropic.com') return 'Anthropic';
+  return value;
+};
+
+const getCardSourceBadges = (item: HotTopicListItem): string[] => {
+  const badges = new Set<string>();
+  (item.source_domains || []).forEach((domain) => {
+    const cleaned = (domain || '').trim();
+    if (cleaned && cleaned.toLowerCase() !== 'manual') {
+      badges.add(formatSourceLabel(cleaned));
+    }
+  });
+  if (badges.size === 0) {
+    (item.source_types || []).forEach((t) => {
+      const cleaned = (t || '').trim();
+      if (cleaned && cleaned.toLowerCase() !== 'manual') {
+        badges.add(cleaned);
+      }
+    });
+  }
+  return Array.from(badges).slice(0, 3);
 };
 
 const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
@@ -253,7 +185,7 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
             本周焦点
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            最近 7 天发布的新文章，快速进入重点内容。
+            精选高热 AI 技术动态，快速进入重点内容。
           </p>
         </div>
 
@@ -295,6 +227,8 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
             <div className="space-y-3">
               <Link
                 to={`/hotspots/${activeItem.id}`}
+                onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
+                onFocus={() => prefetchHotspotDetail(activeItem.id)}
                 className="block text-2xl md:text-3xl font-black tracking-tight text-slate-900 dark:text-white hover:text-cyan-600 transition-colors"
               >
                 {activeItem.title}
@@ -322,6 +256,8 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
               </span>
               <Link
                 to={`/hotspots/${activeItem.id}`}
+                onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
+                onFocus={() => prefetchHotspotDetail(activeItem.id)}
                 className="inline-flex items-center gap-1.5 font-semibold text-cyan-600 dark:text-cyan-300 hover:text-cyan-700 dark:hover:text-cyan-200"
               >
                 查看详情
@@ -339,6 +275,7 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
               <button
                 key={item.id}
                 type="button"
+                onMouseEnter={() => prefetchHotspotDetail(item.id)}
                 onClick={() => {
                   setDirection(index > activeIndex ? 'next' : 'prev');
                   setActiveIndex(index);
@@ -442,7 +379,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
           <input
             value={search}
             onChange={(event) => onSearchChange(event.target.value)}
-            placeholder="搜索标题、摘要、标签..."
+            placeholder="全文搜索标题、摘要、正文..."
             className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
           />
         </form>
@@ -455,7 +392,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
           <option value="all">全部分类</option>
           {categoryStats.map((item) => (
             <option key={item.value} value={item.value}>
-              {item.value}（{item.count}）
+              {item.label}（{item.count}）
             </option>
           ))}
         </select>
@@ -468,7 +405,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
           <option value="all">全部来源</option>
           {sourceStats.map((item) => (
             <option key={item.value} value={item.value}>
-              {item.value}（{item.count}）
+              {item.label}（{item.count}）
             </option>
           ))}
         </select>
@@ -476,6 +413,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
         <div className="xl:col-span-1 flex items-center justify-end">
           <button
             type="submit"
+            onClick={onSubmit}
             className="w-full xl:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold hover:bg-slate-800 transition-colors"
           >
             <Icons.Search className="w-4 h-4" />
@@ -511,7 +449,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
                     : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-200'
                   }`}
                 >
-                  {item.value} <span className="opacity-70">{item.count}</span>
+                  {item.label} <span className="opacity-70">{item.count}</span>
                 </button>
               ))}
             </div>
@@ -542,7 +480,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
                     : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-200'
                   }`}
                 >
-                  {item.value} <span className="opacity-70">{item.count}</span>
+                  {item.label} <span className="opacity-70">{item.count}</span>
                 </button>
               ))}
             </div>
@@ -558,18 +496,9 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
   archiveCounts,
   selectedArchive,
   onArchiveChange,
-  stackOptions,
-  selectedStack,
-  onStackChange,
 }) => {
-  const filteredMonths = monthOptions.filter((month) => month.value >= ARCHIVE_MIN_MONTH);
-  const [stackExpanded, setStackExpanded] = useState(false);
-
-  const visibleStackOptions = stackExpanded ? stackOptions : stackOptions.slice(0, STACK_COLLAPSED_LIMIT);
-  const hasMoreStacks = stackOptions.length > STACK_COLLAPSED_LIMIT;
-
   return (
-    <div id="hotspot-archive" className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl p-4 shadow-sm sticky top-24 space-y-5">
+    <div id="hotspot-archive" className="bg-white dark:bg-slate-800 border border-slate-100 dark:border-slate-700 rounded-2xl p-4 shadow-sm sticky top-24 space-y-4">
       <div>
         <h3 className="font-bold text-slate-900 dark:text-white mb-1 inline-flex items-center gap-2">
           <Icons.Archive className="w-4 h-4" />
@@ -585,14 +514,14 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
           type="button"
           onClick={() => onArchiveChange('all')}
           className={`w-full text-left px-3 py-2 rounded-lg text-sm ${selectedArchive === 'all'
-            ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+            ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 font-semibold'
             : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
           }`}
         >
           全部时段
         </button>
 
-        {filteredMonths.map((month) => {
+        {monthOptions.map((month) => {
           const count = archiveCounts.get(month.value) || 0;
           return (
             <button
@@ -600,67 +529,15 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
               type="button"
               onClick={() => onArchiveChange(month.value)}
               className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center justify-between ${selectedArchive === month.value
-                ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
+                ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300 font-semibold'
                 : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
               }`}
             >
               <span>{month.label}</span>
-              <span className="text-xs opacity-70">{count > 0 ? count : '—'}</span>
+              <span className="text-xs opacity-70 tabular-nums">{count > 0 ? count : '—'}</span>
             </button>
           );
         })}
-      </div>
-
-      <div className="pt-1">
-        <h3 className="font-bold text-slate-900 dark:text-white mb-1 inline-flex items-center gap-2">
-          <Icons.Folder className="w-4 h-4" />
-          技术栈分类
-        </h3>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mb-3 leading-6">
-          这里仅保留一级技术方向，避免目录过长、层级过深。您可以先按大方向筛选，再回到左侧主列表逐条挑选真正想看的文章。
-        </p>
-
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => onStackChange('all')}
-            className={`w-full text-left px-3 py-2 rounded-lg text-sm ${selectedStack === 'all'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
-              : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            全部技术栈
-          </button>
-
-          {stackOptions.length > 0 ? visibleStackOptions.map((item) => (
-            <button
-              key={item.value}
-              type="button"
-              onClick={() => onStackChange(item.value)}
-              className={`w-full text-left px-3 py-2 rounded-lg text-sm flex items-center justify-between ${selectedStack === item.value
-                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
-                : 'hover:bg-slate-50 dark:hover:bg-slate-900 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <span>{item.label}</span>
-              <span className="text-xs opacity-70">{item.count}</span>
-            </button>
-          )) : (
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs text-slate-500 dark:text-slate-400">
-              当前暂无可识别的技术栈标签
-            </div>
-          )}
-
-          {hasMoreStacks && (
-            <button
-              type="button"
-              onClick={() => setStackExpanded((prev) => !prev)}
-              className="w-full text-left px-3 py-2 rounded-lg text-sm text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
-            >
-              {stackExpanded ? '收起' : `展开更多（${stackOptions.length - STACK_COLLAPSED_LIMIT}）`}
-            </button>
-          )}
-        </div>
       </div>
     </div>
   );
@@ -668,9 +545,14 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
 
 const HotspotsList: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [allItems, setAllItems] = useState<HotTopicListItem[]>([]);
+  const [items, setItems] = useState<HotTopicListItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [meta, setMeta] = useState<HotTopicMeta | null>(null);
+  const [featuredItems, setFeaturedItems] = useState<HotTopicListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchInput, setSearchInput] = useState(searchParams.get('search') || '');
+  const debounceTimerRef = useRef<number | null>(null);
 
   const page = parsePositiveInt(searchParams.get('page'), 1);
   const search = searchParams.get('search') || '';
@@ -679,45 +561,10 @@ const HotspotsList: React.FC = () => {
   const selectedCategory = searchParams.get('category') || 'all';
   const selectedSource = searchParams.get('source') || searchParams.get('source_type') || 'all';
   const selectedArchive = searchParams.get('archive') || 'all';
-  const selectedStack = searchParams.get('stack') || 'all';
-
-  const monthOptions = useMemo(() => getMonthOptions(), []);
 
   useEffect(() => {
     setSearchInput(search);
   }, [search]);
-
-  useEffect(() => {
-    let alive = true;
-
-    const fetchAllPublished = async () => {
-      setLoading(true);
-      try {
-        // 十八期：静态快照链路删除——它是 2026-07-09 的一次性陈旧产物（无生成链路），
-        // 页面一直吃旧数据看不到 DB 更新；且文件缺失时 nginx SPA fallback 返回 200+HTML，
-        // fetch(cache:'default') 在浏览器缓存命中时照样吃到旧 JSON。数据源直连 API。
-        const deduped = await fetchHotspotsFromApi();
-        if (alive) {
-          setAllItems(deduped);
-        }
-      } catch (error) {
-        console.error('获取热点列表失败', error);
-        if (alive) {
-          setAllItems((current) => current);
-        }
-      } finally {
-        if (alive) {
-          setLoading(false);
-        }
-      }
-    };
-
-    fetchAllPublished();
-
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const updateQuery = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams);
@@ -734,173 +581,164 @@ const HotspotsList: React.FC = () => {
     setSearchParams(next);
   };
 
+  // 搜索输入防抖：停止输入 300ms 后自动触发服务端 FTS5 检索
+  const handleSearchInputChange = (value: string) => {
+    setSearchInput(value);
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    debounceTimerRef.current = window.setTimeout(() => {
+      const trimmed = value.trim();
+      if (trimmed !== search.trim()) {
+        updateQuery({ search: trimmed || null, page: null });
+      }
+    }, SEARCH_DEBOUNCE_MS);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (selectedSource.toLowerCase() === 'manual') {
       updateQuery({ source: null, source_type: null, page: null });
     }
   }, [selectedSource]);
 
-  const dateScopedItems = useMemo(() => {
+  // 1) 加载全局聚合元信息（优先静态 /data/hotspots-meta.json，3KB）+ 本周焦点 Top3
+  useEffect(() => {
+    let alive = true;
+    getHotspotsMeta()
+      .then((data) => {
+        if (alive) setMeta(data);
+      })
+      .catch((err) => console.error('获取热点元信息失败', err));
+
+    getFeaturedHotspots(3)
+      .then((list) => {
+        if (alive) setFeaturedItems(list);
+      })
+      .catch((err) => console.error('获取焦点热点失败', err));
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // 计算传给后端的日期区间
+  const resolvedDates = useMemo(() => {
     if (selectedArchive !== 'all') {
-      return allItems.filter((item) => getArchiveKey(item) === selectedArchive);
+      const { fromDate, toDate } = getMonthBounds(selectedArchive);
+      return { from: fromDate || undefined, to: toDate || undefined };
     }
+    const { fromDate, toDate } = getTimeRangeBounds(timeRange);
+    return { from: fromDate, to: toDate };
+  }, [selectedArchive, timeRange]);
 
-    if (timeRange === 'all') {
-      return allItems;
-    }
+  // 2) 服务端分页拉取当前页（单次 12 条，彻底淘汰 10 页全量 while 循环）
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
 
-    const now = new Date();
-    return allItems.filter((item) => {
-      // 三十四期：时间筛选（今天/近7天/近30天）也改用 created_at——
-      // published_at 被 redate 改到未来，'今天' 过滤会把刚写的文章
-      // （published_at 还在未来）排除掉，'近30天' 则把老文章全收进来。
-      const date = getCreatedDate(item);
-      if (!date) return false;
-
-      if (timeRange === 'today') {
-        return date.toDateString() === now.toDateString();
-      }
-
-      const diffMs = now.getTime() - date.getTime();
-      const diffDays = diffMs / (1000 * 60 * 60 * 24);
-      if (diffDays < 0) return false;
-      return timeRange === 'week' ? diffDays <= 7 : diffDays <= 30;
-    });
-  }, [allItems, selectedArchive, timeRange]);
-
-  // 四十二期：'本周焦点' 原来从 dateScopedItems 里按热度取前 3，结果永远不动——
-  // heat_score 是死数据（流水线发布一律写 60，542 篇老文章一律 95），按热度排
-  // 等于按「谁在 95 那批里最后写入」排。现在固定取最近 7 天（按 created_at），
-  // 热度只做组内次序；也不再跟随下方时间筛选——它是筛选条件之上的编辑位。
-  const featuredItems = useMemo(() => {
-    const now = new Date();
-    const recent = allItems.filter((item) => {
-      const date = getCreatedDate(item);
-      if (!date) return false;
-      const diffDays = (now.getTime() - date.getTime()) / (1000 * 60 * 60 * 24);
-      return diffDays >= 0 && diffDays <= 7;
-    });
-
-    // 近 7 天不足 3 篇时（长空窗）回退到全量，避免焦点卡片空着
-    const pool = recent.length >= 3 ? recent : allItems;
-    return [...pool]
-      .sort((a, b) => {
-        const heatDiff = getHeatScore(b) - getHeatScore(a);
-        if (heatDiff !== 0) return heatDiff;
-        const aTime = getCreatedDate(a)?.getTime() || 0;
-        const bTime = getCreatedDate(b)?.getTime() || 0;
-        return bTime - aTime;
+    getHotspots({
+      page,
+      page_size: PAGE_SIZE,
+      status: 'published',
+      sort,
+      primary_category: selectedCategory !== 'all' ? selectedCategory : undefined,
+      source: selectedSource !== 'all' ? selectedSource : undefined,
+      search: search.trim() || undefined,
+      from: resolvedDates.from,
+      to: resolvedDates.to,
+      admin: false,
+    })
+      .then((res) => {
+        if (!alive) return;
+        const pageData = (res.data || []).filter((item) => item.status === 'published');
+        setItems(pageData);
+        setTotal(Number(res.total || 0));
+        setTotalPages(Math.max(1, Number(res.total_pages || 1)));
       })
-      .slice(0, 3);
-  }, [allItems]);
-
-  const categoryStats = useMemo(() => {
-    const counter = new Map<string, number>();
-    dateScopedItems.forEach((item) => {
-      if (!item.primary_category) return;
-      counter.set(item.primary_category, (counter.get(item.primary_category) || 0) + 1);
-    });
-
-    return Array.from(counter.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([value, count]) => ({ value, count }));
-  }, [dateScopedItems]);
-
-  const sourceStats = useMemo(() => {
-    const counter = new Map<string, number>();
-    dateScopedItems.forEach((item) => {
-      getSourceValues(item).forEach((source) => {
-        counter.set(source, (counter.get(source) || 0) + 1);
-      });
-    });
-
-    return Array.from(counter.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([value, count]) => ({ value, count }));
-  }, [dateScopedItems]);
-
-  const stackOptions = useMemo<StackOption[]>(() => {
-    const counter = new Map<string, number>();
-    dateScopedItems.forEach((item) => {
-      getStackValues(item).forEach((stack) => {
-        counter.set(stack, (counter.get(stack) || 0) + 1);
-      });
-    });
-
-    return Array.from(counter.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([value, count]) => ({ value, count, label: value }));
-  }, [dateScopedItems]);
-
-  const archiveCounts = useMemo(() => {
-    const counter = new Map<string, number>();
-    allItems.forEach((item) => {
-      const key = getArchiveKey(item);
-      if (key >= ARCHIVE_MIN_MONTH) {
-        counter.set(key, (counter.get(key) || 0) + 1);
-      }
-    });
-    return counter;
-  }, [allItems]);
-
-  const filteredItems = useMemo(() => {
-    const normalizedSearch = search.trim().toLowerCase();
-
-    return dateScopedItems
-      .filter((item) => selectedCategory === 'all' || (item.primary_category || '') === selectedCategory)
-      .filter((item) => selectedSource === 'all' || getSourceValues(item).includes(selectedSource))
-      .filter((item) => selectedStack === 'all' || getStackValues(item).includes(selectedStack))
-      .filter((item) => {
-        if (!normalizedSearch) return true;
-
-        const haystack = [
-          item.title,
-          item.summary || '',
-          item.primary_category || '',
-          ...(item.tags || []),
-          ...getSourceValues(item),
-        ]
-          .join(' ')
-          .toLowerCase();
-
-        return haystack.includes(normalizedSearch);
+      .catch((err) => {
+        console.error('获取热点列表失败', err);
       })
-      .sort((a, b) => {
-        if (sort === 'hottest') {
-          return getHeatScore(b) - getHeatScore(a);
-        }
-
-        const aTime = getCreatedDate(a)?.getTime() || 0;
-        const bTime = getCreatedDate(b)?.getTime() || 0;
-        return bTime - aTime;
+      .finally(() => {
+        if (alive) setLoading(false);
       });
-  }, [dateScopedItems, search, selectedCategory, selectedSource, selectedStack, sort]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredItems.length / PAGE_SIZE));
+    return () => {
+      alive = false;
+    };
+  }, [page, sort, selectedCategory, selectedSource, search, resolvedDates.from, resolvedDates.to]);
 
   useEffect(() => {
-    if (page > totalPages) {
+    if (!loading && page > totalPages) {
       updateQuery({ page: totalPages > 1 ? String(totalPages) : null });
     }
-  }, [page, totalPages]);
+  }, [loading, page, totalPages]);
 
-  const paginatedItems = useMemo(() => {
-    const start = (page - 1) * PAGE_SIZE;
-    return filteredItems.slice(start, start + PAGE_SIZE);
-  }, [filteredItems, page]);
+  const categoryStats = useMemo<StatItem[]>(() => {
+    return (meta?.category_counts || [])
+      .filter((item) => item.name && item.count > 0)
+      .map((item) => ({ value: item.name, label: item.name, count: item.count }));
+  }, [meta]);
 
-  const stats = useMemo(() => {
-    const visibleHeat = filteredItems.reduce((sum, item) => sum + getHeatScore(item), 0);
-    const avgHeat = filteredItems.length > 0 ? Math.round(visibleHeat / filteredItems.length) : 0;
-    const sourceTotal = filteredItems.reduce((sum, item) => sum + Number(item.source_count || 0), 0);
+  const sourceStats = useMemo<StatItem[]>(() => {
+    const domains = (meta?.source_domain_counts || [])
+      .filter((item) => item.name && item.name.toLowerCase() !== 'manual' && item.count > 0);
+    if (domains.length > 0) {
+      return domains.slice(0, 12).map((item) => ({
+        value: item.name,
+        label: formatSourceLabel(item.name),
+        count: item.count,
+      }));
+    }
+    return (meta?.source_type_counts || [])
+      .filter((item) => item.name && item.name.toLowerCase() !== 'manual' && item.count > 0)
+      .map((item) => ({
+        value: item.name,
+        label: formatSourceLabel(item.name),
+        count: item.count,
+      }));
+  }, [meta]);
 
+  const { monthOptions, archiveCounts } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const options: MonthOption[] = [];
+
+    const archiveList = (meta?.archive_month_counts || [])
+      .filter((entry) => entry.month >= ARCHIVE_MIN_MONTH)
+      .sort((a, b) => b.month.localeCompare(a.month));
+
+    archiveList.forEach((entry) => {
+      counts.set(entry.month, entry.count);
+      const { fromDate, toDate } = getMonthBounds(entry.month);
+      options.push({
+        value: entry.month,
+        label: formatMonthLabel(entry.month),
+        fromDate,
+        toDate,
+      });
+    });
+
+    return { monthOptions: options, archiveCounts: counts };
+  }, [meta]);
+
+  const pageStats = useMemo(() => {
+    const visibleHeat = items.reduce((sum, item) => sum + getHeatScore(item), 0);
+    const avgHeat = items.length > 0 ? Math.round(visibleHeat / items.length) : 0;
+    const sourceTotal = items.reduce((sum, item) => sum + Number(item.source_count || 0), 0);
     return {
-      totalPublished: dateScopedItems.length,
-      visibleCount: filteredItems.length,
+      totalPublished: meta?.total_published ?? total,
+      visibleCount: total,
       avgHeat,
-      totalSources: sourceTotal,
+      pageSources: sourceTotal,
     };
-  }, [dateScopedItems.length, filteredItems, allItems.length]);
+  }, [items, meta, total]);
 
   const dateRangeLabel = useMemo(() => {
     if (selectedArchive !== 'all') {
@@ -916,10 +754,16 @@ const HotspotsList: React.FC = () => {
 
   const handleSearchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
     updateQuery({ search: searchInput.trim() || null, page: null });
   };
 
   const handleReset = () => {
+    if (debounceTimerRef.current) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
     setSearchInput('');
     setSearchParams(new URLSearchParams());
   };
@@ -929,7 +773,6 @@ const HotspotsList: React.FC = () => {
     selectedCategory !== 'all' ||
     selectedSource !== 'all' ||
     selectedArchive !== 'all' ||
-    selectedStack !== 'all' ||
     timeRange !== 'all' ||
     sort !== 'latest'
   );
@@ -954,26 +797,26 @@ const HotspotsList: React.FC = () => {
             <div className="space-y-3 max-w-4xl">
               <h1 className="text-3xl md:text-5xl font-black leading-tight tracking-tight">每日精选技术热点</h1>
               <p className="text-sm md:text-base text-slate-600 leading-7">
-                聚合优质博客、社区讨论与技术动态，提供结构化摘要与更顺手的阅读入口。
+                聚合优质论文、开源项目与技术动态，提供结构化深度解读与极速阅读体验。
               </p>
             </div>
 
             <div className="grid grid-cols-2 md:grid-cols-4 gap-3 max-w-4xl">
               <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
                 <div className="text-xs text-slate-500">已发布总数</div>
-                <div className="text-xl font-black">{allItems.length}</div>
+                <div className="text-xl font-black tabular-nums">{pageStats.totalPublished}</div>
               </div>
               <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">当前结果</div>
-                <div className="text-xl font-black">{stats.visibleCount}</div>
+                <div className="text-xs text-slate-500">当前命中</div>
+                <div className="text-xl font-black tabular-nums">{pageStats.visibleCount}</div>
               </div>
               <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">平均热度</div>
-                <div className="text-xl font-black">{stats.avgHeat}</div>
+                <div className="text-xs text-slate-500">本页均热</div>
+                <div className="text-xl font-black tabular-nums">{pageStats.avgHeat}</div>
               </div>
               <div className="rounded-xl bg-white/80 border border-slate-200 px-3 py-2.5">
-                <div className="text-xs text-slate-500">累计来源</div>
-                <div className="text-xl font-black">{stats.totalSources}</div>
+                <div className="text-xs text-slate-500">本页来源数</div>
+                <div className="text-xl font-black tabular-nums">{pageStats.pageSources}</div>
               </div>
             </div>
 
@@ -987,7 +830,7 @@ const HotspotsList: React.FC = () => {
                     <Icons.Folder className="w-3.5 h-3.5" /> 分类数 {categoryStats.length}
                   </span>
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-50 px-3 py-1.5 border border-slate-200 text-slate-600">
-                    <Icons.Link className="w-3.5 h-3.5" /> 来源类型 {sourceStats.length}
+                    <Icons.Link className="w-3.5 h-3.5" /> 热门来源 {sourceStats.length}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -1020,7 +863,7 @@ const HotspotsList: React.FC = () => {
 
         <HotspotFilters
           search={searchInput}
-          onSearchChange={setSearchInput}
+          onSearchChange={handleSearchInputChange}
           onSubmit={handleSearchSubmit}
           sort={sort}
           onSortChange={(value) => updateQuery({ sort: value, page: null })}
@@ -1029,7 +872,7 @@ const HotspotsList: React.FC = () => {
           selectedCategory={selectedCategory}
           onCategoryChange={(value) => updateQuery({ category: value === 'all' ? null : value, page: null })}
           selectedSource={selectedSource}
-          onSourceChange={(value) => updateQuery({ source: value === 'all' ? null : value, source_type: value === 'all' ? null : value, page: null })}
+          onSourceChange={(value) => updateQuery({ source: value === 'all' ? null : value, source_type: null, page: null })}
           categoryStats={categoryStats}
           sourceStats={sourceStats}
           onReset={handleReset}
@@ -1039,8 +882,12 @@ const HotspotsList: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 mt-6 items-start">
         <section className="lg:col-span-3 space-y-4">
           {loading ? (
-            <div className="text-center py-16 text-slate-400">加载中...</div>
-          ) : paginatedItems.length === 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <CardSkeleton key={idx} />
+              ))}
+            </div>
+          ) : items.length === 0 ? (
             <div className="text-center py-16 bg-slate-50 dark:bg-slate-800 rounded-2xl border border-dashed border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400">
               当前筛选条件下暂无热点
             </div>
@@ -1048,7 +895,7 @@ const HotspotsList: React.FC = () => {
             <>
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div className="text-sm text-slate-500 dark:text-slate-400">
-                  当前页展示 <span className="font-semibold text-slate-900 dark:text-white">{paginatedItems.length}</span> 条，本次筛选共 <span className="font-semibold text-slate-900 dark:text-white">{stats.visibleCount}</span> 条，范围：{dateRangeLabel}
+                  当前页展示 <span className="font-semibold text-slate-900 dark:text-white">{items.length}</span> 条，本次筛选共 <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条，范围：{dateRangeLabel}
                 </div>
                 {hasActiveFilters && (
                   <div className="flex flex-wrap gap-2 text-xs">
@@ -1064,12 +911,7 @@ const HotspotsList: React.FC = () => {
                     )}
                     {selectedSource !== 'all' && (
                       <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
-                        来源：{selectedSource}
-                      </span>
-                    )}
-                    {selectedStack !== 'all' && (
-                      <span className="px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300">
-                        技术栈：{selectedStack}
+                        来源：{formatSourceLabel(selectedSource)}
                       </span>
                     )}
                     {search.trim() && (
@@ -1082,17 +924,23 @@ const HotspotsList: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {paginatedItems.map((item, index) => {
-                  const sourceBadges = getSourceValues(item).slice(0, 3);
+                {items.map((item, index) => {
+                  const sourceBadges = getCardSourceBadges(item);
+                  const globalRank = (page - 1) * PAGE_SIZE + index + 1;
                   return (
-                    <article key={item.id} className="group card-lift bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 overflow-hidden shadow-sm hover:shadow-lg">
+                    <article
+                      key={item.id}
+                      onMouseEnter={() => prefetchHotspotDetail(item.id)}
+                      onFocus={() => prefetchHotspotDetail(item.id)}
+                      className="group card-lift bg-white dark:bg-slate-800 rounded-2xl border border-slate-100 dark:border-slate-700 overflow-hidden shadow-sm hover:shadow-lg"
+                    >
                       <div className="h-2 bg-gradient-to-r from-indigo-500 via-primary-500 to-cyan-400" />
                       <div className="p-5 space-y-3">
                         <div className="flex items-center justify-between gap-3 text-xs">
                           <div className="flex gap-2 flex-wrap">
-                            {index < 3 && (
+                            {globalRank <= 3 && (
                               <span className="px-2 py-1 rounded-md bg-rose-50 text-rose-600 border border-rose-200">
-                                NO.{index + 1}
+                                NO.{globalRank}
                               </span>
                             )}
                             <span className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
@@ -1105,7 +953,14 @@ const HotspotsList: React.FC = () => {
                           <span className="text-slate-400 shrink-0">{formatDisplayDate(item.published_at || item.topic_date)}</span>
                         </div>
 
-                        <h2 className="text-lg font-bold text-slate-900 dark:text-white line-clamp-2">{item.title}</h2>
+                        <h2 className="text-lg font-bold text-slate-900 dark:text-white line-clamp-2">
+                          <Link
+                            to={`/hotspots/${item.id}`}
+                            className="hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                          >
+                            {item.title}
+                          </Link>
+                        </h2>
                         <p className="text-sm text-slate-500 dark:text-slate-400 line-clamp-3 min-h-[60px]">
                           {item.summary || '暂无摘要'}
                         </p>
@@ -1170,10 +1025,7 @@ const HotspotsList: React.FC = () => {
             monthOptions={monthOptions}
             archiveCounts={archiveCounts}
             selectedArchive={selectedArchive}
-            onArchiveChange={(value) => updateQuery({ archive: value === 'all' ? null : value, page: null })}
-            stackOptions={stackOptions}
-            selectedStack={selectedStack}
-            onStackChange={(value) => updateQuery({ stack: value === 'all' ? null : value, page: null })}
+            onArchiveChange={(value) => updateQuery({ archive: value === 'all' ? null : value, range: null, page: null })}
           />
         </aside>
       </div>

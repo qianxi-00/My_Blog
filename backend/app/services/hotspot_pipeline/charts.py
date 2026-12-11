@@ -10,7 +10,7 @@ import datetime as _dt
 import json
 import re
 
-from .paper_tools import _FIGURE_STAGE, _IMAGE_BRANCH, _IMAGE_PREFIX
+from .paper_tools import _FIGURE_STAGE, _IMAGE_BRANCH, _IMAGE_PREFIX, _today_bj, build_figure_url
 
 # 自绘图统一视觉：改这里就等于改所有自绘图
 THEME = {
@@ -135,14 +135,18 @@ def render_outline(md: str) -> str | None:
 
 
 def _stage(svg: str, slug: str, name: str, caption: str, anchor: str = "") -> str:
-    rel = f"{_IMAGE_PREFIX}/{_dt.date.today():%Y-%m}/{slug}/{name}.svg"
+    rel = f"{_IMAGE_PREFIX}/{_today_bj():%Y-%m}/{slug}/{name}.svg"
     dst = _FIGURE_STAGE / rel
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_text(svg, encoding="utf-8")
+    primary_url = build_figure_url(rel)
+    backup_url = f"https://raw.githubusercontent.com/qianxi-00/My_image/{_IMAGE_BRANCH}/{rel}"
     return json.dumps({"staged": [{
         "rel": rel,
         "host_path": str(dst),
-        "raw_url": f"https://raw.githubusercontent.com/qianxi-00/My_image/{_IMAGE_BRANCH}/{rel}",
+        "url": primary_url,
+        "raw_url": primary_url,
+        "backup_url": backup_url,
         "caption": caption,
         "bytes": len(svg.encode("utf-8")),
         "anchor": anchor,

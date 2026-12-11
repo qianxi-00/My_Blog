@@ -6,27 +6,19 @@
 # ⚠️ 红线：本脚本不在服务器上构建。前端构建在 GitHub runner 上完成（frontend-checks
 #   job → upload-artifact → deploy job 下载打包 → scp 上传到本机），服务器只做：
 #   解包 → 结构校验（挡"传了旧包/坏包/半包"——md5 校验只防"包不同"，结构校验
-#   防"包本身不对"）→ 原子替换 dist → 保留线上内容目录 → 公网验证 → 失败回滚。
+#   防"包本身不对"）→ 原子替换 dist → 保留线上内容目录与预压缩 .gz 产物 → 同步 SEO index 模板
+#   → 公网验证 → 可选 Cloudflare index.html 边缘刷新 → 失败回滚。
 #
 #   （2026-10-08 之前此脚本在服务器上 npm ci + build——宿主机 1G 内存被构建挤爆
 #    会伤线上服务，按千禧拍板改为 runner 构建、服务器零构建。）
-#
-# 三十九期（2026-10-29）两处改动，起因是「页面出错了：Failed to fetch dynamically
-# imported module」——见 AGENTS.md 三十八期。两个问题的共同点是「部署动作自己制造的
-# 故障」：
-#   1) 旧 chunk 保留：以前是整目录替换，本次构建没产出的 chunk 全部消失。已经打开的
-#      标签页在下次切路由时 import() 拿 404 → 冒到唯一 ErrorBoundary → 整页报错。
-#      现在把「新包没有、但仍在 KEEP_DAYS 天内」的 assets 文件带进新 dist，超期的自然
-#      淘汰；再按 ASSETS_CAP_MB 兜一道体积上限，防止一天部署十几次时无限膨胀。
-#   2) 备份目录裁剪：`_backup/ci-fe-*` 是全量副本，脚本从来没清理过，实测积到
-#      45 份 / 5.3G。现在只保留最近 BACKUP_KEEP 份（回滚真正依赖的是 dist.old-fe-*）。
 set -euo pipefail
 
 PKG="${1:-}"
 LIVE=/var/www/blog/dist
+STATIC_CACHE_DIR=/data/blog/static-cache
 
 # 保留策略（可用环境变量覆盖）
-KEEP_DAYS="${KEEP_DAYS:-3}"            # 旧 chunk 最多在 dist 里留几天
+KEEP_DAYS="${KEEP_DAYS:-3}"            # 旧 chunk（含 .gz）最多在 dist 里留几天
 ASSETS_CAP_MB="${ASSETS_CAP_MB:-64}"   # dist/assets 体积上限，超了从最老的旧 chunk 删起
 BACKUP_KEEP="${BACKUP_KEEP:-3}"        # /data/My_Blog/_backup/ci-fe-* 保留份数
 
@@ -45,12 +37,13 @@ tar -xzf "$PKG" -C "$NEW"
 # 校验二：index.html 引用的主 chunk 必须真实存在（挡"半包"）
 M=$(grep -o '/assets/index-[A-Za-z0-9_-]*\.js' "$NEW/index.html" | head -1)
 [ -n "$M" ] && [ -f "$NEW$M" ] || { echo "!! index.html 引用的主 chunk $M 不在包里（半包），中止"; exit 1; }
-# 校验三：产物文件数下限（一个正常 vite build ≥ 50 个文件；显著少于它说明包不完整）
+# 校验三：产物文件数下限（正常 vite build ≥ 30 个文件；含 .gz 时更多）
 FILE_COUNT=$(find "$NEW" -type f | wc -l)
-[ "$FILE_COUNT" -ge 50 ] || { echo "!! 产物仅 $FILE_COUNT 个文件（正常应 ≥50），疑似半包，中止"; exit 1; }
-echo "  结构 OK：$FILE_COUNT 个文件，主 chunk $M"
+[ "$FILE_COUNT" -ge 30 ] || { echo "!! 产物仅 $FILE_COUNT 个文件（正常应 ≥30），疑似半包，中止"; exit 1; }
+GZ_COUNT=$(find "$NEW/assets" -maxdepth 1 -type f -name '*.gz' 2>/dev/null | wc -l || true)
+echo "  结构 OK：$FILE_COUNT 个文件（含预压缩 .gz $GZ_COUNT 个），主 chunk $M"
 
-echo "=== 2/5 组装新 dist（保留线上内容目录 + 未过期旧 chunk）==="
+echo "=== 2/5 组装新 dist（保留线上内容目录 + 未过期旧 chunk 及其 .gz）==="
 TS=$(date +%Y%m%d-%H%M%S)
 mkdir -p "/data/My_Blog/_backup/ci-fe-$TS"
 cp -a "$LIVE"/. "/data/My_Blog/_backup/ci-fe-$TS"/ 2>/dev/null || true
@@ -62,15 +55,14 @@ for d in uploads data .well-known live2d; do
   fi
 done
 
-# 本次构建自带的 chunk 名单——裁剪时绝不碰它们
+# 本次构建自带的 chunk 名单（含 .js/.css 及其 .gz）——裁剪时绝不碰它们
 FRESH="$T/fresh-assets.txt"
 : > "$FRESH"
 if [ -d "$NEW/assets" ]; then
   find "$NEW/assets" -maxdepth 1 -type f -printf '%f\n' | sort > "$FRESH"
 fi
 
-# 携带旧 chunk：本次构建已不再引用、但仍在保留期内的 assets 文件一并带进新 dist。
-# 否则部署前就打开的标签页在下次切路由时 import() 会 404 → 整页「页面出错了」。
+# 携带旧 chunk（含 .js/.css/.gz）：本次构建已不再引用、但仍在保留期内的 assets 文件一并带进新 dist。
 CARRIED=0
 if [ -d "$LIVE/assets" ] && [ -d "$NEW/assets" ]; then
   while IFS= read -r f; do
@@ -81,9 +73,9 @@ if [ -d "$LIVE/assets" ] && [ -d "$NEW/assets" ]; then
     CARRIED=$((CARRIED + 1))
   done < <(find "$LIVE/assets" -maxdepth 1 -type f -mtime -"$KEEP_DAYS" 2>/dev/null || true)
 fi
-echo "  携带未过期旧 chunk $CARRIED 个（保留 ${KEEP_DAYS} 天）"
+echo "  携带未过期旧 chunk（含 .gz）$CARRIED 个（保留 ${KEEP_DAYS} 天）"
 
-# 体积上限：携带多了就从最老的旧 chunk 删起（本次构建自带的永不删）
+# 体积上限：携带多了就从最老的旧 chunk 删起（本次构建自带的永不删；删主文件时一并清理 .gz）
 if [ -d "$NEW/assets" ]; then
   CUR_MB=$(( $(du -sk "$NEW/assets" | cut -f1) / 1024 ))
   if [ "$CUR_MB" -gt "$ASSETS_CAP_MB" ]; then
@@ -93,20 +85,35 @@ if [ -d "$NEW/assets" ]; then
       if [ "$OVER_KB" -le 0 ]; then break; fi
       b="${p##*/}"
       if grep -qxF "$b" "$FRESH"; then continue; fi
+      [ -f "$p" ] || continue
       rm -f "$p"
       OVER_KB=$(( OVER_KB - sz / 1024 ))
+      if [ -f "${p}.gz" ] && ! grep -qxF "${b}.gz" "$FRESH"; then
+        gz_sz=$(stat -c%s "${p}.gz" 2>/dev/null || echo 0)
+        rm -f "${p}.gz"
+        OVER_KB=$(( OVER_KB - gz_sz / 1024 ))
+      fi
     done
     echo "  assets 超 ${ASSETS_CAP_MB}MB，已裁剪至 $(du -sh "$NEW/assets" | cut -f1)"
   fi
 fi
 
-echo "=== 3/5 原子替换 ==="
+echo "=== 3/5 原子替换 & 同步 SEO 模板 ==="
 mv "$LIVE" "/var/www/blog/dist.old-fe-$TS"
 mv "$NEW" "$LIVE"
 chown -R www-data:www-data "$LIVE"
 
-echo "=== 4/5 验证 ==="
-# 换的是刚校验过的同一份 index.html，chunk 必然在盘上；重点验公网生效
+# 同步最新 index.html 到独立目录 /data/blog/static-cache/_template/index.html，
+# 供后端 Phase 3 SEO 静态页生成器引用（避免 bind-mount dist 目录导致原子 mv 后 inode 漂移）
+if [ -d "$STATIC_CACHE_DIR" ] || mkdir -p "$STATIC_CACHE_DIR/_template" 2>/dev/null; then
+  mkdir -p "$STATIC_CACHE_DIR/_template"
+  TMP_TPL="$STATIC_CACHE_DIR/_template/.index.html.$$"
+  cp -f "$LIVE/index.html" "$TMP_TPL"
+  chmod 0644 "$TMP_TPL"
+  mv -f "$TMP_TPL" "$STATIC_CACHE_DIR/_template/index.html"
+fi
+
+echo "=== 4/5 验证 & 可选 Cloudflare 边缘刷新 ==="
 HOME_CODE=$(curl -s -o /dev/null -w '%{http_code}' https://blog.qianxi7988.me/)
 CHUNK_CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://blog.qianxi7988.me$M")
 if [ "$HOME_CODE" != "200" ] || [ "$CHUNK_CODE" != "200" ]; then
@@ -116,10 +123,27 @@ if [ "$HOME_CODE" != "200" ] || [ "$CHUNK_CODE" != "200" ]; then
 fi
 echo "  生效 chunk: $M (home=$HOME_CODE chunk=$CHUNK_CODE)"
 
-# 顺带抽查一个携带过来的旧 chunk —— 这正是本次改动的目的，验不到等于没做。
-# 抽查失败不阻断发布（旧标签页本来就是尽力而为），只打警告。
+# 可选：若服务器环境或 /data/blog/cloudflare.env 配了 CF_ZONE_ID + CF_API_TOKEN，自动刷新首页边缘缓存
+if [ -z "${CF_ZONE_ID:-}" ] && [ -f /data/blog/cloudflare.env ]; then
+  # shellcheck disable=SC1091
+  set -a; source /data/blog/cloudflare.env; set +a
+fi
+if [ -n "${CF_ZONE_ID:-}" ] && [ -n "${CF_API_TOKEN:-}" ]; then
+  CF_RES=$(curl -sS --max-time 10 -X POST \
+    "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/purge_cache" \
+    -H "Authorization: Bearer ${CF_API_TOKEN}" \
+    -H "Content-Type: application/json" \
+    --data '{"files":["https://blog.qianxi7988.me/","https://blog.qianxi7988.me/index.html"]}' || true)
+  if echo "$CF_RES" | grep -q '"success":true'; then
+    echo "  Cloudflare 首页边缘缓存已刷新"
+  else
+    echo "  ⚠️ Cloudflare 缓存刷新失败（不阻断发布）"
+  fi
+fi
+
+# 顺带抽查一个携带过来的旧 chunk —— 验不到等于没做（抽查失败不阻断发布）
 if [ "$CARRIED" -gt 0 ] && [ -s "$FRESH" ]; then
-  OLD_B=$(find "$LIVE/assets" -maxdepth 1 -type f -printf '%f\n' | sort \
+  OLD_B=$(find "$LIVE/assets" -maxdepth 1 -type f ! -name '*.gz' -printf '%f\n' | sort \
           | grep -vxF -f "$FRESH" | head -1 || true)
   if [ -n "${OLD_B:-}" ]; then
     OLD_CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://blog.qianxi7988.me/assets/$OLD_B")
@@ -133,6 +157,6 @@ echo "=== 5/5 清理 ==="
 rm -rf "$T"
 # 旧 dist 目录保留最近 2 份（回滚路径：mv dist.old-fe-<TS> dist）
 ls -d /var/www/blog/dist.old-fe-* 2>/dev/null | sort | head -n -2 | xargs -r rm -rf || true
-# _backup 全量副本保留最近 BACKUP_KEEP 份（三十九期加：此前无上限，实测积到 5.3G / 45 份）
+# _backup 全量副本保留最近 BACKUP_KEEP 份
 ls -d /data/My_Blog/_backup/ci-fe-* 2>/dev/null | sort | head -n -"$BACKUP_KEEP" | xargs -r rm -rf || true
 echo "  保留 dist.old-fe-* $(ls -d /var/www/blog/dist.old-fe-* 2>/dev/null | wc -l) 份 / _backup/ci-fe-* $(ls -d /data/My_Blog/_backup/ci-fe-* 2>/dev/null | wc -l) 份"

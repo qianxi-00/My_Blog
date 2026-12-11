@@ -209,7 +209,11 @@ async def main() -> None:
         return
     _single_instance()
     await _reclaim_stale()
-    _log(f"boot workers={WORKERS} pid={os.getpid()}")
+    from ..services.hotspot_pipeline.writer import get_global_llm_concurrency, get_section_concurrency
+    _log(
+        f"boot workers={WORKERS} section_conc={get_section_concurrency({'_bulk': True})} "
+        f"llm_conc={get_global_llm_concurrency()} pid={os.getpid()}"
+    )
     await asyncio.gather(*[worker_loop(i + 1) for i in range(WORKERS)])
 
 

@@ -36,6 +36,96 @@ _IMAGE_PREFIX = "blog/images"
 _IMAGE_KEY = "/root/.ssh/github_my_image_deploy"
 _FIGURE_STAGE = Path("/data/pipeline/figures")
 
+
+def _today_bj() -> _dt.date:
+    """北京时间日期（避免容器 UTC 在 00:00-08:00 CST 跨月时与宿主不一致）。"""
+    return _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=8))).date()
+
+
+def get_figure_url_prefix() -> str:
+    """返回正文主配图 URL 前缀，默认同域 `/figures`（可通过 FIGURE_URL_PREFIX 覆写）。"""
+    return (os.environ.get("FIGURE_URL_PREFIX") or "/figures").strip().rstrip("/") or "/figures"
+
+
+def build_figure_url(rel: str) -> str:
+    """将暂存相对路径 `blog/images/{YYYY-MM}/{slug}/{file}` 映射为主访问 URL。
+
+    默认产出站点同域路径 `/figures/{YYYY-MM}/{slug}/{file}`（由宿主 Nginx 直出并走 CF CDN），
+    同时 _pending manifest 仍保留 rel/host_path 与 backup_url 供 My_image 异步灾备。
+    """
+    sub = str(rel or "").strip().lstrip("/")
+    prefix_strip = _IMAGE_PREFIX.strip("/") + "/"
+    if sub.startswith(prefix_strip):
+        sub = sub[len(prefix_strip):]
+    return f"{get_figure_url_prefix()}/{sub}"
+
+
+_GITHUB_NON_REPO = frozenset({
+    "features", "topics", "login", "logout", "signup", "join", "settings",
+    "sponsors", "about", "pricing", "enterprise", "marketplace", "explore",
+    "orgs", "organizations", "collections", "events", "issues", "pulls",
+    "notifications", "search", "trending", "security", "site", "contact",
+})
+_HF_NON_REPO = frozenset({
+    "login", "join", "settings", "docs", "blog", "pricing", "enterprise",
+    "inference-endpoints", "tasks", "models", "datasets", "spaces", "papers",
+})
+
+
+def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
+    """从论文 HTML/文本中提取一手代码库与模型页链接（GitHub / HuggingFace）。"""
+    if not html_or_text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    # GitHub repositories: https://github.com/{owner}/{repo}
+    for m in re.finditer(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", html_or_text, re.I):
+        owner, repo = m.group(1), m.group(2)
+        repo = re.sub(r"\.git$", "", repo).rstrip(".,;:)]}>\"'")
+        if owner.lower() in _GITHUB_NON_REPO or not repo or repo.lower().endswith((".png", ".jpg", ".svg", ".pdf", ".css", ".js")):
+            continue
+        url = f"https://github.com/{owner}/{repo}"
+        key = url.lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(url)
+            if len(found) >= limit:
+                return found
+
+    # HuggingFace models / datasets / spaces / papers
+    for m in re.finditer(
+        r"https?://(?:www\.)?huggingface\.co/(?:(datasets|spaces|papers)/)?([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_.-]+))?",
+        html_or_text,
+        re.I,
+    ):
+        kind, part1, part2 = m.group(1) or "", m.group(2) or "", m.group(3) or ""
+        part1 = part1.rstrip(".,;:)]}>\"'")
+        part2 = part2.rstrip(".,;:)]}>\"'")
+        if not kind and part1.lower() in _HF_NON_REPO:
+            continue
+        if kind.lower() == "papers":
+            if not re.fullmatch(r"\d{4}\.\d{4,5}", part1):
+                continue
+            url = f"https://huggingface.co/papers/{part1}"
+        elif kind:
+            if not part2:
+                continue
+            url = f"https://huggingface.co/{kind.lower()}/{part1}/{part2}"
+        else:
+            if not part2:
+                continue
+            url = f"https://huggingface.co/{part1}/{part2}"
+        key = url.lower()
+        if key not in seen:
+            seen.add(key)
+            found.append(url)
+            if len(found) >= limit:
+                return found
+
+    return found
+
+
 # OpenAlex 的 arXiv 源 ID（实测：限定它可过滤掉 zenodo/期刊预印本噪音）
 # OpenAlex 免费 API key（可选）：runtime.env 的 OPENALEX_API_KEY；不配则走共享 $0.10/天预算
 _OPENALEX_KEY = os.environ.get("OPENALEX_API_KEY", "").strip()
@@ -371,12 +461,19 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
         figs.append((score, u, caption[:180]))
     figs.sort(key=lambda x: -x[0])
 
+    links = extract_paper_links(doc, limit=6)
+    links_block = (
+        f"\n\n## 论文内嵌链接（代码/模型/项目，{len(links)} 条）\n"
+        + "\n".join(f"- {u}" for u in links)
+    ) if links else ""
+
     # 正文关键事实（方法/结论段落片段，给写作 subagent 用）
     return (
         f"# 论文全文 HTML: {html_url}\n\n"
         f"## 章节结构（{len(secs)} 节）\n{secs_txt}\n\n"
         f"## 候选配图（{len(figs)} 张，按信息量排序，取前 8）\n"
         + "\n".join(f"- [score={s}] {u}\n  图注: {c}" for s, u, c in figs[:8])
+        + links_block
         + "\n\n（下载其中合适的图用 upload_image；不够的图自己画 mermaid）"
     )
 
@@ -385,16 +482,17 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
 # 图床上传（deploy key，无 token）
 # ---------------------------------------------------------------------------
 
-_IMG_OK_RE = re.compile(r"^https://raw\.githubusercontent\.com/qianxi-00/My_image/", re.I)
+_IMG_OK_RE = re.compile(r"^(?:/figures/|https://raw\.githubusercontent\.com/qianxi-00/My_image/)", re.I)
 
 
 def stage_figures(slug: str, figures_json: str) -> str:
     """把规划层选定的论文图下载到共享卷并产出待推清单（容器侧可做，无 git 依赖）。
 
     figures_json: JSON 数组，每项 {"url": 图直链, "name": 文件名, "caption": 图注}
-    返回 JSON 字符串：{"staged":[{rel,raw_url,caption}], "failed":[...]}，
-    其中 raw_url 在宿主推图成功后即刻可用；推图脚本 push_figures.sh 负责
-    提交，本函数只负责"下载 + 排好路径 + 给出预期 URL"。
+    返回 JSON 字符串：{"staged":[{rel,url,raw_url,backup_url,caption}], "failed":[...]}，
+    其中 url/raw_url 默认走站点同域 /figures/{YYYY-MM}/{slug}/{file}（本地落盘即刻可用，
+    由宿主 Nginx 直出并经 CF CDN 缓存），同时保留 rel/host_path/backup_url 供
+    push_figures_watch.sh 异步推送至 My_image 作为冷备。
     """
     try:
         items = json.loads(figures_json)
@@ -417,15 +515,19 @@ def stage_figures(slug: str, figures_json: str) -> str:
             ctype = r.headers.get("content-type", "")
             ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else (".svg" if "svg" in ctype else ".png")
             name = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(it.get("name") or Path(url.split("?")[0]).stem)).strip("-")[:48] or "fig"
-            rel = f"{_IMAGE_PREFIX}/{_dt.date.today():%Y-%m}/{slug}/{name}{ext}"
-            # 下载到共享卷（宿主 /data/blog/data/pipeline/figures/…），宿主推图脚本从这里取
+            rel = f"{_IMAGE_PREFIX}/{_today_bj():%Y-%m}/{slug}/{name}{ext}"
+            # 下载到共享卷（宿主 /data/blog/data/pipeline/figures/…），宿主 Nginx 与推图脚本共用
             dst = _FIGURE_STAGE / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(r.content)
+            primary_url = build_figure_url(rel)
+            backup_url = f"https://raw.githubusercontent.com/qianxi-00/My_image/{_IMAGE_BRANCH}/{rel}"
             staged.append({
                 "rel": rel,
                 "host_path": str(dst),
-                "raw_url": f"https://raw.githubusercontent.com/qianxi-00/My_image/{_IMAGE_BRANCH}/{rel}",
+                "url": primary_url,
+                "raw_url": primary_url,
+                "backup_url": backup_url,
                 "caption": str(it.get("caption") or "")[:160],
                 "bytes": len(r.content),
             })

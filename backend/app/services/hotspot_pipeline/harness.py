@@ -20,9 +20,11 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import re
+import time as _perf_time
 from pathlib import Path
 from typing import Any, Literal
 
+import httpx
 import yaml
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -48,8 +50,8 @@ from .graph import (
 from .planner import plan_article, validate_plan
 from .prompts import KNOWLEDGE_TRACKS
 from .tools import search_aihot
-from .writer import assemble, write_sections
-from .paper_tools import fetch_paper, search_papers
+from .writer import assemble, patch_sections, postprocess_draft, select_surgical_targets, write_sections
+from .paper_tools import extract_paper_links, fetch_paper, search_papers
 
 
 async def plan_node(state: dict) -> dict:
@@ -61,7 +63,8 @@ async def plan_node(state: dict) -> dict:
     if mode == "bulk":
         # 高产档：选题由 hotspot_topic_bank 预先给定，跳过检索直接读论文出计划
         from .bulk import plan_from_paper
-        plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {}, RUN_CTX.get("recent_titles") or "")
+        _recent = RUN_CTX.get("recent_titles") or _PLAN_CTX.get("recent_titles") or ""
+        plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {}, _recent)
         return {
             "plan": plan,
             "topic": str(plan.get("goal") or "")[:200],
@@ -226,19 +229,257 @@ def _coerce_plan(plan: dict, errs: list[str]) -> dict:
     return out
 
 
-async def _gather_research(plan: dict) -> list[dict]:
-    """多方调研：复用老图的 research 节点（GitHub / arXiv / 任意网页 / AIHOT）。
+_PREFETCH_UA = "qianxi-blog-hotspot-pipeline/1.0"
 
-    四十二期补回。调研是增益项不是必需项——任何异常都吞掉，不让它拖垮写作。
+
+def _extract_readme_facts(readme_text: str, limit: int = 4) -> list[str]:
+    """从 README Markdown 中提取有信息量的非装饰事实句。"""
+    facts: list[str] = []
+    for raw_ln in (readme_text or "").splitlines():
+        ln = re.sub(r"!\[[^\]]*\]\([^)]+\)", "", raw_ln).strip()
+        ln = re.sub(r"<[^>]+>", " ", ln)
+        ln = re.sub(r"\s+", " ", ln).strip(" #-*|>`")
+        if len(ln) < 28 or ln.startswith(("http://", "https://", "```", "pip install", "git clone")):
+            continue
+        facts.append(ln[:260])
+        if len(facts) >= limit:
+            break
+    return facts
+
+
+async def prefetch_paper_sources(plan: dict) -> list[dict]:
+    """确定性并行预抓取（<3s）：在 LLM 工具循环前并行抓取论文关联的 GitHub/HF 一手页面。
+
+    优先抓论文 HTML/摘要中直接出现的 GitHub 仓库（repo metadata + raw README）与
+    HuggingFace 论文/模型页；若论文未内嵌足够 GitHub 链接，则在同一批 gather 中并行
+    发 1 次 GitHub 仓库检索补位。所有网络调用均有紧超时与总超时保护，绝不阻塞主流程。
     """
+    t0 = _perf_time.monotonic()
+    material = str(plan.get("_paper_material") or "")
+    bulk_topic = RUN_CTX.get("bulk_topic") or {}
+    aid = str(
+        plan.get("_paper_arxiv_id")
+        or (plan.get("anchor_paper") or {}).get("arxiv_id")
+        or bulk_topic.get("external_id")
+        or ""
+    ).strip()
+    paper_title = str(bulk_topic.get("title") or plan.get("title") or "").strip()
+    abstract = str(bulk_topic.get("abstract") or "").strip()
+
+    embedded = extract_paper_links(material + "\n" + abstract, limit=6)
+    gh_repos: list[tuple[str, str]] = []
+    hf_urls: list[str] = []
+    for u in embedded:
+        m_gh = re.match(r"https?://github\.com/([^/]+)/([^/]+)$", u, re.I)
+        if m_gh and len(gh_repos) < 3:
+            gh_repos.append((m_gh.group(1), m_gh.group(2)))
+        elif "huggingface.co/" in u.lower() and len(hf_urls) < 2:
+            hf_urls.append(u)
+
+    sources: list[dict] = []
+    seen_urls: set[str] = set()
+
+    def _add(item: dict | None) -> None:
+        if not item:
+            return
+        u = str(item.get("url") or "").strip()
+        if not u or u.lower() in seen_urls:
+            return
+        seen_urls.add(u.lower())
+        sources.append(item)
+
+    timeout = httpx.Timeout(6.0, connect=3.0)
+    headers = {"User-Agent": _PREFETCH_UA}
+
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
+        async def _fetch_github_repo(owner: str, repo: str) -> dict | None:
+            api_url = f"https://api.github.com/repos/{owner}/{repo}"
+            readme_url = f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md"
+            meta_res, rm_res = await asyncio.gather(
+                client.get(api_url, headers={"Accept": "application/vnd.github+json"}),
+                client.get(readme_url),
+                return_exceptions=True,
+            )
+            facts: list[str] = []
+            canonical = f"https://github.com/{owner}/{repo}"
+            if isinstance(meta_res, httpx.Response) and meta_res.status_code == 200:
+                try:
+                    j = meta_res.json()
+                    stars = j.get("stargazers_count")
+                    lang = j.get("language") or ""
+                    pushed = str(j.get("pushed_at") or "")[:10]
+                    desc = str(j.get("description") or "").strip()
+                    if desc:
+                        facts.append(f"仓库简介：{desc[:220]}")
+                    facts.append(f"GitHub 仓库 {owner}/{repo}：stars={stars}，主语言={lang or '未知'}，最近更新={pushed or '未知'}")
+                except Exception:
+                    pass
+            if isinstance(rm_res, httpx.Response) and rm_res.status_code == 200 and rm_res.text:
+                facts.extend(_extract_readme_facts(rm_res.text[:6000], limit=3))
+            if not facts:
+                return None
+            return {
+                "name": f"GitHub {owner}/{repo}",
+                "url": canonical,
+                "kind": "official",
+                "facts": facts[:5],
+            }
+
+        async def _fetch_hf_paper(arxiv_id: str) -> dict | None:
+            if not re.fullmatch(r"\d{4}\.\d{4,5}", arxiv_id):
+                return None
+            try:
+                r = await client.get(f"https://huggingface.co/api/papers/{arxiv_id}")
+                if r.status_code != 200:
+                    return None
+                j = r.json() or {}
+                facts: list[str] = []
+                upvotes = j.get("upvotes")
+                if upvotes is not None:
+                    facts.append(f"HuggingFace Papers 社区热度：upvotes={upvotes}")
+                ai_sum = str(j.get("ai_summary") or "").strip()
+                if ai_sum:
+                    facts.append(f"HF 论文要点：{ai_sum[:260]}")
+                gh = str(j.get("githubRepo") or "").strip()
+                if gh:
+                    facts.append(f"关联官方代码库：{gh}")
+                summ = str(j.get("summary") or "").strip()
+                if summ and len(facts) < 3:
+                    facts.append(summ[:260])
+                if not facts:
+                    return None
+                return {
+                    "name": f"HuggingFace Papers {arxiv_id}",
+                    "url": f"https://huggingface.co/papers/{arxiv_id}",
+                    "kind": "community",
+                    "facts": facts[:4],
+                }
+            except Exception:
+                return None
+
+        async def _fetch_hf_url(url: str) -> dict | None:
+            try:
+                r = await client.get(url)
+                if r.status_code != 200 or not r.text:
+                    return None
+                clean = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", r.text)
+                clean = re.sub(r"(?s)<[^>]+>", " ", clean)
+                clean = re.sub(r"\s+", " ", clean).strip()
+                if len(clean) < 80:
+                    return None
+                slug_name = url.split("huggingface.co/", 1)[-1].strip("/")
+                return {
+                    "name": f"HuggingFace {slug_name[:60]}",
+                    "url": url,
+                    "kind": "official",
+                    "facts": [clean[:280]],
+                }
+            except Exception:
+                return None
+
+        async def _search_github_related(query_text: str) -> list[dict]:
+            q = re.sub(r"[^A-Za-z0-9\s\-]", " ", query_text)
+            q = " ".join(q.split()[:6]).strip()
+            if len(q) < 4:
+                return []
+            try:
+                r = await client.get(
+                    "https://api.github.com/search/repositories",
+                    params={"q": q, "sort": "stars", "order": "desc", "per_page": 4},
+                    headers={"Accept": "application/vnd.github+json"},
+                )
+                if r.status_code != 200:
+                    return []
+                out_list: list[dict] = []
+                for it in (r.json().get("items") or [])[:3]:
+                    full = str(it.get("full_name") or "").strip()
+                    if not full:
+                        continue
+                    desc = str(it.get("description") or "").strip()
+                    stars = it.get("stargazers_count", 0)
+                    pushed = str(it.get("pushed_at") or "")[:10]
+                    out_list.append({
+                        "name": f"GitHub {full}",
+                        "url": f"https://github.com/{full}",
+                        "kind": "community",
+                        "facts": [
+                            f"GitHub 相关仓库 {full}：stars={stars}，最近更新={pushed}",
+                            *( [f"简介：{desc[:220]}"] if desc else [] ),
+                        ],
+                    })
+                return out_list
+            except Exception:
+                return []
+
+        tasks: list[Any] = []
+        for owner, repo in gh_repos:
+            tasks.append(_fetch_github_repo(owner, repo))
+        if aid:
+            tasks.append(_fetch_hf_paper(aid))
+        for hu in hf_urls:
+            if aid and hu.rstrip("/").endswith(f"/papers/{aid}"):
+                continue
+            tasks.append(_fetch_hf_url(hu))
+        if len(gh_repos) < 2 and paper_title:
+            tasks.append(_search_github_related(paper_title))
+
+        if tasks:
+            try:
+                results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=8.0)
+            except asyncio.TimeoutError:
+                results = []
+            for res in results:
+                if isinstance(res, dict):
+                    _add(res)
+                elif isinstance(res, list):
+                    for sub in res:
+                        if isinstance(sub, dict):
+                            _add(sub)
+
+    elapsed_ms = int((_perf_time.monotonic() - t0) * 1000)
+    if sources:
+        _log(f"并行预抓取完成：{len(sources)} 份一手来源（{elapsed_ms}ms，内嵌链接 {len(embedded)} 条）")
+    return sources
+
+
+async def _gather_research(plan: dict) -> list[dict]:
+    """多方调研：先确定性并行预抓取（<3s），再按需用 LLM 工具循环补齐缺口。
+
+    高产档（bulk）：若主锚论文 + 预抓取来源已 >= 4 条，直接跳过串行 LLM 调研循环；
+    不足 4 条时仅用低预算（<=6 次工具调用）补齐缺口，大幅削减等待与 token 消耗。
+    常规/课程档：保留完整调研深度，同时把预抓取来源注入起点避免重复抓取。
+    """
+    prefetched: list[dict] = []
     try:
-        out = await research(
-            {"topic": str(plan.get("title") or ""), "direction": str(plan.get("goal") or "")}
-        )
+        prefetched = await prefetch_paper_sources(plan)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"并行预抓取异常（回退常规调研）: {exc}")
+
+    is_bulk = bool(plan.get("_bulk") or RUN_CTX.get("profile") == "bulk")
+    has_anchor = bool(
+        plan.get("_paper_arxiv_id")
+        or (plan.get("anchor_paper") or {}).get("arxiv_id")
+        or (RUN_CTX.get("bulk_topic") or {}).get("external_id")
+    )
+    total_distinct = len(prefetched) + (1 if has_anchor else 0)
+    if is_bulk and total_distinct >= 4:
+        _log(f"[bulk] 预抓取已凑齐 {total_distinct} 份来源（含主锚），跳过串行 LLM 调研循环")
+        return prefetched
+
+    try:
+        research_state: dict[str, Any] = {
+            "topic": str(plan.get("title") or ""),
+            "direction": str(plan.get("goal") or ""),
+            "prefetched_sources": prefetched,
+        }
+        if is_bulk:
+            gap = max(1, 4 - total_distinct)
+            research_state["max_research_calls"] = min(6, max(4, gap * 2 + 2))
+        out = await research(research_state)  # type: ignore[arg-type]
         return [s for s in (out.get("sources") or []) if isinstance(s, dict) and s.get("url")]
     except Exception as exc:
         _log(f"多方调研失败（不影响写作）: {exc}")
-        return []
+        return prefetched
 
 
 def _research_materials(sources: list[dict]) -> str:
@@ -271,21 +512,42 @@ async def write_sections_node(state: dict) -> dict:
     # 来源——实测 #709~#716 每篇都只有 1 条来源，审稿"是否有跨来源的横向对比"
     # 根本没法满足。这里在写作之前补一次调研，事实要点并进写作材料。
     # 只在第一稿做；回修重写章节时复用结果，不重复烧钱。
-    if not plan.get("_research_sources"):
+    if not plan.get("_research_done"):
         plan["_research_sources"] = await _gather_research(plan)
         plan["_research_materials"] = _research_materials(plan["_research_sources"])
+        plan["_research_done"] = True
         if plan["_research_sources"]:
             _log(f"多方调研: {len(plan['_research_sources'])} 份资料")
-    # 回修时带上闸/审稿意见：让章节 agent 知道这轮要修什么（老图靠 prompt
-    # 拼接，harness 直接把问题贴进每节的 human message）
-    fixes = "\n".join(f"- {e}" for e in (state.get("mermaid_errors") or []))[:1500]
-    notes = str(state.get("review_notes") or "")[:800]
-    results = await write_sections(plan, materials, fix_hint=f"{fixes}\n{notes}".strip())
+
+    prev_results = list(state.get("section_results") or [])
+    mermaid_errors = list(state.get("mermaid_errors") or [])
+    review_notes = str(state.get("review_notes") or "")
+    section_fixes = list(state.get("review_section_fixes") or [])
+    is_bulk = bool(plan.get("_bulk") or RUN_CTX.get("profile") == "bulk" or state.get("mode") == "bulk")
+
+    targets = select_surgical_targets(
+        plan=plan,
+        prev_results=prev_results,
+        review_notes=review_notes,
+        section_fixes=section_fixes,
+        mermaid_errors=mermaid_errors,
+        is_bulk=is_bulk,
+    )
+    if targets:
+        results = await patch_sections(plan, prev_results, targets, materials)
+        log_msg = f"章节局部修订完成: 仅重修 {len(targets)}/{len(results)} 节"
+    else:
+        # 回修时带上闸/审稿意见：让章节 agent 知道这轮要修什么
+        fixes = "\n".join(f"- {e}" for e in mermaid_errors)[:1500]
+        notes = review_notes[:800]
+        results = await write_sections(plan, materials, fix_hint=f"{fixes}\n{notes}".strip())
+        log_msg = f"章节并发写作完成: {len([r for r in results if r.get('md')])}/{len(results)} 节"
     return {
         "plan": plan,
         "section_results": results,
+        "review_section_fixes": [],
         "structure_round": 0,
-        "log": [f"章节并发写作完成: {len([r for r in results if r.get('md')])}/{len(results)} 节"],
+        "log": [log_msg],
     }
 
 
@@ -316,9 +578,10 @@ async def assemble_node(state: dict) -> dict:
         _extra = _stage_outline(plan.get("slug") or "chart", draft)
         if _extra:
             _it = (_json2.loads(_extra).get("staged") or [{}])[0]
-            if _it.get("raw_url"):
+            _img_url = _it.get("url") or _it.get("raw_url")
+            if _img_url:
                 _cap = str(_it.get("caption") or "")
-                _img = f"![{_cap}]({_it['raw_url']})\n\n*{_cap}*"
+                _img = f"![{_cap}]({_img_url})\n\n*{_cap}*"
                 _m = re.search(r"^(## .*?)\n", draft, re.M)
                 _pos = _m.end() if _m else 0
                 draft = draft[: _pos] + "\n" + _img + "\n" + draft[_pos:]
@@ -326,6 +589,9 @@ async def assemble_node(state: dict) -> dict:
                 _pend.mkdir(parents=True, exist_ok=True)
                 (_pend / f"{plan.get('slug') or 'chart'}-extra-{int(_time2.time())}.json").write_text(_extra, encoding="utf-8")
                 _log("图+表不足 3 个，补一张自绘结构图")
+
+    # 确定性后处理（10ms、零 LLM 成本）：表编号连续化 + Mermaid 中文节点自动加引号 + 清理悬空引导句与残留占位
+    draft = postprocess_draft(draft)
 
     _heads = [str((s or {}).get("heading") or "") for s in (plan.get("sections") or [])]
     try:
@@ -354,7 +620,7 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     """
     src = []
     ap = plan.get("anchor_paper") or {}
-    aid = str(ap.get("arxiv_id") or "").strip()
+    aid = str(ap.get("arxiv_id") or plan.get("_paper_arxiv_id") or "").strip()
     body = draft or ""
 
     def _cited(pid: str) -> bool:
@@ -468,7 +734,8 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
     used_heads: set[str] = set()
     for item in staged:
         cap = str(item.get("caption") or "")
-        img_md = f"![{cap}]({item['raw_url']})\n\n*{cap}*" if cap else f"![]({item['raw_url']})"
+        img_u = item.get("url") or item.get("raw_url") or ""
+        img_md = f"![{cap}]({img_u})\n\n*{cap}*" if cap else f"![]({img_u})"
         nm = _fig_name(cap)
         tokens = ([f"<!-- FIGURE: {nm} -->"] if nm else []) + ([f"<!-- FIGURE: {cap} -->"] if cap else []) + ["<!-- FIGURE: -->"]
         hit_ph = False
@@ -521,7 +788,8 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
     if staged and "![" not in draft:
         first = staged[0]
         cap0 = str(first.get("caption") or "")
-        img0 = f"![{cap0}]({first['raw_url']})\n\n*{cap0}*" if cap0 else f"![]({first['raw_url']})"
+        url0 = first.get("url") or first.get("raw_url") or ""
+        img0 = f"![{cap0}]({url0})\n\n*{cap0}*" if cap0 else f"![]({url0})"
         m0 = re.search(r"^(## .*?)\n", draft, re.M)
         pos = m0.end() if m0 else 0
         draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
@@ -680,6 +948,7 @@ async def run_harness(
         "review_verdict": "",
         "review_score": 0,
         "review_notes": "",
+        "review_section_fixes": [],
         "topic_tag": "技术",
         "revision_round": 0,
         "structure_round": 0,
@@ -708,19 +977,28 @@ async def run_harness(
     # 注意：这里曾被重复定义的第二份 run_harness 覆盖成"用调用方传入的空字符串"，
     # 导致去重清单长期为空、撞题频发（10-14 用户报障根因）。只保留这一份。
     global _PLAN_CTX
-    RUN_CTX["bulk_topic"] = bulk_topic or {}
-    RUN_CTX["publish_at"] = publish_at or ""
-    RUN_CTX["profile"] = "bulk" if bulk_topic else ""
+    _recent_titles = recent_titles or await recent_titles_for_dedupe()
+    _lesson_history = lesson_history or await recent_titles_for_dedupe(limit=40)
+    _used_arxiv_ids = await used_arxiv_ids_for_dedupe()
     _PLAN_CTX = {
-        "recent_titles": recent_titles or await recent_titles_for_dedupe(),
-        "lesson_history": lesson_history or await recent_titles_for_dedupe(limit=40),
-        "used_arxiv_ids": await used_arxiv_ids_for_dedupe(),
+        "recent_titles": _recent_titles,
+        "lesson_history": _lesson_history,
+        "used_arxiv_ids": _used_arxiv_ids,
     }
+    ctx_token = RUN_CTX.set_task_ctx(
+        {
+            "bulk_topic": bulk_topic or {},
+            "publish_at": publish_at or "",
+            "profile": "bulk" if (bulk_topic or mode == "bulk") else "",
+            "recent_titles": _recent_titles,
+        }
+    )
     try:
         return await graph.ainvoke(initial)
     finally:
-        _PLAN_CTX = {}
-        RUN_CTX.clear()
+        RUN_CTX.reset_task_ctx(ctx_token)
+        if not bulk_topic and mode != "bulk":
+            _PLAN_CTX = {}
 
 
 # 规划层的查重上下文（模块级旁路：PipelineState 没这几个键，塞进去会触发

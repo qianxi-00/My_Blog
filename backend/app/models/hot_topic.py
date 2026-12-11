@@ -164,3 +164,26 @@ class HotFetchJob(Base):
 
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, nullable=False)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class HotTopicBody(Base):
+    """每日热点垂直正文与预渲染表（与元数据主表物理分离，降低列表扫描页数）"""
+
+    __tablename__ = "hot_topic_bodies"
+
+    topic_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("hot_topics.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    analysis_md: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    rendered_html: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    toc_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    content_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=datetime.now,
+        onupdate=datetime.now,
+        nullable=False,
+    )
+

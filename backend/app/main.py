@@ -9,7 +9,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+try:
+    import orjson as _orjson  # noqa: F401
+    from fastapi.responses import ORJSONResponse as DefaultJSONResponse
+except ImportError:  # pragma: no cover - fallback when orjson is absent
+    from fastapi.responses import JSONResponse as DefaultJSONResponse
+
 from .api.v1.router import api_router
+from .api.v1.stats import start_view_beacon_flusher, stop_view_beacon_flusher
 from .core.config import settings
 from .core.database import close_db, ensure_schema_columns, init_db
 from .core.redis import close_redis, init_redis
@@ -40,7 +47,7 @@ async def lifespan(app: FastAPI):
             print(f"⚠️ 初始化数据库时出错: {e}")
             print("提示：请确保数据库配置正确，或者手动运行 Alembic 迁移")
 
-    # 无条件补齐新表与新增列（含 DEBUG=false 的生产环境）
+    # 无条件补齐新表、垂直正文表、复合索引、FTS5 与新增列（含 DEBUG=false 的生产环境）
     try:
         await ensure_schema_columns()
     except Exception as e:
@@ -57,18 +64,20 @@ async def lifespan(app: FastAPI):
     print("✅ 应用启动完成")
     print(f"📖 API 文档地址: http://{settings.APP_HOST}:{settings.APP_PORT}/docs")
 
-    # 初始化 Redis
+    # 初始化缓存与异步批量浏览量落盘任务
     await init_redis()
+    start_view_beacon_flusher()
 
     yield
 
     print("🔄 正在关闭应用...")
+    await stop_view_beacon_flusher()
     await close_redis()
     await close_db()
     print("✅ 应用已关闭")
 
 
-# 创建 FastAPI 应用
+# 创建 FastAPI 应用（默认启用 ORJSONResponse 提速序列化）
 app = FastAPI(
     title="DevLog API",
     description="个人技术博客后端 API",
@@ -77,6 +86,7 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
     redirect_slashes=False,  # 禁用自动斜杠重定向，避免 307
+    default_response_class=DefaultJSONResponse,
 )
 
 # 配置 CORS

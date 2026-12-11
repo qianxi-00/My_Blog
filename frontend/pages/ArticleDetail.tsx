@@ -1,30 +1,38 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useMemo } from 'react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Shared';
-import MarkdownContent from '../components/MarkdownContent';
-import { getArticle, getArticleBySlug, Article, getAllArticles, likeArticle, getArticleLikeStatus, ArticleListItem } from '../api/articles';
+import PreRenderedArticle from '../components/PreRenderedArticle';
+import {
+  AdjacentArticleItem,
+  Article,
+  ArticleListItem,
+  getArticleBySlug,
+  getArticleFast,
+  getArticleLikeStatus,
+  getCachedArticleDetail,
+  likeArticle,
+  prefetchArticleDetail,
+} from '../api/articles';
 import { getArticleComments, submitComment, likeComment, reportComment, Comment } from '../api/comments';
-import { recordPageView } from '../api/stats';
+import { sendViewBeacon } from '../api/stats';
 import { getFileUrl } from '../api/config';
 import FloatingActions from '../components/FloatingActions';
 import ArticleSidebar from '../components/ArticleSidebar';
 import Avatar from '../components/Avatar';
-import { extractHeadingsFromMarkdown } from '../components/MarkdownRenderer';
+import { extractHeadingsFromMarkdown } from '../utils/headings';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 
-// 评论对象可能附带登录用户身份（additive：有 user 就按用户身份渲染，没有就按访客渲染）
+// 仅在缺失预渲染 rendered_html 或存在 Markdown 评论时按需加载，ArticleDetail chunk 零静态依赖 remark/mermaid
+const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
+
 interface CommentWithUser extends Comment {
   user?: { username: string; display_name?: string; avatar_url?: string };
 }
 
-// （十三期 TOC 死链修复：本地手搓的 extractHeadings 已删——它的 id 算法会删连字符，
-//  与渲染侧 buildHeadingId（保留连字符）不一致，导致 9 条目录 5 条死链。改用
-//  MarkdownRenderer 导出的 extractHeadingsFromMarkdown，与渲染侧同一套 id 算法。）
-
-// 举报理由选项
 const REPORT_REASONS = [
   { value: 'spam', label: '垃圾广告' },
   { value: 'abuse', label: '辱骂攻击' },
@@ -37,17 +45,21 @@ const REPORT_REASONS = [
 const ArticleDetail: React.FC = () => {
   const { id, slug } = useParams();
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useAuth();
-  const [article, setArticle] = useState<Article | null>(null);
+  const { isAuthenticated } = useAuth();
+
+  const numericId = id && !Number.isNaN(parseInt(id, 10)) ? parseInt(id, 10) : null;
+  const cachedInitial = numericId ? getCachedArticleDetail(numericId) : undefined;
+
+  const [article, setArticle] = useState<Article | null>(cachedInitial ?? null);
   const [comments, setComments] = useState<CommentWithUser[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!cachedInitial);
   const [commentText, setCommentText] = useState('');
   const [nickname, setNickname] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [activeHeading, setActiveHeading] = useState<string>('');
-  const [prevArticle, setPrevArticle] = useState<ArticleListItem | null>(null);
-  const [nextArticle, setNextArticle] = useState<ArticleListItem | null>(null);
-  const [relatedArticles, setRelatedArticles] = useState<ArticleListItem[]>([]);
+  const [prevArticle, setPrevArticle] = useState<AdjacentArticleItem | null>(cachedInitial?.prev ?? null);
+  const [nextArticle, setNextArticle] = useState<AdjacentArticleItem | null>(cachedInitial?.next ?? null);
+  const [relatedArticles] = useState<ArticleListItem[]>([]);
 
   // 回复相关状态
   const [replyingTo, setReplyingTo] = useState<number | null>(null);
@@ -64,19 +76,18 @@ const ArticleDetail: React.FC = () => {
 
   // 长评论展开状态
   const [expandedTexts, setExpandedTexts] = useState<Set<number>>(new Set());
-  // 深层回复展开状态（每条回复的嵌套子回复折叠）
+  // 深层回复展开状态
   const [expandedNested, setExpandedNested] = useState<Set<number>>(new Set());
 
-  const COMMENT_MAX_LEN = 200; // 超过此长度折叠
-  const NESTED_REPLY_LIMIT = 2; // 默认显示的子回复数量
+  const COMMENT_MAX_LEN = 200;
+  const NESTED_REPLY_LIMIT = 2;
 
-  const toggleText = (id: number) => setExpandedTexts(prev => {
+  const toggleText = (commentId: number) => setExpandedTexts(prev => {
     const next = new Set(prev);
-    next.has(id) ? next.delete(id) : next.add(id);
+    next.has(commentId) ? next.delete(commentId) : next.add(commentId);
     return next;
   });
 
-  // 递归收集所有后代回复的 id
   const collectAllDescendantIds = (comment: Comment): number[] => {
     const ids: number[] = [];
     for (const reply of (comment.replies || [])) {
@@ -86,49 +97,43 @@ const ArticleDetail: React.FC = () => {
     return ids;
   };
 
-  // 从 comments 树中查找指定 id 的评论
-  const findCommentById = (list: Comment[], id: number): Comment | null => {
+  const findCommentById = (list: Comment[], targetId: number): Comment | null => {
     for (const c of list) {
-      if (c.id === id) return c;
-      const found = findCommentById(c.replies || [], id);
+      if (c.id === targetId) return c;
+      const found = findCommentById(c.replies || [], targetId);
       if (found) return found;
     }
     return null;
   };
 
-  // 展开：递归将自己及所有后代加入 set；收起：递归移除
-  const toggleNested = (id: number) => setExpandedNested(prev => {
+  const toggleNested = (commentId: number) => setExpandedNested(prev => {
     const next = new Set(prev);
-    const target = findCommentById(comments, id);
+    const target = findCommentById(comments, commentId);
     const descendantIds = target ? collectAllDescendantIds(target) : [];
-    if (next.has(id)) {
-      // 收起：移除自己和所有后代
-      next.delete(id);
+    if (next.has(commentId)) {
+      next.delete(commentId);
       descendantIds.forEach(did => next.delete(did));
     } else {
-      // 展开：添加自己和所有后代
-      next.add(id);
+      next.add(commentId);
       descendantIds.forEach(did => next.add(did));
     }
     return next;
   });
 
-  // 文章点赞状态
   const [articleLiked, setArticleLiked] = useState(false);
-  const [articleLikeCount, setArticleLikeCount] = useState(0);
-
-  // 评论回复展开状态
+  const [articleLikeCount, setArticleLikeCount] = useState(cachedInitial?.like_count || 0);
   const [expandedReplies, setExpandedReplies] = useState<Record<number, boolean>>({});
-  // 十三期 D2：移动端目录抽屉（xl 以下目录与悬浮条都隐藏，长文无法跳转）
   const [showMobileTOC, setShowMobileTOC] = useState(false);
 
-  // 生成目录（十三期：与渲染侧同一套 id 算法，TOC 不再死链）
+  // 优先使用预渲染产出的 data.toc，缺失时再回退到轻量正则提取
   const headings = useMemo(() => {
+    if (Array.isArray(article?.toc) && article.toc.length > 0) {
+      return article.toc;
+    }
     if (!article?.content_md) return [];
     return extractHeadingsFromMarkdown(article.content_md);
-  }, [article?.content_md]);
+  }, [article?.toc, article?.content_md]);
 
-  // 监听滚动，更新当前活跃的标题
   useEffect(() => {
     if (headings.length === 0) return;
 
@@ -138,7 +143,6 @@ const ArticleDetail: React.FC = () => {
         element: document.getElementById(h.id)
       })).filter(h => h.element);
 
-      // 如果滚动到底部，高亮最后一个
       if ((window.innerHeight + window.scrollY) >= document.documentElement.scrollHeight - 150) {
         if (headings.length > 0) {
           setActiveHeading(headings[headings.length - 1].id);
@@ -147,12 +151,11 @@ const ArticleDetail: React.FC = () => {
       }
 
       let current = '';
-      for (const { id, element } of headingElements) {
+      for (const { id: headingId, element } of headingElements) {
         if (element) {
           const rect = element.getBoundingClientRect();
-          // 如果标题上方距离视口顶部小于 100px (header 高度 + 缓冲)，则激活
           if (rect.top < 120) {
-            current = id;
+            current = headingId;
           }
         }
       }
@@ -160,70 +163,86 @@ const ArticleDetail: React.FC = () => {
     };
 
     handleScroll();
-    window.addEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, [headings]);
 
   useEffect(() => {
+    let alive = true;
+
+    const loadSecondary = (articleId: number) => {
+      // 评论与点赞状态完全异步后置，绝不阻塞正文可见
+      getArticleLikeStatus(articleId)
+        .then((likeStatus) => {
+          if (alive) setArticleLiked(likeStatus.liked);
+        })
+        .catch(() => {});
+
+      getArticleComments(articleId)
+        .then((commentsRes) => {
+          if (alive) setComments(commentsRes || []);
+        })
+        .catch(() => {});
+
+      sendViewBeacon('article', articleId);
+    };
+
     const fetchData = async () => {
-      if (!id && !slug) return;
+      if (!numericId && !slug) return;
+
+      const cached = numericId ? getCachedArticleDetail(numericId) : undefined;
+      if (cached) {
+        setArticle(cached);
+        setArticleLikeCount(cached.like_count || 0);
+        setPrevArticle(cached.prev ?? null);
+        setNextArticle(cached.next ?? null);
+        setComments([]);
+        setLoading(false);
+        loadSecondary(cached.id);
+        return;
+      }
+
       setLoading(true);
+      setComments([]);
       try {
         let articleRes: Article;
 
-        if (id && !isNaN(parseInt(id))) {
-          articleRes = await getArticle(parseInt(id));
+        if (numericId) {
+          articleRes = await getArticleFast(numericId);
         } else if (slug) {
           articleRes = await getArticleBySlug(slug);
         } else {
           throw new Error('无效的文章标识');
         }
 
+        if (!alive) return;
         setArticle(articleRes);
         setArticleLikeCount(articleRes.like_count || 0);
+        setPrevArticle(articleRes.prev ?? null);
+        setNextArticle(articleRes.next ?? null);
+        setLoading(false);
 
-        // 获取文章点赞状态
-        try {
-          const likeStatus = await getArticleLikeStatus(articleRes.id);
-          setArticleLiked(likeStatus.liked);
-        } catch (err) {
-          console.error('获取点赞状态失败:', err);
-        }
-
-        // 获取评论
-        const commentsRes = await getArticleComments(articleRes.id);
-        setComments(commentsRes);
-
-        // 获取所有文章用于找前一篇和后一篇
-        try {
-          const allArticlesRes = await getAllArticles();
-          const allArticles = Array.isArray(allArticlesRes) ? allArticlesRes : (allArticlesRes as any).data || [];
-          const publishedArticles = allArticles
-            .filter((a: any) => a.published_at && a.status === 'published')
-            .sort((a: any, b: any) => new Date(b.published_at!).getTime() - new Date(a.published_at!).getTime());
-
-          const currentIndex = publishedArticles.findIndex((a: any) => a.id === articleRes.id);
-
-          if (currentIndex > 0) {
-            setPrevArticle(publishedArticles[currentIndex - 1]);
-          }
-          if (currentIndex >= 0 && currentIndex < publishedArticles.length - 1) {
-            setNextArticle(publishedArticles[currentIndex + 1]);
-          }
-        } catch (err) {
-          console.error('获取文章列表失败:', err);
-        }
-
-        recordPageView({ page_path: `/articles/${articleRes.id}`, article_id: articleRes.id }).catch(() => { });
+        loadSecondary(articleRes.id);
       } catch (error) {
         console.error('获取文章失败:', error);
-      } finally {
-        setLoading(false);
+        if (alive) {
+          setArticle(null);
+          setLoading(false);
+        }
       }
     };
+
     fetchData();
-    window.scrollTo(0, 0);
-  }, [id, slug]);
+    return () => {
+      alive = false;
+    };
+  }, [numericId, slug]);
+
+  useEffect(() => {
+    if (article?.title) {
+      document.title = `${article.title} - 千禧的个人博客`;
+    }
+  }, [article?.title]);
 
   const refreshComments = async () => {
     if (!article) return;
@@ -238,7 +257,6 @@ const ArticleDetail: React.FC = () => {
     }
     setSubmitting(true);
     try {
-      // 登录用户不带 nickname/email，服务端使用其资料
       await submitComment(article.id, isAuthenticated ? { content: commentText } : { nickname: nickname.trim() || undefined, content: commentText });
       setCommentText('');
       await refreshComments();
@@ -267,35 +285,26 @@ const ArticleDetail: React.FC = () => {
     }
   };
 
-  /**
-   * 十三期 B5：评论点赞乐观更新。原来路径是 等 API 返回才变心 + 之后 refreshComments
-   * 全量二次请求——400ms 零反馈真空用户会连点，且 emoji 与全站 lucide 语言断裂。
-   * 现在：点击瞬间本地 toggle + 计数 ±1，成功后用 likeComment 返回值校准，
-   * 失败回滚，全程不再全量重拉评论。
-   * recursive 补丁：评论树可能含多层 replies，需要递归定位目标评论。
-   */
-  const updateCommentLikeInTree = (list: CommentWithUser[], id: number, liked: boolean, delta: number): CommentWithUser[] =>
+  const updateCommentLikeInTree = (list: CommentWithUser[], commentId: number, liked: boolean, delta: number): CommentWithUser[] =>
     list.map((c) => {
-      if (c.id === id) {
+      if (c.id === commentId) {
         return { ...c, like_count: Math.max(0, (c.like_count || 0) + delta) };
       }
       if (c.replies && c.replies.length > 0) {
-        return { ...c, replies: updateCommentLikeInTree(c.replies, id, liked, delta) };
+        return { ...c, replies: updateCommentLikeInTree(c.replies, commentId, liked, delta) };
       }
       return c;
     });
 
-  // 服务端返回值校准：直接把该项的 like_count 设为服务端值（不管中间状态）
-  const setCommentLikeCountInTree = (list: CommentWithUser[], id: number, likeCount: number): CommentWithUser[] =>
+  const setCommentLikeCountInTree = (list: CommentWithUser[], commentId: number, likeCount: number): CommentWithUser[] =>
     list.map((c) => {
-      if (c.id === id) return { ...c, like_count: likeCount };
-      if (c.replies && c.replies.length > 0) return { ...c, replies: setCommentLikeCountInTree(c.replies, id, likeCount) };
+      if (c.id === commentId) return { ...c, like_count: likeCount };
+      if (c.replies && c.replies.length > 0) return { ...c, replies: setCommentLikeCountInTree(c.replies, commentId, likeCount) };
       return c;
     });
 
   const handleLike = async (commentId: number) => {
     const willLike = !likedComments.has(commentId);
-    // 乐观更新
     setLikedComments(prev => {
       const next = new Set(prev);
       if (willLike) next.add(commentId); else next.delete(commentId);
@@ -313,7 +322,6 @@ const ArticleDetail: React.FC = () => {
         });
       }
     } catch (error: any) {
-      // 失败回滚到未点状态
       setLikedComments(prev => {
         const next = new Set(prev);
         if (willLike) next.delete(commentId); else next.add(commentId);
@@ -355,24 +363,22 @@ const ArticleDetail: React.FC = () => {
     setExpandedReplies(prev => {
       const willExpand = !prev[commentId];
       if (willExpand) {
-        // 展开顶级回复的同时，递归展开所有嵌套层
         const comment = comments.find(c => c.id === commentId);
         if (comment) {
           const allIds = collectAllDescendantIds(comment);
           setExpandedNested(prevNested => {
             const next = new Set(prevNested);
-            allIds.forEach(id => next.add(id));
+            allIds.forEach(cid => next.add(cid));
             return next;
           });
         }
       } else {
-        // 收起顶级回复的同时，清除所有嵌套层的展开状态
         const comment = comments.find(c => c.id === commentId);
         if (comment) {
           const allIds = collectAllDescendantIds(comment);
           setExpandedNested(prevNested => {
             const next = new Set(prevNested);
-            allIds.forEach(id => next.delete(id));
+            allIds.forEach(cid => next.delete(cid));
             return next;
           });
         }
@@ -394,15 +400,24 @@ const ArticleDetail: React.FC = () => {
     );
   }
 
+  const hasPreRendered = Boolean(article.rendered_html && article.rendered_html.trim().length > 0);
+
   const getCommentDisplayName = (comment: CommentWithUser) => comment.is_admin_reply
     ? '作者'
     : (comment.user?.display_name || comment.user?.username || comment.nickname || '匿名读者');
 
-  // 渲染单条回复
   const countAllComments = (list: Comment[]): number =>
     list.reduce((acc, c) => acc + 1 + countAllComments(c.replies || []), 0);
 
-  const MAX_REPLY_DEPTH = 2; // 默认最多展示 2 层回复，更深的折叠
+  const MAX_REPLY_DEPTH = 2;
+
+  const renderCommentMarkdown = (text: string) => (
+    <Suspense fallback={<p className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap">{text}</p>}>
+      <LazyMarkdownContent compact enableMermaid={false} allowHtml={false} className="dark:text-slate-300 transition-colors">
+        {text}
+      </LazyMarkdownContent>
+    </Suspense>
+  );
 
   const renderReply = (reply: CommentWithUser, depth: number = 1) => {
     const isLong = reply.content.length > COMMENT_MAX_LEN;
@@ -410,12 +425,10 @@ const ArticleDetail: React.FC = () => {
     const nestedReplies = reply.replies || [];
     const isNestedExpanded = expandedNested.has(reply.id);
 
-    // 深度>=MAX_REPLY_DEPTH 时，默认完全折叠子回复（基于深度的折叠）
     const foldedByDepth = depth >= MAX_REPLY_DEPTH && nestedReplies.length > 0;
     const visibleNested = isNestedExpanded
       ? nestedReplies
       : (foldedByDepth ? [] : nestedReplies.slice(0, NESTED_REPLY_LIMIT));
-    // 是否需要显示折叠/展开按钮
     const showToggle = foldedByDepth || nestedReplies.length > NESTED_REPLY_LIMIT;
 
     return (
@@ -448,12 +461,12 @@ const ArticleDetail: React.FC = () => {
             </div>
             {isLong && !isTextExpanded ? (
               <div>
-                <MarkdownContent compact enableMermaid={false} allowHtml={false} className="dark:text-slate-300">{reply.content.slice(0, COMMENT_MAX_LEN) + '...'}</MarkdownContent>
+                {renderCommentMarkdown(reply.content.slice(0, COMMENT_MAX_LEN) + '...')}
                 <button onClick={() => toggleText(reply.id)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 mt-1">展开全文</button>
               </div>
             ) : (
               <div>
-                <MarkdownContent compact enableMermaid={false} allowHtml={false} className="dark:text-slate-300">{reply.content}</MarkdownContent>
+                {renderCommentMarkdown(reply.content)}
                 {isLong && <button onClick={() => toggleText(reply.id)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 mt-1">收起</button>}
               </div>
             )}
@@ -468,11 +481,8 @@ const ArticleDetail: React.FC = () => {
                 />
                 <span>{reply.like_count || 0}</span>
               </button>
-              {/* 十三期 A6：嵌套回复操作区原来只有点赞没有「回复」——想回应二级回复
-                  只能错挂到顶级下，对话指代断裂。补上回复按钮，parent id 直连本层。 */}
               <button
                 onClick={() => {
-                  // 检修补丁：切换回复目标时清掉旧框里的半截字（防错发给上一人）
                   if (replyingTo !== reply.id) setReplyText('');
                   setReplyingTo(replyingTo === reply.id ? null : reply.id);
                   setReplyNickname(nickname);
@@ -482,11 +492,9 @@ const ArticleDetail: React.FC = () => {
                 回复
               </button>
             </div>
-            {/* 嵌套回复的回复框：replyingTo 命中的嵌套 id 在这里展开 */}
             {replyingTo === reply.id && renderReplyForm(reply.id, getCommentDisplayName(reply))}
-            {/* 嵌套回复，带深度折叠 */}
             {nestedReplies.length > 0 && (
-              <div className={`mt-2 pl-3 border-l-2 border-slate-200 dark:border-slate-700 transition-colors ${foldedByDepth && !isNestedExpanded ? '' : ''}`}>
+              <div className="mt-2 pl-3 border-l-2 border-slate-200 dark:border-slate-700 transition-colors">
                 {visibleNested.length > 0 && (
                   <div className="space-y-0 divide-y divide-slate-100 dark:divide-slate-800 transition-colors">
                     {visibleNested.map(nested => renderReply(nested, depth + 1))}
@@ -512,9 +520,6 @@ const ArticleDetail: React.FC = () => {
     );
   };
 
-  // 十三期 A6：回复框 JSX 提取为共用函数（评论/嵌套回复两处用）。
-  // 假表单修复：登录用户根本不传 nickname——昵称框对登录用户隐藏，
-  // 不再收一个会被后端静默丢弃的字段。
   const renderReplyForm = (targetId: number, displayName: string) => (
     <div className="mt-4 bg-slate-50 dark:bg-slate-800 rounded-xl p-4 transition-colors">
       {!isAuthenticated && (
@@ -539,7 +544,6 @@ const ArticleDetail: React.FC = () => {
     </div>
   );
 
-  // 渲染评论
   const renderComment = (comment: CommentWithUser) => {
     const replies = comment.replies || [];
     const isExpanded = expandedReplies[comment.id];
@@ -576,12 +580,12 @@ const ArticleDetail: React.FC = () => {
             </div>
             {comment.content.length > COMMENT_MAX_LEN && !expandedTexts.has(comment.id) ? (
               <div>
-                <MarkdownContent compact enableMermaid={false} allowHtml={false} className="dark:text-slate-300 transition-colors">{comment.content.slice(0, COMMENT_MAX_LEN) + '...'}</MarkdownContent>
+                {renderCommentMarkdown(comment.content.slice(0, COMMENT_MAX_LEN) + '...')}
                 <button onClick={() => toggleText(comment.id)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 mt-1">展开全文</button>
               </div>
             ) : (
               <div>
-                <MarkdownContent compact enableMermaid={false} allowHtml={false} className="dark:text-slate-300 transition-colors">{comment.content}</MarkdownContent>
+                {renderCommentMarkdown(comment.content)}
                 {comment.content.length > COMMENT_MAX_LEN && <button onClick={() => toggleText(comment.id)} className="text-xs text-primary-600 dark:text-primary-400 hover:text-primary-700 mt-1">收起</button>}
               </div>
             )}
@@ -599,7 +603,6 @@ const ArticleDetail: React.FC = () => {
               </button>
               <button
                 onClick={() => {
-                  // 检修补丁：切换回复目标时清掉旧框里的半截字
                   if (replyingTo !== comment.id) setReplyText('');
                   setReplyingTo(replyingTo === comment.id ? null : comment.id);
                   setReplyNickname(nickname);
@@ -618,10 +621,8 @@ const ArticleDetail: React.FC = () => {
               )}
             </div>
 
-            {/* 回复输入框（十三期 A6：改用共用的 renderReplyForm） */}
             {replyingTo === comment.id && renderReplyForm(comment.id, getCommentDisplayName(comment))}
 
-            {/* 举报表单 */}
             {reportingComment === comment.id && (
               <div className="mt-4 bg-red-50 dark:bg-red-900/10 rounded-xl p-4 border border-red-100 dark:border-red-900/30 transition-colors">
                 <div className="text-sm font-medium text-red-700 dark:text-red-400 mb-3 transition-colors">举报原因</div>
@@ -652,7 +653,6 @@ const ArticleDetail: React.FC = () => {
               </div>
             )}
 
-            {/* 回复列表 */}
             {replies.length > 0 && (
               <div className="mt-4 pl-3 border-l-2 border-slate-200 dark:border-slate-700 transition-colors">
                 <div className="space-y-0 divide-y divide-slate-100 dark:divide-slate-800 transition-colors">
@@ -663,7 +663,7 @@ const ArticleDetail: React.FC = () => {
                     onClick={() => toggleReplies(comment.id)}
                     className="mt-2 text-sm text-primary-600 dark:text-primary-400 hover:text-primary-700 dark:hover:text-primary-300 font-medium transition-colors"
                   >
-                    {isExpanded ? `收起 ↑` : `查看更多回复 (${replies.length - 2}条)`}
+                    {isExpanded ? '收起 ↑' : `查看更多回复 (${replies.length - 2}条)`}
                   </button>
                 )}
               </div>
@@ -674,14 +674,12 @@ const ArticleDetail: React.FC = () => {
     );
   };
 
-
   const handleScrollToComments = () => {
     const commentsSection = document.getElementById('comments-section');
     if (commentsSection) {
       commentsSection.scrollIntoView({ behavior: 'smooth' });
     }
   };
-
 
   return (
     <div className="relative min-h-screen bg-gradient-to-b from-slate-50 to-white dark:from-slate-900 dark:to-slate-900 transition-colors duration-300">
@@ -722,7 +720,6 @@ const ArticleDetail: React.FC = () => {
 
             {/* 面包屑 */}
             <div className="mb-8">
-              {/* 返回 + 移动端目录胶囊：同一行的左右两端（xl 以下侧栏与悬浮条都隐藏的补救） */}
               <div className="flex items-center justify-between gap-3 mb-6">
                 <button
                   onClick={() => window.history.length > 1 ? navigate(-1) : navigate('/articles')}
@@ -785,9 +782,6 @@ const ArticleDetail: React.FC = () => {
                 </div>
               )}
 
-              {/* 十期 B3 可追问导读卡：站长采纳后才有的字段（后端未采纳一律返回 null）。
-                  三个问题点击后经 CustomEvent 唤起小魄罗并自动发送——她会带着站内检索答，
-                  问题前缀文章标题是为了让她优先命中本文，不做更重的"锁上下文"。 */}
               {(() => {
                 try {
                   const intro = article.ai_intro ? JSON.parse(article.ai_intro) : null;
@@ -820,14 +814,17 @@ const ArticleDetail: React.FC = () => {
                     </div>
                   );
                 } catch {
-                  return null;  // ai_intro 解析失败就当没有，绝不阻塞正文渲染
+                  return null;
                 }
               })()}
 
               <article className="prose prose-slate dark:prose-invert prose-lg max-w-none prose-headings:scroll-mt-24 prose-a:text-cyan-600 dark:prose-a:text-cyan-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl prose-img:shadow-md transition-colors">
-                {article.content_md ? (
-                  // 文章正文是管理员自己写的，可以开原始 HTML，但仍会过 rehypeSanitize
-                  <MarkdownContent allowHtml className="!max-w-none">{article.content_md}</MarkdownContent>
+                {hasPreRendered ? (
+                  <PreRenderedArticle html={article.rendered_html as string} className="!max-w-none" />
+                ) : article.content_md ? (
+                  <Suspense fallback={<div className="py-8 text-center text-sm text-slate-400">正在渲染文章内容...</div>}>
+                    <LazyMarkdownContent allowHtml className="!max-w-none">{article.content_md}</LazyMarkdownContent>
+                  </Suspense>
                 ) : (
                   <p className="text-slate-400 dark:text-slate-500 text-center py-8 transition-colors">暂无内容</p>
                 )}
@@ -875,7 +872,12 @@ const ArticleDetail: React.FC = () => {
             {/* 上一篇/下一篇导航 */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-10">
               {prevArticle ? (
-                <Link to={`/articles/${prevArticle.id}`} className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden">
+                <Link
+                  to={`/articles/${prevArticle.id}`}
+                  onMouseEnter={() => prefetchArticleDetail(prevArticle.id)}
+                  onFocus={() => prefetchArticleDetail(prevArticle.id)}
+                  className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden"
+                >
                   <div className="absolute top-0 left-0 w-1 h-full bg-slate-200 dark:bg-slate-700 group-hover:bg-cyan-400 transition-colors"></div>
                   <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 mb-1 flex items-center gap-1 transition-colors">
                     <Icons.ArrowLeft className="w-3 h-3" /> 上一篇
@@ -887,7 +889,12 @@ const ArticleDetail: React.FC = () => {
               )}
 
               {nextArticle ? (
-                <Link to={`/articles/${nextArticle.id}`} className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden text-right">
+                <Link
+                  to={`/articles/${nextArticle.id}`}
+                  onMouseEnter={() => prefetchArticleDetail(nextArticle.id)}
+                  onFocus={() => prefetchArticleDetail(nextArticle.id)}
+                  className="group p-5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-700 hover:shadow-sm transition-all bg-white dark:bg-slate-800 relative overflow-hidden text-right"
+                >
                   <div className="absolute top-0 right-0 w-1 h-full bg-slate-200 dark:bg-slate-700 group-hover:bg-cyan-400 transition-colors"></div>
                   <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-cyan-600 dark:group-hover:text-cyan-400 mb-1 flex items-center gap-1 justify-end transition-colors">
                     下一篇 <Icons.ChevronRight className="w-3 h-3" />
@@ -962,7 +969,7 @@ const ArticleDetail: React.FC = () => {
         onScrollToComments={handleScrollToComments}
       />
 
-      {/* 移动端目录抽屉（xl 以下才有）：遮罩 + 底部 sheet */}
+      {/* 移动端目录抽屉 */}
       {showMobileTOC && (
         <div className="fixed inset-0 z-50 xl:hidden">
           <div className="absolute inset-0 bg-black/50" onClick={() => setShowMobileTOC(false)} />

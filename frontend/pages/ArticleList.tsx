@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
-import { getArticles, getTags, ArticleListItem, Tag } from '../api/articles';
+import { getArticles, getTags, prefetchArticleDetail, ArticleListItem, Tag } from '../api/articles';
 import { getFileUrl } from '../api/config';
 
 const ArticleList: React.FC = () => {
@@ -214,7 +214,12 @@ const ArticleList: React.FC = () => {
               {articles.map((article) => {
                 const date = formatDate(article.published_at);
                 return (
-                  <article key={article.id} className="group relative pl-8 border-l-2 border-slate-100 dark:border-slate-800 hover:border-primary-200 dark:hover:border-primary-800 transition-colors">
+                  <article
+                    key={article.id}
+                    onMouseEnter={() => prefetchArticleDetail(article.id)}
+                    onFocus={() => prefetchArticleDetail(article.id)}
+                    className="group relative pl-8 border-l-2 border-slate-100 dark:border-slate-800 hover:border-primary-200 dark:hover:border-primary-800 transition-colors"
+                  >
                     <div className="absolute -left-[5px] top-0 w-2.5 h-2.5 rounded-full bg-slate-200 dark:bg-slate-700 ring-4 ring-white dark:ring-slate-900 group-hover:bg-primary-500 transition-colors"></div>
 
                     <div className="flex flex-col md:flex-row gap-6">
@@ -356,7 +361,13 @@ const ArticleList: React.FC = () => {
               </h3>
               <div className="space-y-3">
                 {popularArticles.map((article, index) => (
-                  <Link key={article.id} to={`/articles/${article.id}`} className="group flex gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors">
+                  <Link
+                    key={article.id}
+                    to={`/articles/${article.id}`}
+                    onMouseEnter={() => prefetchArticleDetail(article.id)}
+                    onFocus={() => prefetchArticleDetail(article.id)}
+                    className="group flex gap-3 rounded-xl p-2 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors"
+                  >
                     <span className="w-6 h-6 rounded-lg bg-primary-50 dark:bg-primary-900/30 text-primary-600 dark:text-primary-300 text-xs font-black flex items-center justify-center flex-shrink-0">{index + 1}</span>
                     <span className="text-xs font-bold text-slate-600 dark:text-slate-300 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-2">{article.title}</span>
                   </Link>

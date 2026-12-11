@@ -54,6 +54,10 @@ if db_url.startswith("sqlite"):
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA cache_size=-65536")
+        cursor.execute("PRAGMA mmap_size=268435456")
+        cursor.execute("PRAGMA temp_store=MEMORY")
+        cursor.execute("PRAGMA wal_autocheckpoint=2000")
         cursor.close()
 
 # 创建异步会话工厂
@@ -171,15 +175,79 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
 }
 
 
+# 复合覆盖索引清单：(索引名, 表名, 列定义)
+_COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
+    ("ix_hot_topics_status_created_id", "hot_topics", "status, created_at DESC, id DESC"),
+    ("ix_hot_topics_status_cat_created_id", "hot_topics", "status, primary_category, created_at DESC, id DESC"),
+    ("ix_hot_topics_status_heat_pub_id", "hot_topics", "status, heat_score DESC, published_at DESC, id DESC"),
+    ("ix_hot_topics_status_date_id", "hot_topics", "status, topic_date DESC, id DESC"),
+    ("ix_hot_topics_status_topic_tag_created_id", "hot_topics", "status, topic_tag, created_at DESC, id DESC"),
+    ("ix_articles_status_pub_created", "articles", "status, published_at DESC, created_at DESC"),
+    ("ix_comments_target_status_id", "comments", "target_type, status, target_id"),
+]
+
+
+async def _ensure_sqlite_fts5(conn) -> None:
+    """幂等创建 hot_topics_fts 虚拟表、同步触发器并在索引为空时回填。"""
+    from sqlalchemy import text
+
+    await conn.execute(text(
+        """
+        CREATE VIRTUAL TABLE IF NOT EXISTS hot_topics_fts USING fts5(
+            title,
+            summary,
+            analysis_md,
+            content='hot_topics',
+            content_rowid='id',
+            tokenize='trigram'
+        )
+        """
+    ))
+    await conn.execute(text(
+        """
+        CREATE TRIGGER IF NOT EXISTS hot_topics_fts_ai AFTER INSERT ON hot_topics BEGIN
+            INSERT INTO hot_topics_fts(rowid, title, summary, analysis_md)
+            VALUES (new.id, new.title, new.summary, new.analysis_md);
+        END
+        """
+    ))
+    await conn.execute(text(
+        """
+        CREATE TRIGGER IF NOT EXISTS hot_topics_fts_ad AFTER DELETE ON hot_topics BEGIN
+            INSERT INTO hot_topics_fts(hot_topics_fts, rowid, title, summary, analysis_md)
+            VALUES ('delete', old.id, old.title, old.summary, old.analysis_md);
+        END
+        """
+    ))
+    await conn.execute(text(
+        """
+        CREATE TRIGGER IF NOT EXISTS hot_topics_fts_au AFTER UPDATE OF title, summary, analysis_md ON hot_topics BEGIN
+            INSERT INTO hot_topics_fts(hot_topics_fts, rowid, title, summary, analysis_md)
+            VALUES ('delete', old.id, old.title, old.summary, old.analysis_md);
+            INSERT INTO hot_topics_fts(rowid, title, summary, analysis_md)
+            VALUES (new.id, new.title, new.summary, new.analysis_md);
+        END
+        """
+    ))
+
+    # 外部内容 FTS5 不能靠 SELECT count(*) FROM hot_topics_fts 判断是否已建索引（那会直接读主表）；
+    # 必须检查 shadow 表 hot_topics_fts_docsize。
+    fts_rows = (await conn.execute(text("SELECT count(*) FROM hot_topics_fts_docsize"))).scalar() or 0
+    if fts_rows == 0:
+        topic_rows = (await conn.execute(text("SELECT count(*) FROM hot_topics"))).scalar() or 0
+        if topic_rows > 0:
+            await conn.execute(text("INSERT INTO hot_topics_fts(hot_topics_fts) VALUES('rebuild')"))
+
+
 async def ensure_schema_columns() -> None:
     """
-    幂等补齐"后加的可空列"。
+    幂等补齐"后加的可空列"、垂直正文表、复合覆盖索引与 FTS5 全文索引。
 
     注意：这个函数在 lifespan 里**无条件**调用（不挂在 settings.DEBUG 门控下）——
     生产是 DEBUG=false，只挂 init_db 的话新代码上线会直接 500（列不存在）。
     """
     from sqlalchemy import text
-    # 确保全部 ORM 模型（含新增表）已注册到 Base.metadata，再跑 create_all
+    # 确保全部 ORM 模型（含新增表与垂直正文表）已注册到 Base.metadata，再跑 create_all
     from ..models import (  # noqa: F401
         admin,
         agent,
@@ -190,6 +258,7 @@ async def ensure_schema_columns() -> None:
         email_code,
         forum,
         hot_topic,
+        hotspot_bulk,
         image,
         notification,
         prompt,
@@ -205,6 +274,8 @@ async def ensure_schema_columns() -> None:
     except Exception as e:
         print(f"❌ create_all 补建新表失败: {e}")
         raise
+
+    is_sqlite = db_url.startswith("sqlite")
 
     async with engine.begin() as conn:
         for table, columns in _ADDED_COLUMNS.items():
@@ -223,6 +294,19 @@ async def ensure_schema_columns() -> None:
                 await conn.execute(
                     text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{name} ON {table} ({name})")
                 )
+
+        # 复合覆盖索引（幂等）
+        for idx_name, table_name, cols in _COMPOSITE_INDEXES:
+            await conn.execute(
+                text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({cols})")
+            )
+
+        # SQLite FTS5 全文索引（幂等建表 + 触发器 + 首次空索引回填）
+        if is_sqlite:
+            try:
+                await _ensure_sqlite_fts5(conn)
+            except Exception as e:
+                print(f"⚠️ FTS5 初始化跳过（将自动回退 LIKE 检索）: {e}")
 
 
 async def close_db():

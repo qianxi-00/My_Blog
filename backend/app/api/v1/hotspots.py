@@ -4,23 +4,31 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date
 import hashlib
-from typing import Optional, Iterable
+import json
+import logging
+from typing import Any, Optional, Iterable
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import delete
-from sqlalchemy import func, or_, select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.config import settings
 from ...core.database import get_db
 from ...core.deps import get_current_admin, get_current_admin_optional
-from ...core.redis import cache_get, cache_set, cache_delete_pattern
+from ...core.redis import (
+    CacheKeys,
+    cache_delete,
+    cache_delete_pattern,
+    cache_get_bytes,
+    cache_set_bytes,
+)
 from ...models.admin import Admin
 from ...models.comment import Comment
 from ...models.article import Tag
-from ...models.hot_topic import HotTopic, HotTopicSource
+from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
 from ...schemas.common import PaginatedResponse
 from ...schemas.hot_topic import (
     HotTopicArchiveCount,
@@ -36,10 +44,14 @@ from ...schemas.hot_topic import (
     HotTopicUpdateRequest,
     HotFetchJobResponse,
 )
+from ...services.cache_purge import purge_hotspot, schedule_purge
 from ...services.hot_topic_service import (
+    build_hotspot_search_clause,
     create_hot_topic,
     create_hot_topics_from_sources,
     ensure_hotspot_settings,
+    get_adjacent_hot_topics,
+    get_hot_topic_body,
     get_hot_topic_detail,
     hide_hot_topic,
     list_hot_jobs,
@@ -48,6 +60,7 @@ from ...services.hot_topic_service import (
     update_hot_topic,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 FRONTEND_PAGE_SIZE_DEFAULT = 12
@@ -73,14 +86,6 @@ def _dedup_preserve_order(values: Iterable[str | None]) -> list[str]:
     return result
 
 
-def _set_public_cache(response: Response, max_age: int, swr: int = 300) -> None:
-    response.headers["Cache-Control"] = f"public, max-age={max_age}, stale-while-revalidate={swr}"
-
-
-def _set_private_no_store(response: Response) -> None:
-    response.headers["Cache-Control"] = "private, no-store"
-
-
 def _cache_key(prefix: str, **params) -> str:
     material = "&".join(f"{k}={v}" for k, v in sorted(params.items()) if v is not None)
     digest = hashlib.md5(material.encode("utf-8")).hexdigest()[:16]
@@ -89,6 +94,21 @@ def _cache_key(prefix: str, **params) -> str:
 
 async def _invalidate_hotspot_caches() -> None:
     await cache_delete_pattern("hotspots:*")
+    await cache_delete(CacheKeys.STATS_HOME_BOOTSTRAP)
+    await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
+
+
+async def _best_effort_materialize_hotspot(db: AsyncSession, topic_id: Optional[int] = None) -> None:
+    try:
+        from ...services import prerender_service
+        if topic_id is not None:
+            await prerender_service.materialize_hotspot(db, topic_id)
+        else:
+            await prerender_service.materialize_global_snapshots(db)
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("materialize_hotspot(%s) 失败: %s", topic_id, exc)
 
 
 def _normalized_source_types(sources: Iterable) -> list[str]:
@@ -97,6 +117,20 @@ def _normalized_source_types(sources: Iterable) -> list[str]:
 
 def _normalized_source_domains(sources: Iterable) -> list[str]:
     return _dedup_preserve_order([getattr(s, "source_domain", None) for s in (sources or [])])
+
+
+def _parse_toc_json(raw: Any) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
 
 
 async def _get_hotspot_comment_counts(db: AsyncSession, topic_ids: Iterable[int]) -> dict[int, int]:
@@ -147,16 +181,25 @@ def _normalize_markdown_payload(value: Optional[str]) -> Optional[str]:
     return value
 
 
-def _to_detail(topic, comment_count: int = 0) -> HotTopicDetailResponse:
+def _to_detail(
+    topic,
+    comment_count: int = 0,
+    body: Optional[HotTopicBody] = None,
+    prev_item: Optional[dict[str, Any]] = None,
+    next_item: Optional[dict[str, Any]] = None,
+) -> HotTopicDetailResponse:
     source_types = _normalized_source_types(topic.sources or [])
     source_domains = _normalized_source_domains(topic.sources or [])
+    analysis_md = (body.analysis_md if body and body.analysis_md else None) or topic.analysis_md
+    rendered_html = body.rendered_html if body else None
+    toc = _parse_toc_json(body.toc_json) if body else []
     return HotTopicDetailResponse(
         id=topic.id,
         topic_date=topic.topic_date,
         title=topic.title,
         slug=topic.slug,
         summary=topic.summary,
-        analysis_md=_normalize_markdown_payload(topic.analysis_md),
+        analysis_md=_normalize_markdown_payload(analysis_md),
         key_points_json=topic.key_points_json,
         heat_score=topic.heat_score,
         status=topic.status,
@@ -171,6 +214,10 @@ def _to_detail(topic, comment_count: int = 0) -> HotTopicDetailResponse:
         source_domains=source_domains,
         tags=_dedup_preserve_order([t.name for t in (topic.tags or [])]),
         sources=[HotTopicSourceResponse.model_validate(s) for s in (topic.sources or [])],
+        rendered_html=rendered_html,
+        toc=toc,
+        prev=prev_item,
+        next=next_item,
         created_at=topic.created_at,
         updated_at=topic.updated_at,
     )
@@ -183,14 +230,7 @@ def _hotspot_public_filters(
 ):
     filters = [HotTopic.status == "published"]
     if resolved_search:
-        like = f"%{resolved_search.strip()}%"
-        filters.append(
-            or_(
-                HotTopic.title.ilike(like),
-                HotTopic.summary.ilike(like),
-                HotTopic.analysis_md.ilike(like),
-            )
-        )
+        filters.append(build_hotspot_search_clause(resolved_search))
     if resolved_from_date:
         filters.append(HotTopic.topic_date >= resolved_from_date)
     if resolved_to_date:
@@ -200,6 +240,7 @@ def _hotspot_public_filters(
 
 @router.get("", response_model=PaginatedResponse[HotTopicListItem])
 async def get_hotspots(
+    request: Request,
     response: Response,
     page: int = Query(1, ge=1),
     page_size: int = Query(FRONTEND_PAGE_SIZE_DEFAULT, ge=1, le=FRONTEND_PAGE_SIZE_MAX),
@@ -216,6 +257,7 @@ async def get_hotspots(
     to_date: Optional[date] = Query(None, alias="to"),
     primary_category: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
+    topic_tag: Optional[str] = Query(None),
     sort: Optional[str] = Query("latest"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
@@ -223,6 +265,7 @@ async def get_hotspots(
     admin_mode = admin is not None
     resolved_search = (q or search or "").strip() or None
     resolved_category = (category or primary_category or "").strip() or None
+    resolved_topic_tag = (topic_tag or "").strip() or None
     resolved_source = (source_type or source or "").strip() or None
     resolved_from_date = topic_date_from or from_date
     resolved_to_date = topic_date_to or to_date
@@ -230,10 +273,10 @@ async def get_hotspots(
     if resolved_source and resolved_source.lower() == "manual":
         resolved_source = "__manual_blocked__"
 
+    cache_key: Optional[str] = None
     if admin_mode:
-        _set_private_no_store(response)
+        set_private_no_store(response)
     else:
-        _set_public_cache(response, HOTSPOT_LIST_CACHE_TTL)
         cache_key = _cache_key(
             "list",
             page=page,
@@ -246,11 +289,12 @@ async def get_hotspots(
             from_date=resolved_from_date,
             to_date=resolved_to_date,
             category=resolved_category,
+            topic_tag=resolved_topic_tag,
             sort=sort,
         )
-        cached = await cache_get(cache_key)
-        if cached:
-            return cached
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
 
     items, total = await list_hot_topics(
         db=db,
@@ -264,6 +308,7 @@ async def get_hotspots(
         from_date=resolved_from_date,
         to_date=resolved_to_date,
         primary_category=resolved_category,
+        topic_tag=resolved_topic_tag,
         sort=sort,
         admin_mode=admin_mode,
     )
@@ -277,23 +322,23 @@ async def get_hotspots(
         total_pages=(total + page_size - 1) // page_size,
     )
 
-    if not admin_mode:
-        await cache_set(cache_key, resp.model_dump(), ttl=HOTSPOT_LIST_CACHE_TTL)
+    if not admin_mode and cache_key:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_LIST_CACHE_TTL)
+        return build_public_json_response(request, raw_bytes, etag)
 
     return resp
 
 
 @router.get("/featured", response_model=list[HotTopicListItem])
 async def get_hotspots_featured(
-    response: Response,
+    request: Request,
     limit: int = Query(3, ge=1, le=10),
     db: AsyncSession = Depends(get_db),
 ):
-    _set_public_cache(response, HOTSPOT_FEATURED_CACHE_TTL)
     cache_key = _cache_key("featured", limit=limit)
-    cached = await cache_get(cache_key)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
     items, _ = await list_hot_topics(
         db=db,
@@ -303,36 +348,39 @@ async def get_hotspots_featured(
         admin_mode=False,
     )
     comment_counts = await _get_hotspot_comment_counts(db, [i.id for i in items])
-    resp = [_to_list_item(i, comment_count=comment_counts.get(i.id, 0)).model_dump() for i in items]
-    await cache_set(cache_key, resp, ttl=HOTSPOT_FEATURED_CACHE_TTL)
-    return resp
+    resp = [_to_list_item(i, comment_count=comment_counts.get(i.id, 0)).model_dump(mode="json") for i in items]
+    raw_bytes, etag = await cache_set_bytes(cache_key, resp, ttl=HOTSPOT_FEATURED_CACHE_TTL)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/meta", response_model=HotTopicMetaResponse)
 async def get_hotspots_meta(
-    response: Response,
+    request: Request,
     search: Optional[str] = Query(None),
     q: Optional[str] = Query(None),
     topic_date_from: Optional[date] = Query(None),
     topic_date_to: Optional[date] = Query(None),
     from_date: Optional[date] = Query(None, alias="from"),
     to_date: Optional[date] = Query(None, alias="to"),
+    tag_limit: int = Query(50, ge=1, le=500),
+    domain_limit: int = Query(50, ge=1, le=500),
     db: AsyncSession = Depends(get_db),
 ):
     resolved_search = (q or search or "").strip() or None
     resolved_from_date = topic_date_from or from_date
     resolved_to_date = topic_date_to or to_date
 
-    _set_public_cache(response, HOTSPOT_META_CACHE_TTL)
     cache_key = _cache_key(
         "meta",
         search=resolved_search,
         from_date=resolved_from_date,
         to_date=resolved_to_date,
+        tag_limit=tag_limit,
+        domain_limit=domain_limit,
     )
-    cached = await cache_get(cache_key)
-    if cached:
-        return cached
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
 
     filters = _hotspot_public_filters(
         resolved_search=resolved_search,
@@ -348,7 +396,6 @@ async def get_hotspots_meta(
         .order_by(
             HotTopic.heat_score.desc(),
             HotTopic.published_at.desc(),
-            HotTopic.topic_date.desc(),
             HotTopic.id.desc(),
         )
         .limit(3)
@@ -363,8 +410,22 @@ async def get_hotspots_meta(
         .order_by(func.count(HotTopic.id).desc(), HotTopic.primary_category.asc())
     )
     category_counts = [
-        HotTopicFacetCount(name=name, count=count)
+        HotTopicFacetCount(name=name, count=int(count))
         for name, count in category_result.all()
+        if name
+    ]
+
+    topic_tag_result = await db.execute(
+        select(HotTopic.topic_tag, func.count(HotTopic.id))
+        .where(*filters)
+        .where(HotTopic.topic_tag.isnot(None))
+        .where(HotTopic.topic_tag != "")
+        .group_by(HotTopic.topic_tag)
+        .order_by(func.count(HotTopic.id).desc(), HotTopic.topic_tag.asc())
+    )
+    topic_tag_counts = [
+        HotTopicFacetCount(name=name, count=int(count))
+        for name, count in topic_tag_result.all()
         if name
     ]
 
@@ -375,6 +436,7 @@ async def get_hotspots_meta(
         .where(*filters)
         .group_by(Tag.name)
         .order_by(func.count(func.distinct(HotTopic.id)).desc(), Tag.name.asc())
+        .limit(tag_limit)
     )
     tag_counts = [
         HotTopicFacetCount(name=name, count=int(count))
@@ -392,7 +454,7 @@ async def get_hotspots_meta(
         .order_by(func.count(func.distinct(HotTopic.id)).desc(), HotTopicSource.source_type.asc())
     )
     source_type_counts = [
-        HotTopicFacetCount(name=name, count=count)
+        HotTopicFacetCount(name=name, count=int(count))
         for name, count in source_type_result.all()
         if name
     ]
@@ -405,9 +467,10 @@ async def get_hotspots_meta(
         .where(HotTopicSource.source_domain.isnot(None))
         .group_by(HotTopicSource.source_domain)
         .order_by(func.count(func.distinct(HotTopic.id)).desc(), HotTopicSource.source_domain.asc())
+        .limit(domain_limit)
     )
     source_domain_counts = [
-        HotTopicFacetCount(name=name, count=count)
+        HotTopicFacetCount(name=name, count=int(count))
         for name, count in source_domain_result.all()
         if name
     ]
@@ -424,7 +487,7 @@ async def get_hotspots_meta(
         .order_by(month_expr.desc())
     )
     archive_month_counts = [
-        HotTopicArchiveCount(month=month, count=count)
+        HotTopicArchiveCount(month=month, count=int(count))
         for month, count in archive_result.all()
         if month
     ]
@@ -433,67 +496,84 @@ async def get_hotspots_meta(
         total_published=int(total_published),
         featured_ids=featured_ids,
         category_counts=category_counts,
+        topic_tag_counts=topic_tag_counts,
         tag_counts=tag_counts,
         source_type_counts=source_type_counts,
         source_domain_counts=source_domain_counts,
         archive_month_counts=archive_month_counts,
     )
-    await cache_set(cache_key, resp.model_dump(), ttl=HOTSPOT_META_CACHE_TTL)
-    return resp
+    raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_META_CACHE_TTL)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("/{topic_id}", response_model=HotTopicDetailResponse)
 async def get_hotspot_detail(
     topic_id: int,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
 ):
     admin_mode = admin is not None
+    cache_key: Optional[str] = None
     if admin_mode:
-        _set_private_no_store(response)
+        set_private_no_store(response)
     else:
-        _set_public_cache(response, HOTSPOT_DETAIL_CACHE_TTL)
         cache_key = _cache_key("detail", topic_id=topic_id)
-        cached = await cache_get(cache_key)
-        if cached:
-            return cached
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
 
     topic = await get_hot_topic_detail(db, topic_id, admin_mode=admin_mode)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
+    body = await get_hot_topic_body(db, topic.id)
+    prev_item, next_item = await get_adjacent_hot_topics(db, topic)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
-    resp = _to_detail(topic, comment_count=comment_counts.get(topic.id, 0))
-    if not admin_mode:
-        await cache_set(cache_key, resp.model_dump(), ttl=HOTSPOT_DETAIL_CACHE_TTL)
+    resp = _to_detail(
+        topic,
+        comment_count=comment_counts.get(topic.id, 0),
+        body=body,
+        prev_item=prev_item,
+        next_item=next_item,
+    )
+    if not admin_mode and cache_key:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_DETAIL_CACHE_TTL)
+        return build_public_json_response(request, raw_bytes, etag)
     return resp
 
 
 @router.get("/{topic_id}/sources", response_model=list[HotTopicSourceResponse])
 async def get_hotspot_sources(
     topic_id: int,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
 ):
     admin_mode = admin is not None
+    cache_key: Optional[str] = None
     if admin_mode:
-        _set_private_no_store(response)
+        set_private_no_store(response)
     else:
-        _set_public_cache(response, HOTSPOT_SOURCES_CACHE_TTL)
         cache_key = _cache_key("sources", topic_id=topic_id)
-        cached = await cache_get(cache_key)
-        if cached:
-            return cached
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
 
-    topic = await get_hot_topic_detail(db, topic_id, admin_mode=admin_mode)
-    if not topic:
+    row = (await db.execute(select(HotTopic.id, HotTopic.status).where(HotTopic.id == topic_id))).first()
+    if not row or (not admin_mode and row.status != "published"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
-    resp = [HotTopicSourceResponse.model_validate(s).model_dump() for s in (topic.sources or [])]
-    if not admin_mode:
-        await cache_set(cache_key, resp, ttl=HOTSPOT_SOURCES_CACHE_TTL)
+    sources_result = await db.execute(
+        select(HotTopicSource).where(HotTopicSource.topic_id == topic_id)
+    )
+    sources = sources_result.scalars().all()
+    resp = [HotTopicSourceResponse.model_validate(s).model_dump(mode="json") for s in sources]
+    if not admin_mode and cache_key:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp, ttl=HOTSPOT_SOURCES_CACHE_TTL)
+        return build_public_json_response(request, raw_bytes, etag)
     return resp
 
 
@@ -504,22 +584,27 @@ async def create_hotspot_item(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     try:
         topic = await create_hot_topic(db, payload, created_by=admin.id if admin else None)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     await _invalidate_hotspot_caches()
+    await _best_effort_materialize_hotspot(db, topic.id)
+    schedule_purge(purge_hotspot(topic.id))
+    body = await get_hot_topic_body(db, topic.id)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
-    return _to_detail(topic, comment_count=comment_counts.get(topic.id, 0))
+    return _to_detail(topic, comment_count=comment_counts.get(topic.id, 0), body=body)
 
 
 @router.post("/tasks/run", response_model=HotTopicTaskRunResponse)
 async def run_hotspot_task(
     request: HotTopicTaskRunRequest,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
+    set_private_no_store(response)
     result = await create_hot_topics_from_sources(
         db=db,
         run_date=request.topic_date,
@@ -529,6 +614,9 @@ async def run_hotspot_task(
     )
     if result.get("created_topic_ids"):
         await _invalidate_hotspot_caches()
+        for tid in result["created_topic_ids"]:
+            await _best_effort_materialize_hotspot(db, tid)
+        schedule_purge(purge_hotspot())
     return HotTopicTaskRunResponse(**result)
 
 
@@ -540,7 +628,7 @@ async def get_hotspot_tasks(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     items, total = await list_hot_jobs(db, page, page_size)
     return PaginatedResponse(
         data=[HotFetchJobResponse.model_validate(i) for i in items],
@@ -559,7 +647,7 @@ async def edit_hotspot(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
@@ -578,8 +666,11 @@ async def edit_hotspot(
         published_at=payload.published_at,
     )
     await _invalidate_hotspot_caches()
+    await _best_effort_materialize_hotspot(db, updated.id)
+    schedule_purge(purge_hotspot(updated.id))
+    body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0))
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
 
 
 @router.post("/{topic_id}/publish", response_model=HotTopicDetailResponse)
@@ -590,15 +681,18 @@ async def publish_hotspot_item(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
     updated = await publish_hot_topic(db, topic, published_at=payload.published_at)
     await _invalidate_hotspot_caches()
+    await _best_effort_materialize_hotspot(db, updated.id)
+    schedule_purge(purge_hotspot(updated.id))
+    body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0))
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
 
 
 @router.post("/{topic_id}/hide", response_model=HotTopicDetailResponse)
@@ -608,15 +702,18 @@ async def hide_hotspot_item(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
     updated = await hide_hot_topic(db, topic)
     await _invalidate_hotspot_caches()
+    await _best_effort_materialize_hotspot(db, updated.id)
+    schedule_purge(purge_hotspot(updated.id))
+    body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0))
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
 
 
 @router.delete("/{topic_id}")
@@ -626,15 +723,18 @@ async def delete_hotspot_item(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
     await db.execute(delete(Comment).where(Comment.target_type == "hotspot", Comment.target_id == topic_id))
+    await db.execute(delete(HotTopicBody).where(HotTopicBody.topic_id == topic_id))
     await db.delete(topic)
     await db.commit()
     await _invalidate_hotspot_caches()
+    await _best_effort_materialize_hotspot(db, None)
+    schedule_purge(purge_hotspot(topic_id))
     return {"message": "删除成功"}
 
 
@@ -644,6 +744,6 @@ async def init_hotspot_settings(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    _set_private_no_store(response)
+    set_private_no_store(response)
     await ensure_hotspot_settings(db)
     return {"message": "热点默认配置已初始化"}

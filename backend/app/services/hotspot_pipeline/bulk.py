@@ -28,8 +28,7 @@ BULK_PLAN_PROMPT = """你是 AI 技术博客的主编。根据给定论文，产
 2. slug 用小写 kebab-case（英文，≤40 字符），禁止 auto / placeholder。
 3. sections 6-7 节，按阅读顺序：导语 → 背景与问题 → 机制拆解（1-2 节）→ 横向对比或工程账 → 风险与局限 → 结论。
    导语 180-260 字，其余每节 700-1000 字，各节 target_chars 合计 4200-5500。
-4. 每节 figure 只能是 "mermaid"、"table" 或 "none"；mermaid_draft 必须单行，节点文本一律不要出现双引号（写成 A[安全滤网] --> B[执行器]），节点之间用分号，否则整段 JSON 会因为未转义引号而作废。
-    "且至少 2 节的 figure 必须是 none（留给论文原图，正文写 <!-- FIGURE: 图注 --> 占位）。" + 
+4. 每节 figure 只能是 "mermaid"、"table" 或 "none"；mermaid_draft 必须单行，节点文本一律不要出现双引号（写成 A[安全滤网] --> B[执行器]），节点之间用分号，否则整段 JSON 会因为未转义引号而作废；且至少 2 节的 figure 必须是 none（留给论文原图，正文写 <!-- FIGURE: 图注 --> 占位）。
 5. 内容必须来自论文本身：机制怎么设计、代价是什么、和别的做法差在哪；论文没给的读数不要编。
 6. primary_category 只能是 AI基础设施 / AI模型 / AI产品 / AI应用 / AI安全 之一。
 7. topic_tag 从这些里选一个：模型发布、推理与部署、多模态、Agent与工具、开源生态、行业与商业、研究论文、训练与数据、安全与对齐、评测与基准。
@@ -78,6 +77,36 @@ def _escape_ctrl_in_strings(text: str) -> str:
     return ''.join(out)
 
 
+def _strip_mermaid_draft_fields(text: str) -> str:
+    """确定性降级：清空 JSON 中的 mermaid_draft 字符串值并清理尾逗号。
+
+    模型在 mermaid_draft 里写 A["中文"] --> B["中文"] 时未转义双引号，
+    会让严格 JSON 解析崩溃；清空 mermaid_draft 即可无损保留其余所有章节计划，
+    写作层会按章节 purpose/caption 自行画出合规 mermaid。
+    """
+    cleaned = re.sub(
+        r'("mermaid_draft"\s*:\s*)"(?:.*?)"(?=\s*(?:\}|,\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:))',
+        r'\1""',
+        text,
+        flags=re.S,
+    )
+    # 兜底清理 JSON 尾逗号（如 },] 或 ",}）
+    cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+    return cleaned
+
+
+def parse_plan_json_with_fallback(raw: str) -> tuple[dict[str, Any], bool]:
+    """解析计划 JSON：优先直接解析，失败时剥离 mermaid_draft 字段再解析。
+
+    返回 (plan_dict, used_mermaid_strip_fallback)。
+    """
+    try:
+        return _extract_json(_escape_ctrl_in_strings(raw)), False
+    except Exception:
+        stripped = _strip_mermaid_draft_fields(raw)
+        return _extract_json(_escape_ctrl_in_strings(stripped)), True
+
+
 FIG_RE = re.compile(r"^- \[score=(\d+)\] (\S+)\s*$\n\s*图注: (.+)$", re.M)
 
 
@@ -90,6 +119,7 @@ def _parse_figures(material: str) -> list[dict]:
         out.append({"score": score + (3 if raster else 0), "url": url, "caption": cap[:220]})
     out.sort(key=lambda x: -x["score"])
     return out
+
 
 def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip()
@@ -112,7 +142,7 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
 
     dedupe = (
         "近 5 天已发布/在写的标题（不许撞题：不只是不能重复，措辞也要明显不同，"
-        "与其中任一条的字面相似度要低于 0.8；撞了就换一个切入角度重写标题）：\n"
+        "与其中任一条的字面相似度要低于 0.75；撞了就换一个切入角度重写标题）：\n"
         + recent_titles[:2000] + "\n\n"
     ) if recent_titles else ""
     human = (
@@ -130,21 +160,35 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
     except Exception as exc_first:  # noqa: BLE001
         # 模型偶尔在 mermaid 里写未转义双引号，重问一次比整篇作废便宜
         _log(f"[bulk] 计划 JSON 解析失败，重问一次: {str(exc_first)[:80]}")
-        resp2 = await _llm(temperature=0.0).ainvoke([
-            SystemMessage(content=BULK_PLAN_PROMPT),
-            HumanMessage(content=human),
-            HumanMessage(
-                content=(
-                    "你上一次的输出不是合法 JSON：" + str(exc_first)[:120] + "。"
-                    "请重新只输出 JSON，任何字符串内不得出现未转义的双引号；"
-                    "mermaid_draft 用 A[节点] --> B[节点] 这种不带引号的写法。"
-                )
-            ),
-        ])
-        content2 = resp2.content if isinstance(resp2.content, str) else str(resp2.content)
-        plan = _extract_json(_escape_ctrl_in_strings(content2))
-    except Exception as exc:  # noqa: BLE001
-        raise RuntimeError(f"[bulk] 计划 JSON 解析失败: {str(exc)[:160]}") from exc
+        content2 = ""
+        try:
+            resp2 = await _llm(temperature=0.0).ainvoke([
+                SystemMessage(content=BULK_PLAN_PROMPT),
+                HumanMessage(content=human),
+                HumanMessage(
+                    content=(
+                        "你上一次的输出不是合法 JSON：" + str(exc_first)[:120] + "。"
+                        "请重新只输出 JSON，任何字符串内不得出现未转义的双引号；"
+                        "mermaid_draft 用 A[节点] --> B[节点] 这种不带引号的写法。"
+                    )
+                ),
+            ])
+            content2 = resp2.content if isinstance(resp2.content, str) else str(resp2.content)
+            plan = _extract_json(_escape_ctrl_in_strings(content2))
+        except Exception as exc_second:  # noqa: BLE001
+            # 第 3 层确定性降级：剥离含未转义引号的 mermaid_draft 再解析（先试第 2 稿，再试第 1 稿）
+            plan = None  # type: ignore[assignment]
+            for label, candidate in (("第2稿", content2), ("第1稿", content)):
+                if not candidate:
+                    continue
+                try:
+                    plan, _ = parse_plan_json_with_fallback(candidate)
+                    _log(f"[bulk] 计划 JSON 第 3 层降级成功（剥离 {label} mermaid_draft）")
+                    break
+                except Exception:
+                    continue
+            if not isinstance(plan, dict):
+                raise RuntimeError(f"[bulk] 计划 JSON 解析失败: {str(exc_second)[:160]}") from exc_second
 
     plan.setdefault("title", title[:26])
     plan.setdefault("slug", re.sub(r"[^a-z0-9]+", "-", str(title).lower())[:40].strip("-") or f"paper-{aid.replace('.', '-')}")

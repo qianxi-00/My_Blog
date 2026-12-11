@@ -3,20 +3,25 @@
 #
 # 用法: bash scripts/ci/deploy_backend.sh <镜像tag后缀>   # 例如 ci-123
 #
-# 流程: fetch+reset 到 origin/master → 容器内构建镜像 → 镜像自检（import + 技能构建）
-#       → 切换生产容器 → health check（90s）→ 公网冒烟
+# 流程: fetch+reset 到 origin/master → 容器内构建镜像 → 镜像自检（import + 技能构建 + Scheme A 预渲染自检）
+#       → 切换生产容器（挂载 /data/blog/static-cache，独享高优先级 --cpu-shares 1024）
+#       → health check（90s）→ 公网冒烟 → 更新 qianxi-blog:current 标签供独立 worker 容器使用
 #       → 任何一步失败：回滚到上一个容器，exit 1（Actions 标红）
 #
 # 设计约束:
 # - 生产密钥（JWT/SMTP 等）只存在于现有容器的 env 里，用 docker inspect 抓取后经
 #   临时 env-file（0600）注入新容器，绝不落仓库/日志
 # - 所有部署产物用 tag 管理（qianxi-blog:ci-<run_number>），回滚 = 切回 prev 容器
+# - 独立 worker 容器 qianxi-hotspot-worker 与前台 Web 解耦；默认只更新 qianxi-blog:current
+#   标签，不强杀正在跑的写稿任务（如需立刻切换 worker 镜像可传 RESTART_WORKER=1）
 set -euo pipefail
 
 TAG_SUFFIX="${1:-manual-$(date +%Y%m%d%H%M%S)}"
 IMAGE="qianxi-blog:${TAG_SUFFIX}"
 REPO=/data/blog/repo-tmp
 LIVE=qianxi-blog
+STATIC_CACHE_DIR=/data/blog/static-cache
+RESTART_WORKER="${RESTART_WORKER:-0}"
 
 cd "$REPO"
 export GIT_SSH_COMMAND="ssh -i /root/.ssh/github_my_blog_deploy_repo -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
@@ -28,10 +33,10 @@ echo "=== 1/5 构建镜像 $IMAGE ==="
 B=$(mktemp -d)
 git archive HEAD backend | tar -x -C "$B"
 docker build -q -t "$IMAGE" -f "$B/backend/Dockerfile" "$B/backend" >/tmp/ci_build.log 2>&1 \
-  || { echo "!! 镜像构建失败"; tail -20 /tmp/ci_build.log; exit 1; }
+  || { echo "!! 镜像构建失败"; tail -30 /tmp/ci_build.log; rm -rf "$B"; exit 1; }
 rm -rf "$B"
 
-echo "=== 2/5 镜像自检（切换生产前挡住 import/技能构建错误）==="
+echo "=== 2/5 镜像自检（切换生产前挡住 import/技能/预渲染错误）==="
 docker run --rm --entrypoint python3 "$IMAGE" -c "
 import sys; sys.path.insert(0,'/app')
 import app.main
@@ -39,9 +44,24 @@ from app.services.agent.registry import build_all_tools
 n = len(build_all_tools('super_admin'))
 print('  技能可构建:', n)
 assert n > 50, f'技能数异常: {n}'
+from app.services.prerender_service import render_markdown_full
+html, toc = render_markdown_full('# Selfcheck\n\n\$E=mc^2\$\n\n\`\`\`mermaid\nflowchart LR\n  A-->B\n\`\`\`')
+assert toc and toc[0]['id'] == 'selfcheck', f'TOC 异常: {toc}'
+assert 'katex' in html and '<svg' in html, 'Scheme A 预渲染自检失败'
+print('  Scheme A 预渲染自检 OK (html_len=%d)' % len(html))
 " | sed 's/^/  /'
 
 echo "=== 3/5 切换生产容器 ==="
+mkdir -p "$STATIC_CACHE_DIR/content/hotspots" \
+         "$STATIC_CACHE_DIR/content/articles" \
+         "$STATIC_CACHE_DIR/data" \
+         "$STATIC_CACHE_DIR/seo/hotspots" \
+         "$STATIC_CACHE_DIR/seo/articles" \
+         "$STATIC_CACHE_DIR/_template"
+if [ -f /var/www/blog/dist/index.html ]; then
+  cp -f /var/www/blog/dist/index.html "$STATIC_CACHE_DIR/_template/index.html"
+fi
+
 ENVF=$(mktemp /tmp/ci_env.XXXXXX); chmod 600 "$ENVF"
 docker inspect "$LIVE" --format '{{range .Config.Env}}{{println .}}{{end}}' > "$ENVF"
 grep -q '^JWT_SECRET_KEY=' "$ENVF" || { echo "!! 从现容器抓 env 失败（缺 JWT_SECRET_KEY）"; rm -f "$ENVF"; exit 1; }
@@ -64,12 +84,19 @@ if [ -f /data/blog/runtime.env ]; then
   rm -f /tmp/ci_env_keys.$$
   echo "  runtime.env 增量合并: $added 个新键"
 fi
+if ! grep -q '^MATERIALIZE_DIR=' "$ENVF"; then
+  echo "MATERIALIZE_DIR=/data/static-cache" >> "$ENVF"
+fi
 
 docker stop "$LIVE" >/dev/null
 PREV="qianxi-blog-prev-$(date +%s)"
 docker rename "$LIVE" "$PREV"
 docker run -d --name "$LIVE" --restart unless-stopped --network blog-net \
-  --memory 1536m --cpus 2 --env-file "$ENVF" -v /data/blog/data:/data -p 127.0.0.1:8000:7860 \
+  --cpu-shares 1024 --memory 1536m --cpus 2 \
+  --env-file "$ENVF" \
+  -v /data/blog/data:/data \
+  -v "$STATIC_CACHE_DIR:/data/static-cache" \
+  -p 127.0.0.1:8000:7860 \
   "$IMAGE" \
   uvicorn app.main:app --host 0.0.0.0 --port 7860 --workers 2 --proxy-headers --forwarded-allow-ips='*' >/dev/null
 rm -f "$ENVF"
@@ -91,11 +118,18 @@ if [ "$ok" != "1" ]; then
 fi
 echo "  health: $(curl -fsS --max-time 5 http://127.0.0.1:8000/health)"
 
-echo "=== 5/5 公网冒烟 ==="
+echo "=== 5/5 公网冒烟 & 更新 worker 镜像标签 ==="
 API=$(curl -s -o /dev/null -w '%{http_code}' 'https://blog.qianxi7988.me/api/v1/articles?page=1&page_size=1')
 HOME=$(curl -s -o /dev/null -w '%{http_code}' https://blog.qianxi7988.me/)
 [ "$API" = "200" ] && [ "$HOME" = "200" ] || { echo "!! 公网冒烟失败 api=$API home=$HOME（容器本地健康，可能是网络层问题）"; exit 1; }
 echo "  公网 api=$API home=$HOME"
+
+# 更新稳定标签 qianxi-blog:current，供独立低优容器 qianxi-hotspot-worker.service 使用
+docker tag "$IMAGE" qianxi-blog:current
+if [ "$RESTART_WORKER" = "1" ] && systemctl is-enabled qianxi-hotspot-worker.service >/dev/null 2>&1; then
+  echo "  RESTART_WORKER=1：滚动重启 qianxi-hotspot-worker.service"
+  systemctl restart qianxi-hotspot-worker.service
+fi
 
 echo "DEPLOY_BACKEND_OK image=$IMAGE prev=$PREV"
 

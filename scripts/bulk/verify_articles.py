@@ -1,36 +1,133 @@
 #!/usr/bin/env python3
-"""文章成品体检：每篇必须有 ≥2 张图片、≥2 张表格，且图片链接可达。"""
+"""文章成品体检（并发版）：每篇必须有 ≥1 张图片、图+表 ≥3，且所有配图可达。
+
+支持两类图片地址：
+1. 站点同域 `/figures/{YYYY-MM}/{slug}/{file}`：优先直接校验本地共享卷文件
+   （默认 `/data/blog/data/pipeline/figures/blog/images/...`），缺失时回退到
+   本机 Nginx `https://127.0.0.1/figures/...`（带 `Host: blog.qianxi7988.me`）；
+2. 外部 `http(s)://...`：通过 `ThreadPoolExecutor(16)` 并发 `HEAD -> GET` 校验。
+
+用法：
+  python3 verify_articles.py [YYYY-MM-DD] [--alert] [--db PATH] [--figures-dir PATH]
+"""
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime as dt
+import json
+import os
+from pathlib import Path
 import re
+import smtplib
 import sqlite3
-import subprocess
+import ssl
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from email.message import EmailMessage
 
 DB = "/data/blog/data/blog.db"
+DEFAULT_FIGURES_DIR = "/data/blog/data/pipeline/figures/blog/images"
+DEFAULT_NGINX_ORIGIN = "https://127.0.0.1"
+DEFAULT_HOST_HEADER = "blog.qianxi7988.me"
+DEFAULT_ALERT_LOG = "/data/blog/logs/verify-alerts.log"
+UA = "qianxi-blog-verify/2.0"
+
 TBL_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
-IMG_RE = re.compile(r"!\[[^\]]*\]\((http[^)]+)\)")
+IMG_RE = re.compile(r"!\[[^\]]*\]\(((?:https?://|/figures/)[^)\s]+)\)")
+
+
+def _http_check(
+    url: str,
+    *,
+    host_header: str = "",
+    insecure_tls: bool = False,
+    timeout: float = 12.0,
+) -> str:
+    """并发 HTTP 校验：优先 HEAD，遇 403/405/501 或网络异常自动降级 GET(Range)。"""
+    ctx = ssl._create_unverified_context() if insecure_tls else None
+
+    def _req(method: str, extra_headers: dict[str, str] | None = None) -> str:
+        headers = {"User-Agent": UA}
+        if host_header:
+            headers["Host"] = host_header
+        if extra_headers:
+            headers.update(extra_headers)
+        req = urllib.request.Request(url, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                code = str(getattr(resp, "status", None) or resp.getcode() or "200")
+                if method == "GET":
+                    resp.read(1)
+                return code
+        except urllib.error.HTTPError as exc:
+            return str(exc.code)
+        except Exception:
+            return "000"
+
+    code = _req("HEAD")
+    if code in ("200", "206"):
+        return "200"
+    if code in ("403", "405", "501", "000"):
+        code2 = _req("GET", {"Range": "bytes=0-1023"})
+        if code2 in ("200", "206"):
+            return "200"
+        return code2
+    return code
+
+
+def check_image_target(
+    target: str,
+    *,
+    figures_dir: str = DEFAULT_FIGURES_DIR,
+    nginx_origin: str = DEFAULT_NGINX_ORIGIN,
+    host_header: str = DEFAULT_HOST_HEADER,
+) -> str:
+    """校验单张配图（本地 `/figures/...` 或外部 `http(s)://...`），返回 `"200"` 或错误码。"""
+    if target.startswith("/figures/"):
+        rel = urllib.parse.unquote(target[len("/figures/") :]).lstrip("/")
+        if rel and ".." not in Path(rel).parts:
+            local_path = Path(figures_dir) / rel
+            if local_path.is_file() and local_path.stat().st_size > 0:
+                return "200"
+        if nginx_origin:
+            origin = nginx_origin.rstrip("/")
+            insecure = origin.startswith("https://127.0.0.1") or origin.startswith("https://localhost")
+            return _http_check(
+                f"{origin}{target}",
+                host_header=host_header,
+                insecure_tls=insecure,
+                timeout=8.0,
+            )
+        return "404"
+    return _http_check(target)
 
 
 def check_url(url: str) -> str:
-    try:
-        out = subprocess.run(
-            ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "-m", "15", url],
-            capture_output=True, text=True, timeout=20,
-        )
-        return out.stdout.strip() or "000"
-    except Exception:
-        return "000"
+    """兼容旧调用签名：校验单个 URL 或 `/figures/...` 路径。"""
+    return check_image_target(
+        url,
+        figures_dir=os.environ.get("FIGURES_LOCAL_DIR", DEFAULT_FIGURES_DIR),
+        nginx_origin=os.environ.get("VERIFY_NGINX_ORIGIN", DEFAULT_NGINX_ORIGIN),
+        host_header=os.environ.get("VERIFY_HOST_HEADER", DEFAULT_HOST_HEADER),
+    )
 
 
-def main() -> int:
-    day = sys.argv[1] if len(sys.argv) > 1 else dt.date.today().isoformat()
-    con = sqlite3.connect(DB, timeout=30)
-    rows = con.execute(
-        "SELECT id, title, analysis_md FROM hot_topics WHERE status='published' AND date(published_at)=?", (day,)
-    ).fetchall()
-    issues = []
+def verify_rows(
+    rows: list[tuple[int, str, str]],
+    *,
+    figures_dir: str = DEFAULT_FIGURES_DIR,
+    nginx_origin: str = DEFAULT_NGINX_ORIGIN,
+    host_header: str = DEFAULT_HOST_HEADER,
+    workers: int = 16,
+) -> list[str]:
+    """对文章列表执行并发成品体检，返回问题清单。"""
+    issues: list[str] = []
+    article_imgs: list[tuple[int, str, list[str]]] = []
+    unique_targets: set[str] = set()
+
     for tid, title, md in rows:
         md = md or ""
         imgs = IMG_RE.findall(md)
@@ -39,14 +136,161 @@ def main() -> int:
             issues.append(f"#{tid} 没有配图：{title[:24]}")
         if len(imgs) + tables < 3:
             issues.append(f"#{tid} 图 {len(imgs)} + 表 {tables} = {len(imgs) + tables} < 3：{title[:24]}")
+        if imgs:
+            article_imgs.append((tid, title, imgs))
+            unique_targets.update(imgs)
+
+    results: dict[str, str] = {}
+    if unique_targets:
+        max_workers = max(1, min(workers, len(unique_targets)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futs = {
+                pool.submit(
+                    check_image_target,
+                    u,
+                    figures_dir=figures_dir,
+                    nginx_origin=nginx_origin,
+                    host_header=host_header,
+                ): u
+                for u in unique_targets
+            }
+            for fut in as_completed(futs):
+                u = futs[fut]
+                try:
+                    results[u] = fut.result()
+                except Exception:
+                    results[u] = "000"
+
+    for tid, _title, imgs in article_imgs:
         for u in imgs:
-            code = check_url(u)
+            code = results.get(u, "000")
             if code != "200":
                 issues.append(f"#{tid} 图片 {code}：{u}")
+
+    return issues
+
+
+def send_alert(day: str, total: int, issues: list[str]) -> None:
+    """发现问题时发送告警（写告警日志 + 可选 Webhook / SMTP，绝不抛出未捕获异常）。"""
+    stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    summary = f"[{stamp}] verify_articles ALERT {day}: {len(issues)} issue(s) across {total} article(s)"
+    body = summary + "\n" + "\n".join(f"  - {it}" for it in issues)
+
+    # 1) 告警日志（总是尝试落盘，不可写时打到 stderr）
+    log_path = Path(os.environ.get("VERIFY_ALERT_LOG", DEFAULT_ALERT_LOG))
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as f:
+            f.write(body + "\n")
+    except Exception:
+        print(body, file=sys.stderr)
+
+    # 2) 可选 Webhook（兼容通用 JSON / 飞书 / 企微 / Slack 风格）
+    webhook = (os.environ.get("ALERT_WEBHOOK_URL") or "").strip()
+    if webhook:
+        try:
+            payload = json.dumps(
+                {
+                    "text": body,
+                    "msg_type": "text",
+                    "content": {"text": body},
+                    "day": day,
+                    "total": total,
+                    "issues": issues,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                webhook,
+                data=payload,
+                method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": UA},
+            )
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                resp.read(128)
+        except Exception as exc:
+            print(f"[alert] webhook failed: {exc}", file=sys.stderr)
+
+    # 3) 可选 SMTP 邮件告警
+    smtp_host = (os.environ.get("SMTP_HOST") or "").strip()
+    alert_to = (os.environ.get("ALERT_EMAIL_TO") or "").strip()
+    if smtp_host and alert_to:
+        try:
+            smtp_port = int(os.environ.get("SMTP_PORT", "465"))
+            smtp_user = (os.environ.get("SMTP_USER") or "").strip()
+            smtp_pass = (os.environ.get("SMTP_PASS") or os.environ.get("SMTP_PASSWORD") or "").strip()
+            mail_from = (os.environ.get("SMTP_FROM") or smtp_user or "noreply@blog.local").strip()
+
+            msg = EmailMessage()
+            msg["Subject"] = f"[DevLog] 热点文章体检发现 {len(issues)} 处异常 ({day})"
+            msg["From"] = mail_from
+            msg["To"] = alert_to
+            msg.set_content(body)
+
+            if smtp_port == 465:
+                with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as srv:
+                    if smtp_user and smtp_pass:
+                        srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+            else:
+                with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as srv:
+                    srv.starttls()
+                    if smtp_user and smtp_pass:
+                        srv.login(smtp_user, smtp_pass)
+                    srv.send_message(msg)
+        except Exception as exc:
+            print(f"[alert] smtp failed: {exc}", file=sys.stderr)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="热点文章成品并发体检")
+    ap.add_argument("day", nargs="?", default="", help="日期 YYYY-MM-DD（默认当天）")
+    ap.add_argument("--db", default=os.environ.get("BLOG_DB_PATH", DB), help="SQLite 数据库路径")
+    ap.add_argument(
+        "--figures-dir",
+        default=os.environ.get("FIGURES_LOCAL_DIR", DEFAULT_FIGURES_DIR),
+        help="本地配图目录（对应 /figures/）",
+    )
+    ap.add_argument(
+        "--nginx-origin",
+        default=os.environ.get("VERIFY_NGINX_ORIGIN", DEFAULT_NGINX_ORIGIN),
+        help="本地文件缺失时的 Nginx 回退源站（置空则关闭）",
+    )
+    ap.add_argument(
+        "--host-header",
+        default=os.environ.get("VERIFY_HOST_HEADER", DEFAULT_HOST_HEADER),
+        help="Nginx 回退请求 Host 头",
+    )
+    ap.add_argument("--workers", type=int, default=16, help="并发 HTTP 校验线程数")
+    ap.add_argument("--alert", action="store_true", help="发现异常时触发告警（日志/Webhook/SMTP）")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    day = args.day or dt.date.today().isoformat()
+    con = sqlite3.connect(args.db, timeout=30)
+    try:
+        rows = con.execute(
+            "SELECT id, title, analysis_md FROM hot_topics WHERE status='published' AND date(published_at)=?",
+            (day,),
+        ).fetchall()
+    finally:
+        con.close()
+
+    issues = verify_rows(
+        rows,
+        figures_dir=args.figures_dir,
+        nginx_origin=args.nginx_origin,
+        host_header=args.host_header,
+        workers=args.workers,
+    )
     stamp = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
     print(f"[{stamp}] {day} 共 {len(rows)} 篇，问题 {len(issues)} 条")
     for it in issues:
         print("  - " + it)
+    if issues and args.alert:
+        send_alert(day, len(rows), issues)
     return 0 if not issues else 1
 
 

@@ -15,17 +15,17 @@ import { lazyOptional } from '../utils/lazyWithRetry';
 // 错误抛到全局 ErrorBoundary，整站变成「页面出错了」。
 const DesktopPet = lazyOptional(() => import('../components/DesktopPet'));
 
-import { getPublicSettings, PublicSettings } from '../api/stats';
+import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 
-const PublicLayout: React.FC = () => {
+const PublicLayoutInner: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { user, isAuthenticated, isLoading, isAdmin, logout } = useAuth();
+  const { settings } = useSiteBootstrap();
   const [isScrolled, setIsScrolled] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
-  const [settings, setSettings] = useState<PublicSettings | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [showDesktopPet, setShowDesktopPet] = useState(false);
 
@@ -44,19 +44,10 @@ const PublicLayout: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    getPublicSettings()
-      .then(s => {
-        setSettings(s);
-        if (s.site_title) {
-          document.title = `${s.site_title} - ${s.site_description || '个人技术博客'}`;
-        }
-      })
-      .catch(console.error);
-
     const handleScroll = () => {
       setIsScrolled(window.scrollY > 20);
     };
-    window.addEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
@@ -360,5 +351,11 @@ const PublicLayout: React.FC = () => {
     </div>
   );
 };
+
+const PublicLayout: React.FC = () => (
+  <SiteBootstrapProvider>
+    <PublicLayoutInner />
+  </SiteBootstrapProvider>
+);
 
 export default PublicLayout;

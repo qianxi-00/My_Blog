@@ -35,11 +35,14 @@ interface CustomComponentProps {
   [key: string]: any;
 }
 
-export interface MarkdownHeadingItem {
-  level: number;
-  text: string;
-  id: string;
-}
+import {
+  buildHeadingIdFromText,
+  extractHeadingsFromMarkdown,
+  MarkdownHeadingItem,
+} from '../utils/headings';
+
+export type { MarkdownHeadingItem };
+export { extractHeadingsFromMarkdown };
 
 // 常见视频后缀
 const VIDEO_EXTENSIONS = ['.mp4', '.webm', '.ogg', '.mov', '.m4v'];
@@ -74,52 +77,8 @@ export const flattenMarkdownText = (node: ReactNode): string => {
 
 // 生成 ID 的通用函数
 export const buildHeadingId = (input: ReactNode | string) => {
-  const text = (typeof input === 'string' ? input : flattenMarkdownText(input)).trim();
-
-  return text
-    .toLowerCase()
-    .replace(/[^\u0000-\u007F\w\s\u4e00-\u9fa5-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-};
-
-// 从 Markdown 原文提取标题，供目录导航复用
-export const extractHeadingsFromMarkdown = (markdown: string): MarkdownHeadingItem[] => {
-  // 十三期补：先剥掉 fenced code block——代码块里的 `# 注释` 会被行首正则
-  // 误收集成"标题"（Sarsa 篇实测 12 条伪目录项，渲染侧不产生对应 DOM 全成死链）。
-  const stripped = markdown.replace(/```[\s\S]*?```/g, '');
-  const headingRegex = /^(#{1,6})\s+(.+)$/gm;
-  const headings: MarkdownHeadingItem[] = [];
-  let match;
-
-  while ((match = headingRegex.exec(stripped)) !== null) {
-    const level = match[1].length;
-    const rawText = match[2]
-      .replace(/\s+#+\s*$/, '')
-      .trim();
-
-    const text = rawText
-      .replace(/\*\*/g, '')
-      .replace(/__/g, '')
-      .replace(/\*/g, '')
-      .replace(/_/g, '')
-      .replace(/`([^`]+)`/g, '$1')
-      .replace(/!\[([^\]]*)\]\([^\)]+\)/g, '$1')
-      .replace(/\[([^\]]+)\]\([^\)]+\)/g, '$1')
-      .replace(/<[^>]+>/g, '')
-      .trim();
-
-    if (!text) continue;
-
-    headings.push({
-      level,
-      text,
-      id: buildHeadingId(text),
-    });
-  }
-
-  return headings;
+  const text = typeof input === 'string' ? input : flattenMarkdownText(input);
+  return buildHeadingIdFromText(text);
 };
 
 const renderHeading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6', className: string) => ({ children, ...props }: CustomComponentProps) => {

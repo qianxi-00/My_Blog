@@ -1,48 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Icons } from '../components/Icons';
-import { Card, Button, Badge } from '../components/Shared';
-import { getArticles, ArticleListItem, getTags, Tag } from '../api/articles';
-import { getHotspots, HotTopicListItem } from '../api/hotspots';
-import { getPublicSettings, PublicSettings } from '../api/stats';
+import { Button } from '../components/Shared';
+import { prefetchArticleDetail } from '../api/articles';
+import { prefetchHotspotDetail } from '../api/hotspots';
+import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { getFileUrl } from '../api/config';
 import { subscribe } from '../api/subscribe';
 import { errorText } from '../utils/errors';
 
 const Home: React.FC = () => {
-  const [articles, setArticles] = useState<ArticleListItem[]>([]);
-  const [latestHotspots, setLatestHotspots] = useState<HotTopicListItem[]>([]);
-  const [tags, setTags] = useState<Tag[]>([]);
-  const [settings, setSettings] = useState<PublicSettings | null>(null);
-  const [loading, setLoading] = useState(true);
+  const {
+    articles,
+    hotspots: latestHotspots,
+    tags,
+    settings,
+    loading,
+  } = useSiteBootstrap();
 
   // 订阅状态
   const [subscribeEmail, setSubscribeEmail] = useState('');
   const [subscribing, setSubscribing] = useState(false);
   const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [subscribeMessage, setSubscribeMessage] = useState('');
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [articlesRes, hotspotsRes, settingsRes, tagsRes] = await Promise.all([
-          getArticles({ page: 1, page_size: 5, status: 'published' }),
-          getHotspots({ page: 1, page_size: 8, status: 'published', sort: 'latest', admin: false }),
-          getPublicSettings(),
-          getTags(),
-        ]);
-        setArticles(articlesRes.data);
-        setLatestHotspots((hotspotsRes.data || []).slice(0, 8));
-        setSettings(settingsRes);
-        setTags(tagsRes.slice(0, 8)); // 最多显示8个标签
-      } catch (error) {
-        console.error('获取数据失败:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-20">
@@ -135,7 +115,12 @@ const Home: React.FC = () => {
         ) : (
           <div className="space-y-8">
             {articles.map((article, idx) => (
-              <article key={article.id} className="flex flex-col md:flex-row gap-6 group cursor-pointer rounded-2xl border border-slate-100 dark:border-slate-700/60 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm p-4 md:p-5 shadow-sm hover:shadow-lg hover:-translate-y-0.5 hover:border-primary-100 dark:hover:border-primary-700 transition-all duration-300">
+              <article
+                key={article.id}
+                onMouseEnter={() => prefetchArticleDetail(article.id)}
+                onFocus={() => prefetchArticleDetail(article.id)}
+                className="flex flex-col md:flex-row gap-6 group cursor-pointer rounded-2xl border border-slate-100 dark:border-slate-700/60 bg-white/70 dark:bg-slate-800/60 backdrop-blur-sm p-4 md:p-5 shadow-sm hover:shadow-lg hover:-translate-y-0.5 hover:border-primary-100 dark:hover:border-primary-700 transition-all duration-300"
+              >
                 <div className="md:w-1/3 aspect-video rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 relative transition-colors">
                   {article.cover_image ? (
                     <img
@@ -203,10 +188,12 @@ const Home: React.FC = () => {
           <div className="text-center py-10 text-slate-400 dark:text-slate-500">暂无热点</div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-            {latestHotspots.map((item, index) => (
+            {latestHotspots.slice(0, 8).map((item, index) => (
               <Link
                 key={item.id}
                 to={`/hotspots/${item.id}`}
+                onMouseEnter={() => prefetchHotspotDetail(item.id)}
+                onFocus={() => prefetchHotspotDetail(item.id)}
                 className="group rounded-2xl border border-slate-100 dark:border-slate-700 bg-white dark:bg-slate-800 shadow-sm hover:shadow-lg transition-all overflow-hidden"
               >
                 <div className="h-1.5 bg-gradient-to-r from-rose-400 via-primary-500 to-cyan-400" />

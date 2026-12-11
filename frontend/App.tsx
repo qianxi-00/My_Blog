@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
@@ -75,13 +75,42 @@ const ScrollToTop: React.FC = () => {
   return null;
 };
 
+/**
+ * Phase 3 历史 Hash 路由兼容跳转：
+ * 拦截形如 `/#/hotspots/1059` 或 `#/articles/142` 的历史链接并 replace 为标准路径，
+ * 同时完全放行页内 TOC 锚点（例如 `#section-1`，不以 `#/` 开头）。
+ */
+const HashRedirect: React.FC = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  useEffect(() => {
+    const redirectIfLegacyHash = () => {
+      const hash = window.location.hash || location.hash || '';
+      if (hash.startsWith('#/')) {
+        const target = hash.slice(1);
+        if (target.startsWith('/')) {
+          navigate(target, { replace: true });
+        }
+      }
+    };
+
+    redirectIfLegacyHash();
+    window.addEventListener('hashchange', redirectIfLegacyHash);
+    return () => window.removeEventListener('hashchange', redirectIfLegacyHash);
+  }, [location.hash, navigate]);
+
+  return null;
+};
+
 const App: React.FC = () => {
   return (
     <ErrorBoundary>
     <ThemeProvider>
       <ToastProvider>
         <AuthProvider>
-          <HashRouter>
+          <BrowserRouter>
+            <HashRedirect />
             <ScrollToTop />
             <Suspense fallback={<RouteFallback />}>
             <Routes>
@@ -142,7 +171,7 @@ const App: React.FC = () => {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </Suspense>
-          </HashRouter>
+          </BrowserRouter>
         </AuthProvider>
       </ToastProvider>
     </ThemeProvider>

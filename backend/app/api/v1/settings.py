@@ -3,15 +3,24 @@
 """
 
 import asyncio
+import logging
 from typing import List, Dict
 
-from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status, Body
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.database import get_db
-from ...core.deps import get_current_admin, get_super_admin
-from ...core.redis import cache_get, cache_set, cache_delete, CacheKeys
+from ...core.deps import get_super_admin
+from ...core.redis import (
+    CacheKeys,
+    cache_delete,
+    cache_get,
+    cache_get_bytes,
+    cache_set,
+    cache_set_bytes,
+)
 from ...models.admin import Admin
 from ...models.settings import SiteSetting
 from ...models.user import User
@@ -20,9 +29,11 @@ from ...schemas.stats import (
     PublicSiteSettings, ContactInfo,
     EmailStatusResponse, EmailTestRequest,
 )
+from ...services.cache_purge import purge_settings, schedule_purge
 from ...services.email_service import email_service
 from ...services.init_data import WHITELIST_MIGRATED_KEY
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -30,6 +41,17 @@ async def _invalidate_settings_cache():
     """清除站点设置缓存"""
     await cache_delete(CacheKeys.SETTINGS_PUBLIC)
     await cache_delete(CacheKeys.SETTINGS_ALL)
+    await cache_delete(CacheKeys.STATS_HOME_BOOTSTRAP)
+
+
+async def _best_effort_materialize_globals(db: AsyncSession) -> None:
+    try:
+        from ...services import prerender_service
+        await prerender_service.materialize_global_snapshots(db)
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.warning("materialize_global_snapshots 失败: %s", exc)
 
 
 def _as_bool(raw: str | None, default: bool = True) -> bool:
@@ -38,24 +60,12 @@ def _as_bool(raw: str | None, default: bool = True) -> bool:
     return str(raw).strip().lower() not in ("false", "0", "no", "off")
 
 
-@router.get("/public", response_model=PublicSiteSettings)
-async def get_public_settings(
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    获取公开配置（联系方式、注册开关等）
-    优先从活跃超级管理员账号资料获取（users 表），无记录时兜底 admins 表与配置表
-    """
-    cached = await cache_get(CacheKeys.SETTINGS_PUBLIC)
-    if cached:
-        return cached
-
-    # 获取站点配置
+async def build_public_site_settings(db: AsyncSession) -> PublicSiteSettings:
+    """构造公开站点配置（供 /settings/public 与 /stats/home-bootstrap 共用）。"""
     result = await db.execute(select(SiteSetting))
     settings_list = result.scalars().all()
     settings_dict = {s.key: s.value for s in settings_list}
 
-    # 获取活跃超级管理员资料（users 表优先，admins 表兼容兜底）
     super_user = (
         await db.execute(
             select(User)
@@ -68,7 +78,7 @@ async def get_public_settings(
     ).scalars().first()
     owner = super_user or legacy_admin
 
-    resp = PublicSiteSettings(
+    return PublicSiteSettings(
         site_title=settings_dict.get("site_title") or "DevLog",
         site_description=settings_dict.get("site_description") or "",
         admin_avatar=(owner.avatar_url if owner and owner.avatar_url else settings_dict.get("admin_avatar", "")) or "",
@@ -83,18 +93,36 @@ async def get_public_settings(
         registration_enabled=_as_bool(settings_dict.get("user_registration_enabled"), True),
         email_verification_required=_as_bool(settings_dict.get("email_verification_required"), True),
     )
-    await cache_set(CacheKeys.SETTINGS_PUBLIC, resp.model_dump(), ttl=600)
-    return resp
+
+
+@router.get("/public", response_model=PublicSiteSettings)
+async def get_public_settings(
+    request: Request,
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    获取公开配置（联系方式、注册开关等）
+    优先从活跃超级管理员账号资料获取（users 表），无记录时兜底 admins 表与配置表
+    """
+    hit = await cache_get_bytes(CacheKeys.SETTINGS_PUBLIC)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
+
+    resp = await build_public_site_settings(db)
+    raw_bytes, etag = await cache_set_bytes(CacheKeys.SETTINGS_PUBLIC, resp.model_dump(mode="json"), ttl=600)
+    return build_public_json_response(request, raw_bytes, etag)
 
 
 @router.get("", response_model=List[SiteSettingResponse])
 async def get_all_settings(
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_super_admin)
 ):
     """
     获取所有配置（超级管理员）
     """
+    set_private_no_store(response)
     cached = await cache_get(CacheKeys.SETTINGS_ALL)
     if cached:
         return cached
@@ -104,27 +132,31 @@ async def get_all_settings(
         .where(SiteSetting.key != WHITELIST_MIGRATED_KEY)
         .order_by(SiteSetting.key)
     )
-    settings = result.scalars().all()
+    settings_rows = result.scalars().all()
 
-    resp = [SiteSettingResponse.model_validate(s).model_dump() for s in settings]
+    resp = [SiteSettingResponse.model_validate(s).model_dump(mode="json") for s in settings_rows]
     await cache_set(CacheKeys.SETTINGS_ALL, resp, ttl=300)
     return resp
 
 
 @router.get("/email/status", response_model=EmailStatusResponse)
 async def get_email_status(
+    response: Response,
     admin: User = Depends(get_super_admin)
 ):
     """获取当前运行容器 SMTP 配置状态（不含密钥，仅超级管理员）"""
+    set_private_no_store(response)
     return email_service.get_status_summary()
 
 
 @router.post("/email/test")
 async def test_email_delivery(
     data: EmailTestRequest,
+    response: Response,
     admin: User = Depends(get_super_admin)
 ):
     """发送测试邮件验证 SMTP 通道连通性（仅超级管理员）"""
+    set_private_no_store(response)
     ok, err = await asyncio.to_thread(email_service.send_test_email, str(data.to_email))
     if not ok:
         raise HTTPException(
@@ -137,6 +169,7 @@ async def test_email_delivery(
 # ⚠️ /batch 必须在 /{key} 之前注册，否则 "batch" 会被当成 {key} 参数匹配
 @router.put("/batch")
 async def update_settings_batch(
+    response: Response,
     settings_data: Dict[str, str] = Body(...),
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_super_admin)
@@ -144,6 +177,7 @@ async def update_settings_batch(
     """
     批量更新配置（超级管理员）
     """
+    set_private_no_store(response)
     updated_keys: List[str] = []
     for key, value in settings_data.items():
         if key == WHITELIST_MIGRATED_KEY:
@@ -167,6 +201,8 @@ async def update_settings_batch(
     await db.commit()
 
     await _invalidate_settings_cache()
+    await _best_effort_materialize_globals(db)
+    schedule_purge(purge_settings())
     return {"message": "批量更新成功", "updated_keys": updated_keys}
 
 
@@ -174,12 +210,14 @@ async def update_settings_batch(
 async def update_setting(
     key: str,
     setting_data: SiteSettingUpdate,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_super_admin)
 ):
     """
     更新配置项（超级管理员）
     """
+    set_private_no_store(response)
     if key == WHITELIST_MIGRATED_KEY:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="内部迁移标记不允许修改")
 
@@ -201,5 +239,6 @@ async def update_setting(
     await db.commit()
 
     await _invalidate_settings_cache()
+    await _best_effort_materialize_globals(db)
+    schedule_purge(purge_settings())
     return {"message": "更新成功", "key": key, "value": setting_data.value}
-
