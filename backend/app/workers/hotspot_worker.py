@@ -47,7 +47,7 @@ async def _claim(worker_id: str) -> dict | None:
             await db.execute(
                 text(
                     "SELECT j.id, j.topic_id, j.attempts, j.scheduled_at, "
-                    "t.external_id, t.title, t.abstract, t.topic_genre "
+                    "t.source, t.external_id, t.title, t.abstract, t.url, t.topic_genre, t.score "
                     "FROM hotspot_gen_jobs j JOIN hotspot_topic_bank t ON t.id = j.topic_id "
                     "WHERE j.status='pending' AND (j.scheduled_at IS NULL OR j.scheduled_at <= :now) "
                     "ORDER BY j.scheduled_at, j.id LIMIT 1"
@@ -93,7 +93,7 @@ async def _finish(job_id: int, hotspot_id: int | None, error: str = "") -> None:
 
 
 async def _skip_topic(job_id: int, reason: str) -> None:
-    """选题没有可引用配图 → 标记 skipped，任务直接结束，换下一个选题。"""
+    """选题没有可引用配图或属于空壳论文 → 标记 skipped，任务直接结束，换下一个选题。"""
     async with async_session_maker() as db:
         await db.execute(
             text("UPDATE hotspot_topic_bank SET status='skipped' WHERE id=(SELECT topic_id FROM hotspot_gen_jobs WHERE id=:id)"),
@@ -108,13 +108,16 @@ async def _skip_topic(job_id: int, reason: str) -> None:
 
 async def _run_job(job: dict, worker_id: str) -> None:
     topic = {
+        "source": job.get("source") or "arxiv_list",
         "external_id": job.get("external_id"),
         "title": job.get("title"),
         "abstract": job.get("abstract"),
+        "url": job.get("url") or "",
         "topic_genre": job.get("topic_genre"),
+        "score": float(job.get("score") or 0),
     }
     publish_at = str(job.get("scheduled_at") or "")
-    _log(f"{worker_id} start job#{job['id']} {topic['external_id']} {str(topic['title'])[:40]}")
+    _log(f"{worker_id} start job#{job['id']} [{topic['source']}] {topic['external_id']} {str(topic['title'])[:40]}")
     _beat(f"running job#{job['id']}")
     t0 = dt.datetime.now()
     try:
@@ -136,7 +139,7 @@ async def _run_job(job: dict, worker_id: str) -> None:
     except Exception as exc:  # noqa: BLE001
         tb = traceback.format_exc()[-800:]
         msg = str(exc)
-        if "无可引用配图" in msg or "无空位放论文原图" in msg:
+        if "无可引用配图" in msg or "无空位放论文原图" in msg or "空壳选题" in msg:
             await _skip_topic(job["id"], msg)
             return
         _log(f"{worker_id} exception job#{job['id']}: {exc}")

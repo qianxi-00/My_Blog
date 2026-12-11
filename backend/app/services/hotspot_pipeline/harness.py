@@ -594,15 +594,6 @@ async def assemble_node(state: dict) -> dict:
     draft = postprocess_draft(draft)
 
     _heads = [str((s or {}).get("heading") or "") for s in (plan.get("sections") or [])]
-    try:
-        _dbg = Path("/data/blog/data/pipeline/debug")
-        _dbg.mkdir(parents=True, exist_ok=True)
-        _dp = _dbg.joinpath(f"draft-{int(dt.datetime.now().timestamp())}.md")
-        _dp.write_text("<!-- PLAN HEADS: " + " | ".join(_heads) + " -->", encoding="utf-8")
-        with _dp.open("a", encoding="utf-8") as _f:
-            _f.write(chr(10) + draft)
-    except Exception:
-        pass
 
     return {
         "draft_md": draft,
@@ -621,6 +612,8 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     src = []
     ap = plan.get("anchor_paper") or {}
     aid = str(ap.get("arxiv_id") or plan.get("_paper_arxiv_id") or "").strip()
+    anchor_url = str(plan.get("_anchor_url") or "").strip()
+    anchor_name = str(plan.get("_anchor_name") or "").strip()
     body = draft or ""
 
     def _cited(pid: str) -> bool:
@@ -631,6 +624,8 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     if aid:
         # 主锚永远列：它定义了本文主题，没引用也必须在来源里（审稿认它）
         src.append({"name": f"主锚论文 {aid}", "url": f"https://arxiv.org/abs/{aid}"})
+    elif anchor_url:
+        src.append({"name": anchor_name or anchor_url, "url": anchor_url})
     for s in (plan.get("support_papers") or [])[:4]:
         sid = str(s or "").strip()
         if not sid:
@@ -732,8 +727,9 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         return ""
 
     used_heads: set[str] = set()
+    from .paper_tools import clean_figure_caption
     for item in staged:
-        cap = str(item.get("caption") or "")
+        cap = clean_figure_caption(str(item.get("caption") or ""), max_len=160)
         img_u = item.get("url") or item.get("raw_url") or ""
         img_md = f"![{cap}]({img_u})\n\n*{cap}*" if cap else f"![]({img_u})"
         nm = _fig_name(cap)
@@ -977,9 +973,10 @@ async def run_harness(
     # 注意：这里曾被重复定义的第二份 run_harness 覆盖成"用调用方传入的空字符串"，
     # 导致去重清单长期为空、撞题频发（10-14 用户报障根因）。只保留这一份。
     global _PLAN_CTX
+    is_bulk_run = bool(bulk_topic or mode == "bulk")
     _recent_titles = recent_titles or await recent_titles_for_dedupe()
-    _lesson_history = lesson_history or await recent_titles_for_dedupe(limit=40)
-    _used_arxiv_ids = await used_arxiv_ids_for_dedupe()
+    _lesson_history = lesson_history or _recent_titles
+    _used_arxiv_ids = set() if is_bulk_run else await used_arxiv_ids_for_dedupe()
     _PLAN_CTX = {
         "recent_titles": _recent_titles,
         "lesson_history": _lesson_history,

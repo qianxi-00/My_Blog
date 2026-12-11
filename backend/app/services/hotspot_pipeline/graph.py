@@ -167,9 +167,12 @@ class _ContextDict(MutableMapping[str, Any]):
 RUN_CTX: _ContextDict = _ContextDict()
 # 高产档（bulk）调参：产量优先，但保留分数与结构硬底线。
 # 精品档（默认）仍用 MIN_REVIEW_SCORE / MAX_REVISION_ROUNDS / MAX_RESEARCH_TOOL_CALLS。
+# 注意 revision_round 在每次 review 节点结束时递增（首审后=1）：
+# max_revision=2 表示首审若 revise 且 <80 分，允许触发 1 轮局部章节精修（patch_sections），
+# 二审若仍未到 80 分再按 fallback_score=76 兜底发布，避免局部精修机制 0% 触发。
 BULK_PROFILE = {
     "min_score": 80,
-    "max_revision": 1,
+    "max_revision": 2,
     "fallback_score": 76,
     "research_calls": 14,
 }
@@ -313,19 +316,22 @@ def _chinese_chars(text: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _queue_titles() -> list[str]:
-    """队列里的稿件标题（pending + failed）——查重第二数据源（二十一期）。
+def _queue_titles(days: int = 5) -> list[str]:
+    """队列里近 N 天的稿件标题（pending + failed）——查重第二数据源（二十一期）。
 
-    只查 published 不够：ExploitGym 同题 5 变体堆积的教训——已写未发的稿
-    也是"写过了"。从 frontmatter title 行抽（文件量小，直接读）。
+    按修改时间过滤近 N 天（避免历史失败存稿无限堆积吃光规划层 Prompt 预算）。
     """
     titles: list[str] = []
+    cutoff_ts = (_now_bj() - dt.timedelta(days=days)).timestamp()
     for sub in ("pending", "failed"):
         base = QUEUE_ROOT / sub
         if not base.exists():
             continue
-        for md in sorted(base.rglob("*.md"))[:40]:
+        files = sorted(base.rglob("*.md"), key=lambda f: f.stat().st_mtime if f.exists() else 0, reverse=True)
+        for md in files[:40]:
             try:
+                if md.stat().st_mtime < cutoff_ts:
+                    continue
                 head = md.read_text(encoding="utf-8")[:800]
                 m = re.search(r'^title:\s*["\']?(.+?)["\']?\s*$', head, re.M)
                 if m:
@@ -398,7 +404,7 @@ async def recent_titles_for_dedupe(days: int = 5, limit: int = 40) -> str:
         s = re.sub(r"\s+", " ", str(summary or "")).strip()[:80]
         d = ctime.strftime("%m-%d") if hasattr(ctime, "strftime") else str(ctime)[:10]
         lines.append(f"- [{d}] {title}" + (f"\n  摘要: {s}" if s else ""))
-    queued = _queue_titles()
+    queued = _queue_titles(days=days)
     for t in queued:
         lines.append(f"- [队列存稿] {t}")
     if queued:
@@ -987,6 +993,16 @@ async def enqueue(state: PipelineState) -> dict:
 # ---------------------------------------------------------------------------
 
 
+def _compute_heat_score(review_score: int = 0, source_count: int = 0, bank_score: float = 0.0) -> float:
+    """按审稿质量分 + 来源丰富度 + 选题先验分动态计算热度（55.0–98.0），替代一刀切 60.0。"""
+    if review_score <= 0 and source_count <= 0 and bank_score <= 0:
+        return 60.0
+    r_part = max(60, min(100, review_score or 80)) * 0.65          # 39.0 ~ 65.0
+    s_part = min(15.0, max(0, source_count) * 2.2)                  # 0.0 ~ 15.0
+    b_part = min(18.0, max(0.0, bank_score) * 0.18)                 # 0.0 ~ 18.0
+    return round(max(55.0, min(98.0, r_part + s_part + b_part)), 1)
+
+
 async def publish(state: PipelineState) -> dict:
     fm, body = _parse_frontmatter(state["draft_md"])
     try:
@@ -997,7 +1013,11 @@ async def publish(state: PipelineState) -> dict:
                 slug=str(fm.get("slug") or f"pipeline-{int(_now_bj().timestamp())}")[:220],
                 summary=str(fm.get("summary") or "")[:2000],
                 analysis_md=state["draft_md"],
-                heat_score=60.0,
+                heat_score=_compute_heat_score(
+                    review_score=int(state.get("review_score") or 0),
+                    source_count=len(fm.get("sources") or state.get("sources") or []),
+                    bank_score=float((RUN_CTX.get("bulk_topic") or {}).get("score") or 0.0),
+                ),
                 status="published",
                 primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
                 topic_tag=state.get("topic_tag") or None,

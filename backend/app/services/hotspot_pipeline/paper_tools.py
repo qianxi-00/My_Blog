@@ -66,24 +66,81 @@ _GITHUB_NON_REPO = frozenset({
     "orgs", "organizations", "collections", "events", "issues", "pulls",
     "notifications", "search", "trending", "security", "site", "contact",
 })
+# arXiv HTML / ar5iv 页脚固定挂载的渲染工具与反馈仓库，绝不是论文官方代码库
+_GITHUB_NOISE_REPOS = frozenset({
+    "brucemiller/latexml",
+    "arxiv/html_feedback",
+    "arxiv/arxiv-browse",
+    "ar5iv/ar5iv",
+    "dginev/ar5iv",
+    "mathjax/mathjax",
+    "katex/katex",
+})
 _HF_NON_REPO = frozenset({
     "login", "join", "settings", "docs", "blog", "pricing", "enterprise",
     "inference-endpoints", "tasks", "models", "datasets", "spaces", "papers",
 })
 
 
+def clean_figure_caption(raw: str, max_len: int = 160) -> str:
+    """清洗论文原始图注：去掉 LaTeX 残片与断句截断，按词/句边界优雅收尾。"""
+    text = html_mod.unescape(str(raw or ""))
+    # 去掉残留 HTML 标签与常见 LaTeX 宏碎片
+    text = re.sub(r"(?s)<[^>]+>", " ", text)
+    text = re.sub(r"\\(?:label|ref|eqref|cite|citep|citet)\{[^}]*\}", "", text)
+    text = re.sub(r"\$([^$]{1,40})\$", r"\1", text)
+    text = text.replace("$", "")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    if len(text) <= max_len:
+        return text.rstrip(" ,;:(（[")
+
+    # 优先在句末边界截断（至少保留 45% 长度避免过短）
+    clipped = text[:max_len]
+    min_keep = max(40, int(max_len * 0.45))
+    best_end = -1
+    for sep in ("。", "！", "？", ". ", "; ", "；"):
+        idx = clipped.rfind(sep)
+        if idx >= min_keep:
+            end_pos = idx + (1 if sep in ("。", "！", "？", "；") else 1)
+            if end_pos > best_end:
+                best_end = end_pos
+    if best_end > 0:
+        return clipped[:best_end].strip()
+
+    # 退化到词边界（避免英文单词被腰斩成 "the ro"）
+    if re.search(r"[A-Za-z0-9]$", clipped) and len(text) > max_len and re.match(r"[A-Za-z0-9]", text[max_len]):
+        sp = clipped.rfind(" ")
+        if sp >= min_keep:
+            clipped = clipped[:sp]
+    # 去掉末尾悬空冠词/介词/标点与未闭合括号
+    clipped = re.sub(r"(?:\s+(?:the|a|an|of|in|on|at|to|for|with|and|or|by|from|as|is|are))+$", "", clipped, flags=re.I)
+    clipped = clipped.rstrip(" ,;:-—(（[")
+    # 配平末尾未闭合的圆括号
+    if clipped.count("(") > clipped.count(")"):
+        last_open = clipped.rfind("(")
+        if last_open >= min_keep:
+            clipped = clipped[:last_open].rstrip(" ,;:-—")
+    return (clipped + "…") if clipped else text[:max_len]
+
+
 def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
     """从论文 HTML/文本中提取一手代码库与模型页链接（GitHub / HuggingFace）。"""
     if not html_or_text:
         return []
+    # 剔除 HTML 页眉/页脚/导航，避免抓取 arXiv HTML 页面的 LaTeXML / html_feedback 链接
+    cleaned = re.sub(r"(?is)<(footer|nav|header)\b[^>]*>.*?</\1>", " ", html_or_text)
     found: list[str] = []
     seen: set[str] = set()
 
     # GitHub repositories: https://github.com/{owner}/{repo}
-    for m in re.finditer(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", html_or_text, re.I):
+    for m in re.finditer(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", cleaned, re.I):
         owner, repo = m.group(1), m.group(2)
         repo = re.sub(r"\.git$", "", repo).rstrip(".,;:)]}>\"'")
         if owner.lower() in _GITHUB_NON_REPO or not repo or repo.lower().endswith((".png", ".jpg", ".svg", ".pdf", ".css", ".js")):
+            continue
+        if f"{owner.lower()}/{repo.lower()}" in _GITHUB_NOISE_REPOS:
             continue
         url = f"https://github.com/{owner}/{repo}"
         key = url.lower()
@@ -96,7 +153,7 @@ def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
     # HuggingFace models / datasets / spaces / papers
     for m in re.finditer(
         r"https?://(?:www\.)?huggingface\.co/(?:(datasets|spaces|papers)/)?([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_.-]+))?",
-        html_or_text,
+        cleaned,
         re.I,
     ):
         kind, part1, part2 = m.group(1) or "", m.group(2) or "", m.group(3) or ""
@@ -437,9 +494,7 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
         block = m.group(0)
         src = _FIG_SRC_RE.search(block)
         cap = re.search(r"(?s)<figcaption.*?>(.*?)</figcaption>", block)
-        caption = html_mod.unescape(
-            re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", cap.group(1)))
-        ).strip() if cap else ""
+        caption = clean_figure_caption(cap.group(1), max_len=180) if cap else ""
         if not src:
             continue
         u = src.group(1)
@@ -458,7 +513,7 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
                    "ablation", "curve", "result", "accuracy", "流程"):
             if kw in cl:
                 score += 1
-        figs.append((score, u, caption[:180]))
+        figs.append((score, u, caption))
     figs.sort(key=lambda x: -x[0])
 
     links = extract_paper_links(doc, limit=6)
@@ -483,6 +538,27 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
 # ---------------------------------------------------------------------------
 
 _IMG_OK_RE = re.compile(r"^(?:/figures/|https://raw\.githubusercontent\.com/qianxi-00/My_image/)", re.I)
+
+
+def _maybe_compress_webp(raw: bytes, ext: str) -> tuple[bytes, str]:
+    """对大体积 PNG/JPG 原图（>80KB）尝试无损感知压缩为 WebP；未装 Pillow 或未变小时原样返回。"""
+    if ext not in (".png", ".jpg") or len(raw) < 80_000:
+        return raw, ext
+    try:
+        from io import BytesIO
+        from PIL import Image  # type: ignore[import-not-found]
+
+        with Image.open(BytesIO(raw)) as im:
+            if im.mode not in ("RGB", "RGBA"):
+                im = im.convert("RGBA" if "A" in im.getbands() else "RGB")
+            buf = BytesIO()
+            im.save(buf, format="WEBP", quality=84, method=4)
+            webp_bytes = buf.getvalue()
+            if webp_bytes and len(webp_bytes) < len(raw) * 0.9:
+                return webp_bytes, ".webp"
+    except Exception:
+        pass
+    return raw, ext
 
 
 def stage_figures(slug: str, figures_json: str) -> str:
@@ -514,12 +590,13 @@ def stage_figures(slug: str, figures_json: str) -> str:
                 continue
             ctype = r.headers.get("content-type", "")
             ext = ".jpg" if "jpeg" in ctype or "jpg" in ctype else (".svg" if "svg" in ctype else ".png")
+            data_bytes, ext = _maybe_compress_webp(r.content, ext)
             name = re.sub(r"[^a-zA-Z0-9_-]+", "-", str(it.get("name") or Path(url.split("?")[0]).stem)).strip("-")[:48] or "fig"
             rel = f"{_IMAGE_PREFIX}/{_today_bj():%Y-%m}/{slug}/{name}{ext}"
             # 下载到共享卷（宿主 /data/blog/data/pipeline/figures/…），宿主 Nginx 与推图脚本共用
             dst = _FIGURE_STAGE / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(r.content)
+            dst.write_bytes(data_bytes)
             primary_url = build_figure_url(rel)
             backup_url = f"https://raw.githubusercontent.com/qianxi-00/My_image/{_IMAGE_BRANCH}/{rel}"
             staged.append({
@@ -528,8 +605,8 @@ def stage_figures(slug: str, figures_json: str) -> str:
                 "url": primary_url,
                 "raw_url": primary_url,
                 "backup_url": backup_url,
-                "caption": str(it.get("caption") or "")[:160],
-                "bytes": len(r.content),
+                "caption": clean_figure_caption(str(it.get("caption") or ""), max_len=160),
+                "bytes": len(data_bytes),
             })
         except Exception as exc:
             failed.append(f"{url} {type(exc).__name__}: {exc}")
