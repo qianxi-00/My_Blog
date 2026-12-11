@@ -194,7 +194,7 @@ const AuthShell: React.FC<AuthShellProps> = ({
       </aside>
 
       {/* Right Form Panel */}
-      <main className="lg:col-span-7 flex flex-col justify-between min-h-screen px-4 py-5 sm:px-8 sm:py-8">
+      <main className="lg:col-span-7 flex flex-col justify-between min-h-screen px-4 py-5 sm:px-8 sm:py-8 page-enter">
         {/* Top utility bar */}
         <div className="flex items-center justify-between gap-3 w-full max-w-xl mx-auto lg:max-w-none">
           <Link

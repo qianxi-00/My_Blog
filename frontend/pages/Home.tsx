@@ -4,6 +4,7 @@ import { BarChart3, Flame, Hash, Radio, RefreshCw } from 'lucide-react';
 import { Icons } from '../components/Icons';
 import { Button, EmptyState } from '../components/Shared';
 import { CardSkeleton } from '../components/Skeleton';
+import { HomeQuotaResetsSection } from '../components/QuotaResetCards';
 import { prefetchArticleDetail } from '../api/articles';
 import { prefetchHotspotDetail } from '../api/hotspots';
 import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
@@ -58,7 +59,7 @@ const Home: React.FC = () => {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-14 space-y-14">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-14 space-y-12 route-stagger">
       {/* Modern Technical Editorial Hero */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="p-6 sm:p-8 md:p-10 flex flex-col md:flex-row md:items-center justify-between gap-8">
@@ -222,40 +223,44 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* Compact AI 情报速览 Teaser Bar */}
-      <section className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
-            <Radio className="w-3.5 h-3.5" />
-            AI 情报速览
-          </span>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 truncate">
-            多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
-          </p>
+      {/* AI 情报速览 + 额度重置监控 */}
+      <section className="space-y-4">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
+              <Radio className="w-3.5 h-3.5" />
+              AI 情报速览
+            </span>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 truncate">
+              多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {AIHOT_QUICK_TABS.map((item) => {
+              const TabIcon = item.icon;
+              return (
+                <Link
+                  key={item.to}
+                  to={item.to}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
+                >
+                  <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500" />
+                  {item.label}
+                </Link>
+              );
+            })}
+            <Link
+              to="/aihot"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
+            >
+              进入情报中心
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          {AIHOT_QUICK_TABS.map((item) => {
-            const TabIcon = item.icon;
-            return (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
-              >
-                <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500" />
-                {item.label}
-              </Link>
-            );
-          })}
-          <Link
-            to="/aihot"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
-          >
-            进入情报中心
-            <Icons.ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
+        <HomeQuotaResetsSection />
       </section>
 
       {/* Latest Articles */}

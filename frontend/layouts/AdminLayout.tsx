@@ -841,7 +841,9 @@ const AdminLayout: React.FC = () => {
 
         {/* 页面主体 */}
         <main className="p-4 sm:p-6 lg:p-8 flex-1 min-w-0">
-          <Outlet />
+          <div key={location.pathname} className="page-enter">
+            <Outlet />
+          </div>
         </main>
       </div>
 

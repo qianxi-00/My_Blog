@@ -120,4 +120,25 @@ const getJson = async <T,>(path: string, errorMessage: string): Promise<T> => {
 export const getAiWeekly = () => getJson<AiPeriodPayload>('/data/ai-weekly.json', 'AI 周报加载失败');
 export const getAiMonthly = () => getJson<AiPeriodPayload>('/data/ai-monthly.json', 'AI 月报加载失败');
 export const getAiHot = () => getJson<AiHotPayload>('/data/ai-hot.json', 'AIHOT 热榜加载失败');
-export const getAiResets = () => getJson<AiResetsPayload>('/data/ai-resets.json', '额度重置数据加载失败');
+
+let resetsCache: { data: AiResetsPayload; fetchedAt: number } | null = null;
+let resetsInflight: Promise<AiResetsPayload> | null = null;
+const RESETS_CACHE_TTL_MS = 60_000;
+
+export const getAiResets = async (): Promise<AiResetsPayload> => {
+  if (resetsCache && Date.now() - resetsCache.fetchedAt < RESETS_CACHE_TTL_MS) {
+    return resetsCache.data;
+  }
+  if (!resetsInflight) {
+    resetsInflight = getJson<AiResetsPayload>('/data/ai-resets.json', '额度重置数据加载失败')
+      .then((data) => {
+        resetsCache = { data, fetchedAt: Date.now() };
+        return data;
+      })
+      .finally(() => {
+        resetsInflight = null;
+      });
+  }
+  return resetsInflight;
+};
+

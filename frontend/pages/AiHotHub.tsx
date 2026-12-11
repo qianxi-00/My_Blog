@@ -1139,6 +1139,7 @@ const AiHotHub: React.FC = () => {
 
       {/* Main Tab Body */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 md:py-8">
+        <div key={activeTab} className="tab-enter">
         {/* ================================================================ */}
         {/* TAB 1: FEED                                                      */}
         {/* ================================================================ */}
@@ -1834,9 +1835,11 @@ const AiHotHub: React.FC = () => {
               </div>
             </div>
 
-            <Suspense fallback={<ListSkeleton rows={3} />}>
-              {digestKind === 'daily' ? <LazyAiDaily embedded /> : <LazyAiWeekly embedded />}
-            </Suspense>
+            <div key={digestKind} className="tab-enter">
+              <Suspense fallback={<ListSkeleton rows={3} />}>
+                {digestKind === 'daily' ? <LazyAiDaily embedded /> : <LazyAiWeekly embedded />}
+              </Suspense>
+            </div>
           </div>
         )}
 
@@ -1857,6 +1860,7 @@ const AiHotHub: React.FC = () => {
             <LazyAiResets embedded />
           </Suspense>
         )}
+        </div>
       </main>
     </div>
   );

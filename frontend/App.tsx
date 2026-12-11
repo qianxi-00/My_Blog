@@ -5,6 +5,7 @@ import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
 import PublicLayout from './layouts/PublicLayout';
 import ErrorBoundary from './components/ErrorBoundary';
+import RouteTransitionBar from './components/RouteTransitionBar';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
 // 路由级代码分割：33 个页面全部按需加载，避免首屏就下载整个 3MB 主包。
@@ -116,6 +117,7 @@ const App: React.FC = () => {
           <BrowserRouter>
             <HashRedirect />
             <ScrollToTop />
+            <RouteTransitionBar />
             <Suspense fallback={<RouteFallback />}>
             <Routes>
               {/* Public Routes */}

@@ -420,23 +420,101 @@ em {
   animation: fade-in-down 0.3s ease-out;
 }
 
-/* ===== 十三期新增动效（全部短语义类，只动 opacity/transform） ===== */
+/* ===== 路由切换与交互动效（全 GPU 合成；完成后归零 transform/filter 避免影响 fixed/sticky） ===== */
 
-/* 路由切换淡入（PublicLayout 的 Outlet 包裹层用） */
+/* 路由切换电影感焦距上浮入场（PublicLayout / AdminLayout 的 Outlet 包裹层用） */
 @keyframes page-enter {
-  from {
+  0% {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translate3d(0, 18px, 0) scale(0.988);
+    filter: blur(5px);
   }
-  to {
+  58% {
+    opacity: 1;
+    filter: blur(0px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+
+.page-enter {
+  animation: page-enter 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform, filter;
+}
+
+/* 顶部路由切换彗星光束扫掠（RouteTransitionBar 使用） */
+@keyframes route-beam-sweep {
+  0% {
+    transform: scaleX(0.06);
+    opacity: 0.95;
+  }
+  45% {
+    transform: scaleX(0.76);
+    opacity: 1;
+  }
+  78% {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+  100% {
+    transform: scaleX(1);
+    opacity: 0;
+  }
+}
+
+.route-beam {
+  background: linear-gradient(90deg, rgba(14, 165, 233, 0.2) 0%, #0ea5e9 55%, #38bdf8 88%, #bae6fd 100%);
+  box-shadow: 0 0 12px rgba(14, 165, 233, 0.72), 0 0 4px rgba(56, 189, 248, 0.9);
+  animation: route-beam-sweep 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.dark .route-beam {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.15) 0%, #38bdf8 52%, #7dd3fc 86%, #e0f2fe 100%);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.85), 0 0 5px rgba(186, 230, 253, 0.95);
+}
+
+/* 页面内 Tab / 视图切换轻量跃迁（如 AiHotHub 6 视图切换） */
+@keyframes tab-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.993);
+  }
+  100% {
     opacity: 1;
     transform: none;
   }
 }
 
-.page-enter {
-  animation: page-enter 180ms ease-out;
+.tab-enter {
+  animation: tab-enter 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
 }
+
+/* 页面主区块级联上浮（animation-fill-mode: backwards，结束后不留 transform） */
+@keyframes route-stagger-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.994);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.route-stagger > * {
+  animation: route-stagger-in 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.route-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.route-stagger > *:nth-child(2) { animation-delay: 55ms; }
+.route-stagger > *:nth-child(3) { animation-delay: 110ms; }
+.route-stagger > *:nth-child(4) { animation-delay: 165ms; }
+.route-stagger > *:nth-child(5) { animation-delay: 220ms; }
+.route-stagger > *:nth-child(6) { animation-delay: 275ms; }
 
 /* 评论点赞弹跳（ArticleDetail 的 Heart 图标用，类名契约） */
 @keyframes like-pop {
@@ -460,16 +538,6 @@ em {
    临时 class 避免全站常驻 transition 拖慢日常 hover） */
 .theme-switching * {
   transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease !important;
-}
-
-/* 无障碍总闸：用户开了系统级"减少动态"时关掉本站新增动效 */
-@media (prefers-reduced-motion: reduce) {
-  .page-enter,
-  .toast-out,
-  .like-pop {
-    animation: none !important;
-    transition: none !important;
-  }
 }
 
 /* ===== Dark Mode 主题切换动画 ===== */
@@ -507,41 +575,54 @@ html {
 
 /* 内容到达后的淡入上浮（骨架 -> 正文） */
 @keyframes fade-up {
-  from { opacity: 0; transform: translateY(6px); }
+  from { opacity: 0; transform: translate3d(0, 8px, 0); }
   to { opacity: 1; transform: none; }
 }
 .fade-up {
-  animation: fade-up 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
-/* 卡片悬浮微交互（"PPT 感"的轻量版，只动 transform/box-shadow） */
+/* 卡片悬浮微交互（弹性上浮 + 细微阴影，只动 transform/box-shadow/border-color） */
 .card-lift {
-  transition: transform 180ms ease, box-shadow 180ms ease;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 180ms ease;
   will-change: transform;
 }
 .card-lift:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
+  box-shadow: 0 10px 24px -14px rgba(15, 23, 42, 0.18), 0 4px 10px -6px rgba(14, 165, 233, 0.12);
+}
+.dark .card-lift:hover {
+  box-shadow: 0 12px 26px -14px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.14);
 }
 .card-lift:active {
-  transform: translateY(0) scale(0.995);
+  transform: translateY(-1px) scale(0.992);
 }
 
 /* 列表前几项依次入场（仅首屏挂载时播放一次） */
 @keyframes stagger-in {
-  from { opacity: 0; transform: translateY(8px); }
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.992); }
   to { opacity: 1; transform: none; }
 }
 .stagger-in > * {
-  animation: stagger-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: stagger-in 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 .stagger-in > *:nth-child(1) { animation-delay: 0ms; }
-.stagger-in > *:nth-child(2) { animation-delay: 40ms; }
-.stagger-in > *:nth-child(3) { animation-delay: 80ms; }
-.stagger-in > *:nth-child(4) { animation-delay: 120ms; }
-.stagger-in > *:nth-child(5) { animation-delay: 160ms; }
-.stagger-in > *:nth-child(6) { animation-delay: 200ms; }
+.stagger-in > *:nth-child(2) { animation-delay: 45ms; }
+.stagger-in > *:nth-child(3) { animation-delay: 90ms; }
+.stagger-in > *:nth-child(4) { animation-delay: 135ms; }
+.stagger-in > *:nth-child(5) { animation-delay: 180ms; }
+.stagger-in > *:nth-child(6) { animation-delay: 225ms; }
 
+/* 无障碍总闸：用户开启系统级"减少动态"时关闭全部站点过渡动效 */
 @media (prefers-reduced-motion: reduce) {
+  .page-enter,
+  .tab-enter,
+  .route-stagger > *,
+  .route-beam,
+  .toast-out,
+  .like-pop,
   .skeleton::after,
   .fade-up,
   .stagger-in > *,
@@ -551,8 +632,11 @@ html {
   figure img {
     animation: none !important;
     transition: none !important;
+    transform: none !important;
+    filter: none !important;
   }
 
+  .route-beam-wrap,
   .reading-progress-bar {
     display: none !important;
   }

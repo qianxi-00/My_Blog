@@ -612,8 +612,11 @@ const PublicLayoutInner: React.FC = () => {
       </header>
 
       <main className="flex-grow pt-16">
-        {/* 十三期 B2：路由切换淡入 + 切页归顶。key 路径变化触发重挂载跑 page-enter 动画 */}
-        <div key={location.pathname} className="page-enter">
+        {/* 路由切换焦距上浮入场：/aihot/* 子视图共享外层容器，由 AiHotHub 内部执行 tab-enter，避免顶部标签栏闪烁 */}
+        <div
+          key={location.pathname.startsWith('/aihot') ? '/aihot' : location.pathname}
+          className="page-enter"
+        >
           <Outlet />
         </div>
       </main>
