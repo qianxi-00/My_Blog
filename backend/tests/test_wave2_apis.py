@@ -618,3 +618,121 @@ def test_open_feeds_rss_sitemap_and_llms_txt(tmp_path: Path):
             assert "未公开草稿" not in r_llms.text
 
     asyncio.run(_run())
+
+
+def test_stats_beacon_unique_visitors_and_daily_merge(tmp_path: Path):
+    from app.api.v1 import stats as stats_api
+    from app.models.stats import DailyStat, PageView
+
+    async def _run():
+        async with isolated_env(tmp_path) as env:
+            client: AsyncClient = env["client"]
+            session_maker = env["session_maker"]
+            admin_user = env["admin_user"]
+            admin_headers = env["admin_headers"]
+
+            # Seed an article + legacy PageView from 2 days ago + DailyStat from 1 day ago
+            today_cst = datetime.now(CST).date()
+            yesterday_cst = today_cst - timedelta(days=1)
+            two_days_ago_utc = datetime.combine(today_cst - timedelta(days=2), datetime.min.time())
+
+            async with session_maker() as session:
+                art = Article(
+                    title="统计验证文章",
+                    slug="stats-verify-art",
+                    content_md="hello",
+                    author_id=admin_user.id,
+                    status="published",
+                    view_count=5,
+                )
+                session.add(art)
+                await session.flush()
+
+                # Legacy PageView row 2 days ago
+                session.add(
+                    PageView(
+                        page_path="/articles/1",
+                        article_id=art.id,
+                        ip_address="198.51.100.1",
+                        created_at=two_days_ago_utc,
+                    )
+                )
+                # DailyStat row yesterday (no PageView row, simulating post-beacon era)
+                session.add(
+                    DailyStat(
+                        date=str(yesterday_cst),
+                        total_views=81,
+                        unique_visitors=0,
+                        article_views=62,
+                        ai_api_calls=45,
+                    )
+                )
+                await session.commit()
+                art_id = art.id
+
+            # Reset in-memory beacon state and point flusher at isolated session_maker
+            with stats_api._beacon_lock:
+                stats_api._beacon_counts.clear()
+                stats_api._seen_visitor_date = ""
+                stats_api._seen_visitor_hashes.clear()
+                stats_api._pending_unique_visitors.clear()
+            await stats_api.cache_delete(stats_api.CacheKeys.STATS_OVERVIEW)
+
+            orig_maker = stats_api.async_session_maker
+            stats_api.async_session_maker = session_maker
+            try:
+                # 1. Two visits from same IP (home + article) -> 2 views, 1 UV
+                r1 = await client.post(
+                    "/api/v1/stats/beacon",
+                    json={"target_type": "page", "target_id": 1},
+                    headers={"CF-Connecting-IP": "203.0.113.10"},
+                )
+                r2 = await client.post(
+                    "/api/v1/stats/beacon",
+                    json={"target_type": "article", "target_id": art_id},
+                    headers={"CF-Connecting-IP": "203.0.113.10"},
+                )
+                # 2. One visit from second IP -> +1 view, +1 UV
+                r3 = await client.post(
+                    "/api/v1/stats/beacon",
+                    json={"target_type": "hotspot", "target_id": 100},
+                    headers={"CF-Connecting-IP": "203.0.113.20"},
+                )
+                assert r1.status_code == 200
+                assert r2.status_code == 200
+                assert r3.status_code == 200
+
+                flushed = await stats_api.flush_view_beacons()
+                assert flushed == 3
+
+                # Check /stats/daily merges legacy PageView + yesterday DailyStat + today beacons
+                r_daily = await client.get("/api/v1/stats/daily?days=7", headers=admin_headers)
+                assert r_daily.status_code == 200, r_daily.text
+                by_day = {item["date"]: item for item in r_daily.json()}
+
+                two_days_ago_item = by_day[str(today_cst - timedelta(days=2))]
+                assert two_days_ago_item["total_views"] >= 1
+                assert two_days_ago_item["unique_visitors"] >= 1
+
+                yest_item = by_day[str(yesterday_cst)]
+                assert yest_item["total_views"] == 81
+                assert yest_item["article_views"] == 62
+                assert yest_item["ai_api_calls"] == 45
+
+                today_item = by_day[str(today_cst)]
+                assert today_item["total_views"] == 3
+                assert today_item["unique_visitors"] == 2
+                assert today_item["article_views"] == 1
+
+                # Check /stats/overview reflects today's beacon views & UVs
+                r_ov = await client.get("/api/v1/stats/overview", headers=admin_headers)
+                assert r_ov.status_code == 200, r_ov.text
+                ov = r_ov.json()
+                assert ov["today_views"] == 3
+                assert ov["today_visitors"] == 2
+            finally:
+                stats_api.async_session_maker = orig_maker
+                await stats_api.cache_delete(stats_api.CacheKeys.STATS_OVERVIEW)
+
+    asyncio.run(_run())
+

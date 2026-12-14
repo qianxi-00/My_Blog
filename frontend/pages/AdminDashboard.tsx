@@ -128,15 +128,18 @@ const AdminDashboard: React.FC = () => {
 
   const trafficChartData = useMemo(
     () =>
-      dailyStats.map((stat) => ({
-        name:
-          chartDays <= 7
-            ? new Date(stat.date).toLocaleDateString('zh-CN', { weekday: 'short' })
-            : new Date(stat.date).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }),
-        visits: stat.total_views,
-        visitors: stat.unique_visitors,
-        api: stat.ai_api_calls,
-      })),
+      dailyStats.map((stat) => {
+        const parsed = new Date(`${stat.date}T12:00:00`);
+        return {
+          name:
+            chartDays <= 7
+              ? parsed.toLocaleDateString('zh-CN', { weekday: 'short' })
+              : parsed.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }),
+          visits: stat.total_views,
+          visitors: stat.unique_visitors,
+          api: stat.ai_api_calls,
+        };
+      }),
     [dailyStats, chartDays]
   );
 

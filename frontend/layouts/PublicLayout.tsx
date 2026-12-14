@@ -17,6 +17,7 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
 import { lazyOptional } from '../utils/lazyWithRetry';
 import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
+import { sendViewBeacon } from '../api/stats';
 
 // 桌宠会连带 MarkdownContent -> katex/highlight.js 整条链（约 1MB），
 // 所以既做懒加载、又在空闲时才挂载，不占首屏带宽。
@@ -113,6 +114,22 @@ const PublicLayoutInner: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
+
+  const lastTrackedPathRef = useRef<string>('');
+
+  // 非文章/热点详情页通过轻量信标上报访问量与独立访客（详情页自身已发 article/hotspot 信标）
+  useEffect(() => {
+    const path = location.pathname;
+    if (lastTrackedPathRef.current === path) return;
+    lastTrackedPathRef.current = path;
+    const isDetailPage =
+      /^\/articles\/\d+/.test(path) ||
+      /^\/article\/[^/]+/.test(path) ||
+      /^\/hotspots\/\d+/.test(path);
+    if (!isDetailPage) {
+      sendViewBeacon('page', 1);
+    }
+  }, [location.pathname]);
 
   // 路由切换时关闭弹层
   useEffect(() => {

@@ -86,7 +86,7 @@ export const getHomeBootstrap = async (): Promise<HomeBootstrapData> => {
  * 零阻塞浏览量上报：走 navigator.sendBeacon('/api/v1/stats/beacon')，
  * 让 GET /articles/{id} 和 GET /hotspots/{id} 保持 100% 纯只读可缓存。
  */
-export const sendViewBeacon = (targetType: 'article' | 'hotspot', targetId: number): void => {
+export const sendViewBeacon = (targetType: 'article' | 'hotspot' | 'page', targetId = 1): void => {
     if (!Number.isFinite(targetId) || targetId <= 0) return;
     const url = `${API_BASE_URL}/api/v1/stats/beacon`;
     const payload = JSON.stringify({ target_type: targetType, target_id: targetId });

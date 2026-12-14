@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Icons } from './Icons';
 import { ChatMessage } from '../types';
 import MarkdownContent from './MarkdownContent';
@@ -60,10 +61,10 @@ const PET_THEMES: Record<PetThemeId, PetTheme> = {
     messageAssistantBg: 'bg-white/90 dark:bg-slate-700/80',
     messageAssistantText: 'text-slate-700 dark:text-slate-100',
     messageAssistantBorder: 'border border-white/70 dark:border-rose-100/10',
-    bubbleBg: 'bg-white/85 dark:bg-slate-700/85 backdrop-blur-xl',
+    bubbleBg: 'bg-white/95 dark:bg-slate-800/95 backdrop-blur-xl',
     bubbleText: 'text-slate-700 dark:text-slate-100',
     bubbleShadow: 'shadow-[0_12px_36px_rgba(251,113,133,0.25)]',
-    bubbleTail: 'bg-white/90 dark:bg-slate-700/90',
+    bubbleTail: 'bg-white/95 dark:bg-slate-800/95',
     avatarBg: 'bg-gradient-to-br from-rose-100/90 to-amber-100/90 dark:from-slate-700 dark:to-slate-600',
     avatarBorder: 'border border-white/70 dark:border-rose-100/10',
     avatarShadow: 'shadow-[0_16px_40px_rgba(251,113,133,0.35)]',
@@ -81,10 +82,10 @@ const PET_THEMES: Record<PetThemeId, PetTheme> = {
     messageAssistantBg: 'bg-white/90 dark:bg-slate-800/80',
     messageAssistantText: 'text-slate-700 dark:text-slate-200',
     messageAssistantBorder: 'border border-slate-200/80 dark:border-slate-600/60',
-    bubbleBg: 'bg-white/90 dark:bg-slate-800/85 backdrop-blur-lg',
+    bubbleBg: 'bg-white/95 dark:bg-slate-800/95 backdrop-blur-lg',
     bubbleText: 'text-slate-700 dark:text-slate-200',
     bubbleShadow: 'shadow-[0_10px_28px_rgba(15,23,42,0.18)]',
-    bubbleTail: 'bg-white/90 dark:bg-slate-800/85',
+    bubbleTail: 'bg-white/95 dark:bg-slate-800/95',
     avatarBg: 'bg-gradient-to-br from-slate-100 to-slate-200 dark:from-slate-700 dark:to-slate-600',
     avatarBorder: 'border border-slate-200/80 dark:border-slate-600/60',
     avatarShadow: 'shadow-[0_14px_32px_rgba(15,23,42,0.2)]',
@@ -97,30 +98,59 @@ const STORAGE_KEYS = {
   position: 'pet_position',
   variant: 'pet_variant',
   chatSession: 'chat_session_id',
-  bubbleSession: 'pet_bubble_session_id',
   theme: 'pet_theme',
   panelSize: 'pet_panel_size'
 } as const;
 
-const BUBBLE_TEMPLATES = {
-  welcome: '嗨，我在这里哦～点击立绘就能聊天！',
-  idle: '在看什么内容呢？需要我帮忙总结吗？',
-  scroll: '看得很认真！要不要我帮你提炼重点？',
-  copy: '复制成功～需要我解释这段内容吗？',
-  article: '这篇文章不错！有问题随时问我～',
-  back: '欢迎回来～我还在这里等你～'
-} as const;
+type BubbleReason = 'welcome' | 'idle' | 'scroll' | 'copy' | 'article' | 'back' | 'carousel';
 
-const AI_PROMPT_TEMPLATES = {
-  base: '你是博客前台的桌宠“小魄罗”，语气友好、简短、不打扰。请基于以下行为摘要，生成一句 20 字以内的中文提醒：',
-  fallback: [
-    '需要我帮你梳理重点吗？',
-    '如果有疑问，随时叫我～',
-    '要不要我总结一下当前内容？',
-    '我可以帮你提炼关键结论～',
-    '需要解释代码或概念吗？'
+const FUN_BUBBLE_POOLS: Record<BubbleReason, readonly string[]> = {
+  welcome: [
+    '嗨，我在这里哦～点我就能随时聊天！',
+    '欢迎光临 DevLog！想找哪篇技术文直接问我～',
+    '按 Cmd+K（Ctrl+K）可以全站秒搜文章与热点哦！',
+    '首页新增了 AI 工具额度重置监控，去瞧瞧吗？',
+    '今天也在追 AI 前沿吗？小魄罗全程陪读～'
+  ],
+  scroll: [
+    '滑得这么认真！要不要我帮你总结一下重点？',
+    '读过半啦，累了就点我给你来段「太长不看」～',
+    '硬核读者认证！看到干货记得点个赞鼓励一下～',
+    '信息密度有点高？戳我帮你提炼核心结论！'
+  ],
+  article: [
+    '这篇内容挺有料，看不懂的公式尽管问我～',
+    '阅读时点右侧「目录」可以秒跳感兴趣的小节！',
+    '对这篇观点有疑惑？点我立绘就能直接追问细节～',
+    '读完意犹未尽的话，欢迎去评论区或论坛「问千禧」交流！'
+  ],
+  copy: [
+    '复制成功～需要我帮你逐行解释这段内容吗？',
+    '灵感已打包带走！有问题随时叫醒小魄罗～',
+    '代码或公式拿走不谢，卡住了记得点我解惑～'
+  ],
+  idle: [
+    '是在思考架构还是在发呆呀？戳我聊两句～',
+    '站太久小魄罗要打瞌睡啦，有啥问题快问我！',
+    '小彩蛋：点我左上角 ✨ 可以切换变装和皮肤哦～',
+    '逛累了可以去「AI 情报中心」看看今天圈内大事～',
+    '听说给文章点赞和写评论会让人心情变好～'
+  ],
+  back: [
+    '欢迎回来～我还乖乖蹲在这里等你呢！',
+    '忙完回来啦？接着继续刚才的技术探索吧～',
+    '茶还没凉，刚刚想到新问题随时戳我聊！'
+  ],
+  carousel: [
+    '小贴士：AI 情报中心每 30 分钟更新一次前沿动态与日报～',
+    '遇到解决不了的问题？对话里也能一键转到论坛「问千禧」！',
+    '偷偷告诉你：我可以拖拽到屏幕任意舒服的角落哦～',
+    '冷知识：Prompt 仓库里藏着不少现成好用的提示词模板～',
+    '长按我拖拽换个姿势，点我立绘就能召唤全站知识库～',
+    '模型天梯榜支持 2~4 个主流大模型并排参数对比啦～',
+    '每天都有新鲜 arXiv 论文精读入库，记得常回来看看～'
   ]
-} as const;
+};
 
 const DEBUG_QUERY_KEY = 'petDebug';
 const DEBUG_STORAGE_KEY = 'pet_debug';
@@ -476,11 +506,10 @@ const DesktopPet: React.FC = () => {
   const [debugLogs, setDebugLogs] = useState<Array<{ time: string; reason: string }>>([]);
   const [debugBadge, setDebugBadge] = useState(0);
   const [imageErrorTick, setImageErrorTick] = useState(0);
+  const location = useLocation();
   const [drawerMode, setDrawerMode] = useState<'partial' | 'full'>('partial');
   const [drawerDrag, setDrawerDrag] = useState(0);
   const [drawerDragging, setDrawerDragging] = useState(false);
-  const [bubbleSessionId, setBubbleSessionId] = useState<string | null>(null);
-  const [bubbleLoading, setBubbleLoading] = useState(false);
   const [panelSize, setPanelSize] = useState<PanelSize>(DEFAULT_PANEL_SIZE);
   const [panelResizing, setPanelResizing] = useState(false);
   const failedImageRef = useRef(new Set<string>());
@@ -489,11 +518,11 @@ const DesktopPet: React.FC = () => {
 
   const bubbleTimerRef = useRef<number | null>(null);
   const idleTimerRef = useRef<number | null>(null);
-  const bubbleRequestRef = useRef(0);
   const dragStateRef = useRef({ active: false, startX: 0, startY: 0, originX: 0, originY: 0, moved: false, allowClick: true });
   const bubbleStatsRef = useRef({ count: 0, lastAt: 0 });
+  const bubbleCursorRef = useRef<Record<string, number>>({});
+  const lastBubbleTextRef = useRef<string>('');
   const triggerFlagsRef = useRef({ welcome: false, scroll: false, copy: false, article: false, idle: false, back: false });
-  const lastHashRef = useRef<string>('');
   const skinMenuRef = useRef<HTMLDivElement>(null);
 
   const isMobile = viewport.width > 0 && viewport.width < 640;
@@ -547,27 +576,42 @@ const DesktopPet: React.FC = () => {
   };
   const closeSkinMenu = () => setSkinMenuSource(null);
 
-  const showBubble = async (text: string, reason: string, useAi = false) => {
-    if (isOpen || isDragging) return false;
-    if (useAi && bubbleLoading) return false;
-    const now = Date.now();
-    if (bubbleStatsRef.current.count >= 5) return false;
-    if (now - bubbleStatsRef.current.lastAt < 60000) return false;
+  const pickNextFunBubble = useCallback((reason: BubbleReason) => {
+    const pool = FUN_BUBBLE_POOLS[reason] || FUN_BUBBLE_POOLS.carousel;
+    const cursor = bubbleCursorRef.current[reason] ?? 0;
+    bubbleCursorRef.current[reason] = cursor + 1;
+    let candidate = pool[cursor % pool.length];
+    if (candidate === lastBubbleTextRef.current) {
+      const altPool = FUN_BUBBLE_POOLS.carousel;
+      candidate = altPool[(cursor + 1) % altPool.length];
+    }
+    return candidate;
+  }, []);
 
-    bubbleStatsRef.current.count += 1;
-    bubbleStatsRef.current.lastAt = now;
+  const showBubble = useCallback(
+    (reason: BubbleReason, options?: { minCooldownMs?: number }) => {
+      if (isOpen || isDragging) return false;
+      const now = Date.now();
+      const cooldownMs = options?.minCooldownMs ?? 18000;
+      if (now - bubbleStatsRef.current.lastAt < cooldownMs) return false;
 
-    const nextText = useAi ? await generateBubbleText(reason) : text;
-    setBubbleText(nextText);
-    setBubbleVisible(true);
-    recordDebug(`bubble:${reason}`);
+      const nextText = pickNextFunBubble(reason);
+      bubbleStatsRef.current.count += 1;
+      bubbleStatsRef.current.lastAt = now;
+      lastBubbleTextRef.current = nextText;
 
-    clearBubbleTimer();
-    bubbleTimerRef.current = window.setTimeout(() => {
-      setBubbleVisible(false);
-    }, 6000);
-    return true;
-  };
+      setBubbleText(nextText);
+      setBubbleVisible(true);
+      recordDebug(`bubble:${reason}`);
+
+      clearBubbleTimer();
+      bubbleTimerRef.current = window.setTimeout(() => {
+        setBubbleVisible(false);
+      }, 7000);
+      return true;
+    },
+    [isOpen, isDragging, pickNextFunBubble],
+  );
 
   useEffect(() => {
     const updateViewport = () => {
@@ -601,11 +645,6 @@ const DesktopPet: React.FC = () => {
       } catch (_e) {
         localStorage.removeItem(STORAGE_KEYS.panelSize);
       }
-    }
-
-    const storedBubbleSession = localStorage.getItem(STORAGE_KEYS.bubbleSession);
-    if (storedBubbleSession) {
-      setBubbleSessionId(storedBubbleSession);
     }
 
     const storedPosition = localStorage.getItem(STORAGE_KEYS.position);
@@ -701,18 +740,41 @@ const DesktopPet: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [skinMenuSource]);
 
+  // 首次挂载后 3.2s 弹出欢迎趣味气泡（纯本地轮播文案，零模型消耗）
   useEffect(() => {
     if (triggerFlagsRef.current.welcome) return;
     if (isOpen || isDragging) return;
     const timer = window.setTimeout(() => {
-      showBubble(BUBBLE_TEMPLATES.welcome, 'welcome', true).then((shown) => {
-        if (shown) {
-          triggerFlagsRef.current.welcome = true;
-        }
-      });
-    }, 8000);
+      if (showBubble('welcome', { minCooldownMs: 0 })) {
+        triggerFlagsRef.current.welcome = true;
+      }
+    }, 3200);
     return () => window.clearTimeout(timer);
-  }, [isOpen, isDragging]);
+  }, [isOpen, isDragging, showBubble]);
+
+  // 最小化期间定时温和轮播趣味文案（每 32s 轮换一次，不重复上一条）
+  useEffect(() => {
+    if (isOpen || isDragging) return;
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        showBubble('carousel', { minCooldownMs: 25000 });
+      }
+    }, 32000);
+    return () => window.clearInterval(interval);
+  }, [isOpen, isDragging, showBubble]);
+
+  // 监听 SPA 路由变化，进入文章/热点详情页时弹出阅读小贴士
+  useEffect(() => {
+    if (isOpen || isDragging) return;
+    const path = location.pathname || '';
+    if (path.includes('/article/') || path.includes('/articles/') || path.includes('/hotspots/')) {
+      if (!triggerFlagsRef.current.article) {
+        if (showBubble('article', { minCooldownMs: 12000 })) {
+          triggerFlagsRef.current.article = true;
+        }
+      }
+    }
+  }, [location.pathname, isOpen, isDragging, showBubble]);
 
   useEffect(() => {
     const handleScroll = () => {
@@ -721,62 +783,38 @@ const DesktopPet: React.FC = () => {
       const scrollTop = window.scrollY || document.documentElement.scrollTop;
       const progress = (scrollTop + window.innerHeight) / Math.max(scrollHeight, 1);
       if (progress > 0.6) {
-        showBubble(BUBBLE_TEMPLATES.scroll, 'scroll', true).then((shown) => {
-          if (shown) {
-            triggerFlagsRef.current.scroll = true;
-          }
-        });
+        if (showBubble('scroll', { minCooldownMs: 15000 })) {
+          triggerFlagsRef.current.scroll = true;
+        }
       }
     };
 
     const handleCopy = () => {
       if (isOpen || isDragging || triggerFlagsRef.current.copy) return;
-      showBubble(BUBBLE_TEMPLATES.copy, 'copy', true).then((shown) => {
-        if (shown) {
-          triggerFlagsRef.current.copy = true;
-        }
-      });
-    };
-
-    const handleRouteChange = () => {
-      if (isOpen || isDragging) return;
-      const path = window.location.pathname || '';
-      if (path === lastHashRef.current) return;
-      lastHashRef.current = path;
-      if (path.includes('/article/') || path.includes('/articles/') || path.includes('/hotspots/')) {
-        if (!triggerFlagsRef.current.article) {
-          showBubble(BUBBLE_TEMPLATES.article, 'article', true).then((shown) => {
-            if (shown) {
-              triggerFlagsRef.current.article = true;
-            }
-          });
-        }
+      if (showBubble('copy', { minCooldownMs: 12000 })) {
+        triggerFlagsRef.current.copy = true;
       }
     };
 
     const handleVisibility = () => {
       if (isOpen || isDragging) return;
       if (document.visibilityState === 'visible' && !triggerFlagsRef.current.back) {
-        showBubble(BUBBLE_TEMPLATES.back, 'back', true).then((shown) => {
-          if (shown) {
-            triggerFlagsRef.current.back = true;
-          }
-        });
+        if (showBubble('back', { minCooldownMs: 18000 })) {
+          triggerFlagsRef.current.back = true;
+        }
       }
     };
 
     window.addEventListener('scroll', handleScroll, { passive: true });
     document.addEventListener('copy', handleCopy);
-    window.addEventListener('popstate', handleRouteChange);
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       window.removeEventListener('scroll', handleScroll);
       document.removeEventListener('copy', handleCopy);
-      window.removeEventListener('popstate', handleRouteChange);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [isOpen, isDragging]);
+  }, [isOpen, isDragging, showBubble]);
 
   useEffect(() => {
     const resetIdleTimer = () => {
@@ -786,13 +824,11 @@ const DesktopPet: React.FC = () => {
       if (isOpen || isDragging) return;
       idleTimerRef.current = window.setTimeout(() => {
         if (!triggerFlagsRef.current.idle) {
-          showBubble(BUBBLE_TEMPLATES.idle, 'idle', true).then((shown) => {
-            if (shown) {
-              triggerFlagsRef.current.idle = true;
-            }
-          });
+          if (showBubble('idle', { minCooldownMs: 18000 })) {
+            triggerFlagsRef.current.idle = true;
+          }
         }
-      }, 20000);
+      }, 22000);
     };
 
     const activityEvents: Array<keyof WindowEventMap> = ['mousemove', 'keydown', 'scroll', 'touchstart'];
@@ -805,7 +841,7 @@ const DesktopPet: React.FC = () => {
         window.clearTimeout(idleTimerRef.current);
       }
     };
-  }, [isOpen, isDragging]);
+  }, [isOpen, isDragging, showBubble]);
 
   const initSession = async () => {
     try {
@@ -1080,77 +1116,6 @@ const DesktopPet: React.FC = () => {
     localStorage.setItem(STORAGE_KEYS.variant, variant.id);
     closeSkinMenu();
     recordDebug(`variant:${variant.id}`);
-  };
-
-  const buildBehaviorSummary = (reason: string) => {
-    const pathname = window.location.pathname || '';
-    const pageType = (pathname.includes('/article/') || pathname.includes('/articles/') || pathname.includes('/hotspots/'))
-      ? '文章页'
-      : pathname.includes('/forum')
-        ? '论坛页'
-        : '列表页';
-    const scrollHeight = document.documentElement.scrollHeight || 1;
-    const scrollTop = window.scrollY || document.documentElement.scrollTop;
-    const progress = Math.min(1, (scrollTop + window.innerHeight) / scrollHeight);
-    return {
-      reason,
-      pageType,
-      progress: Math.round(progress * 100),
-      isMobile,
-      time: new Date().toISOString()
-    };
-  };
-
-  const pickFallbackBubble = () => {
-    const options = AI_PROMPT_TEMPLATES.fallback;
-    return options[Math.floor(Math.random() * options.length)];
-  };
-
-  const generateBubbleText = async (reason: string) => {
-    const summary = buildBehaviorSummary(reason);
-    const prompt = `${AI_PROMPT_TEMPLATES.base}\n${JSON.stringify(summary)}`;
-
-    if (!bubbleSessionId) {
-      try {
-        const newSession = await createChatSession('小魄罗主动气泡');
-        setBubbleSessionId(newSession.id);
-        localStorage.setItem(STORAGE_KEYS.bubbleSession, newSession.id);
-      } catch (error) {
-        recordDebug('bubble:session_failed');
-        return pickFallbackBubble();
-      }
-    }
-
-    const sessionId = bubbleSessionId || localStorage.getItem(STORAGE_KEYS.bubbleSession);
-    if (!sessionId) {
-      return pickFallbackBubble();
-    }
-
-    const requestId = bubbleRequestRef.current + 1;
-    bubbleRequestRef.current = requestId;
-    setBubbleLoading(true);
-
-    try {
-      let fullContent = '';
-      // 十一期收敛：气泡也走 agentic SSE（旧的 /message/stream 伪流式端点已下线）。
-      // 气泡只要 60 字文案，工具/思考事件全部忽略。
-      await streamAgenticChat(sessionId, prompt, (event) => {
-        if (bubbleRequestRef.current !== requestId) return;
-        if (event.type === 'text') {
-          fullContent += event.content;
-        }
-      });
-      if (bubbleRequestRef.current !== requestId) return pickFallbackBubble();
-      const trimmed = fullContent.trim();
-      return trimmed ? trimmed.slice(0, 60) : pickFallbackBubble();
-    } catch (error) {
-      recordDebug('bubble:ai_failed');
-      return pickFallbackBubble();
-    } finally {
-      if (bubbleRequestRef.current === requestId) {
-        setBubbleLoading(false);
-      }
-    }
   };
 
   const panelWidth = isMobile ? Math.min(viewport.width * 0.92, 420) : panelSize.width;
@@ -1629,15 +1594,15 @@ const DesktopPet: React.FC = () => {
       <div className="relative">
         {bubbleVisible && !isOpen && !isDragging && (
           <button
+            type="button"
             onClick={handleBubbleClick}
-            className={`absolute text-sm font-medium transition-all duration-300 ${currentTheme.bubbleBg} ${currentTheme.bubbleText} ${currentTheme.bubbleShadow} ${bubbleDirection.startsWith('right') ? 'left-full ml-3' : 'right-full mr-3'} ${bubbleDirection.endsWith('top') ? 'bottom-6' : 'top-1/2 -translate-y-1/2'} px-4 py-2 rounded-2xl ${bubbleDirection.startsWith('right') ? 'rounded-bl-sm' : 'rounded-br-sm'}`}
+            className={`pet-proactive-bubble absolute z-30 w-max min-w-[140px] max-w-[215px] sm:max-w-[260px] text-left whitespace-normal text-[13px] font-medium leading-snug border border-slate-200/80 dark:border-slate-700/80 fade-up ${currentTheme.bubbleBg} ${currentTheme.bubbleText} ${currentTheme.bubbleShadow} ${bubbleDirection.startsWith('right') ? 'left-full ml-3' : 'right-full mr-3'} ${bubbleDirection.endsWith('top') ? 'bottom-6' : 'top-1/2 -translate-y-1/2'} px-3.5 py-2.5 rounded-2xl ${bubbleDirection.startsWith('right') ? 'rounded-bl-sm' : 'rounded-br-sm'}`}
             style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
           >
-            <MarkdownContent allowHtml={false} compact className="text-sm leading-relaxed">
-              {bubbleText}
-            </MarkdownContent>
+            <span className="block">{bubbleText}</span>
             <span
-              className={`absolute w-3 h-3 rotate-45 ${currentTheme.bubbleTail} ${bubbleDirection.startsWith('right') ? '-left-1' : '-right-1'} ${bubbleDirection.endsWith('top') ? 'bottom-4' : 'top-1/2 -translate-y-1/2'}`}
+              aria-hidden="true"
+              className={`absolute w-2.5 h-2.5 rotate-45 ${currentTheme.bubbleTail} ${bubbleDirection.startsWith('right') ? '-left-[5px] border-l border-b border-slate-200/80 dark:border-slate-700/80' : '-right-[5px] border-r border-t border-slate-200/80 dark:border-slate-700/80'} ${bubbleDirection.endsWith('top') ? 'bottom-4' : 'top-1/2 -translate-y-1/2'}`}
             ></span>
           </button>
         )}
