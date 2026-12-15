@@ -26,6 +26,7 @@ from .planner import (
     trim_figures,
 )
 from .prompts import CURRICULUM_PLAN_PROMPT
+from .writer import is_valid_reference_url
 
 BULK_MIN_CHARS = 4800
 BULK_TARGET_CHARS = 5800
@@ -651,7 +652,7 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
 
     plan["_paper_material"] = material
     plan["_paper_arxiv_id"] = aid
-    if topic_url and not aid:
+    if topic_url and not aid and is_valid_reference_url(topic_url):
         plan["_anchor_url"] = topic_url
         plan["_anchor_name"] = title[:80]
     plan["_bulk"] = True

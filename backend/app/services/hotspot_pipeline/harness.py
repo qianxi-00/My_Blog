@@ -54,7 +54,14 @@ from .graph import (
 from .planner import plan_article, validate_plan
 from .prompts import KNOWLEDGE_TRACKS, POLISH_SYSTEM_PROMPT
 from .tools import search_aihot
-from .writer import assemble, patch_sections, postprocess_draft, select_surgical_targets, write_sections
+from .writer import (
+    assemble,
+    is_valid_reference_url,
+    patch_sections,
+    postprocess_draft,
+    select_surgical_targets,
+    write_sections,
+)
 from .paper_tools import extract_paper_links, fetch_paper, search_papers
 
 
@@ -670,7 +677,7 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     if aid:
         # 主锚永远列：它定义了本文主题，没引用也必须在来源里（审稿认它）
         src.append({"name": f"主锚论文 {aid}", "url": f"https://arxiv.org/abs/{aid}"})
-    elif anchor_url:
+    elif anchor_url and is_valid_reference_url(anchor_url):
         src.append({"name": anchor_name or anchor_url, "url": anchor_url})
     for s in (plan.get("support_papers") or [])[:4]:
         sid = str(s or "").strip()
@@ -685,7 +692,7 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     # 老图（#680 那批 8 条来源）也是全列；审稿只认"参考资料段逐条带 URL"。
     for s in plan.get("_research_sources") or []:
         url = str(s.get("url") or "").strip()
-        if not url or any(x.get("url") == url for x in src):
+        if not is_valid_reference_url(url) or any(x.get("url") == url for x in src):
             continue
         src.append({"name": str(s.get("name") or url)[:120], "url": url})
     return src

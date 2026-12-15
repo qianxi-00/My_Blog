@@ -1218,10 +1218,17 @@ async def publish(state: PipelineState) -> dict:
                     body_row.content_hash = None
                     body_row.updated_at = dt.datetime.now()
 
-                # 有有效新来源时替换来源行
-                if new_sources:
+                # 有有效新来源时替换来源行（严格过滤 curriculum:// 等非公网/站内 URL）
+                from .writer import is_valid_reference_url, sanitize_reference_url
+
+                valid_sources = [
+                    {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
+                    for s in new_sources
+                    if isinstance(s, dict) and is_valid_reference_url(str(s.get("url") or ""))
+                ]
+                if valid_sources:
                     await db.execute(delete(HotTopicSource).where(HotTopicSource.topic_id == topic.id))
-                    for s in new_sources:
+                    for s in valid_sources:
                         url = str(s.get("url") or "")
                         db.add(
                             HotTopicSource(
@@ -1236,6 +1243,8 @@ async def publish(state: PipelineState) -> dict:
                 await db.commit()
                 _log(f"已原地更新 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
             else:
+                from .writer import is_valid_reference_url, sanitize_reference_url
+
                 topic = HotTopic(
                     topic_date=dt.date.fromisoformat(str(fm.get("topic_date") or _now_bj().date())),
                     title=str(fm.get("title") or state["topic"])[:220],
@@ -1268,7 +1277,12 @@ async def publish(state: PipelineState) -> dict:
                     topic.slug = f"{topic.slug[:205]}-{int(_now_bj().timestamp()) % 100000}"
                 db.add(topic)
                 await db.flush()
-                for s in new_sources:
+                valid_sources = [
+                    {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
+                    for s in new_sources
+                    if isinstance(s, dict) and is_valid_reference_url(str(s.get("url") or ""))
+                ]
+                for s in valid_sources:
                     url = str(s.get("url") or "")
                     db.add(
                         HotTopicSource(

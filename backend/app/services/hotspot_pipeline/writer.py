@@ -639,8 +639,35 @@ def _normalize_primary_category(raw: Any) -> str:
     return "其他"
 
 
+def sanitize_reference_url(url: str) -> str:
+    """规范化参考资料链接，编码容易截断 Markdown 链接的括号与首尾空白。"""
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        return ""
+    return cleaned.replace("(", "%28").replace(")", "%29")
+
+
+def is_valid_reference_url(url: str) -> bool:
+    """严格校验参考资料 URL：只放行公网 http(s)://（含有效 host）或站内 /hotspots/、/articles/ 路径。
+
+    拦截内部合成标识（如 curriculum://embodied-zero-to-vla/01）、纯文本书名或 javascript: 协议，
+    避免 Markdown 消毒器拒渲染后把原始 `[标题](curriculum://...)` 裸露到正文参考资料区。
+    """
+    from urllib.parse import urlparse
+
+    u = str(url or "").strip()
+    if not u or any(ch.isspace() for ch in u):
+        return False
+    if u.startswith(("/hotspots/", "/articles/")):
+        return len(u) > len("/articles/")
+    parsed = urlparse(u)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    return bool(parsed.netloc and "." in parsed.netloc)
+
+
 def _short_source_name(name: str, limit: int = 110) -> str:
-    """来源名整形：去掉尾部的 arXiv 残渣，超长按词/括号边界截断。
+    """来源名整形：去掉尾部的 arXiv 残渣与破坏 Markdown 链接的方括号，超长按词/括号边界截断。
 
     四十三期审稿实测：原先 [ :80 ] 硬截把
     "ChartJudgeBench: … Generation (arXiv:2609." 截成断尾，
@@ -651,6 +678,8 @@ def _short_source_name(name: str, limit: int = 110) -> str:
     name = _re.sub(r"\s+", " ", str(name or "")).strip()
     # 去掉标题末尾的 "(arXiv:xxxx.xxxxx)" / "(arXiv:2609." 这类残渣：正文已给 ID
     name = _re.sub(r"\s*[（(]\s*arXiv:[^)）]*[)）]?\s*$", "", name).strip()
+    # 避免 `[Title [cs.LG cs.AI]](https://...)` 中的嵌套方括号破坏 Markdown 链接解析
+    name = name.replace("[", "(").replace("]", ")")
     if len(name) <= limit:
         return name
     cut = name[:limit]
@@ -855,37 +884,44 @@ def assemble(
         return re.sub(r"```mermaid\r?\n.*?\r?\n```", _repl, md, flags=re.S)
 
     body_md = "\n".join(str(r.get("md") or "") for r in results)
-    src_items = []
+    clean_sources = []
     for s in sources:
-        url = str(s.get("url") or "")
-        if not url:
+        if not isinstance(s, dict):
             continue
+        url = sanitize_reference_url(str(s.get("url") or ""))
+        if not is_valid_reference_url(url):
+            continue
+        clean_sources.append({**s, "url": url})
+
+    src_items = []
+    for s in clean_sources:
+        url = str(s.get("url") or "")
         name = str(s.get("name") or s.get("title") or "来源")
         if not _cited_in_body(name, url, body_md):
             continue
         src_items.append({"name": _short_source_name(name), "url": url})
-    # 主锚（sources[0]）即使正文只按名称提及、没命中可核引用，也必须留在参考资料里：
+    # 主锚（clean_sources[0]）即使正文只按名称提及、没命中可核引用，也必须留在参考资料里：
     # 标题/slug/summary 都是围绕它写的，丢掉会自相矛盾（审稿实测判「summary 点名 Clipstral
     # 与 16 帧视频，但正文与参考资料均无 Clipstral 条目」）
     _anchor = None
-    if sources:
-        _au = str(sources[0].get("url") or "")
+    if clean_sources:
+        _au = str(clean_sources[0].get("url") or "")
         if _au:
-            _anchor = {"name": _short_source_name(str(sources[0].get("name") or sources[0].get("title") or "来源")), "url": _au}
+            _anchor = {"name": _short_source_name(str(clean_sources[0].get("name") or clean_sources[0].get("title") or "来源")), "url": _au}
     if _anchor and all(str(it.get("url") or "") != _anchor["url"] for it in src_items):
         src_items.insert(0, _anchor)
     if not src_items:
         # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
-        for s in sources[:5]:
+        for s in clean_sources[:5]:
             url = str(s.get("url") or "")
             if url:
-                src_items.append({"name": _short_source_name(str(s.get("name") or "来源")), "url": url})
+                src_items.append({"name": _short_source_name(str(s.get("name") or s.get("title") or "来源")), "url": url})
     if not src_items:
         src_items = [{"name": "来源待补", "url": "https://arxiv.org/"}]
     # 参考来源不足 4 条时补齐：把检索阶段真实读过的来源补进参考资料（审稿会数这个）
     if 0 < len(src_items) < 4:
         _have = {str(it.get("url") or "") for it in src_items}
-        for _s in sources:
+        for _s in clean_sources:
             if len(src_items) >= 4:
                 break
             _u = str(_s.get("url") or "")
@@ -1260,18 +1296,75 @@ def strip_stray_artifacts(body: str) -> str:
     return "".join(final_lines)
 
 
+def sanitize_reference_section(body: str) -> str:
+    """清理 `## 参考资料` 章节中的无效链接与破坏 Markdown 解析的嵌套方括号。
+
+    - 丢弃目标 URL 不满足 `is_valid_reference_url` 的条目（如 `curriculum://...`、`file://...`）；
+    - 将参考资料链接文本内部的 `[` `]` 转为 `(` `)`（如 `[Title [cs.LG]](https://...)`）；
+    - 对 URL 里的 `(` `)` 做百分号编码，保证 Markdown 链接恒可正常渲染。
+    """
+    m = re.search(r"(^##\s*参考资料[^\n]*\r?\n)([\s\S]*)$", body, flags=re.M)
+    if not m:
+        return body
+
+    header = m.group(1)
+    tail = m.group(2)
+    # 仅处理到下一个二级标题（若有）
+    next_sec = re.search(r"^##\s+", tail, flags=re.M)
+    ref_chunk = tail[: next_sec.start()] if next_sec else tail
+    after_chunk = tail[next_sec.start() :] if next_sec else ""
+
+    cleaned_lines: list[str] = []
+    # 贪婪匹配最后一个 `](url)`，可兼容标题内包含 `[cs.LG cs.AI]` 的脏条目
+    link_re = re.compile(r"^(\s*[-*]\s+)\[(.+)\]\(([^)\s]+)\)(\s*)$")
+
+    for raw in ref_chunk.splitlines(keepends=True):
+        eol = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        line = raw[: -len(eol)] if eol else raw
+        lm = link_re.match(line)
+        if not lm:
+            # 兜底拦截未闭合或畸形的 curriculum:// 行
+            if "curriculum://" in line:
+                continue
+            cleaned_lines.append(raw)
+            continue
+        bullet, label, url, trailing = lm.groups()
+        norm_url = sanitize_reference_url(url)
+        if not is_valid_reference_url(norm_url):
+            continue
+        safe_label = _short_source_name(label, limit=140)
+        cleaned_lines.append(f"{bullet}[{safe_label}]({norm_url}){trailing}{eol}")
+
+    return body[: m.start()] + header + "".join(cleaned_lines) + after_chunk
+
+
 def postprocess_draft(markdown: str) -> str:
     """汇总后、结构闸与审稿前的确定性 Python 后处理器（10ms、零 LLM 成本）。
 
-    1. 保留 YAML frontmatter 原样；
+    1. 保留 YAML frontmatter（同步清洗 sources 中的非公网/合成 URL）；
     2. 自动给 flowchart/graph mermaid 中未加引号的中文/特殊字符节点标签加引号；
     3. 自动重排重复/乱序的 Markdown 表编号（表 1 / 表 1 → 表 1 / 表 2）；
-    4. 清理残留 <!-- FIGURE --> 占位符与悬空未展开的冒号引导句/空子标题。
+    4. 清理残留 <!-- FIGURE --> 占位符与悬空未展开的冒号引导句/空子标题；
+    5. 清洗 `## 参考资料` 中的无效协议链接（如 `curriculum://`）与嵌套方括号。
     """
     if not markdown:
         return markdown
     fm, body = _split_frontmatter_raw(markdown)
+    if fm and "curriculum://" in fm:
+        # 同步清掉 frontmatter sources 里可能残留的非公网 URL
+        try:
+            parsed_fm = yaml.safe_load(fm.strip().strip("-").strip())
+            if isinstance(parsed_fm, dict) and isinstance(parsed_fm.get("sources"), list):
+                parsed_fm["sources"] = [
+                    {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
+                    for s in parsed_fm["sources"]
+                    if isinstance(s, dict) and is_valid_reference_url(str(s.get("url") or ""))
+                ]
+                fm = "---\n" + yaml.safe_dump(parsed_fm, allow_unicode=True, sort_keys=False, width=10000).rstrip("\n") + "\n---\n"
+        except Exception:
+            pass
     body = fix_mermaid_node_labels(body)
     body = renumber_markdown_tables(body)
     body = strip_stray_artifacts(body)
+    body = sanitize_reference_section(body)
     return fm + body

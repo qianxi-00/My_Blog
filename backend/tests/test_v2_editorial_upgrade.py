@@ -1386,3 +1386,80 @@ def test_seed_curriculum_runs_on_bare_host_python_without_langchain(tmp_path: Pa
     assert "tracks=5" in res.stdout
     assert "lessons=56" in res.stdout
 
+
+def test_reference_sanitization_blocks_curriculum_scheme_and_nested_brackets():
+    """curriculum:// synthetic URLs and nested [cs.LG] brackets must never leak into references."""
+    from app.services.hotspot_pipeline.harness import _plan_sources
+    from app.services.hotspot_pipeline.writer import (
+        _short_source_name,
+        assemble,
+        is_valid_reference_url,
+        postprocess_draft,
+    )
+
+    assert is_valid_reference_url("https://github.com/Leavesfly/TinyAI") is True
+    assert is_valid_reference_url("/hotspots/17") is True
+    assert is_valid_reference_url("curriculum://embodied-zero-to-vla/01") is False
+    assert is_valid_reference_url("DeepSeek-V3 Technical Report (arXiv:2412.19437)") is False
+    assert is_valid_reference_url("javascript:alert(1)") is False
+
+    cleaned_label = _short_source_name("Tabular Selective Attention (TSA), arXiv:2612.02222 [cs.LG cs.AI]")
+    assert "[" not in cleaned_label and "]" not in cleaned_label
+
+    # _plan_sources drops curriculum:// anchor & non-HTTP research entries
+    plan = {
+        "title": "具身智能 10Hz 闭环",
+        "slug": "embodied-10hz",
+        "summary": "摘要",
+        "primary_category": "AI应用",
+        "topic_tag": "具身智能",
+        "_anchor_url": "curriculum://embodied-zero-to-vla/01",
+        "_anchor_name": "具身智能到底在做什么",
+        "_research_sources": [
+            {"name": "bad synthetic", "url": "curriculum://embodied-zero-to-vla/01"},
+            {"name": "Leavesfly/TinyAI [GitHub]", "url": "https://github.com/Leavesfly/TinyAI"},
+            {"name": "站内案例 #17", "url": "/hotspots/17"},
+        ],
+    }
+    planned = _plan_sources(plan, draft="参考 Leavesfly/TinyAI 与 /hotspots/17")
+    urls = [s["url"] for s in planned]
+    assert "curriculum://embodied-zero-to-vla/01" not in urls
+    assert "https://github.com/Leavesfly/TinyAI" in urls
+    assert "/hotspots/17" in urls
+
+    # assemble() + postprocess_draft() strip synthetic URLs and fix nested brackets
+    md = assemble(
+        plan,
+        [{"heading": "导语", "md": "正文引用了 https://github.com/Leavesfly/TinyAI 与 /hotspots/17。"}],
+        [
+            {"name": "具身智能课程大纲", "url": "curriculum://embodied-zero-to-vla/01"},
+            {"name": "Tabular Selective Attention [cs.LG cs.AI]", "url": "https://arxiv.org/abs/2612.02222"},
+            {"name": "Leavesfly/TinyAI", "url": "https://github.com/Leavesfly/TinyAI"},
+        ],
+        "2026-12-15",
+        "2026-12-15T12:00:00+08:00",
+    )
+    assert "curriculum://" not in md
+    assert "[Tabular Selective Attention (cs.LG cs.AI)](https://arxiv.org/abs/2612.02222)" in md
+
+    dirty_md = (
+        "---\n"
+        "title: 测试\n"
+        "sources:\n"
+        "  - name: 坏课程链接\n"
+        "    url: curriculum://embodied-zero-to-vla/01\n"
+        "  - name: 好链接\n"
+        "    url: https://github.com/Leavesfly/TinyAI\n"
+        "---\n\n"
+        "## 正文\n\n内容。\n\n"
+        "## 参考资料\n\n"
+        "- [具身智能到底在做什么](curriculum://embodied-zero-to-vla/01)\n"
+        "- [Tabular Selective Attention [cs.LG cs.AI]](https://arxiv.org/abs/2612.02222)\n"
+        "- [Leavesfly/TinyAI](https://github.com/Leavesfly/TinyAI)\n"
+    )
+    cleaned = postprocess_draft(dirty_md)
+    assert "curriculum://" not in cleaned
+    assert "- [Tabular Selective Attention (cs.LG cs.AI)](https://arxiv.org/abs/2612.02222)" in cleaned
+    assert "- [Leavesfly/TinyAI](https://github.com/Leavesfly/TinyAI)" in cleaned
+
+
