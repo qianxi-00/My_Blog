@@ -1903,3 +1903,120 @@ def test_random_pick_browser_router_url_and_no_store(tmp_path: Path):
             assert len(seen_types) >= 1
 
     asyncio.run(_run())
+
+
+def test_agent_and_chat_batch_delete_sessions_and_buckets(tmp_path: Path):
+    """Verify batch deletion by IDs, time buckets (last_7_days / empty_or_untitled), and community read-only guard."""
+
+    async def _run():
+        async with _isolated_v4_env(tmp_path) as (client, session_maker, _upload_dir):
+            users = await _seed_users(session_maker)
+            admin = users["admin"]
+            alice = users["user_a"]
+            admin_headers = users["admin_headers"]
+            alice_headers = users["user_a_headers"]
+
+            now_utc = datetime.utcnow()
+            async with session_maker() as db:
+                # Admin's own agent session (today)
+                ag_today = AgentSession(
+                    title="今日研读",
+                    source="admin",
+                    admin_id=admin.id,
+                    created_at=now_utc,
+                    updated_at=now_utc,
+                )
+                # Admin's own agent session (3 days ago -> last_7_days)
+                ag_7d = AgentSession(
+                    title="三天前研读",
+                    source="admin",
+                    admin_id=admin.id,
+                    created_at=now_utc - timedelta(days=3),
+                    updated_at=now_utc - timedelta(days=3),
+                )
+                # Admin's frontend_sync session (untitled junk)
+                cs_admin_junk = ChatSession(
+                    title="新对话",
+                    user_id=admin.id,
+                    is_ephemeral=False,
+                    synced_to_admin=True,
+                    created_at=now_utc - timedelta(days=2),
+                    updated_at=now_utc - timedelta(days=2),
+                )
+                # Admin's frontend_sync session (40 days ago -> last_year)
+                cs_admin_year = ChatSession(
+                    title="去年深度提问",
+                    user_id=admin.id,
+                    is_ephemeral=False,
+                    synced_to_admin=True,
+                    created_at=now_utc - timedelta(days=40),
+                    updated_at=now_utc - timedelta(days=40),
+                )
+                # Alice's community session (3 days ago -> MUST NOT be deleted by admin!)
+                cs_alice = ChatSession(
+                    title="Alice 社区提问",
+                    user_id=alice.id,
+                    is_ephemeral=False,
+                    synced_to_admin=True,
+                    created_at=now_utc - timedelta(days=3),
+                    updated_at=now_utc - timedelta(days=3),
+                )
+                db.add_all([ag_today, ag_7d, cs_admin_junk, cs_admin_year, cs_alice])
+                await db.flush()
+                db.add(ChatMessage(session_id=cs_admin_year.id, role="user", content="Q"))
+                db.add(ChatMessage(session_id=cs_alice.id, role="user", content="Hi"))
+                await db.commit()
+                ids = {
+                    "ag_today": ag_today.id,
+                    "ag_7d": ag_7d.id,
+                    "cs_admin_junk": cs_admin_junk.id,
+                    "cs_admin_year": cs_admin_year.id,
+                    "cs_alice": cs_alice.id,
+                }
+
+            # 1) Admin attempts to batch-delete by IDs including Alice's session -> Alice skipped!
+            r1 = await client.post(
+                "/api/v1/agent/sessions/batch-delete",
+                headers=admin_headers,
+                json={"session_ids": [ids["cs_admin_year"], ids["cs_alice"]]},
+            )
+            assert r1.status_code == 200, r1.text
+            b1 = r1.json()
+            assert b1["deleted_count"] == 1
+            assert b1["deleted_ids"] == [ids["cs_admin_year"]]
+            assert ids["cs_alice"] in b1["skipped_ids"]
+
+            # 2) Admin clears last_7_days bucket -> deletes ag_7d & cs_admin_junk, keeps ag_today & cs_alice
+            r2 = await client.post(
+                "/api/v1/agent/sessions/batch-delete",
+                headers=admin_headers,
+                json={"bucket": "last_7_days", "tz_offset_minutes": 480},
+            )
+            assert r2.status_code == 200, r2.text
+            b2 = r2.json()
+            assert set(b2["deleted_ids"]) == {ids["ag_7d"], ids["cs_admin_junk"]}
+
+            # Verify ag_today still present for admin, and cs_alice still intact for Alice
+            r_mine = await client.get("/api/v1/agent/sessions?scope=mine", headers=admin_headers)
+            assert r_mine.status_code == 200
+            assert [s["id"] for s in r_mine.json()] == [ids["ag_today"]]
+
+            r_comm = await client.get("/api/v1/agent/sessions?scope=community", headers=admin_headers)
+            assert r_comm.status_code == 200
+            assert [s["id"] for s in r_comm.json()] == [ids["cs_alice"]]
+
+            # 3) Alice batch-deletes her own last_7_days via /chat/sessions/batch-delete
+            r3 = await client.post(
+                "/api/v1/chat/sessions/batch-delete",
+                headers=alice_headers,
+                json={"bucket": "last_7_days", "tz_offset_minutes": 480},
+            )
+            assert r3.status_code == 200, r3.text
+            assert r3.json()["deleted_ids"] == [ids["cs_alice"]]
+
+            r_alice_left = await client.get("/api/v1/chat/sessions/mine", headers=alice_headers)
+            assert r_alice_left.status_code == 200
+            assert r_alice_left.json() == []
+
+    asyncio.run(_run())
+

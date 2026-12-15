@@ -4,6 +4,7 @@ from .sag2_indexer import (
     chunk_markdown_passages,
     delete_sag2_document,
     rebuild_sag2_corpus,
+    reconcile_and_optimize_sag2_corpus,
     sync_sag2_item_background,
     upsert_sag2_document,
 )
@@ -22,6 +23,10 @@ from .sag2_retriever import (
     tokenize_for_fts,
     tokenize_text,
 )
+from .sync_hook import (
+    schedule_sag2_sync,
+    sync_sag2_document_now,
+)
 
 __all__ = [
     "JEV_API_URL",
@@ -34,10 +39,13 @@ __all__ = [
     "get_sag2_db_path",
     "get_sag2_status",
     "rebuild_sag2_corpus",
+    "reconcile_and_optimize_sag2_corpus",
     "sag2_corpus_map",
     "sag2_read_document",
     "sag2_search",
     "sag2_site_analytics",
+    "schedule_sag2_sync",
+    "sync_sag2_document_now",
     "sync_sag2_item_background",
     "tokenize_for_fts",
     "tokenize_text",

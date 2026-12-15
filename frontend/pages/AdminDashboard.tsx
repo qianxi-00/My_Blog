@@ -311,22 +311,22 @@ const AdminDashboard: React.FC = () => {
       ) : (
         <>
           {/* Top 4 High-Signal KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-4">
             {/* 1. 总访问量 */}
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 sm:p-5 flex flex-col justify-between min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                   总访问量（近 {chartDays} 天）
                 </span>
-                <span className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
+                <span className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center shrink-0">
                   <Eye className="w-4 h-4" />
                 </span>
               </div>
               <div className="mt-3">
-                <div className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+                <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                   {periodTotalViews.toLocaleString()}
                 </div>
-                <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   <span>今日 {overview?.today_views?.toLocaleString() ?? 0}</span>
                   <span>访客 {overview?.today_visitors?.toLocaleString() ?? 0}</span>
                 </div>
@@ -334,20 +334,20 @@ const AdminDashboard: React.FC = () => {
             </div>
 
             {/* 2. 内容库总量（文章 + 热点） */}
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 sm:p-5 flex flex-col justify-between min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
                   内容库总量
                 </span>
-                <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
+                <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center shrink-0">
                   <Layers className="w-4 h-4" />
                 </span>
               </div>
               <div className="mt-3">
-                <div className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+                <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                   {contentLibraryTotal.toLocaleString()}
                 </div>
-                <div className="mt-1.5 flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                   <span>文章 {articlesTotal.toLocaleString()}</span>
                   <span className="text-slate-300 dark:text-slate-700">·</span>
                   <span>热点 {hotspotsTotal.toLocaleString()}</span>
@@ -355,25 +355,25 @@ const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
-            {/* 3. 今日高产流水线进度 (X / 42) */}
+            {/* 3. 今日高产流水线进度 (X / 50) */}
             <Link
               to="/admin/pipeline"
-              className="group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700 p-5 flex flex-col justify-between transition-colors no-underline hover:no-underline"
+              className="group rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-sky-300 dark:hover:border-sky-700 p-3.5 sm:p-5 flex flex-col justify-between transition-colors no-underline hover:no-underline min-w-0"
             >
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  今日高产流水线进度
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  今日流水线进度
                 </span>
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400 shrink-0">
                   <Activity className="w-3.5 h-3.5" />
                   <ArrowUpRight className="w-3.5 h-3.5 opacity-60 group-hover:opacity-100 transition-opacity" />
                 </span>
               </div>
               <div className="mt-3">
-                <div className="flex items-baseline justify-between">
-                  <div className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+                <div className="flex items-baseline justify-between gap-1">
+                  <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                     {pipelineDone}
-                    <span className="text-sm font-medium text-slate-400 dark:text-slate-500 ml-1">
+                    <span className="text-xs sm:text-sm font-medium text-slate-400 dark:text-slate-500 ml-1">
                       / {pipelineQuota}
                     </span>
                   </div>
@@ -387,8 +387,8 @@ const AdminDashboard: React.FC = () => {
                     style={{ width: `${pipelinePct}%` }}
                   />
                 </div>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>运行中 {pipelineRunning} · 待跑 {pipelinePending}</span>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span>运行 {pipelineRunning} · 待跑 {pipelinePending}</span>
                   {pipelineFailed > 0 ? (
                     <span className="text-rose-600 dark:text-rose-400 font-medium">
                       失败 {pipelineFailed}
@@ -401,13 +401,13 @@ const AdminDashboard: React.FC = () => {
             </Link>
 
             {/* 4. 待处理事项总数 */}
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  待处理事项总数
+            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 sm:p-5 flex flex-col justify-between min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  待处理事项
                 </span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-medium border shrink-0 ${
                     totalPending > 0
                       ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/25'
                       : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/25'
@@ -417,10 +417,10 @@ const AdminDashboard: React.FC = () => {
                 </span>
               </div>
               <div className="mt-3">
-                <div className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
+                <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
                   {totalPending.toLocaleString()}
                 </div>
-                <div className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
                   评论 {pendingComments} · 文章 {pendingArticles} · 举报 {pendingForumReports}
                 </div>
               </div>
@@ -428,10 +428,10 @@ const AdminDashboard: React.FC = () => {
           </div>
 
           {/* Actionable Pending Review Center */}
-          <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5">
-            <div className="flex items-center justify-between mb-4">
+          <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
               <div className="flex items-center gap-2">
-                <Inbox className="w-4 h-4 text-sky-500" />
+                <Inbox className="w-4 h-4 text-sky-500 shrink-0" />
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   待办审核中心
                 </h3>
@@ -442,7 +442,7 @@ const AdminDashboard: React.FC = () => {
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
               {pendingQueues.map((q) => {
                 const Icon = q.icon;
                 const hasItems = q.count > 0;
@@ -514,13 +514,13 @@ const AdminDashboard: React.FC = () => {
           {/* Charts Row: Traffic Trend + 7-Day Pipeline Production */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Traffic Trend */}
-            <section className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col">
+            <section className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 flex flex-col min-w-0 overflow-hidden">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     流量与调用趋势
                   </h3>
-                  <div className="flex items-center gap-4 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                     <span className="inline-flex items-center gap-1.5">
                       <span className="w-2.5 h-1 rounded bg-sky-500" /> 访问次数
                     </span>
@@ -627,20 +627,20 @@ const AdminDashboard: React.FC = () => {
             </section>
 
             {/* 7-Day Hotspot Production Bar Chart */}
-            <section className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col">
+            <section className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 flex flex-col min-w-0 overflow-hidden">
               <div className="flex items-center justify-between gap-2 mb-4">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     近 7 日热点产出
                   </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 tabular-nums truncate">
                     选题池余量 {pipelineOverview?.bank_counts?.pending?.toLocaleString() ?? '—'} · 日配额{' '}
                     {pipelineQuota} 篇
                   </p>
                 </div>
                 <Link
                   to="/admin/pipeline"
-                  className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 inline-flex items-center gap-0.5 no-underline hover:no-underline"
+                  className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:text-sky-700 dark:hover:text-sky-300 inline-flex items-center gap-0.5 no-underline hover:no-underline shrink-0"
                 >
                   详情 <ArrowUpRight className="w-3.5 h-3.5" />
                 </Link>
@@ -690,17 +690,17 @@ const AdminDashboard: React.FC = () => {
           {/* Bottom Row: Popular Articles + Quick Action Tiles */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
             {/* Popular Articles */}
-            <section className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5">
-              <div className="flex items-center justify-between mb-4">
+            <section className="lg:col-span-7 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 min-w-0">
+              <div className="flex items-center justify-between gap-2 mb-4">
                 <div className="flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-sky-500" />
+                  <TrendingUp className="w-4 h-4 text-sky-500 shrink-0" />
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     热门文章排行
                   </h3>
                 </div>
                 <Link
                   to="/admin/posts"
-                  className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline"
+                  className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline shrink-0"
                 >
                   管理全部 →
                 </Link>
@@ -715,10 +715,10 @@ const AdminDashboard: React.FC = () => {
                   {popularArticles.map((article, idx) => (
                     <div
                       key={article.id}
-                      className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0 group"
+                      className="flex items-center gap-2.5 sm:gap-3 py-2.5 first:pt-0 last:pb-0 group min-w-0"
                     >
                       <span
-                        className={`w-6 text-xs font-semibold tabular-nums ${
+                        className={`w-6 text-xs font-semibold tabular-nums shrink-0 ${
                           idx < 3
                             ? 'text-sky-600 dark:text-sky-400'
                             : 'text-slate-400 dark:text-slate-500'
@@ -737,7 +737,7 @@ const AdminDashboard: React.FC = () => {
                       </span>
                       <Link
                         to={`/admin/posts/${article.id}/edit`}
-                        className="text-xs text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 opacity-0 group-hover:opacity-100 transition-opacity no-underline hover:no-underline shrink-0"
+                        className="text-xs text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity no-underline hover:no-underline shrink-0"
                       >
                         编辑
                       </Link>
@@ -748,12 +748,12 @@ const AdminDashboard: React.FC = () => {
             </section>
 
             {/* Quick Action Tiles */}
-            <section className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-5">
-              <div className="flex items-center justify-between mb-4">
+            <section className="lg:col-span-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   快捷入口
                 </h3>
-                <span className="text-[11px] text-slate-400 dark:text-slate-500">按 ⌘K 搜索任意页面</span>
+                <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500">按 ⌘K 搜索任意页面</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
@@ -763,7 +763,7 @@ const AdminDashboard: React.FC = () => {
                     <Link
                       key={item.to}
                       to={item.to}
-                      className="group rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-white dark:hover:bg-slate-800 hover:border-sky-300 dark:hover:border-sky-700 p-3 transition-colors no-underline hover:no-underline"
+                      className="group min-w-0 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 hover:bg-white dark:hover:bg-slate-800 hover:border-sky-300 dark:hover:border-sky-700 p-3 transition-colors no-underline hover:no-underline"
                     >
                       <div className="flex items-center justify-between">
                         <Icon className="w-4 h-4 text-slate-500 dark:text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors" />

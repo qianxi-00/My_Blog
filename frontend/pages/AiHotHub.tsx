@@ -601,7 +601,7 @@ const FeedItemCard: React.FC<{
   return (
     <article
       onClick={() => onMarkRead(item.id)}
-      className={`group rounded-xl border p-4 sm:p-5 transition-colors ${
+      className={`cv-auto group min-w-0 rounded-xl border p-4 sm:p-5 transition-colors ${
         isRead
           ? 'border-slate-200/60 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/50'
           : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
@@ -1379,7 +1379,7 @@ const AiHotHub: React.FC = () => {
                   return (
                     <section
                       key={story.id}
-                      className={`rounded-xl border bg-white dark:bg-slate-900 transition-colors ${
+                      className={`cv-auto rounded-xl border bg-white dark:bg-slate-900 transition-colors min-w-0 ${
                         isOpen
                           ? 'border-primary-500/80 ring-1 ring-primary-500/15'
                           : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -1391,10 +1391,10 @@ const AiHotHub: React.FC = () => {
                         aria-expanded={isOpen}
                         className="w-full text-left p-4 sm:p-5"
                       >
-                        <div className="flex items-start gap-3.5 sm:gap-4">
+                        <div className="flex items-start gap-3 sm:gap-4">
                           {/* Rank Number */}
                           <span
-                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border font-mono text-sm font-bold tabular-nums ${
+                            className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-lg border font-mono text-xs sm:text-sm font-bold tabular-nums ${
                               topThree
                                 ? 'border-primary-200/90 bg-primary-50 text-primary-700 dark:border-primary-500/30 dark:bg-primary-500/15 dark:text-primary-300'
                                 : 'border-slate-200/80 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
@@ -1404,8 +1404,8 @@ const AiHotHub: React.FC = () => {
                           </span>
 
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-start justify-between gap-3">
-                              <h2 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-white leading-snug">
+                            <div className="flex items-start justify-between gap-2 sm:gap-3">
+                              <h2 className="text-sm sm:text-lg font-semibold text-slate-900 dark:text-white leading-snug break-words min-w-0">
                                 {story.title}
                               </h2>
                               <span className="shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-200/80 dark:border-slate-700 px-2 py-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
@@ -1419,7 +1419,7 @@ const AiHotHub: React.FC = () => {
                             </div>
 
                             {/* Metrics Row */}
-                            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                               {typeof story.sourceCount === 'number' && (
                                 <span className="inline-flex items-center gap-1">
                                   <Layers className="w-3.5 h-3.5 text-primary-500" />
@@ -1448,7 +1448,7 @@ const AiHotHub: React.FC = () => {
                                 </span>
                               )}
                               {story.latestAt && (
-                                <span className="inline-flex items-center gap-1 ml-auto text-[11px] text-slate-400 dark:text-slate-500">
+                                <span className="inline-flex items-center gap-1 sm:ml-auto text-[11px] text-slate-400 dark:text-slate-500">
                                   <Clock className="w-3 h-3" />
                                   {formatRelativeTime(story.latestAt)}
                                 </span>
@@ -1483,14 +1483,14 @@ const AiHotHub: React.FC = () => {
                                 AI 事件摘要
                               </div>
                               {story.digest && (
-                                <p className="mt-2 text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                                <p className="mt-2 text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line break-words">
                                   {story.digest}
                                 </p>
                               )}
                               {story.keyPoints.length > 0 && (
                                 <ul className="mt-2.5 space-y-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-300 m-0 pl-4 list-disc">
                                   {story.keyPoints.map((pt, idx) => (
-                                    <li key={idx} className="m-0 leading-relaxed">
+                                    <li key={idx} className="m-0 leading-relaxed break-words">
                                       {pt}
                                     </li>
                                   ))}
@@ -1501,7 +1501,7 @@ const AiHotHub: React.FC = () => {
 
                           {/* Coverage Timeline */}
                           <div>
-                            <div className="flex items-center justify-between gap-2 mb-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                                 多源报道时间线 ({story.timeline.length})
                               </h3>
@@ -1572,13 +1572,13 @@ const AiHotHub: React.FC = () => {
                                               href={ev.originalUrl || ev.aihotUrl}
                                               target="_blank"
                                               rel="noreferrer noopener"
-                                              className="mt-1 inline-flex items-start gap-1 text-sm font-medium text-slate-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 leading-snug"
+                                              className="mt-1 inline-flex items-start gap-1 text-sm font-medium text-slate-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 leading-snug break-words"
                                             >
                                               <span>{ev.title}</span>
                                               <ExternalLink className="w-3 h-3 mt-1 shrink-0 opacity-60" />
                                             </a>
                                           ) : (
-                                            <div className="mt-1 text-sm font-medium text-slate-900 dark:text-white leading-snug">
+                                            <div className="mt-1 text-sm font-medium text-slate-900 dark:text-white leading-snug break-words">
                                               {ev.title}
                                             </div>
                                           )}
@@ -1648,20 +1648,20 @@ const AiHotHub: React.FC = () => {
               <div className="space-y-4">
                 {/* Back-to-Topics Breadcrumb */}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
-                  <div className="flex items-center gap-2 text-sm">
+                  <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
                     <button
                       type="button"
                       onClick={() => setSelectedTopicId(null)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors shrink-0"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       全部主题
                     </button>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
-                    <span className="font-bold text-slate-900 dark:text-white">
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span className="font-bold text-slate-900 dark:text-white truncate">
                       {activeTopic.name}
                     </span>
-                    <span className="rounded-md bg-primary-50 dark:bg-primary-500/15 px-2 py-0.5 text-xs font-semibold text-primary-700 dark:text-primary-300 tabular-nums">
+                    <span className="rounded-md bg-primary-50 dark:bg-primary-500/15 px-2 py-0.5 text-xs font-semibold text-primary-700 dark:text-primary-300 tabular-nums shrink-0">
                       {activeTopic.count} 条匹配
                     </span>
                   </div>
@@ -1726,14 +1726,14 @@ const AiHotHub: React.FC = () => {
                         key={topic.id}
                         type="button"
                         onClick={() => setSelectedTopicId(topic.id)}
-                        className="group text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-primary-400/80 dark:hover:border-primary-500/60 transition-colors"
+                        className="cv-auto-compact group min-w-0 text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-primary-400/80 dark:hover:border-primary-500/60 transition-colors"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                          <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                             {topic.name}
                           </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                            className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                               topic.count > 0
                                 ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
                                 : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'
@@ -1771,14 +1771,14 @@ const AiHotHub: React.FC = () => {
                         key={topic.id}
                         type="button"
                         onClick={() => setSelectedTopicId(topic.id)}
-                        className="group text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-primary-400/80 dark:hover:border-primary-500/60 transition-colors"
+                        className="cv-auto-compact group min-w-0 text-left rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 hover:border-primary-400/80 dark:hover:border-primary-500/60 transition-colors"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                          <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                             {topic.name}
                           </span>
                           <span
-                            className={`rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
+                            className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums ${
                               topic.count > 0
                                 ? 'bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
                                 : 'bg-slate-100 text-slate-400 dark:bg-slate-800 dark:text-slate-500'

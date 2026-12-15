@@ -387,7 +387,7 @@ const HotspotDetail: React.FC = () => {
   );
 
   return (
-    <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300 pb-24 xl:pb-0">
+    <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300 pb-36 md:pb-24 xl:pb-0">
       <ReadingProgressBar />
 
       <HotspotFloatingToolbar
@@ -419,11 +419,11 @@ const HotspotDetail: React.FC = () => {
         )}
 
         <main className="flex-1 min-w-0">
-          <div className="max-w-4xl mx-auto px-4 sm:px-6 py-6 sm:py-8 relative">
-            <div className="flex items-center justify-between gap-3 mb-5">
+          <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 relative">
+            <div className="flex items-center justify-between gap-2 sm:gap-3 mb-4 sm:mb-5">
               <Link
                 to="/hotspots"
-                className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 group transition-colors no-underline hover:no-underline"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 group transition-colors no-underline hover:no-underline shrink-0"
               >
                 <Icons.ArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
                 返回热点列表
@@ -438,24 +438,24 @@ const HotspotDetail: React.FC = () => {
               )}
             </div>
 
-            <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90">
-              <header className="px-5 sm:px-8 md:px-10 pt-7 md:pt-9 pb-6 border-b border-slate-200/80 dark:border-slate-800">
+            <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 min-w-0 overflow-x-clip">
+              <header className="px-4 sm:px-8 md:px-10 pt-5 sm:pt-7 md:pt-9 pb-5 sm:pb-6 border-b border-slate-200/80 dark:border-slate-800">
                 {hotspot.series_key && (
                   <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
                     <Link
                       to={`/hotspots?series_key=${encodeURIComponent(hotspot.series_key)}`}
-                      className="inline-flex items-center gap-1.5 rounded-md bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/25 px-2.5 py-1 text-primary-700 dark:text-primary-300 font-semibold hover:bg-primary-100/80 dark:hover:bg-primary-500/20 no-underline hover:no-underline transition-colors"
+                      className="inline-flex items-center gap-1.5 rounded-md bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/25 px-2.5 py-1 text-primary-700 dark:text-primary-300 font-semibold hover:bg-primary-100/80 dark:hover:bg-primary-500/20 no-underline hover:no-underline transition-colors max-w-full"
                     >
-                      <Icons.BookOpen className="w-3.5 h-3.5" />
-                      {hotspot.series_title || hotspot.series_key}
+                      <Icons.BookOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{hotspot.series_title || hotspot.series_key}</span>
                     </Link>
                     {hotspot.lesson_order != null && (
-                      <span className="inline-flex items-center rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2 py-1 font-semibold tabular-nums">
+                      <span className="inline-flex items-center rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2 py-1 font-semibold tabular-nums shrink-0">
                         第 {hotspot.lesson_order} 讲
                       </span>
                     )}
                     {hotspot.difficulty_level && (
-                      <span className="inline-flex items-center rounded-md border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-1 font-medium">
+                      <span className="inline-flex items-center rounded-md border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-1 font-medium shrink-0">
                         {hotspot.difficulty_level === 'beginner'
                           ? '零基础友好'
                           : hotspot.difficulty_level === 'intermediate'
@@ -468,17 +468,17 @@ const HotspotDetail: React.FC = () => {
                   </div>
                 )}
 
-                <h1 className={`font-bold tracking-tight leading-snug break-words text-slate-900 dark:text-white ${hotspot.title.length > 22 ? 'text-2xl md:text-3xl' : 'text-3xl md:text-[2.125rem]'}`}>
+                <h1 className={`font-bold tracking-tight leading-snug break-words text-slate-900 dark:text-white ${hotspot.title.length > 22 ? 'text-xl sm:text-2xl md:text-3xl' : 'text-2xl sm:text-3xl md:text-[2.125rem]'}`}>
                   {hotspot.title}
                 </h1>
 
                 {hotspot.summary && (
-                  <p className="mt-3.5 text-sm md:text-[15px] text-slate-600 dark:text-slate-300 leading-7 max-w-3xl">
+                  <p className="mt-3 sm:mt-3.5 text-sm md:text-[15px] text-slate-600 dark:text-slate-300 leading-7 max-w-3xl break-words">
                     {hotspot.summary}
                   </p>
                 )}
 
-                <div className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="mt-4 sm:mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
                   {hotspot.primary_category && (
                     <button
                       type="button"
@@ -520,17 +520,17 @@ const HotspotDetail: React.FC = () => {
                 </div>
               </header>
 
-              <div className="px-5 sm:px-8 md:px-10 py-6 md:py-8 space-y-8">
-                <section>
+              <div className="px-4 sm:px-8 md:px-10 py-5 sm:py-6 md:py-8 space-y-8 min-w-0">
+                <section className="min-w-0">
                   {hasPreRendered ? (
                     <PreRenderedArticle
                       html={hotspot.rendered_html as string}
-                      className="prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-3xl prose-h1:md:text-4xl prose-h2:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
+                      className="prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
                     />
                   ) : articleMarkdown ? (
                     <Suspense fallback={<div className="py-8 text-center text-sm text-slate-400">正在渲染内容...</div>}>
                       <LazyMarkdownContent
-                        className="prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-3xl prose-h1:md:text-4xl prose-h2:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
+                        className="prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
                       >
                         {articleMarkdown}
                       </LazyMarkdownContent>
@@ -543,7 +543,7 @@ const HotspotDetail: React.FC = () => {
                 </section>
 
                 {/* <1280px 屏下收进主栏底部，保证正文阅读宽度舒适 */}
-                <div className="xl:hidden pt-6 border-t border-slate-200/80 dark:border-slate-800">
+                <div className="xl:hidden pt-6 border-t border-slate-200/80 dark:border-slate-800 min-w-0">
                   {auxiliaryPanel}
                 </div>
 

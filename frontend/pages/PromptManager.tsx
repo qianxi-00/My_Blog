@@ -531,14 +531,16 @@ const PromptManager: React.FC = () => {
         }
         filters={
           <>
-            <AdminTabs
-              items={statusTabs}
-              activeId={statusTab}
-              onChange={(id) => {
-                setStatusTab(id as PromptAdminStatusFilter);
-                setPage(1);
-              }}
-            />
+            <div className="max-w-full overflow-x-auto">
+              <AdminTabs
+                items={statusTabs}
+                activeId={statusTab}
+                onChange={(id) => {
+                  setStatusTab(id as PromptAdminStatusFilter);
+                  setPage(1);
+                }}
+              />
+            </div>
             <select
               aria-label="来源筛选"
               value={sourceFilter}
@@ -546,7 +548,7 @@ const PromptManager: React.FC = () => {
                 setSourceFilter(e.target.value as PromptAdminSourceFilter);
                 setPage(1);
               }}
-              className="h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+              className="w-full sm:w-auto h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
             >
               <option value="all">全部来源</option>
               <option value="coze">Coze 同步{stats ? ` (${stats.coze_synced})` : ''}</option>
@@ -561,7 +563,7 @@ const PromptManager: React.FC = () => {
                 setSort(e.target.value as PromptAdminSort);
                 setPage(1);
               }}
-              className="h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+              className="w-full sm:w-auto h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
             >
               <option value="latest">最新创建</option>
               <option value="popular">最多使用</option>
@@ -704,7 +706,7 @@ const PromptManager: React.FC = () => {
               return (
                 <div
                   key={prompt.id}
-                  className={`group flex flex-col rounded-xl border bg-white dark:bg-slate-900/90 p-4 transition-all ${
+                  className={`cv-auto group min-w-0 flex flex-col rounded-xl border bg-white dark:bg-slate-900/90 p-4 transition-all ${
                     selected
                       ? 'border-sky-500/80 ring-1 ring-sky-500/20'
                       : 'border-slate-200/85 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -834,6 +836,10 @@ const PromptManager: React.FC = () => {
         </div>
       ) : (
         <AdminCard padding="none" className="overflow-hidden">
+          <div className="md:hidden px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between">
+            <span>Prompt 列表</span>
+            <span>左右滑动查看完整列 →</span>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[920px] text-left border-collapse">
               <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
@@ -1091,7 +1097,7 @@ const PromptManager: React.FC = () => {
         }
       >
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <AdminTabs
               items={[
                 { id: 'edit', label: '编辑表单', icon: <Pencil className="w-3.5 h-3.5" /> },

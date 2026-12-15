@@ -2,7 +2,7 @@
 Prompt API
 """
 
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -44,9 +44,19 @@ router = APIRouter()
 
 async def _invalidate_prompt_caches(prompt_id: Optional[int] = None) -> None:
     await cache_delete_pattern("prompts:*")
+    await cache_delete_pattern("search:*")
     await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
     if prompt_id is not None:
         await cache_delete(CacheKeys.prompt_detail(prompt_id))
+
+
+def _schedule_prompt_sag2_sync(prompt_id: int) -> None:
+    try:
+        from ...services.sag2.sync_hook import schedule_sag2_sync
+
+        schedule_sag2_sync("prompt", int(prompt_id))
+    except Exception:
+        pass
 
 
 def _coze_source_clause():
@@ -88,29 +98,60 @@ async def get_prompts(
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=50),
     category: Optional[str] = None,
-    db: AsyncSession = Depends(get_db)
+    search: Optional[str] = Query(None, description="搜索关键字（标题/描述/内容）"),
+    sort: Literal["popular", "latest", "likes"] = Query("popular", description="排序方式: popular / latest / likes"),
+    db: AsyncSession = Depends(get_db),
 ):
     """
-    获取 Prompt 列表（仅已审核）
+    获取 Prompt 列表（仅已审核，支持搜索与排序）
     """
-    cache_key = CacheKeys.prompts_list(page=page, page_size=page_size, category=category)
-    hit = await cache_get_bytes(cache_key)
-    if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1])
+    norm_search = (search or "").strip()
+    norm_cat = (category or "").strip() or None
+    if norm_cat and norm_cat.lower() == "all":
+        norm_cat = None
 
-    count_query = select(func.count(Prompt.id)).where(Prompt.status == "approved")
-    query = select(Prompt).where(Prompt.status == "approved")
+    cache_key: Optional[str] = None
+    if not norm_search:
+        cache_key = CacheKeys.prompts_list(
+            page=page,
+            page_size=page_size,
+            category=norm_cat,
+            sort=sort,
+        )
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1])
 
-    if category:
-        count_query = count_query.where(Prompt.category == category)
-        query = query.where(Prompt.category == category)
+    conditions = [Prompt.status == "approved"]
+    if norm_cat:
+        conditions.append(Prompt.category == norm_cat)
+    if norm_search:
+        like = f"%{norm_search}%"
+        conditions.append(
+            or_(
+                Prompt.title.ilike(like),
+                func.coalesce(Prompt.description, "").ilike(like),
+                Prompt.content.ilike(like),
+            )
+        )
 
-    total = (await db.execute(count_query)).scalar() or 0
+    total = (await db.execute(select(func.count(Prompt.id)).where(*conditions))).scalar() or 0
+
+    if sort == "latest":
+        order_cols = (Prompt.created_at.desc(), Prompt.id.desc())
+    elif sort == "likes":
+        order_cols = (Prompt.like_count.desc(), Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+    else:
+        order_cols = (Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
 
     offset = (page - 1) * page_size
-    query = query.order_by(Prompt.use_count.desc(), Prompt.created_at.desc()).offset(offset).limit(page_size)
-
-    result = await db.execute(query)
+    result = await db.execute(
+        select(Prompt)
+        .where(*conditions)
+        .order_by(*order_cols)
+        .offset(offset)
+        .limit(page_size)
+    )
     prompts = result.scalars().all()
 
     resp = PaginatedResponse(
@@ -118,10 +159,56 @@ async def get_prompts(
         total=int(total),
         page=page,
         page_size=page_size,
-        total_pages=(int(total) + page_size - 1) // page_size
+        total_pages=(int(total) + page_size - 1) // page_size,
     )
-    raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
-    return build_public_json_response(request, raw_bytes, etag)
+    if cache_key is not None:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
+        return build_public_json_response(request, raw_bytes, etag)
+    return resp
+
+
+@router.get("/public-stats")
+async def get_public_prompts_stats(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """公开 Prompt 聚合统计（仅已审核，120s 公共缓存）。"""
+    cache_key = "prompts:public_stats"
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+
+    agg = (
+        await db.execute(
+            select(
+                func.count(Prompt.id),
+                func.coalesce(func.sum(Prompt.use_count), 0),
+                func.coalesce(func.sum(Prompt.like_count), 0),
+            ).where(Prompt.status == "approved")
+        )
+    ).one()
+
+    cat_rows = (
+        await db.execute(
+            select(Prompt.category, func.count(Prompt.id))
+            .where(Prompt.status == "approved")
+            .group_by(Prompt.category)
+            .order_by(func.count(Prompt.id).desc(), Prompt.category.asc())
+        )
+    ).all()
+
+    payload = {
+        "total": int(agg[0] or 0),
+        "total_uses": int(agg[1] or 0),
+        "total_likes": int(agg[2] or 0),
+        "categories": [
+            {"name": str(name), "count": int(cnt or 0)}
+            for name, cnt in cat_rows
+            if name
+        ],
+    }
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
+    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
 
 
 @router.get("/admin/list", response_model=PaginatedResponse[AdminPromptResponse])
@@ -340,6 +427,7 @@ async def batch_prompts_action(
         await db.commit()
         for pid in affected_ids:
             await _invalidate_prompt_caches(pid)
+            _schedule_prompt_sag2_sync(pid)
         schedule_purge(purge_prompts())
 
     labels = {"approve": "审核通过", "reject": "驳回", "delete": "删除"}
@@ -471,6 +559,7 @@ async def create_prompt(
     prompt = result.scalar_one()
 
     await _invalidate_prompt_caches(prompt.id)
+    _schedule_prompt_sag2_sync(prompt.id)
     schedule_purge(purge_prompts(prompt.id))
     return PromptResponse.model_validate(prompt)
 
@@ -544,6 +633,7 @@ async def update_prompt(
     await db.refresh(prompt)
 
     await _invalidate_prompt_caches(prompt.id)
+    _schedule_prompt_sag2_sync(prompt.id)
     schedule_purge(purge_prompts(prompt.id))
     return PromptResponse.model_validate(prompt)
 
@@ -578,6 +668,7 @@ async def delete_prompt(
     await db.commit()
 
     await _invalidate_prompt_caches(prompt_id)
+    _schedule_prompt_sag2_sync(prompt_id)
     schedule_purge(purge_prompts(prompt_id))
     return {"message": "删除成功"}
 
@@ -618,6 +709,7 @@ async def approve_prompt(
     await db.commit()
 
     await _invalidate_prompt_caches(prompt.id)
+    _schedule_prompt_sag2_sync(prompt.id)
     schedule_purge(purge_prompts(prompt.id))
     return {"message": "审核通过"}
 
@@ -658,6 +750,7 @@ async def reject_prompt(
     await db.commit()
 
     await _invalidate_prompt_caches(prompt.id)
+    _schedule_prompt_sag2_sync(prompt.id)
     schedule_purge(purge_prompts(prompt.id))
     return {"message": "已拒绝"}
 

@@ -489,6 +489,32 @@ export const getMyChatSessions = async (): Promise<MyChatSessionItem[]> => {
     }
 };
 
+export interface BatchDeleteChatSessionsPayload {
+    session_ids?: string[];
+    bucket?: 'today' | 'last_7_days' | 'last_30_days' | 'last_year' | 'older' | 'empty_or_untitled' | 'all';
+    tz_offset_minutes?: number;
+}
+
+export interface BatchDeleteChatSessionsResult {
+    deleted_count: number;
+    deleted_ids: string[];
+    message: string;
+}
+
+export const batchDeleteChatSessions = async (
+    payload: BatchDeleteChatSessionsPayload
+): Promise<BatchDeleteChatSessionsResult> => {
+    const response = await api.post<BatchDeleteChatSessionsResult>('/chat/sessions/batch-delete', {
+        session_ids: payload.session_ids || [],
+        bucket: payload.bucket || undefined,
+        tz_offset_minutes:
+            typeof payload.tz_offset_minutes === 'number'
+                ? payload.tz_offset_minutes
+                : -new Date().getTimezoneOffset(),
+    });
+    return response.data;
+};
+
 // Prompt 实验室 (AI 调用需要更长超时时间)
 export const runPromptLab = async (data: PromptLabRequest): Promise<PromptLabResponse> => {
     const response = await api.post('/chat/prompt-lab', data, {
@@ -496,3 +522,199 @@ export const runPromptLab = async (data: PromptLabRequest): Promise<PromptLabRes
     });
     return response.data;
 };
+
+// ---------- Prompt 实验室 & AI 润色优化 SSE 流式接口 ----------
+
+export interface PromptLabStreamRequest {
+    prompt: string;
+    input_text?: string;
+    variables?: Record<string, string>;
+    enable_thinking?: boolean;
+    temperature?: number;
+    max_tokens?: number;
+}
+
+export type PromptOptimizeGoal = 'structured' | 'clarity' | 'concise' | 'agent';
+
+export interface PromptOptimizeRequest {
+    prompt: string;
+    goal?: PromptOptimizeGoal;
+    context?: string;
+}
+
+export interface PromptStreamUsage {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+}
+
+export type PromptStreamEvent =
+    | { type: 'reasoning'; content: string }
+    | { type: 'text'; content: string }
+    | { type: 'usage'; usage: PromptStreamUsage }
+    | { type: 'done'; usage?: PromptStreamUsage }
+    | { type: 'error'; message: string };
+
+const extractPromptUsage = (raw: any): PromptStreamUsage | undefined => {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const src = raw.usage && typeof raw.usage === 'object' ? raw.usage : raw;
+    const prompt_tokens = Number(src.prompt_tokens ?? 0);
+    const completion_tokens = Number(src.completion_tokens ?? 0);
+    const total_tokens = Number(src.total_tokens ?? prompt_tokens + completion_tokens);
+    if (!Number.isFinite(total_tokens)) return undefined;
+    if (prompt_tokens === 0 && completion_tokens === 0 && total_tokens === 0) {
+        return { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    }
+    return {
+        prompt_tokens: Number.isFinite(prompt_tokens) ? prompt_tokens : 0,
+        completion_tokens: Number.isFinite(completion_tokens) ? completion_tokens : 0,
+        total_tokens,
+    };
+};
+
+const parseHttpErrorText = (rawText: string, fallback: string): string => {
+    const trimmed = (rawText || '').trim();
+    if (!trimmed) return fallback;
+    try {
+        const parsed = JSON.parse(trimmed);
+        if (typeof parsed?.detail === 'string') return parsed.detail;
+        if (typeof parsed?.message === 'string') return parsed.message;
+        if (Array.isArray(parsed?.detail) && parsed.detail[0]?.msg) {
+            return String(parsed.detail[0].msg);
+        }
+    } catch {
+        // plain text response
+    }
+    return trimmed;
+};
+
+const streamPromptSSE = async (
+    endpoint: string,
+    payload: Record<string, any>,
+    onEvent: (event: PromptStreamEvent) => void,
+    signal?: AbortSignal,
+): Promise<void> => {
+    const token = localStorage.getItem('access_token');
+    const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+    };
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    const response = await fetch(`${api.defaults.baseURL}${endpoint}`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal,
+    });
+
+    if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(parseHttpErrorText(errorText, response.statusText || '请求失败'));
+    }
+
+    if (!response.body) return;
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+
+    const emitBlock = (block: string) => {
+        const parsed = parseChatSSEBlock(block);
+        if (!parsed) return;
+        const { eventType, data } = parsed;
+
+        switch (eventType) {
+            case 'reasoning':
+            case 'thinking':
+                onEvent({ type: 'reasoning', content: String(data.content ?? '') });
+                break;
+            case 'text':
+                onEvent({ type: 'text', content: String(data.content ?? '') });
+                break;
+            case 'usage': {
+                const usage = extractPromptUsage(data);
+                if (usage) {
+                    onEvent({ type: 'usage', usage });
+                }
+                break;
+            }
+            case 'done': {
+                const usage = extractPromptUsage(data.usage ?? data);
+                onEvent({ type: 'done', usage });
+                break;
+            }
+            case 'error':
+                onEvent({
+                    type: 'error',
+                    message: String(data.message || data.detail || 'AI 流式服务暂时不可用'),
+                });
+                break;
+        }
+    };
+
+    try {
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+
+            let sep = buffer.indexOf('\n\n');
+            while (sep !== -1) {
+                const block = buffer.slice(0, sep);
+                buffer = buffer.slice(sep + 2);
+                sep = buffer.indexOf('\n\n');
+                emitBlock(block);
+            }
+        }
+
+        if (buffer.trim()) {
+            emitBlock(buffer);
+        }
+    } finally {
+        try {
+            reader.releaseLock();
+        } catch {
+            // ignore
+        }
+    }
+};
+
+export const streamPromptLab = async (
+    payload: PromptLabStreamRequest,
+    onEvent: (event: PromptStreamEvent) => void,
+    signal?: AbortSignal,
+): Promise<void> => {
+    return streamPromptSSE(
+        '/chat/prompt-lab/stream',
+        {
+            prompt: payload.prompt,
+            input_text: payload.input_text || undefined,
+            variables: payload.variables || {},
+            enable_thinking: Boolean(payload.enable_thinking),
+            temperature: payload.temperature ?? 0.7,
+            max_tokens: payload.max_tokens ?? 1800,
+        },
+        onEvent,
+        signal,
+    );
+};
+
+export const streamPromptOptimize = async (
+    payload: PromptOptimizeRequest,
+    onEvent: (event: PromptStreamEvent) => void,
+    signal?: AbortSignal,
+): Promise<void> => {
+    return streamPromptSSE(
+        '/chat/prompt-optimize/stream',
+        {
+            prompt: payload.prompt,
+            goal: payload.goal ?? 'structured',
+            context: payload.context || undefined,
+        },
+        onEvent,
+        signal,
+    );
+};
+

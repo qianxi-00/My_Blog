@@ -28,11 +28,15 @@ from ...schemas.chat import (
     ChatAttachmentResponse,
     ChatMessageCreate,
     ChatMessageResponse,
+    ChatSessionBatchDeleteRequest,
+    ChatSessionBatchDeleteResponse,
     ChatSessionResponse,
     ChatSessionWithMessages,
     MyChatSessionItem,
     PromptLabRequest,
     PromptLabResponse,
+    PromptLabStreamRequest,
+    PromptOptimizeRequest,
 )
 from ...services.arag_agent import ARAG_SYSTEM_PROMPT, build_arag_agent
 from ...services.chat_media_service import (
@@ -43,6 +47,7 @@ from ...services.chat_media_service import (
     serialize_attachment,
     transcribe_audio_bytes,
 )
+from ...services.llm_router import resolve_model_endpoints
 from ...services.openai_service import OpenAIService
 from .stats import record_ai_call
 
@@ -975,7 +980,7 @@ async def _query_my_sessions(db: AsyncSession, current_user: Optional[User]) -> 
                 sa_func.coalesce(ChatSession.updated_at, ChatSession.created_at).desc(),
                 ChatSession.created_at.desc(),
             )
-            .limit(50)
+            .limit(200)
         )
     ).all()
     return [
@@ -994,6 +999,53 @@ async def _query_my_sessions(db: AsyncSession, current_user: Optional[User]) -> 
         )
         for r in rows
     ]
+
+
+def _classify_chat_time_bucket(
+    ts: Optional[datetime],
+    now_utc: datetime,
+    tz_offset_minutes: int = 480,
+) -> str:
+    """按客户端时区自然日将时间分为 today / last_7_days / last_30_days / last_year / older。"""
+    if ts is None:
+        return "older"
+    ts_naive = ts.replace(tzinfo=None) if ts.tzinfo is not None else ts
+    offset = timedelta(minutes=tz_offset_minutes)
+    diff_days = ((now_utc + offset).date() - (ts_naive + offset).date()).days
+    if diff_days <= 0:
+        return "today"
+    if diff_days <= 7:
+        return "last_7_days"
+    if diff_days <= 30:
+        return "last_30_days"
+    if diff_days <= 365:
+        return "last_year"
+    return "older"
+
+
+def _is_chat_empty_or_untitled(title: Optional[str], message_count: int) -> bool:
+    clean_title = (title or "").strip()
+    return (
+        message_count <= 0
+        or clean_title in ("", "新对话", "未命名对话")
+        or clean_title.startswith("你是博客前台的桌宠")
+    )
+
+
+async def _cleanup_chat_attachments(db: AsyncSession, session_ids: list[str]) -> None:
+    if not session_ids:
+        return
+    att_rows = (
+        await db.execute(select(ChatAttachment).where(ChatAttachment.session_id.in_(session_ids)))
+    ).scalars().all()
+    for att in att_rows:
+        if att.storage_path:
+            try:
+                if os.path.isfile(att.storage_path):
+                    os.remove(att.storage_path)
+            except OSError:
+                pass
+        await db.delete(att)
 
 
 @router.get("/sessions/mine", response_model=list[MyChatSessionItem])
@@ -1016,6 +1068,80 @@ async def list_my_sessions(
     """兼容别名：同 GET /api/v1/chat/sessions/mine。"""
     _ = request
     return await _query_my_sessions(db, current_user)
+
+
+@router.post("/sessions/batch-delete", response_model=ChatSessionBatchDeleteResponse)
+async def batch_delete_my_sessions(
+    payload: ChatSessionBatchDeleteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """登录用户批量删除自己的同步对话（支持勾选 ID 列表或按时间桶一键清理）。"""
+    if not current_user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录后可批量管理自己的同步对话")
+
+    cleaned_ids = list(dict.fromkeys(str(sid).strip() for sid in (payload.session_ids or []) if str(sid).strip()))
+    bucket = payload.bucket
+    if not cleaned_ids and not bucket:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="请至少勾选会话或指定要清理的时间分组")
+
+    now_utc = datetime.utcnow()
+    deleted_ids: list[str] = []
+    deleted_set: set[str] = set()
+
+    if cleaned_ids:
+        rows = (
+            await db.execute(
+                select(ChatSession).where(
+                    ChatSession.id.in_(cleaned_ids),
+                    ChatSession.user_id == current_user.id,
+                    ChatSession.is_ephemeral == False,
+                )
+            )
+        ).scalars().all()
+        for sess in rows:
+            await db.delete(sess)
+            deleted_ids.append(sess.id)
+            deleted_set.add(sess.id)
+
+    if bucket:
+        msg_count_sq = (
+            select(sa_func.count(ChatMessage.id))
+            .where(ChatMessage.session_id == ChatSession.id)
+            .correlate(ChatSession)
+            .scalar_subquery()
+        )
+        rows = (
+            await db.execute(
+                select(ChatSession, msg_count_sq.label("msg_count")).where(
+                    ChatSession.user_id == current_user.id,
+                    ChatSession.is_ephemeral == False,
+                )
+            )
+        ).all()
+        for sess, msg_count in rows:
+            if sess.id in deleted_set:
+                continue
+            ts = sess.updated_at or sess.created_at
+            matched = (
+                bucket == "all"
+                or (bucket == "empty_or_untitled" and _is_chat_empty_or_untitled(sess.title, int(msg_count or 0)))
+                or _classify_chat_time_bucket(ts, now_utc, payload.tz_offset_minutes) == bucket
+            )
+            if matched:
+                await db.delete(sess)
+                deleted_ids.append(sess.id)
+                deleted_set.add(sess.id)
+
+    if deleted_ids:
+        await _cleanup_chat_attachments(db, deleted_ids)
+        await db.commit()
+
+    return ChatSessionBatchDeleteResponse(
+        deleted_count=len(deleted_ids),
+        deleted_ids=deleted_ids,
+        message=f"已批量删除 {len(deleted_ids)} 条对话" if deleted_ids else "没有符合条件的可删除对话",
+    )
 
 
 @router.get("/session/{session_id}/history", response_model=ChatSessionWithMessages)
@@ -1052,6 +1178,7 @@ async def delete_session(
 ):
     """删除会话（严格归属校验）。"""
     session = await _load_owned_session(session_id, db, current_user, _client_ip(request))
+    await _cleanup_chat_attachments(db, [session.id])
     await db.delete(session)
     await db.commit()
     return {"message": "删除成功"}
@@ -1094,4 +1221,291 @@ async def prompt_lab(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="AI 服务暂时不可用，请稍后再试",
         ) from e
+
+
+def _apply_prompt_variables(template: str, variables: dict[str, str]) -> str:
+    """将模板中的 【变量】 / {{变量}} / [变量] / {变量} 替换为实际值（跳过 Markdown 链接 [text](url)）。"""
+    rendered = template
+    for raw_key, raw_val in (variables or {}).items():
+        key = str(raw_key or "").strip()
+        if not key or raw_val is None:
+            continue
+        val = str(raw_val)
+        if not val:
+            continue
+        escaped = _re_mod.escape(key)
+        rendered = rendered.replace(f"【{key}】", val)
+        rendered = _re_mod.sub(r"\{\{\s*" + escaped + r"\s*\}\}", lambda _m, v=val: v, rendered)
+        rendered = _re_mod.sub(r"\[" + escaped + r"\](?!\()", lambda _m, v=val: v, rendered)
+        rendered = _re_mod.sub(r"(?<!\{)\{" + escaped + r"\}(?!\})", lambda _m, v=val: v, rendered)
+    return rendered
+
+
+def _extract_stream_chunk_parts(chunk: Any) -> tuple[str, str, Optional[dict[str, int]]]:
+    """兼容 OpenAI SDK 对象与 dict chunk，提取 (reasoning_delta, text_delta, usage_dict)。"""
+    reasoning_delta = ""
+    text_delta = ""
+    usage_dict: Optional[dict[str, int]] = None
+
+    raw_usage = chunk.get("usage") if isinstance(chunk, dict) else getattr(chunk, "usage", None)
+    if raw_usage is not None:
+        if isinstance(raw_usage, dict):
+            pt = int(raw_usage.get("prompt_tokens") or 0)
+            ct = int(raw_usage.get("completion_tokens") or 0)
+            tt = int(raw_usage.get("total_tokens") or (pt + ct))
+            details = raw_usage.get("completion_tokens_details") or {}
+            rt = int(
+                raw_usage.get("reasoning_tokens")
+                or (details.get("reasoning_tokens") if isinstance(details, dict) else 0)
+                or 0
+            )
+        else:
+            pt = int(getattr(raw_usage, "prompt_tokens", 0) or 0)
+            ct = int(getattr(raw_usage, "completion_tokens", 0) or 0)
+            tt = int(getattr(raw_usage, "total_tokens", 0) or (pt + ct))
+            details = getattr(raw_usage, "completion_tokens_details", None)
+            rt = int(
+                getattr(raw_usage, "reasoning_tokens", 0)
+                or (getattr(details, "reasoning_tokens", 0) if details is not None else 0)
+                or 0
+            )
+        if pt > 0 or ct > 0 or tt > 0:
+            usage_dict = {
+                "prompt_tokens": max(0, pt),
+                "completion_tokens": max(0, ct),
+                "reasoning_tokens": max(0, rt),
+                "total_tokens": max(0, tt),
+            }
+
+    choices = chunk.get("choices") if isinstance(chunk, dict) else getattr(chunk, "choices", None)
+    if choices:
+        first = choices[0]
+        delta = first.get("delta") if isinstance(first, dict) else getattr(first, "delta", None)
+        if delta is not None:
+            if isinstance(delta, dict):
+                r_val = delta.get("reasoning_content")
+                t_val = delta.get("content")
+            else:
+                r_val = getattr(delta, "reasoning_content", None)
+                if not r_val:
+                    extra = getattr(delta, "model_extra", None)
+                    if isinstance(extra, dict):
+                        r_val = extra.get("reasoning_content")
+                t_val = getattr(delta, "content", None)
+            if isinstance(r_val, str) and r_val:
+                reasoning_delta = r_val
+            if isinstance(t_val, str) and t_val:
+                text_delta = t_val
+
+    return reasoning_delta, text_delta, usage_dict
+
+
+_PROMPT_OPTIMIZE_GOAL_GUIDES: dict[str, str] = {
+    "structured": (
+        "目标：结构化工程改写。补齐清晰的角色设定（Role）、任务背景（Context）、"
+        "核心目标（Goal）、硬性约束（Constraints）、执行步骤（Workflow）与输出格式（Output Format），"
+        "确保可直接用于生产级工程任务。"
+    ),
+    "clarity": (
+        "目标：更清晰具体。消除原始指令中的模糊表述与歧义，补充边界条件、验收标准与"
+        "输入输出规范，让模型一次命中预期。"
+    ),
+    "concise": (
+        "目标：精简高密度。删去重复客套和冗余描述，显著压缩 Token 消耗，同时 100% 保留"
+        "关键指令、约束条件与输出结构。"
+    ),
+    "agent": (
+        "目标：Agent 系统指令化。面向具备多步规划与只读工具调用能力的 AI Agent，"
+        "补齐工具检索优先原则、拒答与越界保护边界、零幻觉引证规范与结构化总结格式。"
+    ),
+}
+
+_PROMPT_OPTIMIZE_SYSTEM_PROMPT = """你是一名资深 Prompt Engineer（提示词架构师），擅长诊断、重构与工程化打磨高质量大模型提示词。
+
+请严格按以下中文 Markdown 结构输出（不要输出多余寒暄）：
+
+### 诊断要点
+- 用 3~5 条简明要点指出原始 Prompt 的具体问题（如目标模糊、缺少约束、输出格式未定、变量未抽离等）。
+
+### 优化后 Prompt 模板
+```markdown
+（在此给出可直接复制使用的完整优化后 Prompt，将可替换的用户参数统一用 【变量名】 标出）
+```
+
+### 推荐变量位
+- 逐条列出模板中的每个 `【变量名】`，说明其含义与填写示例。"""
+
+
+def _stream_magpie_sse(
+    *,
+    messages: list[dict[str, str]],
+    enable_thinking: bool,
+    temperature: float,
+    max_tokens: int,
+    db: AsyncSession,
+    operation_label: str,
+) -> StreamingResponse:
+    """统一走 Magpie / resolve_model_endpoints() 的纯只读 SSE 流式生成。"""
+
+    async def generate():
+        endpoints = resolve_model_endpoints()
+        if not endpoints:
+            yield _sse("error", {"message": "当前未配置可用的 AI 模型网关，请稍后再试"})
+            return
+
+        prompt_est = sum(estimate_tokens(m.get("content", "")) for m in messages)
+        emitted_any = False
+        used_model = ""
+        text_chunks: list[str] = []
+        reasoning_chunks: list[str] = []
+        real_usage: Optional[dict[str, int]] = None
+        last_error: Optional[Exception] = None
+
+        for ep in endpoints:
+            client = ep.client(timeout=180.0, max_retries=1)
+            extra_body = {"thinking": {"type": "enabled" if enable_thinking else "disabled"}}
+            try:
+                try:
+                    stream = await client.chat.completions.create(
+                        model=ep.model_id,
+                        messages=messages,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        stream=True,
+                        stream_options={"include_usage": True},
+                        extra_body=extra_body,
+                    )
+                except TypeError:
+                    stream = await client.chat.completions.create(
+                        model=ep.model_id,
+                        messages=messages,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        stream=True,
+                        extra_body=extra_body,
+                    )
+
+                used_model = ep.model_id
+                async for chunk in stream:
+                    r_delta, t_delta, u_dict = _extract_stream_chunk_parts(chunk)
+                    if u_dict is not None:
+                        real_usage = u_dict
+                    if r_delta:
+                        emitted_any = True
+                        reasoning_chunks.append(r_delta)
+                        yield _sse("reasoning", {"content": r_delta})
+                    if t_delta:
+                        emitted_any = True
+                        text_chunks.append(t_delta)
+                        yield _sse("text", {"content": t_delta})
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                logger.warning("%s endpoint %s failed: %s", operation_label, ep.ref, exc)
+                if emitted_any:
+                    yield _sse("error", {"message": f"流式生成中断：{str(exc)[:180]}"})
+                    return
+                continue
+        else:
+            err_msg = str(last_error)[:180] if last_error else "所有模型端点均不可用"
+            yield _sse("error", {"message": f"AI 服务暂时不可用：{err_msg}"})
+            return
+
+        full_text = "".join(text_chunks)
+        full_reasoning = "".join(reasoning_chunks)
+        if real_usage is not None:
+            usage_payload = {
+                "prompt_tokens": real_usage["prompt_tokens"],
+                "completion_tokens": real_usage["completion_tokens"],
+                "reasoning_tokens": real_usage["reasoning_tokens"],
+                "total_tokens": real_usage["total_tokens"],
+                "estimated": False,
+                "model": used_model,
+            }
+        else:
+            reasoning_tok = estimate_tokens(full_reasoning) if full_reasoning else 0
+            completion_tok = estimate_tokens(full_text) + reasoning_tok
+            usage_payload = {
+                "prompt_tokens": prompt_est,
+                "completion_tokens": completion_tok,
+                "reasoning_tokens": reasoning_tok,
+                "total_tokens": prompt_est + completion_tok,
+                "estimated": True,
+                "model": used_model,
+            }
+
+        try:
+            await record_ai_call(db)
+        except Exception:
+            logger.warning("%s record_ai_call 失败（不影响流输出）", operation_label, exc_info=True)
+
+        yield _sse("usage", usage_payload)
+        yield _sse("done", {"ok": True, "model": used_model})
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post(
+    "/prompt-lab/stream",
+    dependencies=[Depends(rate_limit("prompt_lab_stream", **_LAB_LIMIT))],
+)
+async def prompt_lab_stream(
+    payload: PromptLabStreamRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """Prompt 实验室 SSE 流式试跑（100% 纯只读生成，支持变量填槽与深度思考开关）。"""
+    _ = current_user
+    rendered_prompt = _apply_prompt_variables(payload.prompt, payload.variables)
+    full_prompt = rendered_prompt
+    if payload.input_text and payload.input_text.strip():
+        full_prompt = f"{rendered_prompt}\n\n输入内容：\n{payload.input_text.strip()}"
+
+    return _stream_magpie_sse(
+        messages=[{"role": "user", "content": full_prompt}],
+        enable_thinking=bool(payload.enable_thinking),
+        temperature=float(payload.temperature),
+        max_tokens=int(payload.max_tokens),
+        db=db,
+        operation_label="prompt-lab/stream",
+    )
+
+
+@router.post(
+    "/prompt-optimize/stream",
+    dependencies=[Depends(rate_limit("prompt_optimize_stream", **_LAB_LIMIT))],
+)
+async def prompt_optimize_stream(
+    payload: PromptOptimizeRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """AI 提示词优化师 SSE 流式改写（100% 纯只读生成：诊断要点 + 优化后模板 + 推荐变量位）。"""
+    _ = current_user
+    goal_guide = _PROMPT_OPTIMIZE_GOAL_GUIDES.get(payload.goal, _PROMPT_OPTIMIZE_GOAL_GUIDES["structured"])
+    user_parts = [
+        f"【优化方向】{payload.goal}",
+        goal_guide,
+        "",
+        "【原始 Prompt】",
+        payload.prompt.strip(),
+    ]
+    if payload.context and payload.context.strip():
+        user_parts.extend(["", "【补充使用场景与约束】", payload.context.strip()])
+
+    return _stream_magpie_sse(
+        messages=[
+            {"role": "system", "content": _PROMPT_OPTIMIZE_SYSTEM_PROMPT},
+            {"role": "user", "content": "\n".join(user_parts)},
+        ],
+        enable_thinking=False,
+        temperature=0.5,
+        max_tokens=2200,
+        db=db,
+        operation_label="prompt-optimize/stream",
+    )
 

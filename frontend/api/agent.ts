@@ -613,3 +613,34 @@ export const sendAgentMessageStream = async (
     } catch {}
   }
 };
+
+export interface BatchDeleteAgentSessionsPayload {
+  session_ids?: string[];
+  bucket?: 'today' | 'last_7_days' | 'last_30_days' | 'last_year' | 'older' | 'empty_or_untitled' | 'all';
+  tz_offset_minutes?: number;
+}
+
+export interface BatchDeleteAgentSessionsResult {
+  deleted_count: number;
+  deleted_ids: string[];
+  skipped_ids: string[];
+  message: string;
+}
+
+export const batchDeleteAgentSessions = async (
+  payload: BatchDeleteAgentSessionsPayload
+): Promise<BatchDeleteAgentSessionsResult> => {
+  const response = await api.post<BatchDeleteAgentSessionsResult>(
+    '/agent/sessions/batch-delete',
+    {
+      session_ids: payload.session_ids || [],
+      bucket: payload.bucket || undefined,
+      tz_offset_minutes:
+        typeof payload.tz_offset_minutes === 'number'
+          ? payload.tz_offset_minutes
+          : -new Date().getTimezoneOffset(),
+    }
+  );
+  return response.data;
+};
+

@@ -749,7 +749,7 @@ const HotspotManager: React.FC = () => {
               aria-label="主分类筛选"
               value={selectedCategory}
               onChange={(e) => updateParams({ category: e.target.value })}
-              className={SELECT_CLS}
+              className={`${SELECT_CLS} w-full sm:w-auto`}
             >
               <option value="all">全部分类</option>
               {categoryOptions.map((cat) => (
@@ -773,7 +773,7 @@ const HotspotManager: React.FC = () => {
                   updateParams({ curriculum_only: null, series_slug: v });
                 }
               }}
-              className={`${SELECT_CLS} max-w-[200px]`}
+              className={`${SELECT_CLS} w-full sm:w-auto sm:max-w-[200px]`}
             >
               <option value="all">全部专栏 / 路径</option>
               <option value="__curriculum__">
@@ -790,7 +790,7 @@ const HotspotManager: React.FC = () => {
               aria-label="来源域名筛选"
               value={selectedDomain}
               onChange={(e) => updateParams({ source_domain: e.target.value })}
-              className={`${SELECT_CLS} max-w-[170px]`}
+              className={`${SELECT_CLS} w-full sm:w-auto sm:max-w-[170px]`}
             >
               <option value="all">全部来源域名</option>
               {domainOptions.map((d) => (
@@ -810,7 +810,7 @@ const HotspotManager: React.FC = () => {
                 ];
                 updateParams({ sort_by: nextField, sort_order: nextOrder });
               }}
-              className={SELECT_CLS}
+              className={`${SELECT_CLS} w-full sm:w-auto`}
             >
               <option value="published_at:desc">最新发布</option>
               <option value="published_at:asc">最早发布</option>
@@ -837,17 +837,19 @@ const HotspotManager: React.FC = () => {
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
-          <AdminTabs
-            items={statusTabs}
-            activeId={selectedStatus}
-            onChange={(id) =>
-              updateParams({
-                status: id === 'all' ? null : id,
-                published_today: id === 'published' ? (publishedToday ? '1' : null) : null,
-              })
-            }
-          />
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+          <div className="max-w-full overflow-x-auto">
+            <AdminTabs
+              items={statusTabs}
+              activeId={selectedStatus}
+              onChange={(id) =>
+                updateParams({
+                  status: id === 'all' ? null : id,
+                  published_today: id === 'published' ? (publishedToday ? '1' : null) : null,
+                })
+              }
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {publishedToday && (
               <AdminBadge tone="sky" size="xs">
                 仅今日发布
@@ -892,8 +894,13 @@ const HotspotManager: React.FC = () => {
             }
           />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[1060px] text-left border-collapse">
+          <>
+            <div className="md:hidden px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between">
+              <span>热点管理列表</span>
+              <span>左右滑动查看完整列 →</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[1060px] text-left border-collapse">
               <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
                 <tr>
                   <th className={`${TH} w-11`}>
@@ -1258,6 +1265,7 @@ const HotspotManager: React.FC = () => {
               </tbody>
             </table>
           </div>
+          </>
         )}
 
         <AdminPagination

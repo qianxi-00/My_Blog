@@ -28,11 +28,13 @@ flowchart LR
         SyncDB[("主库 blog.db (WAL) — 同步会话与 24h TTL 清理")]
         WebProxy["内网受控只读代理 /api/v1/agent/internal/web-*"]
         PublicAgent["前台只读小魄罗 arag_agent.py"]
-        Indexer["脱敏索引器 sag2_indexer.py"]
+        PromptLab["只读 Prompt SSE 实验室与润色 (/chat/prompt-*)"]
+        SearchAPI["统一 BM25 只读搜索 GET /api/v1/search"]
+        Indexer["实时增量索引 sync_hook.py + fcntl.flock"]
     end
 
     subgraph CorpusVol["只读脱敏语料卷 (/data/blog/data/sag2)"]
-        SagDB[("sag2_corpus.db (?mode=ro, 零 PII)")]
+        SagDB[("sag2_corpus.db (?mode=ro, journal_mode=DELETE, 零 PII)")]
         DocsMD["docs/*.md + analytics_snapshot.json"]
     end
 
@@ -55,10 +57,14 @@ flowchart LR
     MediaSvc --> SF
     MediaSvc --> SyncDB
 
-    Indexer -->|"只读抽取公开内容"| SagDB
+    Indexer -->|"跨进程锁实时增量 upsert/delete + 每日 03:45 对账"| SagDB
     Indexer --> DocsMD
 
     Client -->|"前台 SSE /api/v1/chat/message/agentic"| PublicAgent
+    Client -->|"Prompt 实验室与润色 SSE (100% 只读)"| PromptLab
+    Client -->|"CommandPalette 单请求 BM25"| SearchAPI
+    SearchAPI -->|"?mode=ro 直查 FTS5"| SagDB
+    PromptLab --> Magpie
     PublicAgent --> SagDB
     PublicAgent --> Jev
     PublicAgent --> Magpie
@@ -98,6 +104,13 @@ flowchart TD
 - **零重依赖可独立移植**：`sag2_retriever.py` 仅依赖 Python 标准库、`jieba` 与 `httpx`/`urllib`（零 SQLAlchemy / FastAPI 依赖），`sandbox/Dockerfile` 可直接拷贝进轻量沙箱容器独立运行。
 - **规范 BrowserRouter 链接**：所有命中结果均返回洁净路径（`/articles/{slug_or_id}`、`/hotspots/{id}`、`/prompts/{id}`、`/forum/threads/{id}`），彻底淘汰历史 Hash 路径。
 
+### 实时增量倒排索引与统一 `/api/v1/search` BM25 检索（v5）
+
+- **全内容写入实时同步（`sync_hook.py`）**：文章（`articles.py`）、热点（`hotspots.py` 及独立写稿容器 `hotspot_pipeline/graph.py` `publish` 节点）、提示词（`prompts.py`）与公开论坛（`forum.py`）在创建、更新、审核或删除时，通过 `schedule_sag2_sync`（按 `(doc_type, doc_id)` 去重合并的后台线程池调度）或 `sync_sag2_document_now` 实时增量更新 `sag2_documents`、`sag2_passages`、`sag2_passages_fts` 与 `sag2_term_stats`。
+- **跨进程写锁与只读沙箱兼容**：`sag2_indexer.py` 通过 `_cross_process_write_lock`（进程内 `_WRITE_LOCK` + 基于 `fcntl.flock` 的 `/data/sag2/.sag2_write.lock` 文件锁）协调 `qianxi-blog`（2 uvicorn workers）与 `qianxi-hotspot-worker` 串行写入；每次提交后强制保持 `PRAGMA journal_mode = DELETE`、`0o644`/`0o755` 全局可读权限（`_ensure_tree_readable`）与 `analytics_snapshot.json` 刷新，保障 `:ro` 挂载的 `qianxi-agent-sandbox` 1–2 秒内即可检索新内容而不触发 WAL 锁冲突。
+- **每日轻量对账与压紧（`sag2-reconcile`）**：每日 `03:45` CST 执行 `python3 -m app.services.sag2.sag2_indexer --reconcile-optimize`，比对 `blog.db` 与 `sag2_corpus.db` 差异 ID、自动补齐漏入库文档、清理已下架内容并执行 FTS5 `optimize`。
+- **统一单请求 BM25 搜索端点**：`GET /api/v1/search?q=&types=article,hotspot,prompt,forum&limit=6` 严格以 `?mode=ro` + `PRAGMA query_only=ON` 直查 `sag2_passages_fts` 倒排索引（附 30s 公共缓存与自动 `db_fallback`），为前端 `CommandPalette` 提供跨四域去重结果与命中片段预览。
+
 ## 4 层物理只读沙箱隔离（`qianxi-agent-sandbox`）
 
 后台 AI 工作台（`/admin/ai-agent`）运行在独立的 `qianxi-agent-sandbox` 容器内，通过四层纵深物理边界确保「即使模型输出完全被诱导，也无法修改站点一比特数据」：
@@ -117,7 +130,7 @@ flowchart TD
    - `PreToolUse` 钩子 `strict_readonly_guard` 实施默认拒绝白名单：仅放行进程内只读 MCP 工具（`mcp__sag2__sag2_search`、`sag2_read_document`、`sag2_corpus_map`、`sag2_site_analytics`）、限定在 `/workspace/corpus` 内的只读文件浏览（`Read`/`Grep`/`Glob`/`LS`），以及无副作用的纯数值验算（`python3 -I -c`）；
    - 当管理员显式开启「联网搜索」开关时，才动态向进程内 MCP 注册 `web_search_live` / `web_fetch_url`，经内网 `http://qianxi-blog:7860/api/v1/agent/internal/web-{search,fetch}`（校验 `X-Sandbox-Token`）代查，沙箱始终**零外部搜索密钥**。
 
-## 双端工具矩阵
+## 双端工具矩阵与 Prompt 工作台联动
 
 ### 前台小魄罗（`arag_agent.py`）
 
@@ -142,6 +155,11 @@ flowchart TD
 | `Read` / `Grep` / `Glob` / `LS` | 只读（限定语料目录） | 在 `/workspace/corpus/docs` 中高效检索与交叉核对 Markdown 文本 |
 | `web_search_live` / `web_fetch_url` | 只读（按需代理） | 仅开启「联网搜索」时经主容器内网代理转发，沙箱零外部密钥 |
 
+### Prompt 工作台只读 SSE 与双 AI 联动（v5）
+
+- **100% 只读流式试跑与优化**：`POST /api/v1/chat/prompt-lab/stream` 与 `POST /api/v1/chat/prompt-optimize/stream` 直连 `magpie` `group/blog-main`（透传原生 `thinking` 开关、受 `_LAB_LIMIT` 限流与 `record_ai_call` 统计），全程零写库工具调用；
+- **双 AI 一键接力**：Prompt 填槽后可直接触发 `poro-ask` 带入前台小魄罗继续多轮追问（移动端自动唤起顶栏小魄罗底抽屉），管理员亦可一键送入 `/admin/ai-agent?prefill=...` 由后台只读工作台结合 SAG2 全站语料深度研读。
+
 ## 多模态解析、双开关、500K 上下文与双向同步
 
 ### 自研多模态解析管线（`chat_media_service.py`）
@@ -158,9 +176,10 @@ flowchart TD
 - **实时 500K 上下文占用仪**：SSE 结束前发射 `context_usage` 帧，实时汇总 `prompt_tokens`、`completion_tokens`、`reasoning_tokens`、`attachment_tokens` 与 `max_context_tokens (500,000)` 占比，前端以环形进度徽标（`<60%` 蓝灰、`60–85%` 琥珀、`>85%` 玫红）与悬停明细展示。
 - **统一折叠交互体验**：双端共享 `ChatReasoningChain` 与 `ChatComposerExtras` 组件，将每轮思考过程、工具调用、SAG2 多跳桥接轨迹与联网卡片收纳进单一可折叠「检索与思考链路总胶囊」（执行中自动展开、正文输出或完结后自动收起），同时支持全局「全部展开/收起」与单条长消息独立折叠。
 
-### 登录双向同步 & 匿名 24 小时物理清除
+### 登录双向同步、DeepSeek 风格时间分组与匿名 24 小时物理清除
 
 - **登录用户永久双向同步**：登录后在小魄罗产生的会话（完整保存 `thinking_content`、`tool_trace_json`、`attachments_json`、`token_usage_json`）永久入库，跨设备经 `GET /api/v1/chat/sessions/mine` 同步，并与 `/user` 个人中心联动一键唤醒续聊。
+- **DeepSeek 风格时间分组与批量治理（v5）**：前后台会话列表统一按本地自然日划分为 **`今天 / 近 7 天 / 近一个月 / 近一年 / 更早`** 5 档时间分组（`sessionBuckets.ts` 与后端时区偏移严格对齐），支持按时间段筛选以及按勾选、按时间分组、按无用/空会话批量删除。
 - **管理员前后台无缝互通 + 社区只读审计**：`/admin/ai-agent` 左侧边栏分设「我的工作台（`scope=mine`）」与「社区用户对话（`scope=community`）」。管理员本人在前台小魄罗发起的对话自动标 `前台同步` 进入后台侧边栏并可双向续聊；社区登录用户的同步对话仅以严格只读审计模式供站长查看。
 - **未登录访客 24 小时物理清除**：未登录会话与上传附件自动标记 `is_ephemeral=True, expires_at=now+24h`，由后端定时清理协程（每 30 分钟运行 `purge_expired_ephemeral_data()`）满期后同步物理删除磁盘文件与数据库记录。
 
@@ -178,7 +197,7 @@ flowchart TD
 
 ## 流式通道、QA 缓存与 XSS 防线
 
-- **真 SSE 单通道**：前台对话统一走 `/api/v1/chat/message/agentic`（`text/event-stream`，受 `asyncio.Semaphore(8)` 与 IP 限流保护）；`nginx` `/api/` 保持 `proxy_buffering off`。
+- **真 SSE 单通道**：前台对话统一走 `/api/v1/chat/message/agentic`，Prompt 实验室与润色走 `/api/v1/chat/prompt-{lab,optimize}/stream`（`text/event-stream`，受并发与限流保护）；`nginx` `/api/` 保持 `proxy_buffering off`。
 - **QA 一级精确缓存与证据警示门**：同题归一化 SHA-256 精确命中直接零延迟回放（双条件写入 + 7 天 TTL 自愈）；使用检索却未引用站内来源时自动推送 `evidence_warning` 诚实信号。
 - **XSS 硬边界**：所有 AI 输出、评论、论坛与 Prompt 渲染默认 `allowHtml=false` 并经 `rehype-sanitize` 白名单消毒。
 

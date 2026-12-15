@@ -368,7 +368,7 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="p-6 md:p-7 flex flex-col justify-between gap-5">
+        <div className="p-4 sm:p-6 md:p-7 flex flex-col justify-between gap-5 min-w-0">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <span className="inline-flex items-center rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 px-2 py-0.5 font-semibold tabular-nums">
@@ -387,11 +387,11 @@ const HotspotTop3Carousel: React.FC<HotspotTop3CarouselProps> = ({ items }) => {
                 to={`/hotspots/${activeItem.id}`}
                 onMouseEnter={() => prefetchHotspotDetail(activeItem.id)}
                 onFocus={() => prefetchHotspotDetail(activeItem.id)}
-                className="block text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors leading-snug"
+                className="block text-lg sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors leading-snug break-words"
               >
                 {activeItem.title}
               </Link>
-              <p className="text-sm leading-7 text-slate-600 dark:text-slate-400 max-w-3xl">
+              <p className="text-sm leading-7 text-slate-600 dark:text-slate-400 max-w-3xl break-words">
                 {activeItem.summary || '这条热点暂无摘要，点击进入详情页查看完整内容。'}
               </p>
             </div>
@@ -498,9 +498,9 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
       className="bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 md:p-5 space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">时段</span>
-          <div className="inline-flex p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2 max-w-full">
+          <span className="text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0">时段</span>
+          <div className="inline-flex max-w-full overflow-x-auto p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800">
             {([
               { value: 'all', label: '全部' },
               { value: 'today', label: '今天' },
@@ -511,7 +511,7 @@ const HotspotFilters: React.FC<HotspotFiltersProps> = ({
                 key={option.value}
                 type="button"
                 onClick={() => onTimeRangeChange(option.value)}
-                className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+                className={`shrink-0 whitespace-nowrap px-2.5 sm:px-3 py-1 rounded-md text-xs font-medium transition-colors ${
                   timeRange === option.value
                     ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -999,14 +999,14 @@ const HotspotsList: React.FC = () => {
   );
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 md:py-10 space-y-5 sm:space-y-6">
       {/* Editorial Hero (Full Light/Dark Parity) */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
-          <div className="space-y-3 min-w-0">
-            <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
+        <div className="p-4 sm:p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-5 sm:gap-6">
+          <div className="space-y-2.5 sm:space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono uppercase tracking-[0.12em] sm:tracking-[0.14em] text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1.5">
-                <Icons.TrendingUp className="w-3.5 h-3.5 text-primary-500" />
+                <Icons.TrendingUp className="w-3.5 h-3.5 text-primary-500 shrink-0" />
                 HOTSPOTS · 每日技术热点
               </span>
               <span className="text-slate-300 dark:text-slate-700">/</span>
@@ -1014,7 +1014,7 @@ const HotspotsList: React.FC = () => {
                 {dateRangeLabel}
               </span>
             </div>
-            <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+            <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words">
               每日精选 AI 论文与工程热点
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-2xl">
@@ -1031,12 +1031,12 @@ const HotspotsList: React.FC = () => {
             ].map((stat) => (
               <div
                 key={stat.label}
-                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-3"
+                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3 sm:px-3.5 py-2.5 sm:py-3 min-w-0"
               >
-                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
                   {stat.label}
                 </div>
-                <div className="mt-1 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
+                <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
                   {stat.value}
                 </div>
               </div>
@@ -1044,8 +1044,8 @@ const HotspotsList: React.FC = () => {
           </div>
         </div>
 
-        <div className="px-6 md:px-8 py-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+        <div className="px-4 sm:px-6 md:px-8 py-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span className="inline-flex items-center gap-1.5">
               <Icons.Folder className="w-3.5 h-3.5 text-slate-400" />
               标准分类 {categoryStats.length}
@@ -1094,7 +1094,7 @@ const HotspotsList: React.FC = () => {
       {!selectedSeriesKey && <HotspotTop3Carousel items={featuredItems} />}
 
       {selectedSeriesKey && (
-        <section className="rounded-xl border border-primary-200/80 dark:border-primary-500/30 bg-primary-50/70 dark:bg-primary-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <section className="rounded-xl border border-primary-200/80 dark:border-primary-500/30 bg-primary-50/70 dark:bg-primary-500/10 px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-primary-700 dark:text-primary-300">
               <Icons.BookOpen className="w-4 h-4 shrink-0" />
@@ -1140,7 +1140,7 @@ const HotspotsList: React.FC = () => {
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 items-start">
-        <section className="lg:col-span-3 space-y-4">
+        <section className="lg:col-span-3 min-w-0 space-y-4">
           {loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
               {Array.from({ length: 6 }).map((_, idx) => (
@@ -1206,11 +1206,11 @@ const HotspotsList: React.FC = () => {
                       key={item.id}
                       onMouseEnter={() => prefetchHotspotDetail(item.id)}
                       onFocus={() => prefetchHotspotDetail(item.id)}
-                      className="group card-lift bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-5 flex flex-col justify-between gap-3.5"
+                      className="cv-auto group card-lift bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 sm:p-5 flex flex-col justify-between gap-3.5 min-w-0"
                     >
-                      <div className="space-y-3">
+                      <div className="space-y-3 min-w-0">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <div className="flex items-center gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                             {item.lesson_order != null ? (
                               <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900">
                                 第 {item.lesson_order} 讲
@@ -1239,7 +1239,7 @@ const HotspotsList: React.FC = () => {
                           </span>
                         </div>
 
-                        <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                        <h2 className="text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words">
                           <Link
                             to={`/hotspots/${item.id}`}
                             className="text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 no-underline hover:no-underline transition-colors"

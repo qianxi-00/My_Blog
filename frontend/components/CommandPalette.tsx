@@ -60,10 +60,10 @@ interface PaletteItem {
 }
 
 interface RemoteResults {
-  articles: Array<{ id: number; title: string; summary?: string; category?: string }>;
-  hotspots: Array<{ id: number; title: string; summary?: string; primary_category?: string; heat_score?: number }>;
-  prompts: Array<{ id: number; title: string; description?: string; category?: string }>;
-  threads: Array<{ id: number; title: string; category_name?: string | null; reply_count?: number }>;
+  articles: Array<{ id: number; title: string; summary?: string; snippet?: string; category?: string }>;
+  hotspots: Array<{ id: number; title: string; summary?: string; snippet?: string; primary_category?: string; category?: string; heat_score?: number }>;
+  prompts: Array<{ id: number; title: string; description?: string; snippet?: string; category?: string }>;
+  threads: Array<{ id: number; title: string; snippet?: string; category_name?: string | null; reply_count?: number }>;
 }
 
 const EMPTY_REMOTE: RemoteResults = {
@@ -71,6 +71,12 @@ const EMPTY_REMOTE: RemoteResults = {
   hotspots: [],
   prompts: [],
   threads: [],
+};
+
+const cleanSnippet = (raw?: string | null): string | undefined => {
+  if (!raw) return undefined;
+  const cleaned = raw.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned || undefined;
 };
 
 // 模块级懒加载缓存：整个会话最多请求一次 /data/ai-feed.json
@@ -186,7 +192,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     };
   }, [open]);
 
-  // 220ms 防抖并行检索后端 4 个接口
+  // 220ms 防抖单请求统一 BM25 倒排检索（GET /api/v1/search），仅当接口返回 404 时优雅回退旧 4 接口
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
@@ -199,35 +205,61 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
 
     setSearching(true);
     const seq = ++reqSeqRef.current;
+    const controller = new AbortController();
 
     const timer = window.setTimeout(async () => {
-      const [articlesRes, hotspotsRes, promptsRes, threadsRes] = await Promise.allSettled([
-        api.get('/articles', { params: { search: trimmed, page_size: 5, status: 'published' } }),
-        api.get('/hotspots', { params: { q: trimmed, page_size: 5, status: 'published' } }),
-        api.get('/prompts', { params: { search: trimmed, page_size: 4 } }),
-        api.get('/forum/threads', { params: { q: trimmed, page_size: 4 } }),
-      ]);
+      try {
+        const res = await api.get('/search', {
+          params: { q: trimmed, limit: 6 },
+          signal: controller.signal,
+        });
+        if (seq !== reqSeqRef.current) return;
+        const payload = res.data?.data ?? res.data ?? {};
+        setRemote({
+          articles: Array.isArray(payload.articles) ? payload.articles : [],
+          hotspots: Array.isArray(payload.hotspots) ? payload.hotspots : [],
+          prompts: Array.isArray(payload.prompts) ? payload.prompts : [],
+          threads: Array.isArray(payload.threads) ? payload.threads : [],
+        });
+      } catch (err: any) {
+        if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+        if (err?.response?.status === 404) {
+          const [articlesRes, hotspotsRes, promptsRes, threadsRes] = await Promise.allSettled([
+            api.get('/articles', { params: { search: trimmed, page_size: 5, status: 'published' }, signal: controller.signal }),
+            api.get('/hotspots', { params: { q: trimmed, page_size: 5, status: 'published' }, signal: controller.signal }),
+            api.get('/prompts', { params: { search: trimmed, page_size: 4 }, signal: controller.signal }),
+            api.get('/forum/threads', { params: { q: trimmed, page_size: 4 }, signal: controller.signal }),
+          ]);
+          if (controller.signal.aborted || seq !== reqSeqRef.current) return;
 
-      if (seq !== reqSeqRef.current) return;
+          const pickList = (r: PromiseSettledResult<any>) => {
+            if (r.status !== 'fulfilled') return [];
+            const data = r.value?.data;
+            if (Array.isArray(data?.data)) return data.data;
+            if (Array.isArray(data)) return data;
+            return [];
+          };
 
-      const pickList = (res: PromiseSettledResult<any>) => {
-        if (res.status !== 'fulfilled') return [];
-        const data = res.value?.data;
-        if (Array.isArray(data?.data)) return data.data;
-        if (Array.isArray(data)) return data;
-        return [];
-      };
-
-      setRemote({
-        articles: pickList(articlesRes),
-        hotspots: pickList(hotspotsRes),
-        prompts: pickList(promptsRes),
-        threads: pickList(threadsRes),
-      });
-      setSearching(false);
+          setRemote({
+            articles: pickList(articlesRes),
+            hotspots: pickList(hotspotsRes),
+            prompts: pickList(promptsRes),
+            threads: pickList(threadsRes),
+          });
+        } else {
+          setRemote(EMPTY_REMOTE);
+        }
+      } finally {
+        if (seq === reqSeqRef.current) {
+          setSearching(false);
+        }
+      }
     }, 220);
 
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [open, query]);
 
   // 快捷导航与动作
@@ -411,7 +443,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       id: `article-${a.id}`,
       group: '文章',
       title: a.title,
-      subtitle: a.summary,
+      subtitle: cleanSnippet(a.snippet) || a.summary,
       badge: a.category || '文章',
       icon: <FileText className="w-4 h-4" />,
       onSelect: () => go(`/articles/${a.id}`),
@@ -421,8 +453,8 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       id: `hotspot-${h.id}`,
       group: 'AI 热点',
       title: h.title,
-      subtitle: h.summary,
-      badge: h.primary_category || '热点',
+      subtitle: cleanSnippet(h.snippet) || h.summary,
+      badge: h.primary_category || h.category || '热点',
       icon: <TrendingUp className="w-4 h-4" />,
       onSelect: () => go(`/hotspots/${h.id}`),
     }));
@@ -431,21 +463,25 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       id: `prompt-${p.id}`,
       group: '提示词',
       title: p.title,
-      subtitle: p.description,
+      subtitle: cleanSnippet(p.snippet) || p.description,
       badge: p.category,
       icon: <Sparkles className="w-4 h-4" />,
       onSelect: () => go(`/prompts/${p.id}`),
     }));
 
-    const threadItems: PaletteItem[] = remote.threads.map((t) => ({
-      id: `thread-${t.id}`,
-      group: '论坛讨论',
-      title: t.title,
-      subtitle: t.category_name ? `版块：${t.category_name}` : undefined,
-      badge: t.reply_count != null ? `${t.reply_count} 回复` : undefined,
-      icon: <MessageSquare className="w-4 h-4" />,
-      onSelect: () => go(`/forum/threads/${t.id}`),
-    }));
+    const threadItems: PaletteItem[] = remote.threads.map((t) => {
+      const cleaned = cleanSnippet(t.snippet);
+      const distinctSnippet = cleaned && cleaned !== t.title.trim() ? cleaned : undefined;
+      return {
+        id: `thread-${t.id}`,
+        group: '论坛讨论',
+        title: t.title,
+        subtitle: distinctSnippet || (t.category_name ? `版块：${t.category_name}` : undefined),
+        badge: t.reply_count != null ? `${t.reply_count} 回复` : t.category_name || undefined,
+        icon: <MessageSquare className="w-4 h-4" />,
+        onSelect: () => go(`/forum/threads/${t.id}`),
+      };
+    });
 
     const aiFeedMatches: PaletteItem[] = aiFeed
       .filter((entry) =>
@@ -553,7 +589,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-start justify-center px-4 pt-[10vh] sm:pt-[12vh]"
+      className="fixed inset-0 z-[70] flex items-start justify-center px-3 pt-[8vh] sm:px-4 sm:pt-[12vh]"
       role="dialog"
       aria-modal="true"
       aria-label="全站命令与搜索面板"
@@ -566,9 +602,9 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       />
 
       {/* Palette Window */}
-      <div className="relative z-10 w-full max-w-2xl rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[76vh]">
+      <div className="relative z-10 w-full max-w-2xl rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden flex flex-col max-h-[82vh] sm:max-h-[76vh]">
         {/* Search Input Header */}
-        <div className="flex items-center gap-3 px-4 py-3.5 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="flex items-center gap-2.5 sm:gap-3 px-3 sm:px-4 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-slate-800">
           {searching ? (
             <Loader2 className="w-4 h-4 text-primary-500 animate-spin shrink-0" />
           ) : (
@@ -582,8 +618,8 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="搜索文章、AI 热点、情报动态、提示词、论坛或命令..."
-            className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
+            placeholder="搜索文章、热点、提示词、论坛或命令..."
+            className="flex-1 min-w-0 bg-transparent text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
             autoComplete="off"
             spellCheck={false}
           />
@@ -596,18 +632,26 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                 inputRef.current?.focus();
               }}
               aria-label="清空搜索"
-              className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 sm:p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭搜索面板"
+            className="sm:hidden shrink-0 px-2 py-1 rounded-md text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            取消
+          </button>
           <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[10px] font-medium text-slate-400 dark:text-slate-400">
             ESC
           </kbd>
         </div>
 
         {/* Results */}
-        <div ref={listRef} className="flex-1 overflow-y-auto py-2 px-2 space-y-3">
+        <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden py-2 px-1.5 sm:px-2 space-y-3">
           {grouped.length === 0 ? (
             <div className="py-12 px-4 text-center">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -638,7 +682,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                         data-cmd-index={item.flatIndex}
                         onMouseEnter={() => setActiveIndex(item.flatIndex)}
                         onClick={item.onSelect}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-3 transition-colors duration-100 ${
+                        className={`w-full min-h-[44px] text-left px-2.5 py-2.5 sm:py-2 rounded-lg flex items-center gap-2.5 sm:gap-3 transition-colors duration-100 ${
                           isActive
                             ? 'bg-primary-50/90 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300'
                             : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -654,7 +698,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                           {item.icon}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-1.5 sm:gap-2">
                             <span className="text-sm font-medium truncate">{item.title}</span>
                             {item.external && (
                               <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
@@ -674,7 +718,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                         </div>
                         {item.badge && (
                           <span
-                            className={`shrink-0 px-2 py-0.5 rounded text-[11px] font-medium tabular-nums border ${
+                            className={`shrink-0 max-w-[92px] sm:max-w-[140px] truncate px-1.5 sm:px-2 py-0.5 rounded text-[11px] font-medium tabular-nums border ${
                               isActive
                                 ? 'border-primary-200/80 dark:border-primary-500/30 bg-white/80 dark:bg-slate-900/80 text-primary-700 dark:text-primary-300'
                                 : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-500 dark:text-slate-400'
@@ -693,8 +737,8 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         </div>
 
         {/* Footer Hints */}
-        <div className="px-4 py-2.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
-          <div className="flex items-center gap-3">
+        <div className="px-3 sm:px-4 py-2 sm:py-2.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+          <div className="hidden sm:flex items-center gap-3 shrink-0">
             <span className="inline-flex items-center gap-1">
               <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px]">↑</kbd>
               <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px]">↓</kbd>
@@ -707,7 +751,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               打开
             </span>
           </div>
-          <span className="tabular-nums">全站检索 · 篇文章 / 热点 / 情报 / 提示词 / 论坛</span>
+          <span className="tabular-nums truncate">全站倒排检索 · 文章 / 热点 / 情报 / 提示词 / 论坛</span>
         </div>
       </div>
     </div>

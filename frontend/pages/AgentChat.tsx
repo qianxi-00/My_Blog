@@ -9,7 +9,9 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useLocation } from 'react-router-dom';
 import {
+  CheckSquare,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -50,6 +52,7 @@ import {
   Sag2Trace,
   ToolTraceRecord,
   WebSearchResultItem,
+  batchDeleteAgentSessions,
   deleteAgentSession,
   extractSag2Trace,
   extractWebResults,
@@ -72,6 +75,15 @@ import {
   formatCompactTokens,
   useChatAttachments,
 } from '../components/chat/ChatComposerExtras';
+import {
+  SESSION_BUCKET_LABELS,
+  SESSION_FILTER_OPTIONS,
+  SessionBatchDeleteBucket,
+  SessionTimeFilter,
+  getLocalTzOffsetMinutes,
+  groupSessionsByTime,
+  parseSessionDate,
+} from '../utils/sessionBuckets';
 
 interface Turn {
   key: string;
@@ -158,38 +170,14 @@ const PROSE: string = [
   '[&_img]:my-3.5 [&_img]:rounded-lg',
 ].join(' ');
 
-const groupSessions = (sessions: AgentSession[]) => {
-  const startOfToday = new Date();
-  startOfToday.setHours(0, 0, 0, 0);
-  const startOfYesterday = new Date(startOfToday);
-  startOfYesterday.setDate(startOfYesterday.getDate() - 1);
-  const startOf7 = new Date(startOfToday);
-  startOf7.setDate(startOf7.getDate() - 6);
-
-  const groups: { label: string; items: AgentSession[] }[] = [
-    { label: '今天', items: [] },
-    { label: '昨天', items: [] },
-    { label: '近 7 天', items: [] },
-    { label: '更早', items: [] },
-  ];
-
-  for (const s of sessions) {
-    const t = new Date(s.updated_at || s.created_at).getTime();
-    if (t >= startOfToday.getTime()) groups[0].items.push(s);
-    else if (t >= startOfYesterday.getTime()) groups[1].items.push(s);
-    else if (t >= startOf7.getTime()) groups[2].items.push(s);
-    else groups[3].items.push(s);
-  }
-  return groups.filter((g) => g.items.length > 0);
-};
-
 const relTime = (iso?: string) => {
-  if (!iso) return '';
-  const diff = Date.now() - new Date(iso).getTime();
+  const dt = parseSessionDate(iso);
+  if (!dt) return '';
+  const diff = Date.now() - dt.getTime();
   if (diff < 60_000) return '刚刚';
   if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`;
-  return new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+  return dt.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 };
 
 const isSessionReadOnly = (session?: AgentSession | null): boolean =>
@@ -219,11 +207,19 @@ const mergeUniqueWebResults = (
 const AgentChat: React.FC = () => {
   const { showToast } = useToast();
   const { confirm, confirmDialog } = useConfirm();
+  const location = useLocation();
+  const initialPrefillRef = useRef(
+    Boolean(new URLSearchParams(window.location.search).get('prefill')?.trim())
+  );
 
   const [scope, setScope] = useState<AgentSessionScope>('mine');
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
+  const [timeFilter, setTimeFilter] = useState<SessionTimeFilter>('all');
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [activeSessionDetail, setActiveSessionDetail] = useState<AgentSession | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -308,7 +304,15 @@ const AgentChat: React.FC = () => {
         (s.owner_display_name || s.display_name || '').toLowerCase().includes(kw)
     );
   }, [sessions, keyword]);
-  const groups = useMemo(() => groupSessions(filtered), [filtered]);
+  const groups = useMemo(() => groupSessionsByTime(filtered, timeFilter), [filtered, timeFilter]);
+  const visibleDeletableIds = useMemo(
+    () =>
+      groups
+        .flatMap((g) => g.items)
+        .filter((s) => !isSessionReadOnly(s))
+        .map((s) => s.id),
+    [groups]
+  );
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeId) || activeSessionDetail,
@@ -579,7 +583,9 @@ const AgentChat: React.FC = () => {
             setRuntimeMode('sandbox');
           }
         }
-        if (data.length > 0) await loadSession(data[0].id, 'mine');
+        if (data.length > 0 && !initialPrefillRef.current) {
+          await loadSession(data[0].id, 'mine');
+        }
       } catch (error) {
         showToast(errorText(error, '加载会话列表失败'), 'error');
       }
@@ -587,11 +593,62 @@ const AgentChat: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // 读取 URL ?prefill=...（如从 Prompt 详情页「送入后台只读工作台」跳转过来）
+  useEffect(() => {
+    const rawSearch = location.search || window.location.search;
+    if (!rawSearch) return;
+    const params = new URLSearchParams(rawSearch);
+    const prefill = params.get('prefill');
+    if (!prefill || !prefill.trim()) return;
+
+    if (scope !== 'mine') {
+      setScope('mine');
+      void refreshSessions('mine');
+    }
+
+    // 若当前无对话或处于社区只读审计视图，切入干净新草稿
+    if (turns.length === 0 || scope === 'community' || activeId === null) {
+      setActiveId(null);
+      setActiveSessionDetail(null);
+      setTurns([]);
+      setContextUsage(null);
+      setAllCollapsed(false);
+      setChainForceExpanded(null);
+      setMsgForceCollapsed(null);
+    }
+
+    setInput(prefill);
+    setMobileDrawerOpen(false);
+    showToast('已带入预填 Prompt，可直接发送或补充问题', 'info');
+
+    // 清理 URL 中的 prefill 参数，避免刷新页面重复填入
+    params.delete('prefill');
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+    try {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    } catch {
+      // ignore history API restriction
+    }
+
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.search]);
+
   const handleSwitchScope = async (nextScope: AgentSessionScope) => {
     if (nextScope === scope) return;
     abortRef.current?.abort();
     setScope(nextScope);
     setKeyword('');
+    setTimeFilter('all');
+    setBatchMode(false);
+    setSelectedIds(new Set());
     setActiveId(null);
     setActiveSessionDetail(null);
     setTurns([]);
@@ -919,6 +976,101 @@ const AgentChat: React.FC = () => {
     }
   };
 
+  const allVisibleSelected =
+    visibleDeletableIds.length > 0 && visibleDeletableIds.every((id) => selectedIds.has(id));
+
+  const toggleSelectSession = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisible = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allVisibleSelected) {
+        visibleDeletableIds.forEach((id) => next.delete(id));
+      } else {
+        visibleDeletableIds.forEach((id) => next.add(id));
+      }
+      return next;
+    });
+  };
+
+  const handleBatchDeleteSelected = async () => {
+    if (scope === 'community') return;
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    const ok = await confirm({
+      title: '批量删除会话',
+      message: `确定删除已勾选的 ${ids.length} 条会话吗？包含前台双向同步会话的将同时从两端移除，删除后无法恢复。`,
+      confirmText: `删除 ${ids.length} 条`,
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      const res = await batchDeleteAgentSessions({
+        session_ids: ids,
+        tz_offset_minutes: getLocalTzOffsetMinutes(),
+      });
+      const deletedSet = new Set(res.deleted_ids);
+      const data = await refreshSessions(scope);
+      setSelectedIds(new Set());
+      setBatchMode(false);
+      showToast(res.message || `已批量删除 ${res.deleted_count} 条会话`, 'success');
+      if (activeId && deletedSet.has(activeId)) {
+        if (data.length > 0) await loadSession(data[0].id, scope);
+        else startNew();
+      }
+    } catch (error) {
+      showToast(errorText(error, '批量删除失败'), 'error');
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
+  const handleBatchDeleteBucket = async (bucket: SessionBatchDeleteBucket, countHint?: number) => {
+    if (scope === 'community') return;
+    const label = SESSION_BUCKET_LABELS[bucket];
+    const ok = await confirm({
+      title: `批量清理「${label}」`,
+      message:
+        countHint !== undefined
+          ? `确定批量删除「${label}」中的 ${countHint} 条会话吗？（不会触碰社区用户只读会话，删除后无法恢复）`
+          : `确定批量清理「${label}」中的全部会话吗？（不会触碰社区用户只读会话，删除后无法恢复）`,
+      confirmText: '确认清理',
+      danger: true,
+    });
+    if (!ok) return;
+    setBatchDeleting(true);
+    try {
+      const res = await batchDeleteAgentSessions({
+        bucket,
+        tz_offset_minutes: getLocalTzOffsetMinutes(),
+      });
+      const deletedSet = new Set(res.deleted_ids);
+      const data = await refreshSessions(scope);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        deletedSet.forEach((id) => next.delete(id));
+        return next;
+      });
+      showToast(res.message || `已清理 ${res.deleted_count} 条会话`, 'success');
+      if (activeId && deletedSet.has(activeId)) {
+        if (data.length > 0) await loadSession(data[0].id, scope);
+        else startNew();
+      }
+    } catch (error) {
+      showToast(errorText(error, '批量清理失败'), 'error');
+    } finally {
+      setBatchDeleting(false);
+    }
+  };
+
   const commitRename = async (id: string) => {
     const title = renamingText.trim();
     setRenamingId(null);
@@ -1137,30 +1289,155 @@ const AgentChat: React.FC = () => {
             className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 transition-colors"
           />
         </div>
+
+        {/* 时间分类筛选条（参考 DeepSeek 官网：今天 / 近7天 / 近1月 / 近1年） */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {SESSION_FILTER_OPTIONS.map((opt) => {
+            const active = timeFilter === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setTimeFilter(opt.key)}
+                className={`shrink-0 px-2 py-1 rounded-md text-[10.5px] font-medium border transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                    : 'bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-slate-200/80 dark:border-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* 批量管理入口与操作条（仅「我的工作台」，社区只读审计绝不出现删除入口） */}
+        {scope === 'mine' && sessions.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setBatchMode((prev) => {
+                    if (prev) setSelectedIds(new Set());
+                    return !prev;
+                  });
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                  batchMode
+                    ? 'border-sky-500 bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                    : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <CheckSquare className="w-3 h-3" />
+                <span>{batchMode ? '退出批量' : '批量删除'}</span>
+              </button>
+
+              {timeFilter !== 'all' ? (
+                <button
+                  type="button"
+                  disabled={batchDeleting || visibleDeletableIds.length === 0}
+                  onClick={() =>
+                    void handleBatchDeleteBucket(timeFilter, visibleDeletableIds.length)
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 disabled:opacity-40 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>清空{SESSION_BUCKET_LABELS[timeFilter]}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={batchDeleting}
+                  onClick={() => void handleBatchDeleteBucket('empty_or_untitled')}
+                  title="清理标题为“新对话”或空消息的无用会话"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-40 transition-colors"
+                >
+                  <span>清理空会话</span>
+                </button>
+              )}
+            </div>
+
+            {batchMode && (
+              <div className="flex items-center justify-between gap-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                >
+                  {allVisibleSelected ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-sky-500" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  <span>{allVisibleSelected ? '取消全选' : `全选 (${visibleDeletableIds.length})`}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0 || batchDeleting}
+                  onClick={() => void handleBatchDeleteSelected()}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-medium disabled:opacity-40 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>删除 ({selectedIds.size})</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-2 py-2">
         {groups.length === 0 && (
-          <div className="text-center text-xs text-slate-400 dark:text-slate-500 py-10 px-2">
-            {sessionsLoading
-              ? '正在加载会话…'
-              : keyword
-                ? '没有匹配的会话'
-                : scope === 'community'
-                  ? '暂无已登录社区用户的同步对话'
-                  : '暂无历史研读记录'}
+          <div className="text-center text-xs text-slate-400 dark:text-slate-500 py-10 px-2 space-y-2">
+            <p>
+              {sessionsLoading
+                ? '正在加载会话…'
+                : keyword || timeFilter !== 'all'
+                  ? '当前筛选条件下暂无会话'
+                  : scope === 'community'
+                    ? '暂无已登录社区用户的同步对话'
+                    : '暂无历史研读记录'}
+            </p>
+            {timeFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setTimeFilter('all')}
+                className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+              >
+                查看全部时间段
+              </button>
+            )}
           </div>
         )}
         {groups.map((group) => (
-          <div key={group.label} className="mb-3">
-            <div className="px-2 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
-              {group.label}
+          <div key={group.key} className="mb-3">
+            <div className="group/hdr flex items-center justify-between gap-2 px-2 py-1">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                <span>{group.label}</span>
+                <span className="font-mono text-[10px] opacity-75 tabular-nums">
+                  {group.items.length}
+                </span>
+              </div>
+              {scope === 'mine' && (
+                <button
+                  type="button"
+                  disabled={batchDeleting}
+                  onClick={() => void handleBatchDeleteBucket(group.key, group.items.length)}
+                  title={`批量删除「${group.label}」内的全部会话`}
+                  className="opacity-70 sm:opacity-0 sm:group-hover/hdr:opacity-100 focus:opacity-100 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-all"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                  <span>清空</span>
+                </button>
+              )}
             </div>
             <div className="space-y-0.5">
               {group.items.map((session) => {
                 const isActive = session.id === activeId;
                 const isFrontendSync = session.source === 'frontend_sync';
                 const isReadOnly = isSessionReadOnly(session);
+                const isChecked = selectedIds.has(session.id);
                 const ownerLabel =
                   session.owner_display_name ||
                   session.owner_username ||
@@ -1171,9 +1448,11 @@ const AgentChat: React.FC = () => {
                   <div
                     key={session.id}
                     className={`group relative rounded-lg transition-colors ${
-                      isActive
-                        ? 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white'
-                        : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      batchMode && isChecked
+                        ? 'bg-sky-50/90 dark:bg-sky-500/15 ring-1 ring-sky-400/60'
+                        : isActive
+                          ? 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-white'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
                   >
                     {renamingId === session.id ? (
@@ -1192,41 +1471,58 @@ const AgentChat: React.FC = () => {
                       <>
                         <button
                           type="button"
-                          onClick={() => void loadSession(session.id, scope)}
-                          className="w-full text-left px-2.5 py-2 block"
+                          onClick={() => {
+                            if (batchMode && !isReadOnly) {
+                              toggleSelectSession(session.id);
+                            } else {
+                              void loadSession(session.id, scope);
+                            }
+                          }}
+                          className="w-full text-left px-2.5 py-2 flex items-start gap-2"
                         >
-                          <div className="flex items-center gap-1.5 pr-10">
-                            <span
-                              className={`text-[12.5px] truncate ${
-                                isActive
-                                  ? 'font-medium text-slate-900 dark:text-slate-50'
-                                  : 'text-slate-600 dark:text-slate-300'
-                              }`}
-                            >
-                              {session.title || '新对话'}
+                          {batchMode && !isReadOnly && (
+                            <span className="mt-0.5 shrink-0 text-slate-400">
+                              {isChecked ? (
+                                <CheckSquare className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                              ) : (
+                                <Square className="w-3.5 h-3.5" />
+                              )}
                             </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
-                            {isFrontendSync && (
-                              <span className="inline-flex items-center rounded border border-sky-200/80 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
-                                前台同步
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 pr-10">
+                              <span
+                                className={`text-[12.5px] truncate ${
+                                  isActive
+                                    ? 'font-medium text-slate-900 dark:text-slate-50'
+                                    : 'text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {session.title || '新对话'}
                               </span>
-                            )}
-                            {isReadOnly && ownerLabel && (
-                              <span className="inline-flex items-center gap-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600 dark:text-slate-300 max-w-[100px] truncate">
-                                @{ownerLabel}
-                              </span>
-                            )}
-                            <span>{relTime(session.updated_at || session.created_at)}</span>
-                            {session.message_count ? <span>· {session.message_count} 条</span> : null}
-                            {session.last_context_tokens && session.last_context_tokens > 0 ? (
-                              <span className="font-mono">
-                                · {formatCompactTokens(session.last_context_tokens)}
-                              </span>
-                            ) : null}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                              {isFrontendSync && (
+                                <span className="inline-flex items-center rounded border border-sky-200/80 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+                                  前台同步
+                                </span>
+                              )}
+                              {isReadOnly && ownerLabel && (
+                                <span className="inline-flex items-center gap-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600 dark:text-slate-300 max-w-[100px] truncate">
+                                  @{ownerLabel}
+                                </span>
+                              )}
+                              <span>{relTime(session.updated_at || session.created_at)}</span>
+                              {session.message_count ? <span>· {session.message_count} 条</span> : null}
+                              {session.last_context_tokens && session.last_context_tokens > 0 ? (
+                                <span className="font-mono">
+                                  · {formatCompactTokens(session.last_context_tokens)}
+                                </span>
+                              ) : null}
+                            </div>
                           </div>
                         </button>
-                        {!isReadOnly && (
+                        {!isReadOnly && !batchMode && (
                           <div className="absolute right-1.5 top-1.5 hidden group-hover:flex items-center gap-0.5">
                             <button
                               type="button"
@@ -1279,7 +1575,7 @@ const AgentChat: React.FC = () => {
     activeSession?.username;
 
   return (
-    <div className="h-[calc(100vh-80px)] rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden flex">
+    <div className="h-[calc(100dvh-76px)] sm:h-[calc(100vh-80px)] w-full max-w-full min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden flex">
       {/* 桌面端会话侧栏 */}
       <aside
         className={`hidden md:flex ${
@@ -1326,14 +1622,14 @@ const AgentChat: React.FC = () => {
         )}
 
       {/* 右侧主工作台 */}
-      <main className="flex-1 flex flex-col min-w-0 bg-slate-50/50 dark:bg-slate-950">
+      <main className="flex-1 flex flex-col min-w-0 max-w-full bg-slate-50/50 dark:bg-slate-950">
         {/* 顶部安全与引擎状态栏 */}
-        <header className="px-4 sm:px-5 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md shrink-0 space-y-2">
-          <div className="flex items-center gap-2.5">
+        <header className="px-3 sm:px-5 py-2.5 sm:py-3 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md shrink-0 space-y-2">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileDrawerOpen(true)}
-              className="md:hidden p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="md:hidden shrink-0 p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
               title="历史会话"
             >
               <History className="w-4 h-4" />
@@ -1344,26 +1640,26 @@ const AgentChat: React.FC = () => {
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-50 truncate">
+              <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-50 truncate max-w-full">
                   {activeSession?.title || (turns.length ? '只读知识研读' : 'Agentic-SAG2 只读知识工作台')}
                 </h1>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] sm:text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25 shrink-0 whitespace-nowrap">
                   <Lock className="w-2.5 h-2.5" />
                   只读隔离
                 </span>
                 {activeSession?.source === 'frontend_sync' && (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25">
-                    前台同步 · 双向续聊
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10.5px] sm:text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25 shrink-0 whitespace-nowrap">
+                    前台同步
                   </span>
                 )}
               </div>
-              <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              <p className="text-[11px] sm:text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                 Claude Code SDK · 只读沙箱已隔离 · SAG2 零向量超图引擎 · 500K 上下文
               </p>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               {/* 顶部全局「全部收起 / 全部展开」 */}
               {turns.length > 0 && (
                 <button
@@ -1526,9 +1822,9 @@ const AgentChat: React.FC = () => {
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
-            className="border-t border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md"
+            className="border-t border-slate-200/80 dark:border-slate-800 px-3 sm:px-6 py-2.5 sm:py-3 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md"
           >
-            <div className="max-w-4xl mx-auto space-y-2">
+            <div className="max-w-4xl mx-auto min-w-0 space-y-2">
               {/* 快捷只读模板条 */}
               {templatesOpen && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-1">
@@ -1544,7 +1840,7 @@ const AgentChat: React.FC = () => {
                           autoGrow(textareaRef.current);
                         });
                       }}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors min-w-0"
                     >
                       <span className="font-medium truncate">{tpl.title}</span>
                       <span className="text-[10px] text-slate-400 shrink-0">{tpl.tag}</span>
@@ -1554,37 +1850,39 @@ const AgentChat: React.FC = () => {
               )}
 
               {/* 双开关 + 附件芯片 + 麦克风语音 + 500K 上下文仪 */}
-              <ChatComposerExtras
-                enableThinking={enableThinking}
-                onToggleThinking={() => setEnableThinking((v) => !v)}
-                enableWebSearch={enableWebSearch}
-                onToggleWebSearch={() => setEnableWebSearch((v) => !v)}
-                attachments={attachments}
-                onAddFiles={addFiles}
-                onRemoveAttachment={removeAttachment}
-                onVoiceTranscript={handleVoiceTranscript}
-                contextUsage={contextUsage}
-                pendingAttachmentTokens={pendingAttachmentTokens}
-                disabled={sending}
-                onToast={showToast}
-                leftSlot={
-                  <button
-                    type="button"
-                    onClick={() => setTemplatesOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 transition-colors shrink-0"
-                  >
-                    <MessageSquare className="w-3 h-3 text-sky-600 dark:text-sky-400" />
-                    只读模板
-                    <ChevronDown
-                      className={`w-3 h-3 transition-transform ${templatesOpen ? 'rotate-180' : ''}`}
-                    />
-                  </button>
-                }
-              />
+              <div className="min-w-0">
+                <ChatComposerExtras
+                  enableThinking={enableThinking}
+                  onToggleThinking={() => setEnableThinking((v) => !v)}
+                  enableWebSearch={enableWebSearch}
+                  onToggleWebSearch={() => setEnableWebSearch((v) => !v)}
+                  attachments={attachments}
+                  onAddFiles={addFiles}
+                  onRemoveAttachment={removeAttachment}
+                  onVoiceTranscript={handleVoiceTranscript}
+                  contextUsage={contextUsage}
+                  pendingAttachmentTokens={pendingAttachmentTokens}
+                  disabled={sending}
+                  onToast={showToast}
+                  leftSlot={
+                    <button
+                      type="button"
+                      onClick={() => setTemplatesOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 transition-colors shrink-0"
+                    >
+                      <MessageSquare className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                      只读模板
+                      <ChevronDown
+                        className={`w-3 h-3 transition-transform ${templatesOpen ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                  }
+                />
+              </div>
 
               {/* 输入框主体（支持 Ctrl+V 粘贴截图与拖拽文件） */}
               <div
-                className={`rounded-xl border transition-all ${
+                className={`rounded-xl border transition-all min-w-0 ${
                   isDraggingOver
                     ? 'border-sky-500 ring-2 ring-sky-500/25 bg-sky-50/40 dark:bg-sky-950/30'
                     : 'border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-500/15'
@@ -1603,15 +1901,15 @@ const AgentChat: React.FC = () => {
                   placeholder={
                     isDraggingOver
                       ? '松手即可上传图片 / PDF / 文档 / 音频…'
-                      : '输入研读问题，或 Ctrl+V 粘贴截图 / 拖拽文件…（Enter 发送，Shift+Enter 换行）'
+                      : '输入研读问题，或粘贴截图 / 拖拽文件…（Enter 发送）'
                   }
-                  className="w-full px-3.5 pt-3 pb-1.5 bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none resize-none max-h-[180px]"
+                  className="w-full px-3 sm:px-3.5 pt-2.5 sm:pt-3 pb-1.5 bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none resize-none max-h-[180px]"
                 />
-                <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pl-3.5">
-                  <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pl-3 sm:pl-3.5 min-w-0">
+                  <span className="min-w-0 flex-1 text-[11px] text-slate-400 dark:text-slate-500 truncate">
                     {hasPendingAttachments
                       ? '附件正在解析，就绪后即可发送…'
-                      : '物理只读沙箱 · 支持图片/PDF PaddleOCR、语音转写与 500K 上下文'}
+                      : '只读沙箱 · OCR / ASR · 500K 上下文'}
                   </span>
 
                   {sending ? (

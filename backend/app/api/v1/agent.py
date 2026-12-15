@@ -9,7 +9,7 @@ import hmac
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
@@ -30,6 +30,8 @@ from ...models.user import User
 from ...schemas.agent import (
     AgentChatRequest,
     AgentMessageResponse,
+    AgentSessionBatchDeleteRequest,
+    AgentSessionBatchDeleteResponse,
     AgentSessionRename,
     AgentSessionResponse,
     AgentSessionWithMessages,
@@ -415,7 +417,7 @@ async def chat_with_agent(
 async def get_sessions(
     scope: Literal["mine", "community"] = Query("mine"),
     keyword: Optional[str] = None,
-    limit: int = 100,
+    limit: int = 200,
     db: AsyncSession = Depends(get_db),
     current_admin: Admin = Depends(get_current_admin),
 ):
@@ -707,6 +709,184 @@ async def rename_session(
     )
 
 
+def _classify_session_time_bucket(
+    ts: Optional[datetime],
+    now_utc: datetime,
+    tz_offset_minutes: int = 480,
+) -> str:
+    """按用户本地时区自然日将时间映射到 today / last_7_days / last_30_days / last_year / older。"""
+    if ts is None:
+        return "older"
+    if ts.tzinfo is not None:
+        ts_naive = ts.replace(tzinfo=None)
+    else:
+        ts_naive = ts
+    offset = timedelta(minutes=tz_offset_minutes)
+    local_now = now_utc + offset
+    local_ts = ts_naive + offset
+    diff_days = (local_now.date() - local_ts.date()).days
+    if diff_days <= 0:
+        return "today"
+    if diff_days <= 7:
+        return "last_7_days"
+    if diff_days <= 30:
+        return "last_30_days"
+    if diff_days <= 365:
+        return "last_year"
+    return "older"
+
+
+def _is_untitled_or_empty(title: Optional[str], message_count: int) -> bool:
+    clean_title = (title or "").strip()
+    return (
+        message_count <= 0
+        or clean_title in ("", "新对话", "未命名对话")
+        or clean_title.startswith("你是博客前台的桌宠")
+    )
+
+
+async def _cleanup_attachments_for_sessions(db: AsyncSession, session_ids: List[str]) -> None:
+    """删除关联会话的附件记录与磁盘文件（幂等容错）。"""
+    if not session_ids:
+        return
+    att_rows = (
+        await db.execute(select(ChatAttachment).where(ChatAttachment.session_id.in_(session_ids)))
+    ).scalars().all()
+    for att in att_rows:
+        if att.storage_path:
+            try:
+                if os.path.isfile(att.storage_path):
+                    os.remove(att.storage_path)
+            except OSError:
+                pass
+        await db.delete(att)
+
+
+@router.post("/sessions/batch-delete", response_model=AgentSessionBatchDeleteResponse)
+async def batch_delete_sessions(
+    payload: AgentSessionBatchDeleteRequest,
+    db: AsyncSession = Depends(get_db),
+    current_admin: Admin = Depends(get_current_admin),
+):
+    """
+    批量删除后台工作台会话（支持勾选 ID 列表与按时间桶一键清理）：
+    - 仅作用于管理员本人的 AgentSession（含无主历史会话）及本人前台同步 ChatSession；
+    - 严格保护社区用户只读审计会话，任何他人会话一律跳过并记入 skipped_ids。
+    """
+    cleaned_ids = list(dict.fromkeys(str(sid).strip() for sid in (payload.session_ids or []) if str(sid).strip()))
+    bucket = payload.bucket
+    if not cleaned_ids and not bucket:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="请至少勾选会话或指定要清理的时间分组",
+        )
+
+    now_utc = datetime.utcnow()
+    deleted_ids: List[str] = []
+    skipped_ids: List[str] = []
+
+    if cleaned_ids:
+        # 1) 匹配管理员有权删除的 AgentSession
+        agent_rows = (
+            await db.execute(select(AgentSession).where(AgentSession.id.in_(cleaned_ids)))
+        ).scalars().all()
+        agent_by_id = {row.id: row for row in agent_rows}
+
+        # 2) 匹配管理员本人的非临时 ChatSession（他人会话不删）
+        chat_rows = (
+            await db.execute(select(ChatSession).where(ChatSession.id.in_(cleaned_ids)))
+        ).scalars().all()
+        chat_by_id = {row.id: row for row in chat_rows}
+
+        for sid in cleaned_ids:
+            ag = agent_by_id.get(sid)
+            if ag is not None:
+                owner_id = getattr(ag, "admin_id", None)
+                if owner_id is not None and current_admin.role != "super_admin" and int(owner_id) != int(current_admin.id):
+                    skipped_ids.append(sid)
+                    continue
+                await db.delete(ag)
+                deleted_ids.append(sid)
+                continue
+
+            cs = chat_by_id.get(sid)
+            if cs is not None:
+                if cs.user_id is None or int(cs.user_id) != int(current_admin.id) or bool(getattr(cs, "is_ephemeral", False)):
+                    skipped_ids.append(sid)
+                    continue
+                await db.delete(cs)
+                deleted_ids.append(sid)
+                continue
+
+            skipped_ids.append(sid)
+
+    if bucket:
+        deleted_set = set(deleted_ids)
+
+        # 查管理员本人/无主 AgentSession
+        agent_count_sq = (
+            select(func.count(AgentMessage.id))
+            .where(AgentMessage.session_id == AgentSession.id)
+            .correlate(AgentSession)
+            .scalar_subquery()
+        )
+        agent_q = select(AgentSession, agent_count_sq.label("message_count")).where(
+            or_(
+                AgentSession.admin_id.is_(None),
+                AgentSession.admin_id == int(current_admin.id),
+            )
+        )
+        for ag, msg_count in (await db.execute(agent_q)).all():
+            if ag.id in deleted_set:
+                continue
+            ts = ag.updated_at or ag.created_at
+            matched = (
+                bucket == "all"
+                or (bucket == "empty_or_untitled" and _is_untitled_or_empty(ag.title, int(msg_count or 0)))
+                or _classify_session_time_bucket(ts, now_utc, payload.tz_offset_minutes) == bucket
+            )
+            if matched:
+                await db.delete(ag)
+                deleted_ids.append(ag.id)
+                deleted_set.add(ag.id)
+
+        # 查管理员本人前台同步 ChatSession（绝不查社区他人会话）
+        chat_count_sq = (
+            select(func.count(ChatMessage.id))
+            .where(ChatMessage.session_id == ChatSession.id)
+            .correlate(ChatSession)
+            .scalar_subquery()
+        )
+        chat_q = select(ChatSession, chat_count_sq.label("message_count")).where(
+            ChatSession.user_id == int(current_admin.id),
+            ChatSession.is_ephemeral.is_(False),
+        )
+        for cs, msg_count in (await db.execute(chat_q)).all():
+            if cs.id in deleted_set:
+                continue
+            ts = cs.updated_at or cs.created_at
+            matched = (
+                bucket == "all"
+                or (bucket == "empty_or_untitled" and _is_untitled_or_empty(cs.title, int(msg_count or 0)))
+                or _classify_session_time_bucket(ts, now_utc, payload.tz_offset_minutes) == bucket
+            )
+            if matched:
+                await db.delete(cs)
+                deleted_ids.append(cs.id)
+                deleted_set.add(cs.id)
+
+    if deleted_ids:
+        await _cleanup_attachments_for_sessions(db, deleted_ids)
+        await db.commit()
+
+    return AgentSessionBatchDeleteResponse(
+        deleted_count=len(deleted_ids),
+        deleted_ids=deleted_ids,
+        skipped_ids=skipped_ids,
+        message=f"已批量删除 {len(deleted_ids)} 条会话" if deleted_ids else "没有符合条件的可删除会话",
+    )
+
+
 @router.delete("/sessions/{session_id}")
 async def delete_session(
     session_id: str,
@@ -719,6 +899,7 @@ async def delete_session(
 
     if session is not None:
         _ensure_session_access(session, current_admin)
+        await _cleanup_attachments_for_sessions(db, [session.id])
         await db.delete(session)
         await db.commit()
         return {"message": "删除成功"}
@@ -742,6 +923,7 @@ async def delete_session(
             detail="社区用户对话仅支持只读审计，不可删除",
         )
 
+    await _cleanup_attachments_for_sessions(db, [chat_session.id])
     await db.delete(chat_session)
     await db.commit()
     return {"message": "删除成功"}

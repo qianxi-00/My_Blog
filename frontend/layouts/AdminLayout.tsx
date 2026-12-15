@@ -47,6 +47,7 @@ import {
   rebuildSag2,
   refreshSiteCache,
 } from '../api/adminOps';
+import { prefetchRoute } from '../utils/routePrefetch';
 
 const SIDEBAR_COLLAPSE_STORAGE_KEY = 'admin-sidebar-collapsed';
 
@@ -162,6 +163,7 @@ const AdminLayout: React.FC = () => {
   const createMenuRef = useRef<HTMLDivElement>(null);
   const avatarMenuRef = useRef<HTMLDivElement>(null);
   const paletteInputRef = useRef<HTMLInputElement>(null);
+  const lastPendingFetchRef = useRef<number>(0);
 
   const toggleCollapsed = useCallback(() => {
     setCollapsed((prev) => {
@@ -175,32 +177,38 @@ const AdminLayout: React.FC = () => {
     });
   }, []);
 
-  const fetchPendingSummary = useCallback(async () => {
-    if (!isAuthenticated || !isAdmin) return;
-    try {
-      const res = await getAdminPendingSummary();
-      setPending({
-        pending_comments: res.pending_comments || 0,
-        pending_articles: res.pending_articles || 0,
-        pending_prompts: res.pending_prompts || 0,
-        pending_forum_reports: res.pending_forum_reports || 0,
-        total_pending: res.total_pending || 0,
-      });
-    } catch {
-      // 后端旧版本兜底：回落到 /stats/overview 的评论待审数
+  const fetchPendingSummary = useCallback(
+    async (force = false) => {
+      if (!isAuthenticated || !isAdmin) return;
+      const now = Date.now();
+      if (!force && now - lastPendingFetchRef.current < 30_000) return;
+      lastPendingFetchRef.current = now;
       try {
-        const fallback = await getStatsOverview();
-        const pc = fallback.pending_comments || 0;
-        setPending((prev) => ({
-          ...prev,
-          pending_comments: pc,
-          total_pending: pc + prev.pending_articles + prev.pending_prompts + prev.pending_forum_reports,
-        }));
+        const res = await getAdminPendingSummary();
+        setPending({
+          pending_comments: res.pending_comments || 0,
+          pending_articles: res.pending_articles || 0,
+          pending_prompts: res.pending_prompts || 0,
+          pending_forum_reports: res.pending_forum_reports || 0,
+          total_pending: res.total_pending || 0,
+        });
       } catch {
-        // ignore
+        // 后端旧版本兜底：回落到 /stats/overview 的评论待审数
+        try {
+          const fallback = await getStatsOverview();
+          const pc = fallback.pending_comments || 0;
+          setPending((prev) => ({
+            ...prev,
+            pending_comments: pc,
+            total_pending: pc + prev.pending_articles + prev.pending_prompts + prev.pending_forum_reports,
+          }));
+        } catch {
+          // ignore
+        }
       }
-    }
-  }, [isAuthenticated, isAdmin]);
+    },
+    [isAuthenticated, isAdmin],
+  );
 
   // 路由切换时自动关闭移动端抽屉与下拉菜单
   useEffect(() => {
@@ -209,14 +217,14 @@ const AdminLayout: React.FC = () => {
     setAvatarMenuOpen(false);
   }, [location.pathname, location.search]);
 
-  // 拉取待办徽标（鉴权就绪 + 路由变化 + 自定义事件）
+  // 拉取待办徽标（30s 节流，避免后台切菜单重复打 4 张表；业务变更发事件时强制刷新）
   useEffect(() => {
-    fetchPendingSummary();
+    void fetchPendingSummary(false);
   }, [fetchPendingSummary, location.pathname]);
 
   useEffect(() => {
     const handler = () => {
-      void fetchPendingSummary();
+      void fetchPendingSummary(true);
     };
     window.addEventListener('admin:pending-updated', handler);
     return () => window.removeEventListener('admin:pending-updated', handler);
@@ -455,6 +463,8 @@ const AdminLayout: React.FC = () => {
                 <Link
                   key={item.path}
                   to={item.path}
+                  onMouseEnter={() => prefetchRoute(item.path)}
+                  onFocus={() => prefetchRoute(item.path)}
                   title={isCollapsedDesktop ? `${item.label}${badgeCount > 0 ? ` (${badgeCount})` : ''}` : undefined}
                   aria-current={active ? 'page' : undefined}
                   className={`relative group flex items-center rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none no-underline hover:no-underline ${
@@ -691,7 +701,7 @@ const AdminLayout: React.FC = () => {
         }`}
       >
         {/* Topbar */}
-        <header className="h-14 sticky top-0 z-20 bg-white/80 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-3">
+        <header className="h-14 sticky top-0 z-20 bg-white/[0.97] dark:bg-slate-950/[0.97] border-b border-slate-200/80 dark:border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-3">
           {/* 左侧：移动端菜单钮 + 面包屑 */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button

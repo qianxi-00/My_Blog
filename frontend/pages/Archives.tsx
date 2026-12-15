@@ -395,12 +395,12 @@ const ContributionHeatmapCard: React.FC<ContributionHeatmapCardProps> = ({
   return (
     <section
       aria-label="365 天创作活跃热力图"
-      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5"
+      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 mb-4">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
           <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <Calendar className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span>365 天创作活跃热力图</span>
           </h2>
           {!loading && (
@@ -418,7 +418,8 @@ const ContributionHeatmapCard: React.FC<ContributionHeatmapCardProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+          <span className="sm:hidden text-slate-400 dark:text-slate-500 mr-1">左右滑动 →</span>
           <span>少</span>
           <div className="flex items-center gap-1" aria-hidden="true">
             {([0, 1, 2, 3, 4] as const).map((lvl) => (
@@ -443,7 +444,7 @@ const ContributionHeatmapCard: React.FC<ContributionHeatmapCardProps> = ({
         </div>
       ) : (
         <>
-          <div className="relative overflow-x-auto pb-2 -mx-1 px-1">
+          <div className="relative max-w-full overflow-x-auto pb-2 -mx-1 px-1 custom-scrollbar">
             <div className="inline-flex flex-col min-w-max">
               {/* 月份标签行 */}
               <div className="flex items-end mb-1.5 pl-6">
@@ -759,14 +760,30 @@ const Archives: React.FC = () => {
     };
   }, []);
 
-  // 按需懒加载：教学专栏路径
+  // 用 ref 追踪组件挂载状态与各板块 in-flight 状态，避免把 *Loading 放进 useEffect 依赖数组导致 cleanup 误杀请求
+  const mountedRef = useRef(true);
+  const tabInFlightRef = useRef<Record<'curriculum' | 'ai-daily' | 'prompts' | 'forum', boolean>>({
+    curriculum: false,
+    'ai-daily': false,
+    prompts: false,
+    forum: false,
+  });
+
   useEffect(() => {
-    if (activeTab !== 'curriculum' || learningLoaded || learningLoading) return;
-    let alive = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // 按需懒加载：教学专栏路径
+  const loadCurriculumTab = useCallback(() => {
+    if (learningLoaded || tabInFlightRef.current.curriculum) return;
+    tabInFlightRef.current.curriculum = true;
     setLearningLoading(true);
     getLearningPaths()
       .then((data) => {
-        if (!alive) return;
+        if (!mountedRef.current) return;
         setLearningOverview(data);
         const firstWithLessons = (data.tracks || []).find((t) => (t.lessons || []).length > 0);
         if (firstWithLessons) {
@@ -775,24 +792,22 @@ const Archives: React.FC = () => {
       })
       .catch(() => {})
       .finally(() => {
-        if (alive) {
+        tabInFlightRef.current.curriculum = false;
+        if (mountedRef.current) {
           setLearningLoading(false);
           setLearningLoaded(true);
         }
       });
-    return () => {
-      alive = false;
-    };
-  }, [activeTab, learningLoaded, learningLoading]);
+  }, [learningLoaded]);
 
   // 按需懒加载：AI 日报主题聚合
-  useEffect(() => {
-    if (activeTab !== 'ai-daily' || dailyLoaded || dailyLoading) return;
-    let alive = true;
+  const loadAiDailyTab = useCallback(() => {
+    if (dailyLoaded || tabInFlightRef.current['ai-daily']) return;
+    tabInFlightRef.current['ai-daily'] = true;
     setDailyLoading(true);
     getAiDailyTopics()
       .then((topics) => {
-        if (!alive) return;
+        if (!mountedRef.current) return;
         setDailyTopics(topics);
         if (topics?.topics?.length) {
           setOpenDailyTopicGroups(new Set([topics.topics[0].label]));
@@ -800,50 +815,46 @@ const Archives: React.FC = () => {
       })
       .catch(() => {})
       .finally(() => {
-        if (alive) {
+        tabInFlightRef.current['ai-daily'] = false;
+        if (mountedRef.current) {
           setDailyLoading(false);
           setDailyLoaded(true);
         }
       });
-    return () => {
-      alive = false;
-    };
-  }, [activeTab, dailyLoaded, dailyLoading]);
+  }, [dailyLoaded]);
 
   // 按需懒加载：Prompt 提示词库
-  useEffect(() => {
-    if (activeTab !== 'prompts' || promptsLoaded || promptsLoading) return;
-    let alive = true;
+  const loadPromptsTab = useCallback(() => {
+    if (promptsLoaded || tabInFlightRef.current.prompts) return;
+    tabInFlightRef.current.prompts = true;
     setPromptsLoading(true);
     getPrompts({ page: 1, page_size: 50 })
       .then((res) => {
-        if (!alive) return;
+        if (!mountedRef.current) return;
         setPrompts(res.data || []);
         setPromptsTotal(res.total ?? (res.data || []).length);
       })
       .catch(() => {})
       .finally(() => {
-        if (alive) {
+        tabInFlightRef.current.prompts = false;
+        if (mountedRef.current) {
           setPromptsLoading(false);
           setPromptsLoaded(true);
         }
       });
-    return () => {
-      alive = false;
-    };
-  }, [activeTab, promptsLoaded, promptsLoading]);
+  }, [promptsLoaded]);
 
   // 按需懒加载：社区精华讨论
-  useEffect(() => {
-    if (activeTab !== 'forum' || forumLoaded || forumLoading) return;
-    let alive = true;
+  const loadForumTab = useCallback(() => {
+    if (forumLoaded || tabInFlightRef.current.forum) return;
+    tabInFlightRef.current.forum = true;
     setForumLoading(true);
     Promise.all([
       getForumThreads({ page: 1, page_size: 50, sort: 'latest_activity' }).catch(() => null),
       getForumCategories().catch(() => [] as ForumCategory[]),
     ])
       .then(([threadsRes, cats]) => {
-        if (!alive) return;
+        if (!mountedRef.current) return;
         if (threadsRes) {
           setForumThreads(threadsRes.data || []);
           setForumTotal(threadsRes.total ?? (threadsRes.data || []).length);
@@ -851,15 +862,27 @@ const Archives: React.FC = () => {
         setForumCategories(cats || []);
       })
       .finally(() => {
-        if (alive) {
+        tabInFlightRef.current.forum = false;
+        if (mountedRef.current) {
           setForumLoading(false);
           setForumLoaded(true);
         }
       });
-    return () => {
-      alive = false;
-    };
-  }, [activeTab, forumLoaded, forumLoading]);
+  }, [forumLoaded]);
+
+  const prefetchArchiveTab = useCallback(
+    (tab: ArchiveTab) => {
+      if (tab === 'curriculum') loadCurriculumTab();
+      else if (tab === 'ai-daily') loadAiDailyTab();
+      else if (tab === 'prompts') loadPromptsTab();
+      else if (tab === 'forum') loadForumTab();
+    },
+    [loadCurriculumTab, loadAiDailyTab, loadPromptsTab, loadForumTab],
+  );
+
+  useEffect(() => {
+    prefetchArchiveTab(activeTab);
+  }, [activeTab, prefetchArchiveTab]);
 
   // 热点分组按需请求
   const loadThemeGroup = useCallback(async (theme: string, nextPage = 1) => {
@@ -1546,7 +1569,7 @@ const Archives: React.FC = () => {
       onMouseEnter={() => prefetchHotspotDetail(h.id)}
       onFocus={() => prefetchHotspotDetail(h.id)}
       onClick={() => navigate(`/hotspots/${h.id}`)}
-      className="w-full flex items-start gap-3 py-3 px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-left group"
+      className="cv-auto-compact w-full flex items-start gap-2.5 sm:gap-3 py-3 px-2 sm:px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors text-left group min-w-0"
     >
       <span className="shrink-0 mt-0.5 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums w-11">
         {formatDateShort(h.topic_date || h.published_at)}
@@ -1588,9 +1611,9 @@ const Archives: React.FC = () => {
   );
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-6 fade-up">
+    <div className="max-w-6xl mx-auto px-3.5 sm:px-6 py-6 sm:py-12 md:py-14 space-y-5 sm:space-y-6 fade-up">
       {/* ===== 顶部 Hero & 核心控制 ===== */}
-      <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7">
+      <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-7">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-2 min-w-0">
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-[11px] font-mono font-semibold tracking-wider text-slate-600 dark:text-slate-300 uppercase">
@@ -1609,7 +1632,7 @@ const Archives: React.FC = () => {
             type="button"
             onClick={handleRandomPick}
             disabled={randomLoading}
-            className="shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors disabled:opacity-60 shadow-sm"
+            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors disabled:opacity-60 shadow-sm"
           >
             <Shuffle className={`w-4 h-4 ${randomLoading ? 'animate-spin' : ''}`} />
             <span>{randomLoading ? '正在抽取…' : '手气不错 · 随机漫游'}</span>
@@ -1617,14 +1640,14 @@ const Archives: React.FC = () => {
         </div>
 
         {/* 4 张清晰 KPI 统计卡 */}
-        <div className="mt-6 grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="mt-5 sm:mt-6 grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
           {/* KPI 1: 全站知识总量 */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 min-w-0">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>全站知识总量</span>
-              <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span className="truncate">全站知识总量</span>
+              <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
             </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="mt-2 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
               {overviewLoading && !overview && articlesLoading ? (
                 <Skeleton className="h-7 w-20" />
               ) : (
@@ -1637,12 +1660,12 @@ const Archives: React.FC = () => {
           </div>
 
           {/* KPI 2: 原创文章 & 教学专栏 */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 min-w-0">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>原创文章 & 专栏</span>
-              <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+              <span className="truncate">原创文章 &amp; 专栏</span>
+              <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
             </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="mt-2 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
               {overviewLoading && articlesLoading ? (
                 <Skeleton className="h-7 w-16" />
               ) : (
@@ -1655,12 +1678,12 @@ const Archives: React.FC = () => {
           </div>
 
           {/* KPI 3: AI 热点精读 */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 min-w-0">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>AI 热点精读</span>
-              <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span className="truncate">AI 热点精读</span>
+              <TrendingUp className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
             </div>
-            <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="mt-2 text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
               {overviewLoading && hotspotMetaLoading ? (
                 <Skeleton className="h-7 w-20" />
               ) : (
@@ -1675,17 +1698,17 @@ const Archives: React.FC = () => {
           </div>
 
           {/* KPI 4: 365天活跃 & 连续创作 */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 sm:p-4 min-w-0">
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-              <span>365 天活跃 / 连续</span>
-              <Flame className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span className="truncate">365 天活跃 / 连续</span>
+              <Flame className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             </div>
-            <div className="mt-2 flex items-baseline gap-2">
+            <div className="mt-2 flex items-baseline gap-1.5 sm:gap-2">
               {overviewLoading && !overview ? (
                 <Skeleton className="h-7 w-24" />
               ) : (
                 <>
-                  <span className="text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                  <span className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
                     {overview?.active_days_365 ?? 0}
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">天活跃</span>
@@ -1713,8 +1736,8 @@ const Archives: React.FC = () => {
       />
 
       {/* ===== 统一即时搜索 + 6 大知识域 Tab ===== */}
-      <div ref={contentRef} className="scroll-mt-20 space-y-5">
-        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-3.5">
+      <div ref={contentRef} className="scroll-mt-20 space-y-5 min-w-0">
+        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-3.5 min-w-0">
           {/* 即时搜索框 */}
           <div className="relative">
             <Search className="w-4 h-4 text-slate-400 dark:text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1742,7 +1765,7 @@ const Archives: React.FC = () => {
           <div
             role="tablist"
             aria-label="知识域切换"
-            className="flex items-center gap-1.5 overflow-x-auto pb-0.5 -mx-0.5 px-0.5"
+            className="flex items-center gap-1.5 max-w-full overflow-x-auto pb-1 -mx-0.5 px-0.5 custom-scrollbar"
           >
             {ARCHIVE_TABS.map((tab) => {
               const Icon = tab.icon;
@@ -1755,14 +1778,17 @@ const Archives: React.FC = () => {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setActiveTab(tab.key)}
-                  className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-colors ${
+                  onMouseEnter={() => prefetchArchiveTab(tab.key)}
+                  onFocus={() => prefetchArchiveTab(tab.key)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-colors whitespace-nowrap ${
                     active
                       ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{tab.label}</span>
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  <span className="hidden sm:inline">{tab.label}</span>
                   <span
                     className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
                       active
@@ -1905,7 +1931,7 @@ const Archives: React.FC = () => {
                   return (
                     <div
                       key={folder.key}
-                      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col"
+                      className="cv-auto-compact rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors flex flex-col min-w-0"
                     >
                       <div className="flex items-center justify-between gap-2 pb-3 mb-2 border-b border-slate-100 dark:border-slate-800/80">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -1929,7 +1955,7 @@ const Archives: React.FC = () => {
                             onMouseEnter={() => prefetchArticleDetail(article.id)}
                             onFocus={() => prefetchArticleDetail(article.id)}
                             onClick={() => navigate(`/articles/${article.id}`)}
-                            className="w-full flex items-center gap-2.5 py-2.5 px-2 -mx-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group"
+                            className="cv-auto-compact w-full flex items-center gap-2.5 py-2.5 px-2 sm:-mx-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group min-w-0"
                           >
                             <span className="shrink-0 text-[11px] font-mono text-slate-400 dark:text-slate-500 tabular-nums w-11">
                               {formatDateShort(article.published_at)}
@@ -1968,7 +1994,7 @@ const Archives: React.FC = () => {
                     key={yearGroup.year}
                     className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                   >
-                    <div className="px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-between">
+                    <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-between">
                       <h3 className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
                         {yearGroup.year}
                       </h3>
@@ -1976,7 +2002,7 @@ const Archives: React.FC = () => {
                         共 {yearGroup.total} 篇
                       </span>
                     </div>
-                    <div className="p-4 sm:p-5 space-y-5">
+                    <div className="p-3.5 sm:p-5 space-y-5">
                       {yearGroup.months.map((monthGroup) => (
                         <div key={monthGroup.month}>
                           <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums mb-2 flex items-center gap-2">
@@ -1986,7 +2012,7 @@ const Archives: React.FC = () => {
                               ({monthGroup.items.length})
                             </span>
                           </div>
-                          <div className="ml-1 pl-4 border-l border-slate-200/80 dark:border-slate-800 space-y-1">
+                          <div className="ml-1 pl-3 sm:pl-4 border-l border-slate-200/80 dark:border-slate-800 space-y-1">
                             {monthGroup.items.map((article) => (
                               <button
                                 key={article.id}
@@ -1994,7 +2020,7 @@ const Archives: React.FC = () => {
                                 onMouseEnter={() => prefetchArticleDetail(article.id)}
                                 onFocus={() => prefetchArticleDetail(article.id)}
                                 onClick={() => navigate(`/articles/${article.id}`)}
-                                className="w-full flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 py-2.5 px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group"
+                                className="cv-auto-compact w-full flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 py-2.5 px-2 sm:px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group min-w-0"
                               >
                                 <span className="shrink-0 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums w-12">
                                   {formatDateShort(article.published_at)}
@@ -2419,7 +2445,7 @@ const Archives: React.FC = () => {
                                       to={`/hotspots/${lesson.id}`}
                                       onMouseEnter={() => prefetchHotspotDetail(lesson.id)}
                                       onFocus={() => prefetchHotspotDetail(lesson.id)}
-                                      className="flex items-center gap-3 py-2.5 px-3 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition-colors group"
+                                      className="cv-auto-compact flex items-center gap-2.5 sm:gap-3 py-2.5 px-2.5 sm:px-3 rounded-xl hover:bg-white dark:hover:bg-slate-900 transition-colors group min-w-0"
                                     >
                                       <span className="shrink-0 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
                                         第 {lesson.lesson_order ?? idx + 1} 讲
@@ -2534,7 +2560,7 @@ const Archives: React.FC = () => {
                                   href={item.sourceUrl || '#'}
                                   target="_blank"
                                   rel="noreferrer"
-                                  className="flex items-start gap-3 py-3 px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group"
+                                  className="cv-auto-compact flex items-start gap-2.5 sm:gap-3 py-3 px-2 sm:px-2.5 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors text-left group min-w-0"
                                 >
                                   <span className="shrink-0 mt-0.5 text-xs font-mono text-slate-400 dark:text-slate-500 tabular-nums w-11">
                                     {item.date.slice(5)}
@@ -2610,7 +2636,7 @@ const Archives: React.FC = () => {
                         </span>
                       </button>
                       {open && (
-                        <div className="p-4 grid grid-cols-3 sm:grid-cols-6 md:grid-cols-8 gap-2">
+                        <div className="p-3.5 sm:p-4 grid grid-cols-3 sm:grid-cols-6 md:grid-cols-8 gap-2">
                           {(month.days || []).map((day) => (
                             <Link
                               key={day.path}
@@ -2632,9 +2658,9 @@ const Archives: React.FC = () => {
 
         {/* ==================== 5. Prompt 提示词库 ==================== */}
         {activeTab === 'prompts' && (
-          <section className="space-y-4">
+          <section className="space-y-4 min-w-0">
             {/* 7 分类快捷筛选 */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+            <div className="flex items-center gap-1.5 max-w-full overflow-x-auto pb-1 custom-scrollbar">
               <button
                 type="button"
                 onClick={() => setPromptCategoryFilter('All')}
@@ -2688,7 +2714,7 @@ const Archives: React.FC = () => {
                     className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
                   >
                     <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         <span className="text-sm font-semibold text-slate-900 dark:text-white">
                           {group.label}
                         </span>
@@ -2699,7 +2725,7 @@ const Archives: React.FC = () => {
                           · {group.desc}
                         </span>
                       </div>
-                      <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+                      <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 tabular-nums shrink-0">
                         {group.items.length} 条
                       </span>
                     </div>
@@ -2711,7 +2737,7 @@ const Archives: React.FC = () => {
                         return (
                           <div
                             key={prompt.id}
-                            className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700 p-4 flex flex-col justify-between gap-3 transition-colors"
+                            className="cv-auto-compact min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700 p-4 flex flex-col justify-between gap-3 transition-colors"
                           >
                             <div className="space-y-1.5">
                               <Link
@@ -2736,7 +2762,7 @@ const Archives: React.FC = () => {
                                   {formatCompactNumber(prompt.like_count)}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
                                   onClick={(e) => handleCopyPrompt(prompt, e)}
@@ -2779,9 +2805,9 @@ const Archives: React.FC = () => {
 
         {/* ==================== 6. 社区精华讨论 ==================== */}
         {activeTab === 'forum' && (
-          <section className="space-y-4">
+          <section className="space-y-4 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <div className="flex items-center gap-1.5 max-w-full min-w-0 overflow-x-auto pb-1 custom-scrollbar">
                 <button
                   type="button"
                   onClick={() => setForumCategoryId('all')}
@@ -2812,7 +2838,7 @@ const Archives: React.FC = () => {
                 })}
               </div>
 
-              <div className="inline-flex items-center p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <div className="inline-flex items-center p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shrink-0">
                 {(
                   [
                     ['all', '全部'],
@@ -2857,7 +2883,7 @@ const Archives: React.FC = () => {
                   <Link
                     key={thread.id}
                     to={`/forum/threads/${thread.id}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 sm:px-5 py-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors group"
+                    className="cv-auto-compact flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 sm:px-5 py-4 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors group min-w-0"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">

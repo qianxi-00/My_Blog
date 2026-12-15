@@ -166,7 +166,7 @@ const FloatingActions: React.FC<FloatingActionsProps> = ({
             <button
                 onClick={scrollToTop}
                 aria-label="返回顶部"
-                className="fixed bottom-6 right-4 z-40 xl:hidden w-11 h-11 rounded-full
+                className="fixed bottom-20 md:bottom-6 right-4 z-40 xl:hidden w-11 h-11 rounded-full
                     bg-white/80 dark:bg-slate-800/80 backdrop-blur-md shadow-lg
                     border border-slate-200 dark:border-slate-700
                     flex items-center justify-center text-slate-600 dark:text-slate-300

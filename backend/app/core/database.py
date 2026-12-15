@@ -254,6 +254,7 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_comments_target_status_id", "comments", "target_type, status, target_id"),
     ("ix_chat_attachments_ephemeral_exp", "chat_attachments", "is_ephemeral, expires_at"),
     ("ix_chat_sessions_ephemeral_exp", "chat_sessions", "is_ephemeral, expires_at"),
+    ("ix_forum_threads_public_list", "forum_threads", "status, is_hidden, is_pinned DESC, last_post_at DESC"),
 ]
 
 

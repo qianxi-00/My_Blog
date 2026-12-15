@@ -1306,6 +1306,13 @@ async def publish(state: PipelineState) -> dict:
                 pass
             except Exception as mat_exc:  # noqa: BLE001
                 _log(f"发布期预渲染/物化异常（不影响发布）: {mat_exc}")
+            # 发布/更新即同步增量 SAG2 倒排索引（跨进程文件锁保护，失败不影响发布）
+            try:
+                from ..sag2.sync_hook import sync_sag2_document_now
+
+                await asyncio.to_thread(sync_sag2_document_now, "hotspot", topic.id)
+            except Exception as sag2_exc:  # noqa: BLE001
+                _log(f"发布期 SAG2 增量索引同步异常（不影响发布）: {sag2_exc}")
             try:
                 from .. import cache_purge
 

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   ChevronsDownUp,
@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { Icons } from './Icons';
 import { ChatMessage } from '../types';
-import MarkdownContent from './MarkdownContent';
 import {
   ChatAttachmentItem,
   ChatSession,
@@ -21,6 +20,7 @@ import {
   Sag2Trace,
   ToolTraceRecord,
   WebSearchResultItem,
+  batchDeleteChatSessions,
   createChatSession,
   deleteChatSession,
   extractSag2Trace,
@@ -46,6 +46,16 @@ import {
   formatCompactTokens,
   useChatAttachments,
 } from './chat/ChatComposerExtras';
+import {
+  SESSION_BUCKET_LABELS,
+  SessionBatchDeleteBucket,
+  getLocalTzOffsetMinutes,
+  groupSessionsByTime,
+  parseSessionDate,
+} from '../utils/sessionBuckets';
+
+// 仅在真正打开桌宠聊天气泡渲染回复时才按需加载 503KB gzipped 的 Markdown/KaTeX/Highlight 包
+const MarkdownContent = React.lazy(() => import('./MarkdownContent'));
 
 type PetChatMessage = ChatMessage & {
   thinking?: string;
@@ -550,7 +560,7 @@ const ChatBubble: React.FC<{
                     />
                 </div>
             )}
-            <div className={`max-w-[87%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm break-words ${isUser
+            <div className={`min-w-0 max-w-[87%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm break-words ${isUser
                 ? `${theme.messageUserBg} rounded-tr-sm`
                 : `${theme.messageAssistantBg} ${theme.messageAssistantText} rounded-tl-sm ${theme.messageAssistantBorder}`
                 }`}>
@@ -605,17 +615,21 @@ const ChatBubble: React.FC<{
                                 const { main, refs } = splitReferences(msg.content || '');
                                 return (
                                     <div className="space-y-2">
-                                        <MarkdownContent variant="chat" allowHtml={false}>
-                                            {main}
-                                        </MarkdownContent>
+                                        <Suspense fallback={<div className="whitespace-pre-wrap break-words text-sm leading-relaxed">{main}</div>}>
+                                            <MarkdownContent variant="chat" allowHtml={false}>
+                                                {main}
+                                            </MarkdownContent>
+                                        </Suspense>
                                         {refs && (
                                             <div className={`rounded-lg ${theme.messageAssistantBorder} bg-white/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs ${theme.messageAssistantText}`}>
                                                 <div className={`font-semibold ${theme.messageAssistantText} mb-0.5 flex items-center gap-1`}>
                                                     <span aria-hidden>📚</span>参考文章
                                                 </div>
-                                                <MarkdownContent variant="chat" allowHtml={false}>
-                                                    {refs}
-                                                </MarkdownContent>
+                                                <Suspense fallback={<div className="whitespace-pre-wrap break-words text-xs">{refs}</div>}>
+                                                    <MarkdownContent variant="chat" allowHtml={false}>
+                                                        {refs}
+                                                    </MarkdownContent>
+                                                </Suspense>
                                             </div>
                                         )}
                                     </div>
@@ -792,7 +806,46 @@ const DesktopPet: React.FC = () => {
     }
   };
 
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const handleBatchDeleteHistoryBucket = async (bucket: SessionBatchDeleteBucket, countHint?: number) => {
+    const label = SESSION_BUCKET_LABELS[bucket];
+    const ok = await confirm({
+      title: `批量清理「${label}」`,
+      message:
+        countHint !== undefined
+          ? `确定批量删除「${label}」中的 ${countHint} 条同步对话吗？删除后无法恢复。`
+          : `确定批量清理「${label}」中的同步对话吗？删除后无法恢复。`,
+      confirmText: '确认清理',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const res = await batchDeleteChatSessions({
+        bucket,
+        tz_offset_minutes: getLocalTzOffsetMinutes(),
+      });
+      const deletedSet = new Set(res.deleted_ids);
+      setHistoryList((prev) => (prev ? prev.filter((s) => !deletedSet.has(s.id)) : prev));
+      if (session?.id && deletedSet.has(session.id)) {
+        setSession(null);
+        setContextUsage(null);
+        localStorage.removeItem(STORAGE_KEYS.chatSession);
+        setMessages([{
+          id: '1',
+          role: 'assistant',
+          content: '嗨！我是咕嘎～ 有什么可以帮你的吗？',
+          timestamp: new Date(),
+        }]);
+      }
+      showToast(res.message || `已清理 ${res.deleted_count} 条对话`, 'success');
+    } catch {
+      showToast('批量清理失败', 'error');
+    }
+  };
+
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 0,
+    height: typeof window !== 'undefined' ? window.innerHeight : 0,
+  }));
   const [position, setPosition] = useState({ x: 24, y: 24 });
   const [isDragging, setIsDragging] = useState(false);
   const [variantId, setVariantId] = useState('default');
@@ -825,7 +878,7 @@ const DesktopPet: React.FC = () => {
   const triggerFlagsRef = useRef({ welcome: false, scroll: false, copy: false, article: false, idle: false, back: false });
   const skinMenuRef = useRef<HTMLDivElement>(null);
 
-  const isMobile = viewport.width > 0 && viewport.width < 640;
+  const isMobile = viewport.width > 0 && viewport.width < 768;
   const avatarSize = isMobile ? 64 : 88;
 
   const currentVariant = useMemo(
@@ -890,7 +943,7 @@ const DesktopPet: React.FC = () => {
 
   const showBubble = useCallback(
     (reason: BubbleReason, options?: { minCooldownMs?: number }) => {
-      if (isOpen || isDragging) return false;
+      if (isMobile || isOpen || isDragging) return false;
       const now = Date.now();
       const cooldownMs = options?.minCooldownMs ?? 18000;
       if (now - bubbleStatsRef.current.lastAt < cooldownMs) return false;
@@ -910,7 +963,7 @@ const DesktopPet: React.FC = () => {
       }, 7000);
       return true;
     },
-    [isOpen, isDragging, pickNextFunBubble],
+    [isMobile, isOpen, isDragging, pickNextFunBubble],
   );
 
   useEffect(() => {
@@ -1040,9 +1093,16 @@ const DesktopPet: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [skinMenuSource]);
 
-  // 首次挂载后 3.2s 弹出欢迎趣味气泡（纯本地轮播文案，零模型消耗）
+  // 切换到移动端宽度时立即收起气泡
   useEffect(() => {
-    if (triggerFlagsRef.current.welcome) return;
+    if (isMobile && bubbleVisible) {
+      hideBubble();
+    }
+  }, [isMobile, bubbleVisible]);
+
+  // 首次挂载后 3.2s 弹出欢迎趣味气泡（纯本地轮播文案，零模型消耗；移动端禁用）
+  useEffect(() => {
+    if (isMobile || triggerFlagsRef.current.welcome) return;
     if (isOpen || isDragging) return;
     const timer = window.setTimeout(() => {
       if (showBubble('welcome', { minCooldownMs: 0 })) {
@@ -1050,22 +1110,22 @@ const DesktopPet: React.FC = () => {
       }
     }, 3200);
     return () => window.clearTimeout(timer);
-  }, [isOpen, isDragging, showBubble]);
+  }, [isMobile, isOpen, isDragging, showBubble]);
 
-  // 最小化期间定时温和轮播趣味文案（每 32s 轮换一次，不重复上一条）
+  // 最小化期间定时温和轮播趣味文案（每 32s 轮换一次，不重复上一条；移动端禁用）
   useEffect(() => {
-    if (isOpen || isDragging) return;
+    if (isMobile || isOpen || isDragging) return;
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         showBubble('carousel', { minCooldownMs: 25000 });
       }
     }, 32000);
     return () => window.clearInterval(interval);
-  }, [isOpen, isDragging, showBubble]);
+  }, [isMobile, isOpen, isDragging, showBubble]);
 
-  // 监听 SPA 路由变化，进入文章/热点详情页时弹出阅读小贴士
+  // 监听 SPA 路由变化，进入文章/热点详情页时弹出阅读小贴士（移动端禁用）
   useEffect(() => {
-    if (isOpen || isDragging) return;
+    if (isMobile || isOpen || isDragging) return;
     const path = location.pathname || '';
     if (path.includes('/article/') || path.includes('/articles/') || path.includes('/hotspots/')) {
       if (!triggerFlagsRef.current.article) {
@@ -1074,9 +1134,10 @@ const DesktopPet: React.FC = () => {
         }
       }
     }
-  }, [location.pathname, isOpen, isDragging, showBubble]);
+  }, [location.pathname, isMobile, isOpen, isDragging, showBubble]);
 
   useEffect(() => {
+    if (isMobile) return;
     const handleScroll = () => {
       if (isOpen || isDragging || triggerFlagsRef.current.scroll) return;
       const scrollHeight = document.documentElement.scrollHeight;
@@ -1114,9 +1175,10 @@ const DesktopPet: React.FC = () => {
       document.removeEventListener('copy', handleCopy);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [isOpen, isDragging, showBubble]);
+  }, [isMobile, isOpen, isDragging, showBubble]);
 
   useEffect(() => {
+    if (isMobile) return;
     const resetIdleTimer = () => {
       if (idleTimerRef.current) {
         window.clearTimeout(idleTimerRef.current);
@@ -1141,7 +1203,7 @@ const DesktopPet: React.FC = () => {
         window.clearTimeout(idleTimerRef.current);
       }
     };
-  }, [isOpen, isDragging, showBubble]);
+  }, [isMobile, isOpen, isDragging, showBubble]);
 
   const initSession = async () => {
     try {
@@ -1540,8 +1602,8 @@ const DesktopPet: React.FC = () => {
     recordDebug(`variant:${variant.id}`);
   };
 
-  const panelWidth = isMobile ? Math.min(viewport.width * 0.92, 420) : panelSize.width;
-  const panelHeight = isMobile ? Math.min(viewport.height * 0.7, 560) : panelSize.height;
+  const panelWidth = isMobile ? Math.min(viewport.width, 420) : panelSize.width;
+  const panelHeight = isMobile ? Math.min(Math.round(viewport.height * 0.78), 620) : panelSize.height;
 
   const drawerHeight = drawerMode === 'full' ? viewport.height : panelHeight;
 
@@ -1553,6 +1615,23 @@ const DesktopPet: React.FC = () => {
   openSessionByIdRef.current = openSessionById;
 
   useEffect(() => {
+    const win = window as Window & {
+      __poroMounted?: boolean;
+      __pendingPoroAction?: 'toggle' | 'open' | null;
+    };
+    win.__poroMounted = true;
+
+    if (win.__pendingPoroAction === 'open') {
+      win.__pendingPoroAction = null;
+      setIsOpen(true);
+    } else if (win.__pendingPoroAction === 'toggle') {
+      win.__pendingPoroAction = null;
+      setIsOpen((prev) => !prev);
+    }
+
+    const onPoroToggle = () => {
+      setIsOpen((prev) => !prev);
+    };
     const onPoroAsk = (e: Event) => {
       const question = (e as CustomEvent<{ question?: string }>).detail?.question;
       if (!question) return;
@@ -1565,9 +1644,12 @@ const DesktopPet: React.FC = () => {
       setIsOpen(true);
       void openSessionByIdRef.current(sessionId);
     };
+    window.addEventListener('poro-toggle', onPoroToggle);
     window.addEventListener('poro-ask', onPoroAsk);
     window.addEventListener('poro-open-session', onPoroOpenSession);
     return () => {
+      win.__poroMounted = false;
+      window.removeEventListener('poro-toggle', onPoroToggle);
       window.removeEventListener('poro-ask', onPoroAsk);
       window.removeEventListener('poro-open-session', onPoroOpenSession);
     };
@@ -1712,92 +1794,126 @@ const DesktopPet: React.FC = () => {
     </div>
   );
 
-  const renderHistoryPopover = (isMobileSheet = false) => (
-    <div
-      className={
-        isMobileSheet
-          ? `px-3 py-2.5 border-b border-slate-200/80 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 max-h-60 overflow-y-auto`
-          : `absolute top-[86px] right-3 z-30 w-72 max-h-72 overflow-y-auto rounded-xl ${currentTheme.panelBorder} bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl ${currentTheme.panelShadow} p-2`
-      }
-    >
-      <div className="text-xs font-medium text-slate-600 dark:text-slate-300 px-2 py-1 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 mb-1">
-        <span>跨设备同步会话</span>
-        <button
-          type="button"
-          onClick={() => setHistoryOpen(false)}
-          className="text-slate-400 hover:text-slate-700 dark:hover:text-white px-1"
-        >
-          ✕
-        </button>
-      </div>
-      {historyLoading ? (
-        <div className="text-xs text-slate-400 px-2 py-3 animate-pulse">加载中…</div>
-      ) : !isAuthenticated ? (
-        <div className="px-2 py-3 space-y-2 text-xs text-slate-500 dark:text-slate-400">
-          <p>登录后可永久保存并跨设备续聊你的历史对话。</p>
-          <Link
-            to="/login"
-            onClick={() => {
-              setHistoryOpen(false);
-              setIsOpen(false);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 text-[11px] font-medium"
-          >
-            前往登录
-          </Link>
-        </div>
-      ) : !historyList || historyList.length === 0 ? (
-        <div className="text-xs text-slate-400 px-2 py-3">暂无同步历史对话，发一条消息即自动保存</div>
-      ) : (
-        <div className="space-y-0.5">
-          {historyList.map((item) => {
-            const active = session?.id === item.id;
-            return (
-              <div
-                key={item.id}
-                className={`group flex items-center gap-1 rounded-lg transition-colors ${
-                  active
-                    ? 'bg-sky-50/90 dark:bg-sky-500/15'
-                    : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                }`}
+  const renderHistoryPopover = (isMobileSheet = false) => {
+    const groupedHistory = groupSessionsByTime(historyList || [], 'all');
+    return (
+      <div
+        className={
+          isMobileSheet
+            ? `px-3 py-2.5 border-b border-slate-200/80 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 max-h-64 overflow-y-auto`
+            : `absolute top-[86px] right-3 z-30 w-76 max-h-80 overflow-y-auto rounded-xl ${currentTheme.panelBorder} bg-white/95 dark:bg-slate-900/95 backdrop-blur-md ${currentTheme.panelShadow} p-2`
+        }
+      >
+        <div className="text-xs font-medium text-slate-600 dark:text-slate-300 px-2 py-1 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 mb-1 gap-2">
+          <span>跨设备同步会话</span>
+          <div className="flex items-center gap-1.5">
+            {isAuthenticated && historyList && historyList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleBatchDeleteHistoryBucket('empty_or_untitled')}
+                className="text-[10.5px] text-slate-400 hover:text-rose-500 transition-colors"
+                title="清理标题为“新对话”或空消息的无用会话"
               >
-                <button
-                  type="button"
-                  onClick={() => void resumeSession(item)}
-                  className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200"
-                >
-                  <div className="font-medium truncate">{item.title || '未命名对话'}</div>
-                  <div className="text-slate-400 dark:text-slate-500 text-[10px] tabular-nums flex items-center gap-1.5">
-                    <span>{item.message_count} 条</span>
-                    {item.last_context_tokens ? (
-                      <span className="font-mono">· {formatCompactTokens(item.last_context_tokens)}</span>
-                    ) : null}
-                    <span>
-                      ·{' '}
-                      {new Date(item.updated_at || item.created_at).toLocaleString('zh-CN', {
-                        month: 'numeric',
-                        day: 'numeric',
-                        hour: 'numeric',
-                        minute: 'numeric',
-                      })}
-                    </span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => void handleDeleteHistoryItem(e, item)}
-                  title="删除对话"
-                  className="shrink-0 p-1.5 mr-1 rounded text-slate-400 opacity-70 group-hover:opacity-100 hover:text-rose-500 transition-colors"
-                >
-                  <Trash2 className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
+                清空无用
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setHistoryOpen(false)}
+              className="text-slate-400 hover:text-slate-700 dark:hover:text-white px-1"
+            >
+              ✕
+            </button>
+          </div>
         </div>
-      )}
-    </div>
-  );
+        {historyLoading ? (
+          <div className="text-xs text-slate-400 px-2 py-3 animate-pulse">加载中…</div>
+        ) : !isAuthenticated ? (
+          <div className="px-2 py-3 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+            <p>登录后可永久保存并跨设备续聊你的历史对话。</p>
+            <Link
+              to="/login"
+              onClick={() => {
+                setHistoryOpen(false);
+                setIsOpen(false);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 text-[11px] font-medium"
+            >
+              前往登录
+            </Link>
+          </div>
+        ) : groupedHistory.length === 0 ? (
+          <div className="text-xs text-slate-400 px-2 py-3">暂无同步历史对话，发一条消息即自动保存</div>
+        ) : (
+          <div className="space-y-2">
+            {groupedHistory.map((group) => (
+              <div key={group.key} className="space-y-0.5">
+                <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] text-slate-400 dark:text-slate-500">
+                  <span>
+                    {group.label} · {group.items.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleBatchDeleteHistoryBucket(group.key, group.items.length)}
+                    className="text-[10px] hover:text-rose-500 transition-colors"
+                  >
+                    清空本组
+                  </button>
+                </div>
+                {group.items.map((item) => {
+                  const active = session?.id === item.id;
+                  const dt = parseSessionDate(item.updated_at || item.created_at);
+                  return (
+                    <div
+                      key={item.id}
+                      className={`group flex items-center gap-1 rounded-lg transition-colors ${
+                        active
+                          ? 'bg-sky-50/90 dark:bg-sky-500/15'
+                          : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void resumeSession(item)}
+                        className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200"
+                      >
+                        <div className="font-medium truncate">{item.title || '未命名对话'}</div>
+                        <div className="text-slate-400 dark:text-slate-500 text-[10px] tabular-nums flex items-center gap-1.5">
+                          <span>{item.message_count} 条</span>
+                          {item.last_context_tokens ? (
+                            <span className="font-mono">· {formatCompactTokens(item.last_context_tokens)}</span>
+                          ) : null}
+                          <span>
+                            ·{' '}
+                            {dt
+                              ? dt.toLocaleString('zh-CN', {
+                                  month: 'numeric',
+                                  day: 'numeric',
+                                  hour: 'numeric',
+                                  minute: 'numeric',
+                                })
+                              : '刚刚'}
+                          </span>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => void handleDeleteHistoryItem(e, item)}
+                        title="删除对话"
+                        className="shrink-0 p-1.5 mr-1 rounded text-slate-400 opacity-70 group-hover:opacity-100 hover:text-rose-500 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   const renderPetComposer = () => (
     <div
@@ -1880,12 +1996,216 @@ const DesktopPet: React.FC = () => {
     </div>
   );
 
+  // 移动端（< 768px）：彻底隐藏悬浮圆球与气泡，避免遮挡正文/热力图/底部按钮；
+  // 仅在点击顶栏 AI 按钮或触发 poro-toggle/poro-ask 时挂载全宽底抽屉。
+  if (isMobile) {
+    return (
+      <>
+        {isOpen && (
+          <div
+            className="fixed inset-0 z-[60] overflow-hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="小魄罗 AI 助手"
+            style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
+          >
+            <button
+              type="button"
+              aria-label="关闭小魄罗对话"
+              className="absolute inset-0 bg-slate-900/40 backdrop-blur-[2px]"
+              onClick={() => setIsOpen(false)}
+            />
+            <div
+              className={`absolute bottom-0 left-0 right-0 w-full max-w-full rounded-t-2xl ${currentTheme.panelBg} ${currentTheme.panelShadow} ${currentTheme.panelBorder} flex flex-col overflow-hidden pb-[env(safe-area-inset-bottom)] ${drawerDragging ? 'transition-none' : 'transition-all duration-200'}`}
+              style={{
+                height: drawerHeight,
+                maxHeight: '100dvh',
+                transform: `translateY(${Math.max(drawerDrag, 0)}px)`,
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <div
+                className={`flex flex-col gap-2 px-3.5 pt-2.5 pb-2 text-white shrink-0 ${currentTheme.panelHeaderBg}`}
+                onPointerDown={handleDrawerPointerDown}
+              >
+                <div className="flex justify-center">
+                  <div className="h-1 w-10 rounded-full bg-white/70" />
+                </div>
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <img
+                      src={avatarSrc}
+                      alt="小魄罗"
+                      className="w-7 h-7 rounded-full bg-white/80 p-0.5 shrink-0"
+                      onError={() => {
+                        if (!failedImageRef.current.has(currentVariant.src)) {
+                          failedImageRef.current.add(currentVariant.src);
+                          setImageErrorTick((tick) => tick + 1);
+                        }
+                      }}
+                    />
+                    <span className="font-bold truncate">小魄罗</span>
+                    <span className="text-xs opacity-80 shrink-0">{currentVariant.label}</span>
+                  </div>
+                  <div
+                    className="flex items-center gap-0.5 shrink-0"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    {messages.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={handleToggleAllCollapse}
+                        className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                        title={allCollapsed ? '全部展开' : '全部收起'}
+                        aria-label={allCollapsed ? '全部展开' : '全部收起'}
+                      >
+                        {allCollapsed ? (
+                          <ChevronsUpDown className="w-4 h-4" />
+                        ) : (
+                          <ChevronsDownUp className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void toggleHistory()}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title="同步历史"
+                      aria-label="同步历史"
+                    >
+                      <Icons.Clock className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleThemeSelect(petThemeId === 'cute' ? 'minimal' : 'cute')}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title="切换风格"
+                      aria-label="切换风格"
+                    >
+                      {petThemeId === 'cute' ? <Icons.Moon className="w-4 h-4" /> : <Icons.Sun className="w-4 h-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleSkinMenu('top')}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title="变装"
+                      aria-label="变装"
+                    >
+                      <Icons.Sparkles className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearChat()}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title="开启新对话"
+                      aria-label="开启新对话"
+                    >
+                      <Icons.RefreshCw className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsOpen(false)}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title="关闭"
+                      aria-label="关闭"
+                    >
+                      <Icons.ChevronDown className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {renderSyncStatusStrip(true)}
+
+              {historyOpen && renderHistoryPopover(true)}
+
+              {skinMenuSource === 'top' && (
+                <div className={`px-3.5 py-2.5 shrink-0 ${currentTheme.panelBorder}`}>
+                  <div className="text-xs text-slate-500 dark:text-slate-300 mb-2">风格与变装</div>
+                  <div className="grid grid-cols-2 gap-2 mb-2">
+                    {(Object.values(PET_THEMES) as PetTheme[]).map((theme) => (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        onClick={() => handleThemeSelect(theme.id)}
+                        className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${petThemeId === theme.id
+                          ? 'border-rose-300 bg-rose-50/70 dark:bg-slate-700/70'
+                          : 'border-slate-200/70 dark:border-slate-600/60 hover:border-rose-200'}
+                        `}
+                      >
+                        <span className={theme.accent}>●</span>
+                        <span className="text-slate-700 dark:text-slate-200">{theme.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {PET_VARIANTS.map((variant) => (
+                      <button
+                        key={variant.id}
+                        type="button"
+                        onClick={() => handleVariantSelect(variant)}
+                        className={`flex flex-col items-center gap-1 rounded-lg border px-1.5 py-1.5 text-xs transition-colors min-w-0 ${variant.id === currentVariant.id
+                          ? 'border-rose-300 bg-rose-50/70 dark:bg-slate-700/70'
+                          : 'border-slate-200/70 dark:border-slate-600/60 hover:border-rose-200'}
+                        `}
+                      >
+                        <img
+                          src={getSafeSrc(variant.src, failedImageRef.current, fallbackSrc)}
+                          alt={variant.label}
+                          className="w-7 h-7 object-contain"
+                          onError={() => {
+                            if (!failedImageRef.current.has(variant.src)) {
+                              failedImageRef.current.add(variant.src);
+                              setImageErrorTick((tick) => tick + 1);
+                            }
+                          }}
+                        />
+                        <span className="text-slate-700 dark:text-slate-200 truncate max-w-full">{variant.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div
+                className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-3.5 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70"
+                style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
+              >
+                {messages.map((msg) => (
+                  <ChatBubble
+                    key={msg.id}
+                    msg={msg}
+                    theme={currentTheme}
+                    avatarSrc={avatarSrc}
+                    currentVariantSrc={currentVariant.src}
+                    failedImages={failedImageRef}
+                    onAvatarError={() => setImageErrorTick((tick) => tick + 1)}
+                    messages={messages}
+                    showEscalate={msg.id === lastAssistantId}
+                    onNavigate={() => setIsOpen(false)}
+                    chainForceExpanded={chainForceExpanded}
+                    msgForceCollapsed={msgForceCollapsed}
+                    collapseVersion={collapseVersion}
+                  />
+                ))}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {renderPetComposer()}
+            </div>
+          </div>
+        )}
+        {confirmDialog}
+      </>
+    );
+  }
+
   return (
     <div
       className="fixed z-40 flex flex-col items-start gap-3 transition-colors duration-300"
-      style={{ left: position.x, top: position.y, pointerEvents: isOpen && isMobile ? 'none' : 'auto', writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
+      style={{ left: position.x, top: position.y, pointerEvents: 'auto', writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
     >
-      {isOpen && !isMobile && (
+      {isOpen && (
         <div
           className={`absolute bottom-full ${panelDirection === 'left' ? 'right-0' : 'left-0'} mb-3 ${currentTheme.panelBg} rounded-2xl ${currentTheme.panelShadow} ${currentTheme.panelBorder} flex flex-col overflow-hidden transition-all duration-200 ${isDragging || panelResizing ? 'opacity-90 scale-[0.99]' : 'opacity-100 scale-100'}`}
           style={{ width: panelWidth, height: panelHeight }}
@@ -2049,161 +2369,6 @@ const DesktopPet: React.FC = () => {
         </div>
       )}
 
-      {isOpen && isMobile && (
-        <div className="fixed inset-0 z-[60]">
-          <button
-            className="absolute inset-0 bg-slate-900/30 backdrop-blur-sm"
-            onClick={() => setIsOpen(false)}
-          ></button>
-          <div
-            className={`absolute bottom-0 left-0 w-full rounded-t-2xl ${currentTheme.panelBg} ${currentTheme.panelShadow} ${currentTheme.panelBorder} flex flex-col overflow-hidden ${drawerDragging ? 'transition-none' : 'transition-all'}`}
-            style={{ height: drawerHeight, paddingBottom: 'env(safe-area-inset-bottom)', transform: `translateY(${Math.max(drawerDrag, 0)}px)` }}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div
-              className={`flex flex-col gap-2 px-4 pt-3 pb-2 text-white ${currentTheme.panelHeaderBg}`}
-              onPointerDown={handleDrawerPointerDown}
-            >
-              <div className="flex justify-center">
-                <div className="h-1.5 w-10 rounded-full bg-white/70"></div>
-              </div>
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <img src={avatarSrc} alt="小魄罗" className="w-7 h-7 rounded-full bg-white/80 p-0.5" onError={() => {
-                    if (!failedImageRef.current.has(currentVariant.src)) {
-                      failedImageRef.current.add(currentVariant.src);
-                      setImageErrorTick((tick) => tick + 1);
-                    }
-                  }} />
-                  <span className="font-bold">小魄罗</span>
-                  <span className="text-xs opacity-80">{currentVariant.label}</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {messages.length > 2 && (
-                    <button
-                      type="button"
-                      onClick={handleToggleAllCollapse}
-                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                      title={allCollapsed ? '全部展开' : '全部收起'}
-                    >
-                      {allCollapsed ? (
-                        <ChevronsUpDown className="w-4 h-4" />
-                      ) : (
-                        <ChevronsDownUp className="w-4 h-4" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void toggleHistory()}
-                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                    title="同步历史"
-                  >
-                    <Icons.Clock className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleThemeSelect(petThemeId === 'cute' ? 'minimal' : 'cute')}
-                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                  >
-                    {petThemeId === 'cute' ? <Icons.Moon className="w-4 h-4" /> : <Icons.Sun className="w-4 h-4" />}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleSkinMenu('top')}
-                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                  >
-                    <Icons.Sparkles className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleClearChat()}
-                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                  >
-                    <Icons.RefreshCw className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIsOpen(false)}
-                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                  >
-                    <Icons.ChevronDown className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {renderSyncStatusStrip(true)}
-
-            {historyOpen && renderHistoryPopover(true)}
-
-            {skinMenuSource === 'top' && (
-              <div className={`px-4 py-3 ${currentTheme.panelBorder}`}>
-                <div className="text-xs text-slate-500 dark:text-slate-300 mb-2">风格与变装</div>
-                <div className="grid grid-cols-2 gap-2 mb-2">
-                  {(Object.values(PET_THEMES) as PetTheme[]).map((theme) => (
-                    <button
-                      key={theme.id}
-                      onClick={() => handleThemeSelect(theme.id)}
-                      className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs transition-colors ${petThemeId === theme.id
-                        ? 'border-rose-300 bg-rose-50/70 dark:bg-slate-700/70'
-                        : 'border-slate-200/70 dark:border-slate-600/60 hover:border-rose-200'}
-                      `}
-                    >
-                      <span className={theme.accent}>●</span>
-                      <span className="text-slate-700 dark:text-slate-200">{theme.label}</span>
-                    </button>
-                  ))}
-                </div>
-                <div className="grid grid-cols-4 gap-2">
-                  {PET_VARIANTS.map((variant) => (
-                    <button
-                      key={variant.id}
-                      onClick={() => handleVariantSelect(variant)}
-                      className={`flex flex-col items-center gap-1 rounded-lg border px-2 py-2 text-xs transition-colors ${variant.id === currentVariant.id
-                        ? 'border-rose-300 bg-rose-50/70 dark:bg-slate-700/70'
-                        : 'border-slate-200/70 dark:border-slate-600/60 hover:border-rose-200'}
-                      `}
-                    >
-                      <img src={getSafeSrc(variant.src, failedImageRef.current, fallbackSrc)} alt={variant.label} className="w-8 h-8 object-contain" onError={() => {
-                        if (!failedImageRef.current.has(variant.src)) {
-                          failedImageRef.current.add(variant.src);
-                          setImageErrorTick((tick) => tick + 1);
-                        }
-                      }} />
-                      <span className="text-slate-700 dark:text-slate-200">{variant.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
-              {messages.map((msg) => (
-                <ChatBubble
-                  key={msg.id}
-                  msg={msg}
-                  theme={currentTheme}
-                  avatarSrc={avatarSrc}
-                  currentVariantSrc={currentVariant.src}
-                  failedImages={failedImageRef}
-                  onAvatarError={() => setImageErrorTick((tick) => tick + 1)}
-                  messages={messages}
-                  showEscalate={msg.id === lastAssistantId}
-                  onNavigate={() => setIsOpen(false)}
-                  chainForceExpanded={chainForceExpanded}
-                  msgForceCollapsed={msgForceCollapsed}
-                  collapseVersion={collapseVersion}
-                />
-              ))}
-              <div ref={messagesEndRef} />
-            </div>
-
-            {renderPetComposer()}
-          </div>
-        </div>
-      )}
-
       <div className="relative">
         {bubbleVisible && !isOpen && !isDragging && (
           <button
@@ -2321,14 +2486,14 @@ const DesktopPet: React.FC = () => {
           )}
 
           <div
-            className={`rounded-full ${currentTheme.avatarBg} flex items-center justify-center ${currentTheme.avatarShadow} transition-all duration-300 overflow-hidden ${currentTheme.avatarBorder} p-2 ${!isOpen ? 'hover:scale-110' : ''}`}
+            className={`rounded-full ${currentTheme.avatarBg} flex items-center justify-center ${currentTheme.avatarShadow} transition-transform duration-200 overflow-hidden ${currentTheme.avatarBorder} p-2 ${!isOpen ? 'hover:scale-105' : ''}`}
             style={{ width: avatarSize, height: avatarSize }}
           >
             <img
               src={avatarSrc}
               alt="小魄罗桌宠"
-              className={`w-full h-full object-contain ${!isOpen && !isDragging ? 'animate-bounce' : ''}`}
-              style={{ animationDuration: '3s' }}
+              className="w-full h-full object-contain transition-transform duration-200"
+              decoding="async"
               draggable={false}
               onError={() => {
                 if (!failedImageRef.current.has(currentVariant.src)) {
@@ -2340,8 +2505,6 @@ const DesktopPet: React.FC = () => {
           </div>
 
           <span className="absolute bottom-1 right-1 w-3.5 h-3.5 bg-green-500 border-2 border-white/70 dark:border-slate-700/70 rounded-full shadow-sm"></span>
-
-          <div className={`absolute inset-0 rounded-full ${currentTheme.avatarGlow} blur-xl -z-10 transition-all`}></div>
         </div>
       </div>
 

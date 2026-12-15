@@ -45,6 +45,7 @@ from ...services.markdown_service import parse_markdown, extract_frontmatter, es
 from ...services.email_service import email_service
 from ...services.notification_service import create_notification
 from ...services.openai_service import OpenAIService
+from ...services.sag2.sync_hook import schedule_sag2_sync
 from ...core.prompt import SYSTEM_PROMPT_ARTICLE_SUMMARY
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,8 @@ async def _best_effort_materialize_article(db: AsyncSession, article_id: Optiona
         pass
     except Exception as exc:
         logger.warning("materialize_article(%s) 失败: %s", article_id, exc)
+    if article_id is not None:
+        schedule_sag2_sync("article", int(article_id))
 
 
 def get_user_identifier(request: Request) -> str:
@@ -569,6 +572,8 @@ async def batch_articles_action(
         if payload.action != "delete" and len(affected_ids) <= 10:
             for aid in affected_ids:
                 await _best_effort_materialize_article(db, aid)
+        for aid in affected_ids:
+            schedule_sag2_sync("article", aid)
         await _best_effort_materialize_article(db, None)
 
     labels = {
@@ -1102,6 +1107,7 @@ async def delete_article(
     
     await _invalidate_article_caches(article_id, article_slug)
     await _best_effort_materialize_article(db, None)
+    schedule_sag2_sync("article", article_id)
     schedule_purge(purge_article(article_id, article_slug))
     return {"message": "删除成功"}
 

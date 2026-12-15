@@ -20,7 +20,7 @@ const RouteTransitionBar: React.FC = () => {
     if (beamId === 0) return;
     const timer = window.setTimeout(() => {
       setBeamId(0);
-    }, 640);
+    }, 360);
     return () => window.clearTimeout(timer);
   }, [beamId]);
 

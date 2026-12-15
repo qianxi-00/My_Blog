@@ -2,6 +2,7 @@
  * Prompt 相关 API
  */
 import api, { PaginatedResponse } from './config';
+import { invalidateCache, swrFetch } from '../utils/swrCache';
 
 export type PromptCategory =
   | 'Dev'
@@ -61,6 +62,15 @@ export interface PromptUserSubmit {
   submitted_by?: string;
 }
 
+export type PromptPublicSort = 'popular' | 'latest' | 'likes';
+
+export interface PromptPublicStats {
+  total: number;
+  total_uses: number;
+  total_likes: number;
+  categories: Array<{ name: string; count: number }>;
+}
+
 export interface PromptAdminStats {
   total: number;
   approved: number;
@@ -82,15 +92,54 @@ export interface PromptBatchResult {
   message: string;
 }
 
-// 获取已审核的 Prompt 列表（前台）
+// 获取已审核的 Prompt 列表（前台，无搜索词时走 2 分钟 SWR 缓存）
 export const getPrompts = async (params?: {
   page?: number;
   page_size?: number;
   category?: PromptCategory;
   search?: string;
+  sort?: PromptPublicSort;
 }): Promise<PaginatedResponse<Prompt>> => {
+  if (!(params?.search && params.search.trim())) {
+    const key = `prompts:list:${params?.page || 1}:${params?.page_size || 20}:${params?.category || ''}:${params?.sort || 'popular'}`;
+    return swrFetch<PaginatedResponse<Prompt>>(
+      key,
+      async () => {
+        const response = await api.get('/prompts', { params });
+        return response.data;
+      },
+      2 * 60 * 1000,
+    );
+  }
   const response = await api.get('/prompts', { params });
   return response.data;
+};
+
+// 获取前台全库已审核 Prompt 聚合统计（120s SWR 缓存，带安全回退）
+export const getPromptPublicStats = async (): Promise<PromptPublicStats> => {
+  return swrFetch<PromptPublicStats>(
+    'prompts:public-stats',
+    async () => {
+      try {
+        const response = await api.get<PromptPublicStats>('/prompts/public-stats');
+        const data = response.data;
+        return {
+          total: Number(data?.total ?? 0),
+          total_uses: Number(data?.total_uses ?? 0),
+          total_likes: Number(data?.total_likes ?? 0),
+          categories: Array.isArray(data?.categories) ? data.categories : [],
+        };
+      } catch {
+        return {
+          total: 0,
+          total_uses: 0,
+          total_likes: 0,
+          categories: [],
+        };
+      }
+    },
+    2 * 60 * 1000,
+  );
 };
 
 // 获取待审核的 Prompt（兼容旧调用）
@@ -130,6 +179,7 @@ export const batchPrompts = async (
   action: PromptBatchAction,
 ): Promise<PromptBatchResult> => {
   const response = await api.post<PromptBatchResult>('/prompts/admin/batch', { ids, action });
+  invalidateCache('prompts:');
   return response.data;
 };
 
@@ -142,51 +192,60 @@ export const getPrompt = async (id: number): Promise<Prompt> => {
 // 创建 Prompt（管理员）
 export const createPrompt = async (data: PromptCreate): Promise<Prompt> => {
   const response = await api.post('/prompts', data);
+  invalidateCache('prompts:');
   return response.data;
 };
 
 // 用户提交 Prompt
 export const submitPrompt = async (data: PromptUserSubmit): Promise<Prompt> => {
   const response = await api.post('/prompts/submit', data);
+  invalidateCache('prompts:');
   return response.data;
 };
 
 // 更新 Prompt
 export const updatePrompt = async (id: number, data: PromptUpdatePayload): Promise<Prompt> => {
   const response = await api.put(`/prompts/${id}`, data);
+  invalidateCache('prompts:');
   return response.data;
 };
 
 // 删除 Prompt
 export const deletePrompt = async (id: number): Promise<void> => {
   await api.delete(`/prompts/${id}`);
+  invalidateCache('prompts:');
 };
 
 // 审核通过
 export const approvePrompt = async (id: number): Promise<Prompt> => {
   const response = await api.put(`/prompts/${id}/approve`);
+  invalidateCache('prompts:');
   return response.data;
 };
 
 // 拒绝 Prompt
 export const rejectPrompt = async (id: number): Promise<Prompt> => {
   const response = await api.put(`/prompts/${id}/reject`);
+  invalidateCache('prompts:');
   return response.data;
 };
 
 // 记录使用
 export const recordPromptUsage = async (id: number): Promise<void> => {
   await api.post(`/prompts/${id}/use`);
+  invalidateCache('prompts:public-stats');
 };
 
 // 点赞 Prompt
 export const likePrompt = async (id: number): Promise<{ like_count: number }> => {
   const response = await api.post(`/prompts/${id}/like`);
+  invalidateCache('prompts:public-stats');
   return response.data;
 };
 
 // 取消点赞 Prompt
 export const unlikePrompt = async (id: number): Promise<{ like_count: number }> => {
   const response = await api.post(`/prompts/${id}/unlike`);
+  invalidateCache('prompts:public-stats');
   return response.data;
 };

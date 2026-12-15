@@ -18,9 +18,10 @@ import { useAuth } from '../contexts/AuthContext';
 import { lazyOptional } from '../utils/lazyWithRetry';
 import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { sendViewBeacon } from '../api/stats';
+import { prefetchRoute, warmCommonPublicChunks } from '../utils/routePrefetch';
+import MobileBottomNav, { shouldHideMobileBottomNav } from '../components/MobileBottomNav';
 
-// 桌宠会连带 MarkdownContent -> katex/highlight.js 整条链（约 1MB），
-// 所以既做懒加载、又在空闲时才挂载，不占首屏带宽。
+// 桌宠懒加载；且内部 MarkdownContent 仅在打开聊天气泡时再按需加载，不占首屏带宽。
 // 用 lazyOptional 而不是 lazy：它是纯装饰，加载失败必须当它不存在。
 const DesktopPet = lazyOptional(() => import('../components/DesktopPet'));
 
@@ -83,14 +84,18 @@ const PublicLayoutInner: React.FC = () => {
   const aiHotMenuRef = useRef<HTMLDivElement | null>(null);
   const aiHotHoverTimerRef = useRef<number | null>(null);
 
-  // 浏览器空闲（或 1.5s 兜底）后再挂载桌宠，纯装饰，不影响首屏内容。
+  // 浏览器空闲（或 1.2s 兜底）后挂载轻量桌宠并静默预热最高频的 3 个前台路由 Chunk
   useEffect(() => {
+    const runIdle = () => {
+      setShowDesktopPet(true);
+      warmCommonPublicChunks();
+    };
     const ric = (window as any).requestIdleCallback;
     if (typeof ric === 'function') {
-      const handle = ric(() => setShowDesktopPet(true));
+      const handle = ric(runIdle, { timeout: 1500 });
       return () => (window as any).cancelIdleCallback?.(handle);
     }
-    const timer = window.setTimeout(() => setShowDesktopPet(true), 1500);
+    const timer = window.setTimeout(runIdle, 1200);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -162,11 +167,34 @@ const PublicLayoutInner: React.FC = () => {
     setIsCmdOpen(true);
   };
 
+  const handleTogglePoro = () => {
+    const win = window as Window & {
+      __poroMounted?: boolean;
+      __pendingPoroAction?: 'toggle' | 'open' | null;
+    };
+    if (win.__poroMounted) {
+      window.dispatchEvent(new CustomEvent('poro-toggle'));
+      return;
+    }
+    // DesktopPet 尚未挂载或仍在懒加载：记录待执行动作并立即触发挂载，保证首点必开抽屉
+    win.__pendingPoroAction = 'open';
+    setShowDesktopPet(true);
+    window.setTimeout(() => {
+      if (win.__pendingPoroAction && win.__poroMounted) {
+        win.__pendingPoroAction = null;
+        window.dispatchEvent(new CustomEvent('poro-toggle'));
+      }
+    }, 220);
+  };
+
+  const hideMobileBottomNav = shouldHideMobileBottomNav(location.pathname);
+
   const openAiHotHover = () => {
     if (aiHotHoverTimerRef.current) {
       window.clearTimeout(aiHotHoverTimerRef.current);
       aiHotHoverTimerRef.current = null;
     }
+    prefetchRoute('/aihot');
     setIsAiHotMenuOpen(true);
   };
 
@@ -205,7 +233,7 @@ const PublicLayoutInner: React.FC = () => {
     }`;
 
   return (
-    <div className="min-h-screen flex flex-col relative bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors duration-200">
+    <div className="min-h-screen flex flex-col relative bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* 极克制顶部中性微光（零紫青渐变） */}
       <div
         aria-hidden
@@ -213,37 +241,47 @@ const PublicLayoutInner: React.FC = () => {
       />
 
       <header
-        className={`fixed top-0 w-full z-50 transition-colors duration-200 ${
+        className={`fixed top-0 w-full z-50 transition-[background-color,border-color,box-shadow] duration-150 ${
           isScrolled
-            ? 'bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800'
-            : 'bg-white/75 dark:bg-slate-950/75 backdrop-blur-sm border-b border-slate-200/50 dark:border-slate-800/60'
+            ? 'bg-white/[0.97] dark:bg-slate-950/[0.97] border-b border-slate-200/90 dark:border-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+            : 'bg-white/[0.92] dark:bg-slate-950/[0.92] border-b border-slate-200/60 dark:border-slate-800/70'
         }`}
       >
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 gap-3">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+          <div className="flex items-center justify-between h-16 gap-2 sm:gap-3">
             {/* Brand Logo */}
             <Link
               to="/"
-              className="flex items-center gap-2.5 shrink-0 group no-underline hover:no-underline"
+              className="flex items-center gap-2 sm:gap-2.5 min-w-0 shrink group no-underline hover:no-underline"
             >
-              <div className="w-8 h-8 rounded-lg bg-slate-900 dark:bg-white flex items-center justify-center border border-slate-900 dark:border-white transition-transform duration-150 group-hover:scale-[1.03]">
+              <div className="w-8 h-8 shrink-0 rounded-lg bg-slate-900 dark:bg-white flex items-center justify-center border border-slate-900 dark:border-white transition-transform duration-150 group-hover:scale-[1.03]">
                 <Icons.Bot className="w-4 h-4 text-white dark:text-slate-900" />
               </div>
-              <span className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+              <span className="text-[15px] sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white max-w-[140px] sm:max-w-none truncate">
                 {settings?.site_title || '千禧的个人博客'}
                 <span className="text-primary-500">.</span>
               </span>
             </Link>
 
-            {/* Desktop Nav — 精简 7 项 */}
+            {/* Desktop Nav — 精简 7 项（悬停/聚焦即并发预取 Chunk + 首屏数据） */}
             <nav className="hidden lg:flex items-center gap-1" aria-label="主导航">
               <Link to="/" className={navItemClass(isRouteActive('/'))}>
                 首页
               </Link>
-              <Link to="/articles" className={navItemClass(isRouteActive('/articles'))}>
+              <Link
+                to="/articles"
+                onMouseEnter={() => prefetchRoute('/articles')}
+                onFocus={() => prefetchRoute('/articles')}
+                className={navItemClass(isRouteActive('/articles'))}
+              >
                 文章
               </Link>
-              <Link to="/hotspots" className={navItemClass(isRouteActive('/hotspots'))}>
+              <Link
+                to="/hotspots"
+                onMouseEnter={() => prefetchRoute('/hotspots')}
+                onFocus={() => prefetchRoute('/hotspots')}
+                className={navItemClass(isRouteActive('/hotspots'))}
+              >
                 热点
               </Link>
 
@@ -257,6 +295,7 @@ const PublicLayoutInner: React.FC = () => {
                 <div className="inline-flex items-center">
                   <Link
                     to="/aihot"
+                    onFocus={() => prefetchRoute('/aihot')}
                     className={`${navItemClass(isAiHotActive)} pr-1.5`}
                     aria-expanded={isAiHotMenuOpen}
                     aria-haspopup="menu"
@@ -325,19 +364,34 @@ const PublicLayoutInner: React.FC = () => {
                 )}
               </div>
 
-              <Link to="/prompts" className={navItemClass(isRouteActive('/prompts'))}>
+              <Link
+                to="/prompts"
+                onMouseEnter={() => prefetchRoute('/prompts')}
+                onFocus={() => prefetchRoute('/prompts')}
+                className={navItemClass(isRouteActive('/prompts'))}
+              >
                 提示词
               </Link>
-              <Link to="/forum" className={navItemClass(isRouteActive('/forum'))}>
+              <Link
+                to="/forum"
+                onMouseEnter={() => prefetchRoute('/forum')}
+                onFocus={() => prefetchRoute('/forum')}
+                className={navItemClass(isRouteActive('/forum'))}
+              >
                 论坛
               </Link>
-              <Link to="/archives" className={navItemClass(isRouteActive('/archives'))}>
+              <Link
+                to="/archives"
+                onMouseEnter={() => prefetchRoute('/archives')}
+                onFocus={() => prefetchRoute('/archives')}
+                className={navItemClass(isRouteActive('/archives'))}
+              >
                 归档
               </Link>
             </nav>
 
             {/* Right Actions */}
-            <div className="flex items-center gap-1.5 sm:gap-2">
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               {/* Desktop Cmd+K Search Trigger */}
               <button
                 type="button"
@@ -363,6 +417,22 @@ const PublicLayoutInner: React.FC = () => {
                 aria-label="搜索全站"
               >
                 <Icons.Search className="w-[18px] h-[18px]" />
+              </button>
+
+              {/* Mobile AI 助手（小魄罗）快捷入口：移动端隐藏左下角浮球，改从顶栏一键唤起底抽屉 */}
+              <button
+                type="button"
+                onTouchStart={() => setShowDesktopPet(true)}
+                onClick={handleTogglePoro}
+                className="md:hidden relative flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-700 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+                title="小魄罗 AI 助手"
+                aria-label="打开小魄罗 AI 助手"
+              >
+                <Icons.Bot className="w-[17px] h-[17px]" />
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-950"
+                />
               </button>
 
               {/* Notification Bell (authenticated only) */}
@@ -395,8 +465,9 @@ const PublicLayoutInner: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setIsUserMenuOpen(!isUserMenuOpen)}
-                    className="flex items-center gap-1.5 p-1 pr-2 rounded-lg border border-transparent hover:border-slate-200/80 dark:hover:border-slate-800 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors"
+                    className="flex items-center justify-center gap-1.5 p-1 sm:pr-2 rounded-lg border border-transparent hover:border-slate-200/80 dark:hover:border-slate-800 hover:bg-slate-100/70 dark:hover:bg-slate-800/70 transition-colors"
                     title="账号菜单"
+                    aria-label="账号菜单"
                     aria-expanded={isUserMenuOpen}
                   >
                     <Avatar
@@ -405,7 +476,7 @@ const PublicLayoutInner: React.FC = () => {
                       className="w-7 h-7 text-xs"
                     />
                     <Icons.ChevronDown
-                      className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                      className={`hidden sm:block w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
                         isUserMenuOpen ? 'rotate-180' : ''
                       }`}
                     />
@@ -628,7 +699,7 @@ const PublicLayoutInner: React.FC = () => {
         )}
       </header>
 
-      <main className="flex-grow pt-16">
+      <main className="flex-grow pt-16 min-w-0">
         {/* 路由切换焦距上浮入场：/aihot/* 子视图共享外层容器，由 AiHotHub 内部执行 tab-enter，避免顶部标签栏闪烁 */}
         <div
           key={location.pathname.startsWith('/aihot') ? '/aihot' : location.pathname}
@@ -638,7 +709,11 @@ const PublicLayoutInner: React.FC = () => {
         </div>
       </main>
 
-      <footer className="bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 mt-auto transition-colors">
+      <footer
+        className={`bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 mt-auto transition-colors ${
+          hideMobileBottomNav ? '' : 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0'
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-5">
             <div className="space-y-1">
@@ -709,6 +784,8 @@ const PublicLayoutInner: React.FC = () => {
           </div>
         </div>
       </footer>
+
+      <MobileBottomNav />
 
       {hasOpenedCmd && (
         <Suspense fallback={null}>

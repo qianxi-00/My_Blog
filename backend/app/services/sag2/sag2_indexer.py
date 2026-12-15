@@ -35,8 +35,14 @@ import tempfile
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore
 
 from .sag2_retriever import (
     ANALYTICS_SNAPSHOT_FILENAME,
@@ -53,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1"
 DEFAULT_SOURCE_DB_PATH = "/data/blog.db"
+LOCK_FILENAME = ".sag2_write.lock"
 
 PASSAGE_TARGET_CHARS = 950
 PASSAGE_MAX_CHARS = 1200
@@ -70,6 +77,49 @@ _DOC_DIR_MAP = {
     "prompt": "prompts",
     "forum": "forum",
 }
+
+
+def _chmod_best_effort(path: Path, mode: int) -> None:
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _ensure_tree_readable(root: Path) -> None:
+    """Enforce `chmod a+rX` (`0o755` dirs, `0o644` files) so uid=10001 :ro sandbox never breaks."""
+    if not root.exists():
+        return
+    _chmod_best_effort(root, 0o755)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dp = Path(dirpath)
+        _chmod_best_effort(dp, 0o755)
+        for d in dirnames:
+            _chmod_best_effort(dp / d, 0o755)
+        for f in filenames:
+            _chmod_best_effort(dp / f, 0o644)
+
+
+@contextmanager
+def _cross_process_write_lock(data_dir: Path) -> Iterator[None]:
+    """Serialize SAG2 corpus writes across threads and OS processes via `_WRITE_LOCK` + `fcntl.flock`."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _chmod_best_effort(data_dir, 0o755)
+    lock_path = data_dir / LOCK_FILENAME
+    with _WRITE_LOCK:
+        if fcntl is None:
+            yield
+            return
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            _chmod_best_effort(lock_path, 0o644)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +170,9 @@ def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
 
 def _atomic_write_text(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    _chmod_best_effort(path.parent, 0o755)
+    if path.parent.parent.exists():
+        _chmod_best_effort(path.parent.parent, 0o755)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fp:
@@ -1215,186 +1268,222 @@ def _write_analytics_snapshot_from_corpus(conn: sqlite3.Connection, root: Path) 
 
 
 # ---------------------------------------------------------------------------
-# Public Indexing API: Atomic Full Rebuild & Incremental Upsert / Delete
+# Public Indexing API: Atomic Full Rebuild, Incremental Upsert/Delete & Reconcile
 # ---------------------------------------------------------------------------
 
 
-def rebuild_sag2_corpus(
-    source_db_path: Optional[str | Path] = None,
-    data_dir: Optional[str | Path] = None,
+def _insert_doc_and_passages_in_tx(
+    conn: sqlite3.Connection,
+    doc: Dict[str, Any],
+) -> Tuple[int, Counter[str]]:
+    """Insert a single document + its passages & FTS rows inside an open transaction."""
+    passages = _build_passages_for_doc(doc)
+    conn.execute(
+        """
+        INSERT INTO sag2_documents (
+            doc_key, doc_type, doc_id, slug, url, title, summary,
+            category, topic_tag, tags_json, series_key, series_title,
+            lesson_order, difficulty_level, heat_score, view_count,
+            like_count, comment_count, review_score, published_at,
+            updated_at, content_md, char_count, passage_count
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            doc["doc_key"],
+            doc["doc_type"],
+            doc["doc_id"],
+            doc["slug"],
+            doc["url"],
+            doc["title"],
+            doc["summary"],
+            doc["category"],
+            doc["topic_tag"],
+            json.dumps(doc["tags"], ensure_ascii=False),
+            doc["series_key"],
+            doc["series_title"],
+            doc["lesson_order"],
+            doc["difficulty_level"],
+            doc["heat_score"],
+            doc["view_count"],
+            doc["like_count"],
+            doc["comment_count"],
+            doc["review_score"],
+            doc["published_at"],
+            doc["updated_at"],
+            doc["content_md"],
+            len(doc["content_md"]),
+            len(passages),
+        ),
+    )
+
+    added_df: Counter[str] = Counter()
+    for p in passages:
+        cur = conn.execute(
+            """
+            INSERT INTO sag2_passages (
+                passage_id, doc_key, doc_type, doc_id, slug, url, title,
+                heading, chunk_index, category, topic_tag, tags_json,
+                series_key, lesson_order, published_at, body,
+                char_start, char_end, is_comment, body_tok
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                p["passage_id"],
+                p["doc_key"],
+                p["doc_type"],
+                p["doc_id"],
+                p["slug"],
+                p["url"],
+                p["title"],
+                p["heading"],
+                p["chunk_index"],
+                p["category"],
+                p["topic_tag"],
+                p["tags_json"],
+                p["series_key"],
+                p["lesson_order"],
+                p["published_at"],
+                p["body"],
+                p["char_start"],
+                p["char_end"],
+                p["is_comment"],
+                p["body_tok"],
+            ),
+        )
+        rowid = int(cur.lastrowid)
+        conn.execute(
+            "INSERT INTO sag2_passages_fts(rowid, title_tok, heading_tok, body_tok) "
+            "VALUES (?, ?, ?, ?)",
+            (rowid, p["title_tok"], p["heading_tok"], p["body_tok"]),
+        )
+        for term in p["unique_terms"]:
+            added_df[term] += 1
+
+    return len(passages), added_df
+
+
+def _is_doc_stale(existing: sqlite3.Row, doc: Dict[str, Any]) -> bool:
+    """Return True if an indexed document in `sag2_documents` differs from `blog.db`."""
+    tags_json = json.dumps(doc.get("tags") or [], ensure_ascii=False)
+    checks = (
+        (existing["slug"], doc.get("slug")),
+        (existing["url"], doc.get("url")),
+        (existing["title"], doc.get("title")),
+        (existing["summary"] or "", doc.get("summary") or ""),
+        (existing["category"], doc.get("category")),
+        (existing["topic_tag"], doc.get("topic_tag")),
+        (existing["tags_json"] or "[]", tags_json),
+        (existing["series_key"], doc.get("series_key")),
+        (existing["series_title"], doc.get("series_title")),
+        (existing["lesson_order"], doc.get("lesson_order")),
+        (existing["difficulty_level"], doc.get("difficulty_level")),
+        (existing["review_score"], doc.get("review_score")),
+        (int(existing["comment_count"] or 0), int(doc.get("comment_count") or 0)),
+        (existing["published_at"] or "", doc.get("published_at") or ""),
+        (existing["updated_at"] or "", doc.get("updated_at") or ""),
+        (existing["content_md"] or "", doc.get("content_md") or ""),
+    )
+    return any(a != b for a, b in checks)
+
+
+def _rebuild_sag2_corpus_locked(
+    src_path: Path,
+    root: Path,
     *,
     export_markdown: bool = True,
     export_analytics: bool = True,
 ) -> Dict[str, Any]:
-    """Atomically rebuild `sag2_corpus.db`, Markdown tree, and `analytics_snapshot.json`."""
+    """Caller must already hold `_cross_process_write_lock(root)`."""
     t0 = time.perf_counter()
-    src_path = resolve_source_db_path(source_db_path)
-    root = get_sag2_data_dir(data_dir)
-    root.mkdir(parents=True, exist_ok=True)
     target_db = root / CORPUS_DB_FILENAME
 
-    with _WRITE_LOCK:
-        src = _open_source_readonly(src_path)
+    src = _open_source_readonly(src_path)
+    try:
+        articles = _extract_articles(src)
+        hotspots = _extract_hotspots(src)
+        prompts = _extract_prompts(src)
+        forums = _extract_forum_threads(src)
+    finally:
+        src.close()
+
+    all_docs = articles + hotspots + prompts + forums
+    doc_counts = {
+        "article": len(articles),
+        "hotspot": len(hotspots),
+        "prompt": len(prompts),
+        "forum": len(forums),
+    }
+
+    fd, tmp_db_str = tempfile.mkstemp(prefix=".sag2_corpus.", suffix=".db", dir=str(root))
+    os.close(fd)
+    tmp_db = Path(tmp_db_str)
+
+    try:
+        dst = sqlite3.connect(str(tmp_db), timeout=30.0)
+        dst.row_factory = sqlite3.Row
         try:
-            articles = _extract_articles(src)
-            hotspots = _extract_hotspots(src)
-            prompts = _extract_prompts(src)
-            forums = _extract_forum_threads(src)
-        finally:
-            src.close()
+            _init_corpus_schema(dst)
 
-        all_docs = articles + hotspots + prompts + forums
-        doc_counts = {
-            "article": len(articles),
-            "hotspot": len(hotspots),
-            "prompt": len(prompts),
-            "forum": len(forums),
-        }
+            df_counter: Counter[str] = Counter()
+            total_passages = 0
 
-        fd, tmp_db_str = tempfile.mkstemp(prefix=".sag2_corpus.", suffix=".db", dir=str(root))
-        os.close(fd)
-        tmp_db = Path(tmp_db_str)
+            with dst:
+                for doc in all_docs:
+                    n_passages, added_df = _insert_doc_and_passages_in_tx(dst, doc)
+                    total_passages += n_passages
+                    for term, cnt in added_df.items():
+                        df_counter[term] += cnt
 
-        try:
-            dst = sqlite3.connect(str(tmp_db), timeout=30.0)
-            dst.row_factory = sqlite3.Row
-            try:
-                _init_corpus_schema(dst)
-
-                df_counter: Counter[str] = Counter()
-                total_passages = 0
-
-                with dst:
-                    for doc in all_docs:
-                        passages = _build_passages_for_doc(doc)
-                        dst.execute(
-                            """
-                            INSERT INTO sag2_documents (
-                                doc_key, doc_type, doc_id, slug, url, title, summary,
-                                category, topic_tag, tags_json, series_key, series_title,
-                                lesson_order, difficulty_level, heat_score, view_count,
-                                like_count, comment_count, review_score, published_at,
-                                updated_at, content_md, char_count, passage_count
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                doc["doc_key"],
-                                doc["doc_type"],
-                                doc["doc_id"],
-                                doc["slug"],
-                                doc["url"],
-                                doc["title"],
-                                doc["summary"],
-                                doc["category"],
-                                doc["topic_tag"],
-                                json.dumps(doc["tags"], ensure_ascii=False),
-                                doc["series_key"],
-                                doc["series_title"],
-                                doc["lesson_order"],
-                                doc["difficulty_level"],
-                                doc["heat_score"],
-                                doc["view_count"],
-                                doc["like_count"],
-                                doc["comment_count"],
-                                doc["review_score"],
-                                doc["published_at"],
-                                doc["updated_at"],
-                                doc["content_md"],
-                                len(doc["content_md"]),
-                                len(passages),
-                            ),
-                        )
-
-                        for p in passages:
-                            cur = dst.execute(
-                                """
-                                INSERT INTO sag2_passages (
-                                    passage_id, doc_key, doc_type, doc_id, slug, url, title,
-                                    heading, chunk_index, category, topic_tag, tags_json,
-                                    series_key, lesson_order, published_at, body,
-                                    char_start, char_end, is_comment, body_tok
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                                """,
-                                (
-                                    p["passage_id"],
-                                    p["doc_key"],
-                                    p["doc_type"],
-                                    p["doc_id"],
-                                    p["slug"],
-                                    p["url"],
-                                    p["title"],
-                                    p["heading"],
-                                    p["chunk_index"],
-                                    p["category"],
-                                    p["topic_tag"],
-                                    p["tags_json"],
-                                    p["series_key"],
-                                    p["lesson_order"],
-                                    p["published_at"],
-                                    p["body"],
-                                    p["char_start"],
-                                    p["char_end"],
-                                    p["is_comment"],
-                                    p["body_tok"],
-                                ),
-                            )
-                            rowid = int(cur.lastrowid)
-                            dst.execute(
-                                "INSERT INTO sag2_passages_fts(rowid, title_tok, heading_tok, body_tok) "
-                                "VALUES (?, ?, ?, ?)",
-                                (rowid, p["title_tok"], p["heading_tok"], p["body_tok"]),
-                            )
-                            for term in p["unique_terms"]:
-                                df_counter[term] += 1
-                            total_passages += 1
-
-                    # Precompute BM25 IDF term stats
-                    term_rows = [
-                        (term, int(df_val), _compute_idf(total_passages, int(df_val)))
-                        for term, df_val in df_counter.items()
-                        if df_val > 0
-                    ]
-                    if term_rows:
-                        dst.executemany(
-                            "INSERT INTO sag2_term_stats(term, df, idf) VALUES (?, ?, ?)",
-                            term_rows,
-                        )
-
-                    built_at = _utc_now_iso()
-                    meta_items = [
-                        ("schema_version", SCHEMA_VERSION),
-                        ("built_at", built_at),
-                        ("updated_at", built_at),
-                        ("total_documents", str(len(all_docs))),
-                        ("total_passages", str(total_passages)),
-                        ("vocab_size", str(len(term_rows))),
-                        ("doc_counts_json", json.dumps(doc_counts, ensure_ascii=False)),
-                    ]
+                # Precompute BM25 IDF term stats
+                term_rows = [
+                    (term, int(df_val), _compute_idf(total_passages, int(df_val)))
+                    for term, df_val in df_counter.items()
+                    if df_val > 0
+                ]
+                if term_rows:
                     dst.executemany(
-                        "INSERT OR REPLACE INTO sag2_meta(key, value) VALUES (?, ?)",
-                        meta_items,
+                        "INSERT INTO sag2_term_stats(term, df, idf) VALUES (?, ?, ?)",
+                        term_rows,
                     )
 
-                if export_analytics:
-                    _write_analytics_snapshot_from_corpus(dst, root)
+                built_at = _utc_now_iso()
+                meta_items = [
+                    ("schema_version", SCHEMA_VERSION),
+                    ("built_at", built_at),
+                    ("updated_at", built_at),
+                    ("total_documents", str(len(all_docs))),
+                    ("total_passages", str(total_passages)),
+                    ("vocab_size", str(len(term_rows))),
+                    ("doc_counts_json", json.dumps(doc_counts, ensure_ascii=False)),
+                ]
+                dst.executemany(
+                    "INSERT OR REPLACE INTO sag2_meta(key, value) VALUES (?, ?)",
+                    meta_items,
+                )
 
-                # Optimize FTS5 segments and ensure clean DELETE journal mode before atomic swap
-                dst.execute("INSERT INTO sag2_passages_fts(sag2_passages_fts) VALUES('optimize')")
-                dst.commit()
-            finally:
-                dst.close()
+            if export_analytics:
+                _write_analytics_snapshot_from_corpus(dst, root)
 
-            os.chmod(tmp_db, 0o644)
-            os.replace(tmp_db, target_db)
-        except Exception:
-            try:
-                tmp_db.unlink()
-            except OSError:
-                pass
-            raise
+            # Optimize FTS5 segments and ensure clean DELETE journal mode before atomic swap
+            dst.execute("INSERT INTO sag2_passages_fts(sag2_passages_fts) VALUES('optimize')")
+            dst.execute("PRAGMA journal_mode = DELETE")
+            dst.commit()
+        finally:
+            dst.close()
 
-        if export_markdown:
-            _export_markdown_tree(root, all_docs)
+        os.chmod(tmp_db, 0o644)
+        os.replace(tmp_db, target_db)
+    except Exception:
+        try:
+            tmp_db.unlink()
+        except OSError:
+            pass
+        raise
+
+    if export_markdown:
+        _export_markdown_tree(root, all_docs)
+
+    _ensure_tree_readable(root)
 
     elapsed_ms = int((time.perf_counter() - t0) * 1000)
     return {
@@ -1407,6 +1496,25 @@ def rebuild_sag2_corpus(
         "elapsed_ms": elapsed_ms,
         "built_at": built_at,
     }
+
+
+def rebuild_sag2_corpus(
+    source_db_path: Optional[str | Path] = None,
+    data_dir: Optional[str | Path] = None,
+    *,
+    export_markdown: bool = True,
+    export_analytics: bool = True,
+) -> Dict[str, Any]:
+    """Atomically rebuild `sag2_corpus.db`, Markdown tree, and `analytics_snapshot.json`."""
+    src_path = resolve_source_db_path(source_db_path)
+    root = get_sag2_data_dir(data_dir)
+    with _cross_process_write_lock(root):
+        return _rebuild_sag2_corpus_locked(
+            src_path,
+            root,
+            export_markdown=export_markdown,
+            export_analytics=export_analytics,
+        )
 
 
 def _recompute_meta_and_idfs(conn: sqlite3.Connection, delta_df: Counter[str]) -> Tuple[int, int, int, Dict[str, int]]:
@@ -1491,6 +1599,50 @@ def _delete_doc_rows(conn: sqlite3.Connection, doc_key: str) -> Counter[str]:
     return delta_df
 
 
+def _delete_sag2_document_locked(dtype: str, doc_id: int, root: Path) -> Dict[str, Any]:
+    """Caller must already hold `_cross_process_write_lock(root)`."""
+    db_path = root / CORPUS_DB_FILENAME
+    doc_key = f"{dtype}:{int(doc_id)}"
+
+    md_path = _doc_markdown_path(root, dtype, int(doc_id))
+    try:
+        md_path.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+    if not db_path.is_file():
+        return {"ok": True, "action": "skipped_no_db", "doc_key": doc_key}
+
+    conn = sqlite3.connect(str(db_path), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        with conn:
+            delta_df = _delete_doc_rows(conn, doc_key)
+            total_docs, total_passages, vocab_size, _ = _recompute_meta_and_idfs(conn, delta_df)
+        _write_analytics_snapshot_from_corpus(conn, root)
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.commit()
+    finally:
+        conn.close()
+
+    _chmod_best_effort(root, 0o755)
+    _chmod_best_effort(db_path, 0o644)
+    _chmod_best_effort(root / ANALYTICS_SNAPSHOT_FILENAME, 0o644)
+
+    return {
+        "ok": True,
+        "action": "deleted",
+        "doc_key": doc_key,
+        "total_documents": total_docs,
+        "total_passages": total_passages,
+        "vocab_size": vocab_size,
+    }
+
+
 def delete_sag2_document(
     doc_type: str,
     doc_id: int,
@@ -1503,41 +1655,8 @@ def delete_sag2_document(
         return {"ok": False, "error": f"Unsupported doc_type: {doc_type}"}
 
     root = get_sag2_data_dir(data_dir)
-    db_path = root / CORPUS_DB_FILENAME
-    doc_key = f"{dtype}:{int(doc_id)}"
-
-    with _WRITE_LOCK:
-        md_path = _doc_markdown_path(root, dtype, int(doc_id))
-        try:
-            md_path.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
-
-        if not db_path.is_file():
-            return {"ok": True, "action": "skipped_no_db", "doc_key": doc_key}
-
-        conn = sqlite3.connect(str(db_path), timeout=15.0)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode = DELETE")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            with conn:
-                delta_df = _delete_doc_rows(conn, doc_key)
-                total_docs, total_passages, vocab_size, _ = _recompute_meta_and_idfs(conn, delta_df)
-            _write_analytics_snapshot_from_corpus(conn, root)
-        finally:
-            conn.close()
-
-    return {
-        "ok": True,
-        "action": "deleted",
-        "doc_key": doc_key,
-        "total_documents": total_docs,
-        "total_passages": total_passages,
-        "vocab_size": vocab_size,
-    }
+    with _cross_process_write_lock(root):
+        return _delete_sag2_document_locked(dtype, int(doc_id), root)
 
 
 def upsert_sag2_document(
@@ -1556,11 +1675,16 @@ def upsert_sag2_document(
     root = get_sag2_data_dir(data_dir)
     db_path = root / CORPUS_DB_FILENAME
 
-    # If corpus DB hasn't been initialized yet, perform a clean atomic full rebuild
-    if not db_path.is_file():
-        return rebuild_sag2_corpus(source_db_path=src_path, data_dir=root)
+    with _cross_process_write_lock(root):
+        # If corpus DB hasn't been initialized yet, perform a clean atomic full rebuild
+        if not db_path.is_file():
+            return _rebuild_sag2_corpus_locked(
+                src_path,
+                root,
+                export_markdown=True,
+                export_analytics=True,
+            )
 
-    with _WRITE_LOCK:
         src = _open_source_readonly(src_path)
         try:
             if dtype == "article":
@@ -1576,14 +1700,12 @@ def upsert_sag2_document(
         finally:
             src.close()
 
-    if not docs:
-        return delete_sag2_document(dtype, int(doc_id), data_dir=root)
+        if not docs:
+            return _delete_sag2_document_locked(dtype, int(doc_id), root)
 
-    doc = docs[0]
-    doc_key = doc["doc_key"]
-    passages = _build_passages_for_doc(doc)
+        doc = docs[0]
+        doc_key = doc["doc_key"]
 
-    with _WRITE_LOCK:
         conn = sqlite3.connect(str(db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         try:
@@ -1591,101 +1713,194 @@ def upsert_sag2_document(
             conn.execute("PRAGMA busy_timeout = 5000")
             with conn:
                 delta_df = _delete_doc_rows(conn, doc_key)
-                conn.execute(
-                    """
-                    INSERT INTO sag2_documents (
-                        doc_key, doc_type, doc_id, slug, url, title, summary,
-                        category, topic_tag, tags_json, series_key, series_title,
-                        lesson_order, difficulty_level, heat_score, view_count,
-                        like_count, comment_count, review_score, published_at,
-                        updated_at, content_md, char_count, passage_count
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        doc["doc_key"],
-                        doc["doc_type"],
-                        doc["doc_id"],
-                        doc["slug"],
-                        doc["url"],
-                        doc["title"],
-                        doc["summary"],
-                        doc["category"],
-                        doc["topic_tag"],
-                        json.dumps(doc["tags"], ensure_ascii=False),
-                        doc["series_key"],
-                        doc["series_title"],
-                        doc["lesson_order"],
-                        doc["difficulty_level"],
-                        doc["heat_score"],
-                        doc["view_count"],
-                        doc["like_count"],
-                        doc["comment_count"],
-                        doc["review_score"],
-                        doc["published_at"],
-                        doc["updated_at"],
-                        doc["content_md"],
-                        len(doc["content_md"]),
-                        len(passages),
-                    ),
-                )
-
-                for p in passages:
-                    cur = conn.execute(
-                        """
-                        INSERT INTO sag2_passages (
-                            passage_id, doc_key, doc_type, doc_id, slug, url, title,
-                            heading, chunk_index, category, topic_tag, tags_json,
-                            series_key, lesson_order, published_at, body,
-                            char_start, char_end, is_comment, body_tok
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            p["passage_id"],
-                            p["doc_key"],
-                            p["doc_type"],
-                            p["doc_id"],
-                            p["slug"],
-                            p["url"],
-                            p["title"],
-                            p["heading"],
-                            p["chunk_index"],
-                            p["category"],
-                            p["topic_tag"],
-                            p["tags_json"],
-                            p["series_key"],
-                            p["lesson_order"],
-                            p["published_at"],
-                            p["body"],
-                            p["char_start"],
-                            p["char_end"],
-                            p["is_comment"],
-                            p["body_tok"],
-                        ),
-                    )
-                    rowid = int(cur.lastrowid)
-                    conn.execute(
-                        "INSERT INTO sag2_passages_fts(rowid, title_tok, heading_tok, body_tok) "
-                        "VALUES (?, ?, ?, ?)",
-                        (rowid, p["title_tok"], p["heading_tok"], p["body_tok"]),
-                    )
-                    for term in p["unique_terms"]:
-                        delta_df[term] += 1
-
+                n_passages, added_df = _insert_doc_and_passages_in_tx(conn, doc)
+                for term, cnt in added_df.items():
+                    delta_df[term] += cnt
                 total_docs, total_passages, vocab_size, _ = _recompute_meta_and_idfs(conn, delta_df)
             _write_analytics_snapshot_from_corpus(conn, root)
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.commit()
         finally:
             conn.close()
 
-        _atomic_write_text(_doc_markdown_path(root, dtype, int(doc_id)), _render_doc_markdown(doc))
+        md_path = _doc_markdown_path(root, dtype, int(doc_id))
+        _atomic_write_text(md_path, _render_doc_markdown(doc))
+        _chmod_best_effort(root, 0o755)
+        _chmod_best_effort(root / "docs", 0o755)
+        _chmod_best_effort(md_path.parent, 0o755)
+        _chmod_best_effort(md_path, 0o644)
+        _chmod_best_effort(db_path, 0o644)
+        _chmod_best_effort(root / ANALYTICS_SNAPSHOT_FILENAME, 0o644)
 
     return {
         "ok": True,
         "action": "upserted",
         "doc_key": doc_key,
-        "passages": len(passages),
+        "passages": n_passages,
         "total_documents": total_docs,
         "total_passages": total_passages,
         "vocab_size": vocab_size,
+    }
+
+
+def reconcile_and_optimize_sag2_corpus(
+    source_db_path: Optional[str | Path] = None,
+    data_dir: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Reconcile published/approved docs in `blog.db` against `sag2_corpus.db` and optimize FTS5.
+
+    - Upserts missing or stale published/approved docs
+    - Deletes unpublished, hidden, or removed docs (and stale `.md` files)
+    - Runs FTS5 `optimize`
+    - Refreshes `analytics_snapshot.json`
+    - Enforces `PRAGMA journal_mode = DELETE` and `chmod a+rX` (`0o755` dirs / `0o644` files)
+    """
+    t0 = time.perf_counter()
+    src_path = resolve_source_db_path(source_db_path)
+    root = get_sag2_data_dir(data_dir)
+    db_path = root / CORPUS_DB_FILENAME
+
+    with _cross_process_write_lock(root):
+        if not db_path.is_file():
+            rebuilt = _rebuild_sag2_corpus_locked(
+                src_path,
+                root,
+                export_markdown=True,
+                export_analytics=True,
+            )
+            return {
+                "ok": True,
+                "db_path": rebuilt["db_path"],
+                "added": int(rebuilt["total_documents"]),
+                "updated": 0,
+                "deleted": 0,
+                "optimized": True,
+                "total_documents": int(rebuilt["total_documents"]),
+                "total_passages": int(rebuilt["total_passages"]),
+                "vocab_size": int(rebuilt["vocab_size"]),
+                "doc_counts": rebuilt["doc_counts"],
+                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+            }
+
+        src = _open_source_readonly(src_path)
+        try:
+            articles = _extract_articles(src)
+            hotspots = _extract_hotspots(src)
+            prompts = _extract_prompts(src)
+            forums = _extract_forum_threads(src)
+        finally:
+            src.close()
+
+        all_src_docs = articles + hotspots + prompts + forums
+        src_by_key = {doc["doc_key"]: doc for doc in all_src_docs}
+
+        conn = sqlite3.connect(str(db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            _init_corpus_schema(conn)
+            conn.execute("PRAGMA busy_timeout = 5000")
+
+            existing_rows = conn.execute(
+                """
+                SELECT doc_key, doc_type, doc_id, slug, url, title, summary,
+                       category, topic_tag, tags_json, series_key, series_title,
+                       lesson_order, difficulty_level, heat_score, view_count,
+                       like_count, comment_count, review_score, published_at,
+                       updated_at, content_md, char_count
+                FROM sag2_documents
+                """
+            ).fetchall()
+            existing_by_key = {str(r["doc_key"]): r for r in existing_rows}
+
+            to_delete = sorted(k for k in existing_by_key if k not in src_by_key)
+            to_add = sorted(k for k in src_by_key if k not in existing_by_key)
+            to_update = sorted(
+                k
+                for k in src_by_key
+                if k in existing_by_key and _is_doc_stale(existing_by_key[k], src_by_key[k])
+            )
+
+            delta_df: Counter[str] = Counter()
+            with conn:
+                for dk in to_delete:
+                    sub_del = _delete_doc_rows(conn, dk)
+                    for term, cnt in sub_del.items():
+                        delta_df[term] += cnt
+
+                for dk in to_add + to_update:
+                    doc = src_by_key[dk]
+                    if dk in existing_by_key:
+                        sub_del = _delete_doc_rows(conn, dk)
+                        for term, cnt in sub_del.items():
+                            delta_df[term] += cnt
+                    _, sub_add = _insert_doc_and_passages_in_tx(conn, doc)
+                    for term, cnt in sub_add.items():
+                        delta_df[term] += cnt
+
+                if to_delete or to_add or to_update:
+                    total_docs, total_passages, vocab_size, doc_counts = _recompute_meta_and_idfs(
+                        conn, delta_df
+                    )
+                else:
+                    type_rows = conn.execute(
+                        "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
+                    ).fetchall()
+                    doc_counts = {str(r["doc_type"]): int(r["cnt"]) for r in type_rows}
+                    total_docs = sum(doc_counts.values())
+                    total_passages = int(
+                        (conn.execute("SELECT COUNT(*) AS cnt FROM sag2_passages").fetchone() or {"cnt": 0})["cnt"]
+                    )
+                    vocab_size = int(
+                        (conn.execute("SELECT COUNT(*) AS cnt FROM sag2_term_stats").fetchone() or {"cnt": 0})["cnt"]
+                    )
+
+            conn.execute("INSERT INTO sag2_passages_fts(sag2_passages_fts) VALUES('optimize')")
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.commit()
+            _write_analytics_snapshot_from_corpus(conn, root)
+        finally:
+            conn.close()
+
+        # Reconcile Markdown files on disk: write added/updated/missing, remove deleted/orphans
+        docs_root = root / "docs"
+        expected_by_dir: Dict[Path, set[str]] = {}
+        for subdir in _DOC_DIR_MAP.values():
+            d = docs_root / subdir
+            d.mkdir(parents=True, exist_ok=True)
+            expected_by_dir[d] = set()
+
+        dirty_keys = set(to_add) | set(to_update)
+        for doc in all_src_docs:
+            md_path = _doc_markdown_path(root, doc["doc_type"], doc["doc_id"])
+            expected_by_dir.setdefault(md_path.parent, set()).add(md_path.name)
+            if doc["doc_key"] in dirty_keys or not md_path.is_file():
+                _atomic_write_text(md_path, _render_doc_markdown(doc))
+
+        for directory, expected_names in expected_by_dir.items():
+            if not directory.is_dir():
+                continue
+            for entry in directory.iterdir():
+                if entry.is_file() and entry.suffix == ".md" and entry.name not in expected_names:
+                    try:
+                        entry.unlink()
+                    except OSError:
+                        pass
+
+        _ensure_tree_readable(root)
+
+    elapsed_ms = int((time.perf_counter() - t0) * 1000)
+    return {
+        "ok": True,
+        "db_path": str(db_path),
+        "added": len(to_add),
+        "updated": len(to_update),
+        "deleted": len(to_delete),
+        "optimized": True,
+        "total_documents": total_docs,
+        "total_passages": total_passages,
+        "vocab_size": vocab_size,
+        "doc_counts": doc_counts,
+        "elapsed_ms": elapsed_ms,
     }
 
 
@@ -1698,35 +1913,18 @@ def sync_sag2_item_background(
 ) -> None:
     """Fail-safe, non-blocking background incremental SAG2 sync hook for `prerender_service.py`.
 
-    Returns immediately and never raises or blocks caller latency.
-    Can be disabled in unit tests via `SAG2_DISABLE_AUTO_SYNC=1`.
+    Delegates to `sync_hook.schedule_sag2_sync` so concurrent calls from API handlers
+    and `prerender_service` coalesce cleanly per `(doc_type, doc_id)`.
+    Can be disabled in unit tests via `DISABLE_SAG2_AUTO_SYNC=1` or `SAG2_DISABLE_AUTO_SYNC=1`.
     """
-    if os.getenv("SAG2_DISABLE_AUTO_SYNC", "").strip() == "1":
-        return
+    from .sync_hook import schedule_sag2_sync
 
-    def _worker() -> None:
-        try:
-            src_path = resolve_source_db_path(source_db_path)
-            if not src_path.is_file():
-                return
-            upsert_sag2_document(
-                doc_type,
-                int(doc_id),
-                source_db_path=src_path,
-                data_dir=data_dir,
-            )
-        except Exception as exc:
-            logger.warning("Background SAG2 sync failed for %s:%s: %s", doc_type, doc_id, exc)
-
-    try:
-        t = threading.Thread(
-            target=_worker,
-            name=f"sag2-sync-{doc_type}-{doc_id}",
-            daemon=True,
-        )
-        t.start()
-    except Exception as exc:
-        logger.warning("Failed spawning SAG2 sync thread for %s:%s: %s", doc_type, doc_id, exc)
+    schedule_sag2_sync(
+        doc_type,
+        int(doc_id),
+        source_db_path=source_db_path,
+        data_dir=data_dir,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1739,6 +1937,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--rebuild", action="store_true", help="Run full atomic rebuild of sag2_corpus.db")
     parser.add_argument("--upsert", nargs=2, metavar=("DOC_TYPE", "DOC_ID"), help="Incremental upsert one item")
     parser.add_argument("--delete", nargs=2, metavar=("DOC_TYPE", "DOC_ID"), help="Incremental delete one item")
+    parser.add_argument(
+        "--reconcile-optimize",
+        action="store_true",
+        help="Reconcile blog.db against sag2_corpus.db, sync diffs, and optimize FTS5 segments",
+    )
     parser.add_argument("--source-db", default=None, help="Path to source blog.db")
     parser.add_argument("--data-dir", default=None, help="Target SAG2_DATA_DIR")
     args = parser.parse_args(argv)
@@ -1752,6 +1955,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
     elif args.delete:
         res = delete_sag2_document(args.delete[0], int(args.delete[1]), data_dir=args.data_dir)
+    elif args.reconcile_optimize:
+        res = reconcile_and_optimize_sag2_corpus(
+            source_db_path=args.source_db,
+            data_dir=args.data_dir,
+        )
     else:
         res = rebuild_sag2_corpus(source_db_path=args.source_db, data_dir=args.data_dir)
 

@@ -285,11 +285,11 @@ const ForumHome: React.FC = () => {
     : '/forum/new';
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
       {/* Header strip */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 mb-6 border-b border-slate-200/80 dark:border-slate-800">
-        <div>
-          <div className="flex items-center gap-2.5">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 sm:pb-6 mb-5 sm:mb-6 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
               技术社区
             </h1>
@@ -313,7 +313,7 @@ const ForumHome: React.FC = () => {
       </div>
 
       {/* Mobile horizontal category strip */}
-      <div className="lg:hidden mb-4 flex items-center gap-1.5 overflow-x-auto pb-1.5">
+      <div className="lg:hidden mb-4 flex items-center gap-1.5 max-w-full overflow-x-auto pb-1.5 custom-scrollbar">
         <button
           type="button"
           onClick={() => setCategory(undefined)}
@@ -517,7 +517,7 @@ const ForumHome: React.FC = () => {
               </div>
 
               {qParam && (
-                <span className="text-xs text-slate-500 dark:text-slate-400">
+                <span className="text-xs text-slate-500 dark:text-slate-400 break-all">
                   关键词：<span className="font-medium text-slate-800 dark:text-slate-200">“{qParam}”</span>
                 </span>
               )}
@@ -537,7 +537,7 @@ const ForumHome: React.FC = () => {
                 return (
                   <article
                     key={t.id}
-                    className="group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors motion-reduce:transition-none card-lift"
+                    className="cv-auto group min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors motion-reduce:transition-none card-lift"
                   >
                     {/* Top badges row */}
                     <div className="flex flex-wrap items-center gap-1.5 mb-2">
@@ -572,7 +572,7 @@ const ForumHome: React.FC = () => {
                       >
                         {t.category_name || '未分类'}
                       </button>
-                      <span className="ml-auto text-[11px] text-slate-400 dark:text-slate-500">
+                      <span className="ml-auto text-[11px] text-slate-400 dark:text-slate-500 whitespace-nowrap">
                         活跃于 {activityTime}
                       </span>
                     </div>
@@ -580,13 +580,13 @@ const ForumHome: React.FC = () => {
                     {/* Title */}
                     <Link
                       to={`/forum/threads/${t.id}`}
-                      className="block text-base sm:text-[17px] font-semibold leading-snug text-slate-900 dark:text-slate-100 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors motion-reduce:transition-none line-clamp-2"
+                      className="block text-base sm:text-[17px] font-semibold leading-snug text-slate-900 dark:text-slate-100 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors motion-reduce:transition-none line-clamp-2 break-words"
                     >
                       {t.title}
                     </Link>
 
                     {/* Bottom meta + stats row */}
-                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
                       <div className="flex items-center gap-2 min-w-0">
                         <Avatar
                           name={authorName}
@@ -608,7 +608,7 @@ const ForumHome: React.FC = () => {
                         {renderRoleBadge(t.author_role)}
                       </div>
 
-                      <div className="flex items-center gap-2 sm:gap-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                      <div className="flex items-center gap-2 sm:gap-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                         <button
                           type="button"
                           onClick={(e) => handleLikeToggle(e, t)}
@@ -685,7 +685,7 @@ const ForumHome: React.FC = () => {
           {totalPages > 1 && (
             <nav
               aria-label="分页导航"
-              className="flex items-center justify-center gap-1.5 pt-4"
+              className="flex flex-wrap items-center justify-center gap-1.5 pt-4"
             >
               <button
                 type="button"

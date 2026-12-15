@@ -49,11 +49,34 @@
   - 图片与 PDF 走百度 **`PaddleOCR-VL-1.8`** 异步高精度版面解析（完整保留表格与 LaTeX 公式，支持 `Ctrl+V` 截图粘贴与拖拽上传）；
   - 代码、Markdown、纯文本与 `.docx` 本地毫秒级直读；
   - 音频文件与输入框**麦克风录音转文字**走硅基流动双免费 ASR（主用 `XingChenAGI/XingChenGSR-V1.0`，容灾 `FunAudioLLM/SenseVoiceSmall`）。
-- **登录双向同步 & 匿名 24 小时物理清理**：
+- **登录双向同步、DeepSeek 风格时间分组与批量清理**：
   - 登录用户的对话与附件永久保存并跨设备续聊（`/user` 个人中心可直接点开历史会话唤醒小魄罗）；
+  - 双端会话侧边栏按本地自然日自动归类为 **`今天 / 近 7 天 / 近一个月 / 近一年 / 更早`** 5 个时间分组，支持时间筛选及按勾选、按分组、按空/无标题会话一键批量删除；
   - 管理员在前台小魄罗创建的会话自动同步至 `/admin/ai-agent` 侧边栏（标「前台同步」可双端无缝续聊），后台另设只读「社区用户对话」页签供站长审计；
   - 未登录访客的临时对话与上传附件满 24 小时后自动物理删除数据库记录与磁盘文件。
 - **后台 4 层物理只读沙箱**：`/admin/ai-agent` 后端运行在独立容器 `qianxi-agent-sandbox`（`Claude Agent SDK` + `--read-only` + `:ro` 脱敏语料卷 + `PreToolUse` 白名单钩子），历史写库技能与 `execute_sql` / `call_api` 已永久移除。
+
+## ⚡ Prompt 提示词工作台 × 双 AI 联动（`/prompts`、`/prompts/:id`）
+
+v5 将提示词库与详情页全面重塑为 Linear/Vercel 极简亮暗双色工程工作台：
+
+- **全库聚合统计、服务端检索与云端收藏**：`/prompts` 顶部展示全库真实统计 KPI（`GET /api/v1/prompts/public-stats`），支持服务端大小写不敏感 `search`、多维度 `sort`（`popular` / `latest` / `likes`）、7 大分类计数筛选与「只看收藏」；登录用户收藏实时同步至 `/api/v1/users/me/bookmarks`（未登录自动回落本地存储）。
+- **智能模板变量识别与实时填槽**：`promptTemplates.ts` 自动解析 `【变量名】`、`{{变量名}}`、`[变量名]`、`{变量名}`（自动排除 Markdown 链接/图片、代码块与 JSON 对象），以天蓝胶囊高亮变量位并自动生成填槽表单，实时合成完整 Prompt 供一键复制或试跑。
+- **SSE 流式实验室 & AI 一键润色优化**：
+  - 右侧吸顶实验室直连 `POST /api/v1/chat/prompt-lab/stream`（100% 只读），支持 **深度思考开关**、**Temperature（`0.2 / 0.7 / 1.0`）**、停止生成、折叠思考块、`MarkdownContent` 富文本/代码/公式渲染与 Token 统计；
+  - 内置 **AI 一键润色面板**（`POST /api/v1/chat/prompt-optimize/stream`），提供结构化 / 更清晰 / 精简高效 / Agent 指令 4 种优化目标，流式输出诊断建议与优化模板，并支持一键「载入实验室试跑」。
+- **站内双 AI 无缝联动**：填充后的 Prompt 支持一键「带入小魄罗继续追问」（触发 `poro-ask` 事件），管理员还可一键「送入后台只读工作台」（跳转 `/admin/ai-agent?prefill=...` 自动填入输入框并聚焦）。
+
+## 🔎 统一 BM25 全站极速搜索与实时增量倒排索引
+
+- **单请求毫秒级倒排检索**：新增 `GET /api/v1/search?q=&types=article,hotspot,prompt,forum&limit=6`，优先以 `?mode=ro` + `PRAGMA query_only=ON` 直查 `sag2_corpus.db` 的 `sag2_passages_fts` 倒排索引并按 BM25 排序、返回去重结果与命中片段预览（语料库未就绪时自动回退主库 `db_fallback`）；前端全局命令面板（`CommandPalette`）由 4 路并发 `LIKE` 请求合并为 **1 次统一倒排请求**。
+- **全站内容实时增量入库**：原创文章、手工/自动流水线热点（含独立容器 `qianxi-hotspot-worker`）、提示词与公开论坛在发布、编辑、审核或删除时，经 `sync_hook.py` 与跨进程文件锁 `/data/sag2/.sag2_write.lock`（`fcntl.flock`）毫秒级增量更新 `sag2_corpus.db`，同时严格维持 `PRAGMA journal_mode=DELETE` 与 `a+rX` 只读沙箱权限，配合每日 `03:45` CST `sag2-reconcile` 定时对账与 FTS5 `optimize` 保持零漂移。
+
+## 📱 移动端 390px 全站适配与流畅度优化
+
+- **移动端底部导航栏（`MobileBottomNav`）**：在 `< 768px` 视口自动启用固定底部 5 Tab 导航（首页 / 热点 / AI 情报 / 提示词 / 归档），内置 iOS `env(safe-area-inset-bottom)` 安全区适配、≥ 44px 触控热区与触摸路由预取，并在登录/写作/后台路由自动隐藏。
+- **告别移动端浮球遮挡**：移动端隐藏左下角悬浮桌宠圆球，改为在顶部导航栏右侧提供紧凑小魄罗 AI 按钮（带在线绿点），点击直呼底抽屉对话面板，不再遮挡正文、热力图与底部操作栏。
+- **390px 全页面零横向溢出与长页 60fps 加速**：全面适配首页、文章/热点详情、知识档案馆、Prompt 工作台（`< lg` 分段 Tab 切换）、AI 情报、榜单、社区论坛、个人中心与后台高频页；全局引入 `.cv-auto`（`content-visibility: auto`）跳过视口外重绘、移除整页入场模糊瓶颈、为 `DesktopPet` 懒加载 `MarkdownContent`、全站导航悬停 Chunk + SWR 预取，并为社区论坛公开列表补齐 30s/120s 进程内缓存与复合索引 `ix_forum_threads_public_list`。
 
 ## 📝 原创文章与沉浸阅读体验（`/articles`）
 
@@ -68,12 +91,11 @@
   - 前台 `/user` 个人中心集成资料设置、收藏/点赞、投稿管理、站内通知与 **同步 AI 对话历史**；
   - 后台 `/admin/profile` 站长个人中心统一账号安全、个人偏好与快捷操作入口。
 
-## 💬 社区论坛、Prompt 库与邮件订阅
+## 💬 社区论坛与邮件订阅
 
-- **技术社区（`/forum`）**：提问箱与技术讨论治理，支持采纳解答、举报处理，蜜罐字段 + IP 限流双防线反垃圾。
-- **Prompt 提示词库（`/prompts`）**：多分类精选展示、前台投稿与后台审核，支持每日定时同步外部 Coze 提示词库。
+- **技术社区（`/forum`）**：提问箱与技术讨论治理，支持采纳解答、举报处理，蜜罐字段 + IP 限流双防线反垃圾；公开列表配备 30s 缓存与复合索引加速，并自动同步至 SAG2 倒排索引。
 - **邮件订阅与通知**：邮箱验证码认证、新文章发布自动推送、Token 一键退订及管理端订阅状态治理。
 
 ## 相关链接
 
-线上体验：<https://blog.qianxi7988.me> · [知识档案馆](https://blog.qianxi7988.me/archives) · [AI 问答架构](/ai-architecture) · [部署指南](/deploy)
+线上体验：<https://blog.qianxi7988.me> · [知识档案馆](https://blog.qianxi7988.me/archives) · [Prompt 工作台](https://blog.qianxi7988.me/prompts) · [AI 问答架构](/ai-architecture) · [部署指南](/deploy)

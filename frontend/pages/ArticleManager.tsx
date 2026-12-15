@@ -457,7 +457,7 @@ const ArticleManager: React.FC = () => {
                 setPage(1);
               }}
               aria-label="按分类筛选"
-              className="h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+              className="w-full sm:w-auto h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
             >
               <option value="all">全部分类</option>
               {categories.map((cat) => (
@@ -469,7 +469,7 @@ const ArticleManager: React.FC = () => {
           </>
         }
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-xs text-slate-400 dark:text-slate-500 mr-1">排序:</span>
             <button
               type="button"
@@ -508,7 +508,7 @@ const ArticleManager: React.FC = () => {
           </div>
         }
       >
-        <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80">
+        <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 max-w-full overflow-x-auto">
           <AdminTabs
             activeId={statusFilter}
             onChange={(id) => handleSelectStatus(id as StatusFilter)}
@@ -560,8 +560,12 @@ const ArticleManager: React.FC = () => {
           />
         ) : (
           <>
+            <div className="md:hidden px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 text-[11px] text-slate-400 dark:text-slate-500 flex items-center justify-between">
+              <span>文章列表</span>
+              <span>左右滑动查看完整列 →</span>
+            </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[780px] text-left border-collapse">
                 <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800">
                   <tr>
                     <th className={`${TH} w-10`}>

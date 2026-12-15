@@ -79,3 +79,38 @@ class InternalWebFetchRequest(BaseModel):
     """沙箱内网受控只读网页抓取请求"""
     url: str = Field(..., min_length=8, max_length=2000)
 
+
+AgentSessionBucket = Literal[
+    "today",
+    "last_7_days",
+    "last_30_days",
+    "last_year",
+    "older",
+    "empty_or_untitled",
+    "all",
+]
+
+
+class AgentSessionBatchDeleteRequest(BaseModel):
+    """后台工作台批量删除会话请求（支持勾选 ID 列表或按时间桶一键清理，绝不触碰社区只读会话）"""
+    session_ids: List[str] = Field(default_factory=list, description="勾选要删除的会话 ID 列表")
+    bucket: Optional[AgentSessionBucket] = Field(
+        None,
+        description="按时间分组或无用条件批量清理：today / last_7_days / last_30_days / last_year / older / empty_or_untitled / all",
+    )
+    tz_offset_minutes: int = Field(
+        480,
+        ge=-720,
+        le=840,
+        description="客户端相对 UTC 的分钟偏移（默认 +480 即东八区 CST）",
+    )
+
+
+class AgentSessionBatchDeleteResponse(BaseModel):
+    """后台工作台批量删除会话响应"""
+    deleted_count: int = 0
+    deleted_ids: List[str] = Field(default_factory=list)
+    skipped_ids: List[str] = Field(default_factory=list)
+    message: str = "批量删除完成"
+
+

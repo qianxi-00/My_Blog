@@ -121,3 +121,57 @@ class PromptLabResponse(BaseModel):
     completion_tokens: int = Field(0, description="生成 Token 数")
     total_tokens: int = Field(0, description="总 Token 数")
 
+
+class PromptLabStreamRequest(BaseModel):
+    """Prompt 实验室 SSE 流式试跑请求模型"""
+    prompt: str = Field(..., min_length=1, max_length=20000, description="Prompt 模板或正文")
+    input_text: Optional[str] = Field(None, max_length=20000, description="附加输入文本")
+    variables: Dict[str, str] = Field(default_factory=dict, description="模板变量映射")
+    enable_thinking: bool = Field(False, description="是否开启深度思考")
+    temperature: float = Field(0.7, ge=0.0, le=2.0, description="温度参数")
+    max_tokens: int = Field(1800, ge=64, le=8000, description="最大生成 token 数")
+
+
+PromptOptimizeGoal = Literal["clarity", "structured", "concise", "agent"]
+
+
+class PromptOptimizeRequest(BaseModel):
+    """AI 提示词优化师 SSE 流式请求模型"""
+    prompt: str = Field(..., min_length=1, max_length=20000, description="待优化的原始 Prompt")
+    goal: PromptOptimizeGoal = Field("structured", description="优化目标: clarity / structured / concise / agent")
+    context: Optional[str] = Field(None, max_length=4000, description="可选的使用场景或补充约束")
+
+
+ChatSessionBucket = Literal[
+    "today",
+    "last_7_days",
+    "last_30_days",
+    "last_year",
+    "older",
+    "empty_or_untitled",
+    "all",
+]
+
+
+class ChatSessionBatchDeleteRequest(BaseModel):
+    """前台同步对话批量删除请求（仅限登录用户本人名下会话）"""
+    session_ids: List[str] = Field(default_factory=list, description="勾选要删除的会话 ID 列表")
+    bucket: Optional[ChatSessionBucket] = Field(
+        None,
+        description="按时间分组或无用条件批量清理：today / last_7_days / last_30_days / last_year / older / empty_or_untitled / all",
+    )
+    tz_offset_minutes: int = Field(
+        480,
+        ge=-720,
+        le=840,
+        description="客户端相对 UTC 的分钟偏移（默认 +480 即东八区 CST）",
+    )
+
+
+class ChatSessionBatchDeleteResponse(BaseModel):
+    """前台同步对话批量删除响应"""
+    deleted_count: int = 0
+    deleted_ids: List[str] = Field(default_factory=list)
+    message: str = "批量删除完成"
+
+

@@ -3,7 +3,7 @@
 维护对象：千禧的个人博客 DevLog / My_Blog，域名 `https://blog.qianxi7988.me`，生产服务器 `<生产服务器>`。
 仓库：`qianxi-00/My_Blog`（公开仓库，**严禁落服务器 IP 与任何明文密钥**），默认分支 `master`。
 
-> **2026-12-15 演进刷新说明**：按生产实测与 v3/v4 代码现状同步刷新了「一眼看现状 / 动手前必读 / 现行生产 / 热点文章流水线（v2 50/日 + 5 条教学专栏）/ 定时任务与常驻 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 凭据位置 / 待办」，并追加 **五十六期**（v2 50/日 Agentic 写稿提质 + 5 条教学专栏 + 返稿精修 + 图片/Mermaid 放大灯箱 + 参考资料 4 层消毒）与 **五十七期**（Admin v3 Linear/Vercel 全后台 15+ 页 + 双端个人中心重塑 + 100% 物理只读 Claude Agent SDK 沙箱 + 原生 `jev-1.13-free` Agentic-SAG2 + 多模态 PaddleOCR-VL-1.8 / 硅基流动双免费 ASR + 深度思考/联网双开关 + 500K 上下文仪 + 登录双向同步/匿名 24h 清理 + 知识档案馆）。**全部历史期次（八期~五十五期）正文 100% 原样保留**。
+> **2026-12-15 演进刷新说明（v5）**：按生产实测与 v3/v4/v5 代码现状同步刷新了「一眼看现状 / 动手前必读 / 现行生产 / 热点文章流水线（v2 50/日 + 5 条教学专栏）/ 定时任务与常驻 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 凭据位置 / 待办」，并在保留 **五十六期**、**五十七期** 的基础上追加 **五十八期**（DevLog v5：提示词工作台 × 双 AI 联动 + SSE 流式实验室/AI 一键优化 + 跨进程锁实时增量 SAG2 FTS5 倒排索引 + 统一 `/api/v1/search` BM25 检索 + 移动端底部导航与 390px 全站适配 + DeepSeek 风格会话时间分组与批量删除 + 每日 `sag2-reconcile` 定时维护 + 性能与论坛缓存加速）。**全部历史期次（八期~五十七期）正文 100% 原样保留**。
 
 ## 一眼看现状（2026-12-15 实测）
 
@@ -11,13 +11,14 @@
 |---|---|
 | 生产拓扑（3 博客容器 + 网关） | `qianxi-blog`（FastAPI 主容器 `--memory 1536m --cpus 2`，`127.0.0.1:8000->7860`，`--workers 2`）+ **`qianxi-agent-sandbox`**（独立 4 层物理只读 Claude Agent SDK 沙箱 `--read-only --cap-drop=ALL --memory 384m --cpus 0.75`，`:7865` 仅内网可见，仅 `:ro` 挂载 `/data/blog/data/sag2`）+ **`qianxi-hotspot-worker`**（独立低优写稿工作池容器，复用 `qianxi-blog:current` 镜像） |
 | 模型网关 | **全站统一走容器 `magpie`**（`Up (healthy)`，`http://magpie:3425`，OpenAI + Anthropic 双协议）：路由组 **`group/blog-main`**（13 个 WorkBuddy 账号轮询 **`DeepSeek-V4.1-1214`**），原生支持 `thinking` 深度思考开关 |
-| AI 问答架构 | **100% 物理只读**（永久删除 `execute_sql.py`、`call_api.py` 与全部写业务技能）；基于 **`arXiv:2610.22588v2` Agentic-SAG2** 零向量多跳超图检索 + 硬锁原生 **`jev-1.13-free`** 决策模型；双端支持 **PaddleOCR-VL-1.8** 图片/PDF 解析、**硅基流动双免费 ASR**（`XingChenGSR-V1.0` 主 / `SenseVoiceSmall` 备）、深度思考/联网双开关、**500K 上下文仪**、登录双向同步与未登录 24h 物理清理 |
-| 前端产物与路由 | React 19 + TypeScript + Vite 6 + Tailwind 3.4 构建期编译 + **React Router v7（`BrowserRouter` + `HashRedirect` 兼容）**；`/var/www/blog/dist` 保留 3 天旧 chunk（`KEEP_DAYS=3`）+ 自动同步刷新 `/data/blog/static-cache/seo/{hotspots,articles}/*.html` 资源 hash 标签；**服务器永不跑 `npm/node` 构建（红线）** |
+| AI 问答与提示词工作台 | **100% 物理只读**（永久删除 `execute_sql.py`、`call_api.py` 与全部写业务技能）；基于 **`arXiv:2610.22588v2` Agentic-SAG2** 零向量多跳超图检索 + 硬锁原生 **`jev-1.13-free`** 决策模型；双端支持 **PaddleOCR-VL-1.8** 图片/PDF 解析、**硅基流动双免费 ASR**（`XingChenGSR-V1.0` 主 / `SenseVoiceSmall` 备）、深度思考/联网双开关、**500K 上下文仪**、DeepSeek 风格时间分组与批量删除、登录双向同步与匿名 24h 清理；**Prompt 工作台 v5** 支持自动变量填槽、SSE 流式实验室（`/api/v1/chat/prompt-lab/stream`）、AI 一键润色（`/api/v1/chat/prompt-optimize/stream`）及双 AI 联动（`poro-ask` / `/admin/ai-agent?prefill=`） |
+| 实时倒排索引与统一搜索 | 全站发布/编辑/删除（文章、热点与写稿流水线、提示词、公开论坛）经 `sync_hook.py` 与跨进程文件锁 `/data/sag2/.sag2_write.lock`（`fcntl.flock`）实时增量更新 `sag2_corpus.db`（强守 `PRAGMA journal_mode=DELETE` + `a+rX`），每日 `03:45` CST 由 `sag2-reconcile` cron 执行 `--reconcile-optimize`；新增统一只读 BM25 接口 **`GET /api/v1/search`**，`CommandPalette` 4 请求合 1 |
+| 前端产物、路由与移动端 | React 19 + TypeScript + Vite 6 + Tailwind 3.4 构建期编译 + **React Router v7（`BrowserRouter` + `HashRedirect` 兼容）**；移动端（`< 768px`）配备 5 Tab 底部导航栏（`MobileBottomNav`）与顶栏小魄罗入口（消除浮球遮挡），全站 390px 零横向溢出 + `.cv-auto` 虚拟化与悬停预取；`/var/www/blog/dist` 保留 3 天旧 chunk（`KEEP_DAYS=3`）+ 自动同步刷新 `/data/blog/static-cache/seo/{hotspots,articles}/*.html` 资源 hash 标签；**服务器永不跑 `npm/node` 构建（红线）** |
 | CDN / 证书 | Cloudflare 代理（橙云）+ nginx `real_ip`（`CF-Connecting-IP`）+ `/data/*` 边缘缓存 5 分钟；Let's Encrypt 证书到期 **2027-02-21 12:09 UTC**（certbot 自动续） |
 | 写稿产能（v2 高产档） | 日配额升级至 **50 篇/日**，Gate 0 价值复核 + 反八股多叙事蓝图 + AnySearch 双 Key / DeepSeek Tools 双擎联网 + 一期 **5 条教学专栏（共 56 讲）** + 满轮 75–84 分自动转入 `polish_pending` 待精修池 + 参考资料 4 层消毒 |
 | 内容量（12-15 快照） | 原创文章 **57** 篇；AI 热点 **1,044+** 篇（覆盖 5 大标准分类与 5 条教学专栏）；精选提示词 **37+** 条；评论 **42+**；SQLite `/data/blog/data/blog.db`（WAL）+ 脱敏语料库 `/data/blog/data/sag2/sag2_corpus.db`（`journal_mode=DELETE`） |
 | AIHOT 2.0 扩展 | AI 日报 `/ai-daily`（每 30 分钟）、周报/月报 `/ai-weekly` & 额度重置 `/ai-resets` & Top10（每 30 分钟 `:02/:32`）、模型榜 `/leaderboard`（每小时 `:25`）；静态 JSON 写 `/var/www/blog/dist/data/` |
-| 备份与台账 | 每日 `04:30` DB 热备到 `/data/blog/backups/`，`04:35` NAS 导出；`ops/activity/YYYY-MM-DD.md` 由 `blog-activity` cron 每 10 分钟按 `--slot auto` 每天随机提交 10–20 次（纯 `.md` 不触发 CI） |
+| 备份与台账 | 每日 `04:30` DB 热备到 `/data/blog/backups/`，`04:35` NAS 导出；每日 `03:45` `sag2-reconcile` 对账优化；`ops/activity/YYYY-MM-DD.md` 由 `blog-activity` cron 每 10 分钟按 `--slot auto` 每天随机提交 10–20 次（纯 `.md` 不触发 CI） |
 | 宿主机规格 | `/dev/vda2` 59G，内存 3724 MB，`nproc` = 2 |
 
 **部署链路一句话**：推 `master`（触及 `backend/`、`sandbox/` 或 `frontend/`）→ GitHub Actions（`backend-checks` 12 项零写库与只读沙箱安全红线自检 + `frontend-checks` tsc & vite build）→ `deploy` job 按 `git diff` 判定后端/前端 → 后端 `scripts/ci/deploy_backend.sh` 依次构建并自检 `qianxi-blog` 与 `qianxi-agent-sandbox`、增量合并 `runtime.env` 切换双容器、初始化 SAG2 语料、更新 `qianxi-blog:current` 标签并带失败回滚；前端产物从 runner `scp` 上传后 `scripts/ci/deploy_frontend.sh` 原子替换 nginx 根并同步刷新静态 SEO 壳资源 hash。
@@ -152,6 +153,26 @@ check_mermaid (结构闸) → review (审稿：≥85 过审；最多 3 轮局部
 | `blog-activity` | `*/10` | `activity_commit.py --slot auto`（每天随机 10–20 次提交 `ops/activity/`） |
 | `blog-backup` | `04:30` / `04:35` | `backup-db.sh` DB 热备 / NAS 导出 |
 | `blog-coze-sync` | `05:10` | `sync_coze_prompts.py`（PAT 在 `/data/blog/coze.env`，最长 30 天过期） |
+| `sag2-reconcile` | `03:45` | `sag2_indexer.py --reconcile-optimize`（差异对账补齐 + FTS5 压紧优化，保持 `journal_mode=DELETE` 与 `a+rX`） |
+
+## 五十八期：DevLog v5——提示词工作台 × 双 AI 联动 + 实时增量倒排索引 + 移动端 390px 全站重塑 + 会话分组与性能加速（2026-12-15）
+
+1. **Prompt 提示词工作台 v5 重塑与双 AI 联动（`/prompts`、`/prompts/:id`）**：
+   - 后端 `backend/app/api/v1/prompts.py` 修复 `GET /api/v1/prompts` 长期忽略 `search`/`sort`（`popular`/`latest`/`likes`）的参数缺口，新增全库聚合统计 `GET /api/v1/prompts/public-stats`（120s 缓存，覆盖总数/累计使用/累计点赞/7 分类计数）；
+   - 后端 `backend/app/api/v1/chat.py` 与 `schemas/chat.py` 新增 100% 只读 SSE 端点 `POST /api/v1/chat/prompt-lab/stream`（支持深度思考 `thinking` 开关、Temperature 调节、变量替换与 `_LAB_LIMIT` 限流）与 `POST /api/v1/chat/prompt-optimize/stream`（结构化/清晰/精简/Agent 四目标流式润色）；
+   - 前端新增 `frontend/utils/promptTemplates.ts` 自动提取 `【变量】`/`{{变量}}`/`[变量]`/`{变量}`（屏蔽 Markdown 链接/图片、代码块与 JSON 误判）；`PromptLibrary.tsx` 与 `PromptDetail.tsx` 按 Linear/Vercel 亮暗双色极简风全面重构（清零原生 `alert()` 与旧青色渐变），接入云端书签同步（`/api/v1/users/me/bookmarks`）、实时变量填槽、SSE 流式实验室与 AI 一键润色，并打通双 AI 联动（`poro-ask` 带入小魄罗；管理员跳转 `/admin/ai-agent?prefill=...`，由 `AgentChat.tsx` 自动回填聚焦并清理 query）。
+2. **跨进程锁实时增量 SAG2 倒排索引与统一 BM25 搜索（`/api/v1/search`）**：
+   - `backend/app/services/sag2/sag2_indexer.py` 引入跨进程文件锁 `_cross_process_write_lock`（`fcntl.flock` 锁 `/data/sag2/.sag2_write.lock` + 进程内 `_WRITE_LOCK`）串行化 `qianxi-blog` 多 worker 与 `qianxi-hotspot-worker` 并发写入，写后强制保持 `PRAGMA journal_mode = DELETE`、`0o644`/`0o755` 可读权限及 `analytics_snapshot.json` 刷新；新增 `reconcile_and_optimize_sag2_corpus()` 与 CLI `--reconcile-optimize` 供每日 `03:45` CST `sag2-reconcile` cron 对账压紧；
+   - 新增 `backend/app/services/sag2/sync_hook.py`（`schedule_sag2_sync` 异步去重合并 + `sync_sag2_document_now` 同步安全写入），全面挂接至 `articles.py`、`hotspots.py`、`prompts.py`、`forum.py` 与 `hotspot_pipeline/graph.py` `publish` 节点；
+   - 新增统一只读检索路由 `backend/app/api/v1/search.py`（`GET /api/v1/search?q=&types=article,hotspot,prompt,forum&limit=6`，优先 `?mode=ro` + `PRAGMA query_only=ON` 查 `sag2_passages_fts` BM25 倒排索引并返回命中片段，空库自动回退 `db_fallback`，30s 公共缓存）；`CommandPalette.tsx` 将 4 并发 `LIKE` 合并为单请求 BM25 搜索。
+3. **移动端底部导航与 390px 全站深度适配**：
+   - 新增 `frontend/components/MobileBottomNav.tsx`（`< 768px` 固定底部 5 Tab：首页/热点/AI 情报/提示词/归档，适配 `env(safe-area-inset-bottom)` 与触摸预取，自动在登录/写作/后台路由隐藏）；
+   - `PublicLayout.tsx` 与 `DesktopPet.tsx` 在移动端（`< 768px`）彻底隐藏左下角悬浮圆球与主动气泡，改为顶部导航栏右侧紧凑小魄罗入口触发 `poro-toggle` 底抽屉，消除正文与热力图遮挡；
+   - 完成首页、文章/热点详情、知识档案馆、Prompt 工作台（`< lg` 分段 Tab）、AI 情报、榜单、社区论坛、个人中心与后台高频页 390px 零横向溢出专项打磨。
+4. **全站流畅度加速与会话治理收口**：
+   - `backend/app/core/database.py` 新增复合索引 `ix_forum_threads_public_list(status, is_hidden, is_pinned DESC, last_post_at DESC)`，`forum.py` 为未登录公共列表/版块补齐 30s/120s 进程内缓存与变更失效；
+   - 前端落地 `.cv-auto`（`content-visibility: auto`）长列表渲染优化、移除 `.page-enter` 整页模糊瓶颈、`DesktopPet` 懒加载 `MarkdownContent`、路由悬停 Chunk + SWR 预取（`routePrefetch.ts`）及首屏封面加载优先级规范化；
+   - 合并收口双端 AI 会话 **DeepSeek 风格时间分组**（`sessionBuckets.ts`：`今天 / 近 7 天 / 近一个月 / 近一年 / 更早`）+ 时间筛选 + 按勾选/按组/空会话批量删除、`/archives` 懒加载板块修复，以及补齐 `test_v5_sag2_incremental.py`、`test_v5_prompt_search_sync.py` 与 `test_v4_multimodal_sync_archives.py` 批量删除用例修复（`selfcheck_skills.py` 12/12 保持全绿）。
 
 ## 五十七期：Admin v3 极简重塑 + 100% 物理只读 Agentic-SAG2 沙箱 + 双端多模态双向同步 + 知识档案馆（2026-12-15，提交 `fae4c36` ~ `0fb150a` + v4 升级）
 
@@ -2285,7 +2306,7 @@ python backend/scripts/selfcheck_skills.py       # 本地（若已装 backend �
 | 副本 / 表 | 状态 |
 |---|---|
 | `/data/blog/data/blog.db`（**生产主库**） | SQLite WAL。**文章 57 / 热点 1,044+（含 5 条教学专栏）/ 提示词 37+ / 评论 42+** |
-| `/data/blog/data/sag2/sag2_corpus.db`（**脱敏语料库**） | SQLite FTS5，`PRAGMA journal_mode=DELETE`，零 PII，`chmod -R a+rX` 供只读沙箱 `:ro` 挂载 |
+| `/data/blog/data/sag2/sag2_corpus.db`（**脱敏语料库**） | SQLite FTS5，`PRAGMA journal_mode=DELETE`，零 PII，`chmod -R a+rX` 供只读沙箱 `:ro` 挂载；全站内容写入口经 `/data/sag2/.sag2_write.lock` 实时增量更新，每日 `03:45` `--reconcile-optimize` 对账压紧 |
 | `/data/blog/static-cache/` | Scheme A 预渲染与静态 SEO HTML 壳（`seo/{hotspots,articles}/*.html`），前端发版自动同步资源 hash |
 | `/data/blog/backups/` | 每天 `04:30` 自动热备，`04:35` NAS 导出 |
 | `/data/blog.db` / `/data/blog-live-20260924.db` | 历史快照，**不要当作生产库** |
@@ -2318,8 +2339,10 @@ curl -fsS -o /dev/null -w 'home=%{http_code}\n' 'https://blog.qianxi7988.me/'
 curl -fsS 'https://blog.qianxi7988.me/api/v1/articles?page=1&page_size=1' | jq 'del(.data)'
 curl -fsS 'https://blog.qianxi7988.me/api/v1/hotspots?page=1&page_size=1' | jq 'del(.data)'
 curl -fsS 'https://blog.qianxi7988.me/api/v1/stats/archives-overview' | jq 'keys'
+curl -fsS 'https://blog.qianxi7988.me/api/v1/search?q=DeepSeek&limit=3' | jq '{engine,took_ms,counts:{articles:(.articles|length),hotspots:(.hotspots|length),prompts:(.prompts|length),threads:(.threads|length)}}'
+curl -fsS 'https://blog.qianxi7988.me/api/v1/prompts/public-stats' | jq '{total,total_uses,total_likes}'
 
-# 3) 后端安全红线契约与单测（零写库 + 只读沙箱 + 多模态/同步/档案馆）
+# 3) 后端安全红线契约与单测（零写库 + 只读沙箱 + 多模态/同步/档案馆 + v5 增量索引与搜索）
 python3 backend/scripts/selfcheck_skills.py
 pytest backend/tests backend/app/services/hotspot_pipeline/test_pipeline_turbo.py -q
 
@@ -2331,6 +2354,8 @@ cd frontend && npx tsc --noEmit && npx vitest run && npm run build
 ```bash
 # 近 7 天产量
 sqlite3 /data/blog/data/blog.db "SELECT date(published_at) d,COUNT(*) FROM hot_topics WHERE status='published' GROUP BY d ORDER BY d DESC LIMIT 7;"
+# 每日对账补齐与 FTS5 压紧优化（等价 /etc/cron.d/sag2-reconcile）
+docker exec qianxi-blog python3 -m app.services.sag2.sag2_indexer --reconcile-optimize --source-db /data/blog.db --data-dir /data/sag2
 # 手动全量原子重建 SAG2 脱敏语料库并修复只读权限
 docker exec qianxi-blog python3 -m app.services.sag2.sag2_indexer --rebuild --source-db /data/blog.db --data-dir /data/sag2
 chmod -R a+rX /data/blog/data/sag2
@@ -2359,6 +2384,7 @@ mv /data/blog/data/pipeline/figures/_failed/*.json /data/blog/data/pipeline/figu
 4. ~~Tailwind 构建期迁移~~ 已完成（五十一期）。
 5. ~~v2 50/日 Agentic 写稿提质 + 5 条教学专栏 + 放大灯箱 + 参考资料 4 层消毒~~ 已完成（五十六期）。
 6. ~~Admin v3 极简重塑 + 100% 物理只读 Agentic-SAG2 沙箱 + 多模态双向同步 + 知识档案馆 + 全站文档刷新~~ 已完成（五十七期）。
+7. ~~DevLog v5：Prompt 工作台 × 双 AI 联动 + 跨进程锁实时增量 SAG2 倒排索引 + `/api/v1/search` + 移动端 390px 重塑 + 会话时间分组批量删除~~ 已完成（五十八期）。
 
 ## 待确认（自主判断，待千禧拍板）
 

@@ -71,6 +71,7 @@ from ...services.hot_topic_service import (
     resolve_related_hotspots,
     update_hot_topic,
 )
+from ...services.sag2.sync_hook import schedule_sag2_sync
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -122,6 +123,8 @@ async def _best_effort_materialize_hotspot(db: AsyncSession, topic_id: Optional[
         pass
     except Exception as exc:
         logger.warning("materialize_hotspot(%s) 失败: %s", topic_id, exc)
+    if topic_id is not None:
+        schedule_sag2_sync("hotspot", int(topic_id))
 
 
 def _clean_source_domain(raw_domain: Optional[str], raw_url: Optional[str] = None) -> Optional[str]:
@@ -635,6 +638,8 @@ async def batch_hotspots_action(
         if payload.action != "delete" and len(affected_ids) <= 10:
             for tid in affected_ids:
                 await _best_effort_materialize_hotspot(db, tid)
+        for tid in affected_ids:
+            schedule_sag2_sync("hotspot", tid)
         await _best_effort_materialize_hotspot(db, None)
         schedule_purge(purge_hotspot())
 
@@ -1152,6 +1157,7 @@ async def delete_hotspot_item(
     await db.commit()
     await _invalidate_hotspot_caches()
     await _best_effort_materialize_hotspot(db, None)
+    schedule_sag2_sync("hotspot", topic_id)
     schedule_purge(purge_hotspot(topic_id))
     return {"message": "删除成功"}
 

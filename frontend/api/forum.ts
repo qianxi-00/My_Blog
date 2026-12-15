@@ -2,6 +2,7 @@
  * 论坛相关 API（技术社区全量接口）
  */
 import api, { PaginatedResponse } from './config';
+import { invalidateCache, swrFetch } from '../utils/swrCache';
 
 export type ForumSortMode = 'latest_activity' | 'latest' | 'hottest' | 'most_replies';
 export type ForumSolvedFilter = 'all' | 'solved' | 'unsolved';
@@ -151,8 +152,14 @@ export interface ForumReportBody {
 }
 
 export const getForumCategories = async (): Promise<ForumCategory[]> => {
-  const res = await api.get<ForumCategory[]>('/forum/categories');
-  return res.data;
+  return swrFetch<ForumCategory[]>(
+    'forum:categories',
+    async () => {
+      const res = await api.get<ForumCategory[]>('/forum/categories');
+      return res.data;
+    },
+    3 * 60 * 1000,
+  );
 };
 
 export const getForumThreads = async (params?: {
@@ -164,12 +171,24 @@ export const getForumThreads = async (params?: {
   solved?: ForumSolvedFilter;
   featured?: boolean;
 }): Promise<PaginatedResponse<ForumThreadListItem>> => {
+  if (!(params?.q && params.q.trim())) {
+    const key = `forum:threads:${params?.page || 1}:${params?.page_size || 20}:${params?.category_id || ''}:${params?.sort || ''}:${params?.solved || ''}:${params?.featured ? '1' : '0'}`;
+    return swrFetch<PaginatedResponse<ForumThreadListItem>>(
+      key,
+      async () => {
+        const res = await api.get<PaginatedResponse<ForumThreadListItem>>('/forum/threads', { params });
+        return res.data;
+      },
+      60 * 1000,
+    );
+  }
   const res = await api.get<PaginatedResponse<ForumThreadListItem>>('/forum/threads', { params });
   return res.data;
 };
 
 export const createForumThread = async (body: ForumCreateThreadBody): Promise<ForumThreadDetail> => {
   const res = await api.post<ForumThreadDetail>('/forum/threads', body);
+  invalidateCache('forum:');
   return res.data;
 };
 
@@ -188,11 +207,13 @@ export const getForumThreadPosts = async (
 
 export const replyForumThread = async (threadId: number, body: ForumReplyThreadBody): Promise<ForumPost> => {
   const res = await api.post<ForumPost>(`/forum/threads/${threadId}/posts`, body);
+  invalidateCache('forum:threads:');
   return res.data;
 };
 
 export const toggleThreadLike = async (threadId: number): Promise<{ liked: boolean; like_count: number }> => {
   const res = await api.post<{ liked: boolean; like_count: number }>(`/forum/threads/${threadId}/like`);
+  invalidateCache('forum:threads:');
   return res.data;
 };
 
@@ -209,6 +230,7 @@ export const acceptBestAnswer = async (
     `/forum/threads/${threadId}/accept-post`,
     { post_id: postId }
   );
+  invalidateCache('forum:threads:');
   return res.data;
 };
 
@@ -227,11 +249,13 @@ export const updateForumThread = async (
   body: ForumUpdateThreadBody
 ): Promise<ForumThreadDetail> => {
   const res = await api.put<ForumThreadDetail>(`/forum/threads/${threadId}`, body);
+  invalidateCache('forum:');
   return res.data;
 };
 
 export const deleteForumThread = async (threadId: number): Promise<{ message: string }> => {
   const res = await api.delete<{ message: string }>(`/forum/threads/${threadId}`);
+  invalidateCache('forum:');
   return res.data;
 };
 
@@ -242,6 +266,7 @@ export const updateForumPost = async (postId: number, content: string): Promise<
 
 export const deleteForumPost = async (postId: number): Promise<{ message: string }> => {
   const res = await api.delete<{ message: string }>(`/forum/posts/${postId}`);
+  invalidateCache('forum:threads:');
   return res.data;
 };
 
@@ -250,6 +275,7 @@ export const adminUpdateForumThread = async (
   body: ForumAdminUpdateThreadBody
 ): Promise<ForumThreadDetail> => {
   const res = await api.put<ForumThreadDetail>(`/forum/threads/${threadId}`, body);
+  invalidateCache('forum:');
   return res.data;
 };
 
@@ -260,6 +286,7 @@ export const adminHideForumThread = async (
   const res = await api.put<{ message: string; is_hidden: boolean }>(`/forum/threads/${threadId}/hide`, {
     is_hidden: isHidden,
   });
+  invalidateCache('forum:');
   return res.data;
 };
 

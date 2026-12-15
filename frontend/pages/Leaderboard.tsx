@@ -270,9 +270,9 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
     : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6';
 
   return (
-    <div className={`${wrapperClass} ${compareSlugs.length > 0 ? 'pb-24' : ''}`}>
+    <div className={`${wrapperClass} ${compareSlugs.length > 0 ? 'pb-36 md:pb-24' : ''}`}>
       {!embedded && (
-        <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 md:p-7">
+        <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 md:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <Link
               to="/aihot/leaderboard"
@@ -281,7 +281,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
               <ArrowLeft className="w-3.5 h-3.5" />
               返回 AI 情报中心
             </Link>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               {payload?.run?.methodologyVersion && <span>方法学 {payload.run.methodologyVersion}</span>}
               {fx?.rate && <span>1 USD ≈ {fx.rate} CNY</span>}
               <a
@@ -296,7 +296,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
           </div>
 
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-            <div>
+            <div className="min-w-0">
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-primary-600 dark:text-primary-400">
                 <BarChart3 className="w-3.5 h-3.5" /> Model Benchmark Index
               </div>
@@ -308,22 +308,22 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
               </p>
             </div>
 
-            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums shrink-0">
-              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
-                <div className="text-slate-500 dark:text-slate-400">覆盖模型</div>
+            <div className="grid grid-cols-3 gap-2 text-xs tabular-nums w-full md:w-auto shrink-0">
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-2.5 sm:px-3 py-2 min-w-0">
+                <div className="text-slate-500 dark:text-slate-400 truncate">覆盖模型</div>
                 <div className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
                   {modelCount || '—'}
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
-                <div className="text-slate-500 dark:text-slate-400">能力分榜</div>
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-2.5 sm:px-3 py-2 min-w-0">
+                <div className="text-slate-500 dark:text-slate-400 truncate">能力分榜</div>
                 <div className="mt-0.5 text-base font-semibold text-slate-900 dark:text-white">
                   {payload?.boards?.length || '—'}
                 </div>
               </div>
-              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-3 py-2">
-                <div className="text-slate-500 dark:text-slate-400">更新日期</div>
-                <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white">
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 px-2.5 sm:px-3 py-2 min-w-0">
+                <div className="text-slate-500 dark:text-slate-400 truncate">更新日期</div>
+                <div className="mt-0.5 text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
                   {fmtDate(generatedAt)}
                 </div>
               </div>
@@ -345,7 +345,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
         <>
           {/* Board Switcher + Meta */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1.5 max-w-full overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap custom-scrollbar">
               {payload.boards.map((item) => {
                 const active = item.key === board.key;
                 return (
@@ -353,7 +353,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                     key={item.key}
                     type="button"
                     onClick={() => setActiveBoard(item.key)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
+                    className={`shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors tabular-nums ${
                       active
                         ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900'
                         : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -407,13 +407,13 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-0.5">
+              <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-0.5 max-w-full overflow-x-auto">
                 {OPENNESS_OPTIONS.map((opt) => (
                   <button
                     key={opt.key}
                     type="button"
                     onClick={() => setOpenness(opt.key)}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                       openness === opt.key
                         ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
                         : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -471,7 +471,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                 return (
                   <div
                     key={row.slug}
-                    className={`rounded-xl border p-4 bg-white dark:bg-slate-900 transition-colors ${
+                    className={`rounded-xl border p-4 bg-white dark:bg-slate-900 transition-colors min-w-0 ${
                       selected
                         ? 'border-primary-500 ring-1 ring-primary-500/20'
                         : 'border-slate-200/80 dark:border-slate-800'
@@ -511,7 +511,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                         <div className="truncate text-base font-bold text-slate-900 dark:text-white">
                           {row.model?.name || row.slug}
                         </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
+                        <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {row.model?.provider || '—'}
                         </div>
                       </div>
@@ -521,21 +521,21 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                     </div>
 
                     <div className="mt-3.5 grid grid-cols-3 gap-2 rounded-lg border border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2.5 text-[11px] tabular-nums">
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-slate-400 dark:text-slate-500">输入/M</div>
-                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200 truncate">
                           {fmtPrice(row.model?.price?.inputCny)}
                         </div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-slate-400 dark:text-slate-500">输出/M</div>
-                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200 truncate">
                           {fmtPrice(row.model?.price?.outputCny)}
                         </div>
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <div className="text-slate-400 dark:text-slate-500">上下文</div>
-                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200">
+                        <div className="mt-0.5 font-semibold text-slate-800 dark:text-slate-200 truncate">
                           {fmtContext(row.model?.contextWindowTokens)}
                         </div>
                       </div>
@@ -698,11 +698,11 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                     return (
                       <div
                         key={row.slug}
-                        className={`flex items-start gap-3 p-4 ${
+                        className={`cv-auto-compact flex items-start gap-3 p-3.5 sm:p-4 ${
                           selected ? 'bg-primary-50/40 dark:bg-primary-950/20' : ''
                         }`}
                       >
-                        <div className="flex flex-col items-center gap-2 pt-0.5">
+                        <div className="flex flex-col items-center gap-2 pt-0.5 shrink-0">
                           <span
                             className={`inline-flex h-6 min-w-7 items-center justify-center rounded-md border px-1.5 font-mono text-xs font-bold ${rankBadgeTone(row.rank)}`}
                           >
@@ -719,7 +719,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                             <div className="truncate font-semibold text-slate-900 dark:text-white">
                               {row.model?.name || row.slug}
                             </div>
-                            <div className="font-mono font-bold text-slate-900 dark:text-white">
+                            <div className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
                               {fmtScore(row.score)}
                             </div>
                           </div>
@@ -738,7 +738,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                             <span>·</span>
                             <span>上下文 {fmtContext(row.model?.contextWindowTokens)}</span>
                           </div>
-                          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono">
+                          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono break-words">
                             ¥/M: {fmtPrice(row.model?.price?.inputCny)} / {fmtPrice(row.model?.price?.outputCny)} · {fmtDate(row.model?.releasedAt)}
                           </div>
                         </div>
@@ -789,10 +789,10 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
         </>
       )}
 
-      {/* Sticky Bottom Compare Bar */}
+      {/* Sticky Bottom Compare Bar (raised above MobileBottomNav on <768px) */}
       {compareSlugs.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-2rem)] max-w-4xl">
-          <div className="rounded-xl border border-slate-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-4 py-3 flex flex-wrap items-center gap-3">
+        <div className="fixed bottom-20 md:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] sm:w-[calc(100%-2rem)] max-w-4xl">
+          <div className="rounded-xl border border-slate-300/90 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-3.5 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center gap-2.5 sm:gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-100 shrink-0 tabular-nums">
               <GitCompare className="w-4 h-4 text-primary-500" />
               <span>已选 {compareSlugs.length} / {MAX_COMPARE}</span>

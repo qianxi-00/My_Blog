@@ -59,22 +59,22 @@ const Home: React.FC = () => {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-14 space-y-12 route-stagger">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 md:py-14 space-y-8 sm:space-y-12 route-stagger">
       {/* Modern Technical Editorial Hero */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="p-6 sm:p-8 md:p-10 flex flex-col md:flex-row md:items-center justify-between gap-8">
-          <div className="flex-1 min-w-0 space-y-5">
-            <div className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-[0.14em] text-slate-500 dark:text-slate-400">
-              <span className="w-1.5 h-1.5 rounded-full bg-primary-500" />
-              <span>DEVLOG · AI ENGINEERING &amp; RESEARCH</span>
+        <div className="p-5 sm:p-8 md:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 md:gap-8">
+          <div className="flex-1 min-w-0 space-y-4 sm:space-y-5">
+            <div className="inline-flex items-center gap-2 text-[11px] sm:text-xs font-mono uppercase tracking-[0.1em] sm:tracking-[0.14em] text-slate-500 dark:text-slate-400 max-w-full">
+              <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
+              <span className="truncate">DEVLOG · AI ENGINEERING &amp; RESEARCH</span>
             </div>
 
-            <div className="space-y-3">
-              <h1 className="text-3xl sm:text-4xl md:text-[2.75rem] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.15]">
+            <div className="space-y-2.5 sm:space-y-3">
+              <h1 className="text-2xl sm:text-4xl md:text-[2.75rem] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.2] sm:leading-[1.15] break-words">
                 你好，我是
                 <span className="text-primary-600 dark:text-primary-400">千禧</span>
                 <span className="text-slate-300 dark:text-slate-700 font-normal"> / </span>
-                <span className="text-slate-700 dark:text-slate-300 font-semibold text-2xl sm:text-3xl md:text-[2rem]">
+                <span className="text-slate-700 dark:text-slate-300 font-semibold text-xl sm:text-3xl md:text-[2rem]">
                   AI 工程与论文笔记
                 </span>
               </h1>
@@ -84,7 +84,7 @@ const Home: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1">
               <Link to="/articles" className="no-underline hover:no-underline">
                 <Button size="md">
                   <Icons.BookOpen className="w-4 h-4" />
@@ -105,7 +105,7 @@ const Home: React.FC = () => {
               </Link>
 
               {(settings?.contact?.github || settings?.contact?.twitter) && (
-                <div className="flex items-center gap-2 pl-2 ml-1 border-l border-slate-200/80 dark:border-slate-800">
+                <div className="flex items-center gap-2 sm:pl-2 sm:ml-1 sm:border-l border-slate-200/80 dark:border-slate-800">
                   {settings?.contact?.github && (
                     <a
                       href={settings.contact.github}
@@ -135,20 +135,21 @@ const Home: React.FC = () => {
 
           {/* Author Avatar with Crisp Hairline Ring */}
           <div className="flex items-center md:flex-col gap-4 md:gap-3 shrink-0">
-            <div className="w-24 h-24 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 ring-1 ring-slate-200/90 dark:ring-slate-800 p-1">
+            <div className="w-20 h-20 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 ring-1 ring-slate-200/90 dark:ring-slate-800 p-1 shrink-0">
               <div className="w-full h-full rounded-xl overflow-hidden bg-slate-900 dark:bg-slate-800 flex items-center justify-center">
                 {settings?.admin_avatar ? (
                   <img
                     src={getFileUrl(settings.admin_avatar)}
                     alt="千禧头像"
+                    decoding="async"
                     className="w-full h-full object-cover"
                   />
                 ) : (
-                  <span className="text-4xl font-bold text-white select-none">千</span>
+                  <span className="text-3xl sm:text-4xl font-bold text-white select-none">千</span>
                 )}
               </div>
             </div>
-            <div className="flex flex-wrap md:justify-center gap-1.5">
+            <div className="flex flex-wrap md:justify-center gap-1.5 min-w-0">
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
                 <Icons.Code className="w-3 h-3 text-primary-500" />
                 系统工程
@@ -165,14 +166,14 @@ const Home: React.FC = () => {
         <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-slate-200/80 dark:border-slate-800 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
           <Link
             to="/articles"
-            className="px-5 py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
+            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
           >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">精选文章</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">精选文章</div>
+            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
+              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
                 {loading ? '—' : articles.length}
               </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                 最新置顶 &rarr;
               </span>
             </div>
@@ -180,14 +181,14 @@ const Home: React.FC = () => {
 
           <Link
             to="/hotspots"
-            className="px-5 py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
+            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
           >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">最新热点</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">最新热点</div>
+            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
+              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
                 {loading ? '—' : latestHotspots.length}
               </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                 每日精读 &rarr;
               </span>
             </div>
@@ -195,12 +196,12 @@ const Home: React.FC = () => {
 
           <Link
             to="/aihot"
-            className="px-5 py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
+            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
           >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">AI 情报视图</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">6</span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">AI 情报视图</div>
+            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
+              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">6</span>
+              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                 实时聚合 &rarr;
               </span>
             </div>
@@ -208,14 +209,14 @@ const Home: React.FC = () => {
 
           <Link
             to="/archives"
-            className="px-5 py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
+            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
           >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">技术主题标签</div>
-            <div className="mt-1 flex items-baseline gap-1.5">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">技术主题标签</div>
+            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
+              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
                 {loading ? '—' : tags.length}
               </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                 按栈归档 &rarr;
               </span>
             </div>
@@ -226,17 +227,17 @@ const Home: React.FC = () => {
       {/* AI 情报速览 + 额度重置监控 */}
       <section className="space-y-4">
         <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
               <Radio className="w-3.5 h-3.5" />
               AI 情报速览
             </span>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 truncate">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 line-clamp-2 sm:truncate">
               多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0">
             {AIHOT_QUICK_TABS.map((item) => {
               const TabIcon = item.icon;
               return (
@@ -265,7 +266,7 @@ const Home: React.FC = () => {
 
       {/* Latest Articles */}
       <section>
-        <div className="flex items-center justify-between mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="flex items-center justify-between mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <Icons.FileText className="w-4 h-4 text-primary-500" />
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -274,7 +275,7 @@ const Home: React.FC = () => {
           </div>
           <Link
             to="/articles"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
           >
             浏览全部文章
             <Icons.ArrowRight className="w-3.5 h-3.5" />
@@ -300,7 +301,7 @@ const Home: React.FC = () => {
                 key={article.id}
                 onMouseEnter={() => prefetchArticleDetail(article.id)}
                 onFocus={() => prefetchArticleDetail(article.id)}
-                className="group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 transition-colors duration-150 p-4 sm:p-5 flex flex-col md:flex-row gap-5"
+                className="cv-auto group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 transition-colors duration-150 p-4 sm:p-5 flex flex-col md:flex-row gap-4 sm:gap-5 min-w-0"
               >
                 <Link
                   to={`/articles/${article.id}`}
@@ -310,8 +311,9 @@ const Home: React.FC = () => {
                     <img
                       src={getFileUrl(article.cover_image)}
                       alt={article.title}
-                      loading={idx === 0 ? 'eager' : 'lazy'}
+                      loading={idx < 2 ? 'eager' : 'lazy'}
                       decoding="async"
+                      fetchPriority={idx < 2 ? 'high' : undefined}
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                   ) : (
@@ -331,7 +333,7 @@ const Home: React.FC = () => {
 
                 <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
                   <div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
+                    <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
                       <span>
                         {article.published_at
                           ? new Date(article.published_at).toLocaleDateString('zh-CN')
@@ -350,7 +352,7 @@ const Home: React.FC = () => {
                       </span>
                     </div>
 
-                    <h3 className="text-lg sm:text-xl font-semibold text-slate-900 dark:text-white tracking-tight leading-snug mb-2">
+                    <h3 className="text-base sm:text-xl font-semibold text-slate-900 dark:text-white tracking-tight leading-snug mb-2 break-words">
                       <Link
                         to={`/articles/${article.id}`}
                         className="text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 no-underline hover:no-underline transition-colors"
@@ -365,7 +367,7 @@ const Home: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       {article.tags.map((tag) => (
                         <Link
                           key={tag.id}
@@ -378,7 +380,7 @@ const Home: React.FC = () => {
                     </div>
                     <Link
                       to={`/articles/${article.id}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 no-underline hover:no-underline"
+                      className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 no-underline hover:no-underline shrink-0"
                     >
                       阅读全文
                       <Icons.ArrowRight className="w-3.5 h-3.5" />
@@ -393,7 +395,7 @@ const Home: React.FC = () => {
 
       {/* Latest Hotspots */}
       <section>
-        <div className="flex items-center justify-between mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="flex items-center justify-between mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-2.5">
             <Icons.TrendingUp className="w-4 h-4 text-primary-500" />
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -402,7 +404,7 @@ const Home: React.FC = () => {
           </div>
           <Link
             to="/hotspots"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
           >
             查看热点频道
             <Icons.ArrowRight className="w-3.5 h-3.5" />
@@ -429,9 +431,9 @@ const Home: React.FC = () => {
                 to={`/hotspots/${item.id}`}
                 onMouseEnter={() => prefetchHotspotDetail(item.id)}
                 onFocus={() => prefetchHotspotDetail(item.id)}
-                className="group card-lift rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline"
+                className="cv-auto group card-lift rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0"
               >
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 min-w-0">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {index < 3 && (
@@ -450,7 +452,7 @@ const Home: React.FC = () => {
                     </span>
                   </div>
 
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
                     {item.title}
                   </h3>
 
@@ -490,7 +492,7 @@ const Home: React.FC = () => {
       {/* Bottom Section: Newsletter + Tags & Quick Links */}
       <section className="grid grid-cols-1 lg:grid-cols-5 gap-5">
         {/* Newsletter Subscription */}
-        <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-7 flex flex-col justify-between gap-6">
+        <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 flex flex-col justify-between gap-6">
           <div className="flex items-start gap-4">
             <div className="w-10 h-10 rounded-lg bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/20 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
               <Icons.Mail className="w-5 h-5" />

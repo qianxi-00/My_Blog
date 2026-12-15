@@ -82,14 +82,14 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
 
   return (
     <>
-      {/* Mobile / Tablet (<1024px): compact bottom bar */}
-      <div className="lg:hidden fixed inset-x-3 bottom-4 z-40">
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-2 py-2">
-          <div className="grid grid-cols-6 gap-1">
+      {/* Mobile / Tablet (<1024px): compact bottom bar positioned cleanly above MobileBottomNav on <768px */}
+      <div className="lg:hidden fixed inset-x-2.5 sm:inset-x-3 bottom-20 md:bottom-4 z-40">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-1.5 sm:px-2 py-1.5 sm:py-2">
+          <div className="grid grid-cols-6 gap-0.5 sm:gap-1">
             <button
               type="button"
               onClick={onBackToList}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               <Icons.ArrowLeft className="w-4 h-4" />
               列表
@@ -98,7 +98,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
               type="button"
               onClick={previousItem?.onClick}
               disabled={!previousItem}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
             >
               <Icons.ChevronLeft className="w-4 h-4" />
               上一篇
@@ -107,7 +107,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
               type="button"
               onClick={nextItem?.onClick}
               disabled={!nextItem}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
             >
               <Icons.ChevronRight className="w-4 h-4" />
               下一篇
@@ -115,7 +115,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
             <button
               type="button"
               onClick={onScrollToComments}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               <Icons.MessageSquare className="w-4 h-4" />
               评论
@@ -123,7 +123,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" /> : <Icons.Copy className="w-4 h-4" />}
               {copied ? '已复制' : '链接'}
@@ -131,7 +131,7 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
             <button
               type="button"
               onClick={onScrollToTop}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
             >
               <Icons.ChevronUp className="w-4 h-4" />
               顶部

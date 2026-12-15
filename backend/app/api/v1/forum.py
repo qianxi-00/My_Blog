@@ -22,9 +22,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from ...core.cache import build_public_json_response
 from ...core.database import get_db
 from ...core.deps import get_current_admin, get_current_user, get_optional_user
-from ...core.redis import get_redis
+from ...core.redis import cache_delete_pattern, cache_get_bytes, cache_set_bytes, get_redis
 from ...core.security import utc_now_naive
 from ...models.forum import (
     ForumCategory,
@@ -60,6 +61,20 @@ router = APIRouter()
 
 # Redis 未启用时的进程内滑动窗口限流桶（action -> ip -> timestamps）
 _memory_rl_buckets: Dict[str, Dict[str, List[float]]] = {}
+
+
+async def _invalidate_forum_caches() -> None:
+    await cache_delete_pattern("forum:*")
+    await cache_delete_pattern("search:*")
+
+
+def _schedule_forum_sag2_sync(thread_id: int) -> None:
+    try:
+        from ...services.sag2.sync_hook import schedule_sag2_sync
+
+        schedule_sag2_sync("forum", int(thread_id))
+    except Exception:
+        pass
 
 
 # -------------------------
@@ -230,12 +245,21 @@ def _to_post_response(post: ForumPost, viewer_liked: bool = False) -> ForumPostR
 
 @router.get("/categories", response_model=list[ForumCategoryResponse])
 async def list_categories(
+    request: Request,
     include_inactive: bool = Query(False),
     current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
+    is_admin_all = bool(include_inactive and current_user and current_user.is_admin_role)
+    cache_key: Optional[str] = None
+    if not is_admin_all:
+        cache_key = "forum:categories:active"
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+
     query = select(ForumCategory).order_by(ForumCategory.sort_order.asc(), ForumCategory.id.asc())
-    if not (include_inactive and current_user and current_user.is_admin_role):
+    if not is_admin_all:
         query = query.where(ForumCategory.is_active == True)
 
     items = (await db.execute(query)).scalars().all()
@@ -255,6 +279,14 @@ async def list_categories(
         c = ForumCategoryResponse.model_validate(cat)
         c.thread_count = int(counts_map.get(cat.id, 0) or 0)
         resp.append(c)
+
+    if cache_key is not None:
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            [c.model_dump(mode="json") for c in resp],
+            ttl=120,
+        )
+        return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
     return resp
 
 
@@ -289,6 +321,7 @@ async def create_category(
     db.add(cat)
     await db.commit()
     await db.refresh(cat)
+    await _invalidate_forum_caches()
     return ForumCategoryResponse.model_validate(cat)
 
 
@@ -346,6 +379,7 @@ async def update_category(
 
     await db.commit()
     await db.refresh(cat)
+    await _invalidate_forum_caches()
 
     cnt = (
         await db.execute(
@@ -388,6 +422,7 @@ async def delete_category(
 
     await db.delete(cat)
     await db.commit()
+    await _invalidate_forum_caches()
     return {"message": "版块已删除"}
 
 
@@ -627,6 +662,9 @@ async def confirm_forum_report(
         .values(status="processed")
     )
     await db.commit()
+    await _invalidate_forum_caches()
+    if thread is not None:
+        _schedule_forum_sag2_sync(thread.id)
     return {"message": "举报已处理"}
 
 
@@ -637,6 +675,7 @@ async def confirm_forum_report(
 
 @router.get("/threads", response_model=PaginatedResponse[ForumThreadListItem])
 async def list_threads(
+    request: Request,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     category_id: Optional[int] = Query(None),
@@ -647,6 +686,20 @@ async def list_threads(
     current_user: Optional[User] = Depends(get_optional_user),
     db: AsyncSession = Depends(get_db),
 ):
+    norm_q = (q or "").strip()
+    sort_mode = (sort or "latest_activity").strip().lower()
+    can_cache = current_user is None and not norm_q
+    cache_key: Optional[str] = None
+    if can_cache:
+        key_raw = (
+            f"page={page}&page_size={page_size}&category_id={category_id}"
+            f"&sort={sort_mode}&solved={solved}&featured={featured}"
+        )
+        cache_key = f"forum:threads:{hashlib.md5(key_raw.encode('utf-8')).hexdigest()[:12]}"
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=60, swr=120)
+
     query = (
         select(ForumThread)
         .options(selectinload(ForumThread.category), selectinload(ForumThread.user))
@@ -655,8 +708,8 @@ async def list_threads(
 
     if category_id is not None:
         query = query.where(ForumThread.category_id == category_id)
-    if q and q.strip():
-        query = query.where(ForumThread.title.ilike(f"%{q.strip()}%"))
+    if norm_q:
+        query = query.where(ForumThread.title.ilike(f"%{norm_q}%"))
     if solved == "solved":
         query = query.where(ForumThread.is_solved == True)
     elif solved == "unsolved":
@@ -665,7 +718,6 @@ async def list_threads(
         query = query.where(ForumThread.is_featured == featured)
 
     # 置顶帖永远优先
-    sort_mode = (sort or "latest_activity").strip().lower()
     if sort_mode == "latest":
         order_clauses = [ForumThread.is_pinned.desc(), ForumThread.created_at.desc(), ForumThread.id.desc()]
     elif sort_mode == "hottest":
@@ -713,13 +765,17 @@ async def list_threads(
             ).scalars().all()
         )
 
-    return PaginatedResponse(
+    resp = PaginatedResponse(
         data=[_to_thread_list_item(t, viewer_liked=(t.id in liked_ids)) for t in threads],
         total=total,
         page=page,
         page_size=page_size,
         total_pages=(total + page_size - 1) // page_size,
     )
+    if cache_key is not None:
+        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=30)
+        return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=60, swr=120)
+    return resp
 
 
 @router.post("/threads", response_model=ForumThreadDetailResponse, status_code=201)
@@ -811,6 +867,8 @@ async def create_thread(
     thread.last_post_at = now
 
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(thread.id)
     thread = (
         await db.execute(
             select(ForumThread)
@@ -1037,6 +1095,8 @@ async def create_post(
         )
 
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(thread_id)
     post = (
         await db.execute(
             select(ForumPost)
@@ -1080,11 +1140,13 @@ async def toggle_thread_like(
         await db.delete(existing)
         thread.like_count = max(0, thread.like_count - 1)
         await db.commit()
+        await _invalidate_forum_caches()
         return {"liked": False, "like_count": thread.like_count}
 
     db.add(ForumThreadLike(thread_id=thread_id, user_id=current_user.id))
     thread.like_count += 1
     await db.commit()
+    await _invalidate_forum_caches()
     return {"liked": True, "like_count": thread.like_count}
 
 
@@ -1114,11 +1176,13 @@ async def toggle_post_like(
         await db.delete(existing)
         post.like_count = max(0, post.like_count - 1)
         await db.commit()
+        await _invalidate_forum_caches()
         return {"liked": False, "like_count": post.like_count}
 
     db.add(ForumPostLike(post_id=post_id, user_id=current_user.id))
     post.like_count += 1
     await db.commit()
+    await _invalidate_forum_caches()
     return {"liked": True, "like_count": post.like_count}
 
 
@@ -1143,6 +1207,7 @@ async def accept_best_answer(
         thread.accepted_post_id = None
         thread.is_solved = False
         await db.commit()
+        await _invalidate_forum_caches()
         return {"thread_id": thread.id, "is_solved": False, "accepted_post_id": None}
 
     post = (
@@ -1177,6 +1242,7 @@ async def accept_best_answer(
         )
 
     await db.commit()
+    await _invalidate_forum_caches()
     return {
         "thread_id": thread.id,
         "is_solved": True,
@@ -1356,6 +1422,8 @@ async def update_thread(
             thread.is_hidden = payload.is_hidden
 
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(thread.id)
     thread = (
         await db.execute(
             select(ForumThread)
@@ -1392,6 +1460,8 @@ async def delete_thread(
 
     thread.status = "deleted"
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(thread_id)
     return {"message": "删除成功"}
 
 
@@ -1408,6 +1478,8 @@ async def toggle_thread_hidden(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="主题不存在")
     thread.is_hidden = payload.is_hidden
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(thread_id)
     return {"message": "已隐藏" if payload.is_hidden else "已恢复显示", "is_hidden": thread.is_hidden}
 
 
@@ -1443,6 +1515,8 @@ async def update_post(
         )
 
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(post.thread_id)
     post = (
         await db.execute(
             select(ForumPost)
@@ -1489,6 +1563,8 @@ async def delete_post(
             thread.is_solved = False
 
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(post.thread_id)
     return {"message": "删除成功"}
 
 
@@ -1505,4 +1581,6 @@ async def toggle_post_hidden(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="楼层不存在")
     post.is_hidden = payload.is_hidden
     await db.commit()
+    await _invalidate_forum_caches()
+    _schedule_forum_sag2_sync(post.thread_id)
     return {"message": "已隐藏" if payload.is_hidden else "已恢复显示", "is_hidden": post.is_hidden}

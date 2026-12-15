@@ -243,10 +243,7 @@ li {
   color: #cbd5e1;
 }
 
-/* 平滑滚动 */
-html {
-  scroll-behavior: smooth;
-}
+/* 避免全局 scroll-behavior: smooth 导致切页归顶和高速滚轮出现拖尾感 */
 
 /* 强调文本 */
 strong {
@@ -420,42 +417,32 @@ em {
   animation: fade-in-down 0.3s ease-out;
 }
 
-/* ===== 路由切换与交互动效（全 GPU 合成；完成后归零 transform/filter 避免影响 fixed/sticky） ===== */
+/* ===== 路由切换与交互动效（纯 GPU 合成 opacity/transform，零全页 filter:blur 重绘） ===== */
 
-/* 路由切换电影感焦距上浮入场（PublicLayout / AdminLayout 的 Outlet 包裹层用） */
+/* 路由切换轻快上浮入场（PublicLayout / AdminLayout 的 Outlet 包裹层用） */
 @keyframes page-enter {
   0% {
     opacity: 0;
-    transform: translate3d(0, 18px, 0) scale(0.988);
-    filter: blur(5px);
-  }
-  58% {
-    opacity: 1;
-    filter: blur(0px);
+    transform: translate3d(0, 6px, 0);
   }
   100% {
     opacity: 1;
     transform: none;
-    filter: none;
   }
 }
 
 .page-enter {
-  animation: page-enter 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: page-enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* 顶部路由切换彗星光束扫掠（RouteTransitionBar 使用） */
+/* 顶部路由切换轻量光束扫掠（RouteTransitionBar 使用） */
 @keyframes route-beam-sweep {
   0% {
-    transform: scaleX(0.06);
+    transform: scaleX(0.08);
     opacity: 0.95;
   }
-  45% {
-    transform: scaleX(0.76);
-    opacity: 1;
-  }
-  78% {
-    transform: scaleX(1);
+  65% {
+    transform: scaleX(0.88);
     opacity: 1;
   }
   100% {
@@ -466,21 +453,18 @@ em {
 
 .route-beam {
   background: linear-gradient(90deg, rgba(14, 165, 233, 0.2) 0%, #0ea5e9 55%, #38bdf8 88%, #bae6fd 100%);
-  box-shadow: 0 0 12px rgba(14, 165, 233, 0.72), 0 0 4px rgba(56, 189, 248, 0.9);
-  animation: route-beam-sweep 580ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
-  will-change: transform, opacity;
+  animation: route-beam-sweep 320ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
 }
 
 .dark .route-beam {
   background: linear-gradient(90deg, rgba(56, 189, 248, 0.15) 0%, #38bdf8 52%, #7dd3fc 86%, #e0f2fe 100%);
-  box-shadow: 0 0 14px rgba(56, 189, 248, 0.85), 0 0 5px rgba(186, 230, 253, 0.95);
 }
 
 /* 页面内 Tab / 视图切换轻量跃迁（如 AiHotHub 6 视图切换） */
 @keyframes tab-enter {
   0% {
     opacity: 0;
-    transform: translate3d(0, 12px, 0) scale(0.993);
+    transform: translate3d(0, 5px, 0);
   }
   100% {
     opacity: 1;
@@ -489,14 +473,14 @@ em {
 }
 
 .tab-enter {
-  animation: tab-enter 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: tab-enter 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* 页面主区块级联上浮（animation-fill-mode: backwards，结束后不留 transform） */
+/* 页面主区块轻量级联入场（缩短延迟消除切页拖沓感） */
 @keyframes route-stagger-in {
   0% {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.994);
+    transform: translate3d(0, 6px, 0);
   }
   100% {
     opacity: 1;
@@ -505,14 +489,14 @@ em {
 }
 
 .route-stagger > * {
-  animation: route-stagger-in 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: route-stagger-in 210ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 .route-stagger > *:nth-child(1) { animation-delay: 0ms; }
-.route-stagger > *:nth-child(2) { animation-delay: 55ms; }
-.route-stagger > *:nth-child(3) { animation-delay: 110ms; }
-.route-stagger > *:nth-child(4) { animation-delay: 165ms; }
-.route-stagger > *:nth-child(5) { animation-delay: 220ms; }
-.route-stagger > *:nth-child(6) { animation-delay: 275ms; }
+.route-stagger > *:nth-child(2) { animation-delay: 25ms; }
+.route-stagger > *:nth-child(3) { animation-delay: 50ms; }
+.route-stagger > *:nth-child(4) { animation-delay: 75ms; }
+.route-stagger > *:nth-child(5) { animation-delay: 100ms; }
+.route-stagger > *:nth-child(6) { animation-delay: 100ms; }
 
 /* 评论点赞弹跳（ArticleDetail 的 Heart 图标用，类名契约） */
 @keyframes like-pop {
@@ -522,25 +506,20 @@ em {
 }
 
 .like-pop {
-  animation: like-pop 240ms ease-out;
+  animation: like-pop 200ms ease-out;
 }
 
 /* Toast 出场（Toast.tsx 移除前先加此类，180ms 渐隐再删 DOM） */
 .toast-out {
   opacity: 0;
   transform: translateY(4px);
-  transition: opacity 0.18s ease, transform 0.18s ease;
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 
 /* 主题切换柔和过渡（ThemeContext 切换时给 <html> 加 .theme-switching，320ms 后移除；
    临时 class 避免全站常驻 transition 拖慢日常 hover） */
 .theme-switching * {
-  transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease !important;
-}
-
-/* ===== Dark Mode 主题切换动画 ===== */
-html {
-  transition: background-color 0.3s ease, color 0.3s ease;
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease !important;
 }
 
 
@@ -562,7 +541,7 @@ html {
   inset: 0;
   transform: translateX(-100%);
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.5), transparent);
-  animation: skeleton-shimmer 1.6s ease-in-out infinite;
+  animation: skeleton-shimmer 1.4s ease-in-out infinite;
 }
 .dark .skeleton::after {
   background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.07), transparent);
@@ -573,45 +552,44 @@ html {
 
 /* 内容到达后的淡入上浮（骨架 -> 正文） */
 @keyframes fade-up {
-  from { opacity: 0; transform: translate3d(0, 8px, 0); }
+  from { opacity: 0; transform: translate3d(0, 5px, 0); }
   to { opacity: 1; transform: none; }
 }
 .fade-up {
-  animation: fade-up 280ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: fade-up 180ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 
-/* 卡片悬浮微交互（弹性上浮 + 细微阴影，只动 transform/box-shadow/border-color） */
+/* 卡片悬浮微交互（仅悬停触发，移除常态 will-change 避免过多 GPU 合成层） */
 .card-lift {
-  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-              box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
-              border-color 180ms ease;
-  will-change: transform;
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              box-shadow 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+              border-color 150ms ease;
 }
 .card-lift:hover {
-  transform: translateY(-3px);
-  box-shadow: 0 10px 24px -14px rgba(15, 23, 42, 0.18), 0 4px 10px -6px rgba(14, 165, 233, 0.12);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px -14px rgba(15, 23, 42, 0.16), 0 4px 10px -6px rgba(14, 165, 233, 0.1);
 }
 .dark .card-lift:hover {
-  box-shadow: 0 12px 26px -14px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(56, 189, 248, 0.14);
+  box-shadow: 0 12px 26px -14px rgba(2, 6, 23, 0.7), 0 0 0 1px rgba(56, 189, 248, 0.14);
 }
 .card-lift:active {
-  transform: translateY(-1px) scale(0.992);
+  transform: translateY(-1px) scale(0.994);
 }
 
-/* 列表前几项依次入场（仅首屏挂载时播放一次） */
+/* 列表前几项依次入场（极速轻量，不拖慢阅读） */
 @keyframes stagger-in {
-  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.992); }
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
   to { opacity: 1; transform: none; }
 }
 .stagger-in > * {
-  animation: stagger-in 340ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: stagger-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 .stagger-in > *:nth-child(1) { animation-delay: 0ms; }
-.stagger-in > *:nth-child(2) { animation-delay: 45ms; }
-.stagger-in > *:nth-child(3) { animation-delay: 90ms; }
-.stagger-in > *:nth-child(4) { animation-delay: 135ms; }
-.stagger-in > *:nth-child(5) { animation-delay: 180ms; }
-.stagger-in > *:nth-child(6) { animation-delay: 225ms; }
+.stagger-in > *:nth-child(2) { animation-delay: 20ms; }
+.stagger-in > *:nth-child(3) { animation-delay: 40ms; }
+.stagger-in > *:nth-child(4) { animation-delay: 60ms; }
+.stagger-in > *:nth-child(5) { animation-delay: 80ms; }
+.stagger-in > *:nth-child(6) { animation-delay: 80ms; }
 
 /* 无障碍总闸：用户开启系统级"减少动态"时关闭全部站点过渡动效 */
 @media (prefers-reduced-motion: reduce) {
@@ -906,3 +884,97 @@ html {
   background-color: rgba(248, 113, 113, 0.12);
 }
 
+/* ===== 五十八期 (v5)：长列表视口外跳过绘制 + 移动端安全区与 390px 防溢出 ===== */
+
+/* 长列表 / 卡片视口外跳过绘制（60fps 丝滑滚动） */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 220px;
+}
+
+.cv-auto-compact {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+/* iOS / 全面屏底部安全区辅助类 */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.mb-safe {
+  margin-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* 移动端（<= 767px / 390px 实测）正文容器防横向溢出保护 */
+@media (max-width: 767px) {
+  .prose,
+  .prerendered-article {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .prose :not(pre) > code,
+  .prerendered-article :not(pre) > code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .prose pre,
+  .prerendered-article pre,
+  .prose .code-block-wrapper,
+  .prerendered-article .code-block-wrapper,
+  .prerendered-article .prerender-code-block {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prose pre code,
+  .prerendered-article pre code {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+
+  .prose table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prerendered-article .table-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prerendered-article .table-wrapper table {
+    display: table;
+    width: max-content;
+    min-width: 100%;
+  }
+
+  .prose .katex-display-wrapper,
+  .prerendered-article .katex-display-wrapper,
+  .katex-display-wrapper {
+    max-width: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prerendered-article .mermaid-chart-container,
+  .prose .mermaid-chart-container {
+    max-width: 100%;
+    padding: 2.5rem 0.75rem 0.875rem;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .prose img,
+  .prerendered-article img {
+    max-width: 100%;
+    height: auto;
+  }
+}

@@ -140,7 +140,7 @@ export interface ArticleSeriesItem {
     category?: string;
 }
 
-// 获取文章列表
+// 获取文章列表（公开已发布且无搜索词的列表走 90s SWR 内存缓存，切换页面瞬开）
 export const getArticles = async (params?: {
     page?: number;
     page_size?: number;
@@ -151,6 +151,18 @@ export const getArticles = async (params?: {
     sort_by?: string;
     sort_order?: string;
 }): Promise<PaginatedResponse<ArticleListItem>> => {
+    const canCache = params?.status === 'published' && !(params?.search && params.search.trim());
+    if (canCache) {
+        const key = `articles:list:${params.page || 1}:${params.page_size || 10}:${params.category || ''}:${params.tag || ''}:${params.sort_by || ''}:${params.sort_order || ''}`;
+        return swrFetch<PaginatedResponse<ArticleListItem>>(
+            key,
+            async () => {
+                const response = await api.get('/articles', { params });
+                return response.data;
+            },
+            90 * 1000,
+        );
+    }
     const response = await api.get('/articles', { params });
     return response.data;
 };
