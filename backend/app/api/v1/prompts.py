@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
@@ -47,6 +47,15 @@ async def _invalidate_prompt_caches(prompt_id: Optional[int] = None) -> None:
     await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
     if prompt_id is not None:
         await cache_delete(CacheKeys.prompt_detail(prompt_id))
+
+
+def _coze_source_clause():
+    return or_(
+        func.lower(func.coalesce(Prompt.submitted_by, "")).like("%coze%"),
+        func.coalesce(Prompt.submitted_by, "").like("%扣子%"),
+        func.lower(func.coalesce(Prompt.description, "")).like("%coze%"),
+        func.coalesce(Prompt.description, "").like("%扣子%"),
+    )
 
 
 def _infer_prompt_source(prompt: Prompt) -> str:
@@ -120,6 +129,7 @@ async def get_admin_prompts_list(
     response: Response,
     status_filter: Optional[str] = Query("all", alias="status", description="all/approved/pending/rejected"),
     category: Optional[str] = Query(None),
+    source: Optional[str] = Query("all", description="all/coze/admin/user/import"),
     search: Optional[str] = Query(None),
     sort: str = Query("latest", description="latest/popular/likes"),
     page: int = Query(1, ge=1),
@@ -127,7 +137,7 @@ async def get_admin_prompts_list(
     db: AsyncSession = Depends(get_db),
     admin: Admin = Depends(get_current_admin),
 ):
-    """管理员专用 Prompt 列表（无缓存，支持全状态/分类/搜索/排序）"""
+    """管理员专用 Prompt 列表（无缓存，支持全状态/分类/来源/搜索/排序）"""
     set_private_no_store(response)
 
     conditions = []
@@ -138,6 +148,42 @@ async def get_admin_prompts_list(
     norm_cat = (category or "").strip()
     if norm_cat and norm_cat.lower() != "all":
         conditions.append(Prompt.category == norm_cat)
+
+    norm_source = (source or "all").strip().lower()
+    if norm_source in ("coze", "admin", "user", "import"):
+        is_coze = _coze_source_clause()
+        if norm_source == "coze":
+            conditions.append(is_coze)
+        elif norm_source == "import":
+            conditions.append(
+                and_(
+                    ~is_coze,
+                    Prompt.author_id.is_(None),
+                    Prompt.submitted_by.is_not(None),
+                    func.trim(Prompt.submitted_by) != "",
+                )
+            )
+        elif norm_source == "admin":
+            conditions.append(
+                and_(
+                    ~is_coze,
+                    or_(
+                        and_(
+                            Prompt.author_id.is_(None),
+                            or_(Prompt.submitted_by.is_(None), func.trim(Prompt.submitted_by) == ""),
+                        ),
+                        Prompt.author.has(User.role.in_(("admin", "super_admin"))),
+                    ),
+                )
+            )
+        elif norm_source == "user":
+            conditions.append(
+                and_(
+                    ~is_coze,
+                    Prompt.author_id.is_not(None),
+                    ~Prompt.author.has(User.role.in_(("admin", "super_admin"))),
+                )
+            )
 
     norm_search = (search or "").strip()
     if norm_search:
@@ -193,12 +239,7 @@ async def get_admin_prompts_stats(
     """管理员 Prompt 统计摘要（无缓存）"""
     set_private_no_store(response)
 
-    is_coze = or_(
-        func.lower(func.coalesce(Prompt.submitted_by, "")).like("%coze%"),
-        func.coalesce(Prompt.submitted_by, "").like("%扣子%"),
-        func.lower(func.coalesce(Prompt.description, "")).like("%coze%"),
-        func.coalesce(Prompt.description, "").like("%扣子%"),
-    )
+    is_coze = _coze_source_clause()
 
     agg = (
         await db.execute(

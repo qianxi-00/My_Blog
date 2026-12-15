@@ -8,7 +8,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
-from datetime import datetime, date
+from datetime import datetime, date, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -550,6 +550,29 @@ def build_hotspot_search_clause(search: str):
     )
 
 
+CST = timezone(timedelta(hours=8))
+
+
+def build_cst_today_published_clause():
+    """与 /hotspots/admin/stats 完全同源的今日已发布（CST UTC+8）SQL 条件。"""
+    now_cst = datetime.now(CST)
+    today_cst = now_cst.date()
+    cst_start = datetime.combine(today_cst, time.min)
+    cst_end = cst_start + timedelta(days=1)
+    offset_hours = round((now_cst.replace(tzinfo=None) - datetime.now()).total_seconds() / 3600)
+    delta = timedelta(hours=offset_hours)
+    today_local_start = cst_start - delta
+    today_local_end = cst_end - delta
+    return and_(
+        HotTopic.status == "published",
+        or_(
+            HotTopic.topic_date == today_cst,
+            and_(HotTopic.published_at >= today_local_start, HotTopic.published_at < today_local_end),
+            and_(HotTopic.published_at >= cst_start, HotTopic.published_at < cst_end),
+        ),
+    )
+
+
 async def list_hot_topics(
     db: AsyncSession,
     page: int,
@@ -564,6 +587,8 @@ async def list_hot_topics(
     primary_category: Optional[str] = None,
     topic_tag: Optional[str] = None,
     series_key: Optional[str] = None,
+    curriculum_only: bool = False,
+    published_today: bool = False,
     sort: Optional[str] = None,
     sort_by: Optional[str] = None,
     sort_order: Optional[str] = None,
@@ -668,6 +693,10 @@ async def list_hot_topics(
         base_query = base_query.where(HotTopic.topic_tag == topic_tag.strip())
     if normalized_series_key:
         base_query = base_query.where(HotTopic.series_key == normalized_series_key)
+    elif curriculum_only:
+        base_query = base_query.where(HotTopic.series_key.is_not(None), HotTopic.series_key != "")
+    if published_today:
+        base_query = base_query.where(build_cst_today_published_clause())
 
     if requires_dedup:
         base_query = base_query.group_by(HotTopic.id)

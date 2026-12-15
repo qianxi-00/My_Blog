@@ -55,6 +55,7 @@ from ...schemas.hot_topic import (
 )
 from ...services.cache_purge import purge_hotspot, schedule_purge
 from ...services.hot_topic_service import (
+    build_cst_today_published_clause,
     build_hotspot_search_clause,
     build_series_info,
     create_hot_topic,
@@ -392,6 +393,8 @@ async def get_hotspots(
     topic_tag: Optional[str] = Query(None),
     series_key: Optional[str] = Query(None),
     series_slug: Optional[str] = Query(None, description="教学专栏 slug（series_key 别名）"),
+    curriculum_only: bool = Query(False, description="仅看教学专栏讲次（series_key 非空）"),
+    published_today: bool = Query(False, description="仅看今日已发布热点（CST UTC+8）"),
     sort: Optional[str] = Query("latest"),
     sort_by: Optional[str] = Query(None, description="服务端排序字段: published_at/heat_score/review_score/created_at/lesson_order"),
     sort_order: Optional[str] = Query("desc", description="排序方向: asc/desc"),
@@ -434,6 +437,8 @@ async def get_hotspots(
             category=resolved_category,
             topic_tag=resolved_topic_tag,
             series_key=resolved_series_key,
+            curriculum_only=curriculum_only or None,
+            published_today=published_today or None,
             sort=sort,
             sort_by=resolved_sort_by,
             sort_order=resolved_sort_order if resolved_sort_by else None,
@@ -456,6 +461,8 @@ async def get_hotspots(
         primary_category=resolved_category,
         topic_tag=resolved_topic_tag,
         series_key=resolved_series_key,
+        curriculum_only=curriculum_only,
+        published_today=published_today,
         sort=sort,
         sort_by=resolved_sort_by,
         sort_order=resolved_sort_order,
@@ -478,16 +485,6 @@ async def get_hotspots(
     return resp
 
 
-def _cst_today_bounds() -> tuple[date, datetime, datetime]:
-    now_cst = datetime.now(CST)
-    today_cst = now_cst.date()
-    cst_start = datetime.combine(today_cst, time.min)
-    cst_end = cst_start + timedelta(days=1)
-    offset_hours = round((now_cst.replace(tzinfo=None) - datetime.now()).total_seconds() / 3600)
-    delta = timedelta(hours=offset_hours)
-    return today_cst, cst_start - delta, cst_end - delta
-
-
 @router.get("/admin/stats", response_model=HotTopicAdminStatsResponse)
 async def get_hotspots_admin_stats(
     response: Response,
@@ -497,18 +494,7 @@ async def get_hotspots_admin_stats(
     """管理员热点全库聚合统计（无缓存，彻底替代前端 page_size=100 截断统计）"""
     set_private_no_store(response)
 
-    today_cst, today_local_start, today_local_end = _cst_today_bounds()
-    today_cst_start = datetime.combine(today_cst, time.min)
-    today_cst_end = today_cst_start + timedelta(days=1)
-
-    is_today_published = and_(
-        HotTopic.status == "published",
-        or_(
-            HotTopic.topic_date == today_cst,
-            and_(HotTopic.published_at >= today_local_start, HotTopic.published_at < today_local_end),
-            and_(HotTopic.published_at >= today_cst_start, HotTopic.published_at < today_cst_end),
-        ),
-    )
+    is_today_published = build_cst_today_published_clause()
     is_curriculum = and_(HotTopic.series_key.is_not(None), HotTopic.series_key != "")
 
     agg_row = (

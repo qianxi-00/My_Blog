@@ -173,6 +173,8 @@ const HotspotManager: React.FC = () => {
   const search = searchParams.get('search') || '';
   const selectedCategory = searchParams.get('category') || 'all';
   const selectedSeries = searchParams.get('series_slug') || 'all';
+  const curriculumOnly = searchParams.get('curriculum_only') === '1';
+  const publishedToday = searchParams.get('published_today') === '1';
   const selectedDomain = searchParams.get('source_domain') || 'all';
   const sortBy = (searchParams.get('sort_by') as HotspotSortBy) || 'published_at';
   const sortOrder = (searchParams.get('sort_order') as HotspotSortOrder) || 'desc';
@@ -229,6 +231,8 @@ const HotspotManager: React.FC = () => {
       if (search.trim()) params.search = search.trim();
       if (selectedCategory !== 'all') params.primary_category = selectedCategory;
       if (selectedSeries !== 'all') params.series_slug = selectedSeries;
+      else if (curriculumOnly) params.curriculum_only = true;
+      if (publishedToday) params.published_today = true;
       if (selectedDomain !== 'all') params.source_domain = selectedDomain;
 
       const res = await getHotspots(params);
@@ -248,6 +252,8 @@ const HotspotManager: React.FC = () => {
     search,
     selectedCategory,
     selectedSeries,
+    curriculumOnly,
+    publishedToday,
     selectedDomain,
     sortBy,
     sortOrder,
@@ -522,6 +528,8 @@ const HotspotManager: React.FC = () => {
     search ||
       selectedCategory !== 'all' ||
       selectedSeries !== 'all' ||
+      curriculumOnly ||
+      publishedToday ||
       selectedDomain !== 'all' ||
       selectedStatus !== 'all',
   );
@@ -571,7 +579,7 @@ const HotspotManager: React.FC = () => {
         }
       />
 
-      {/* Top 5 real KPI cards */}
+      {/* Top 5 real KPI cards (mutually exclusive smart filters) */}
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
         <AdminStatCard
           label="全库总热点"
@@ -579,8 +587,20 @@ const HotspotManager: React.FC = () => {
           subtext={stats ? `${stats.categories.length} 个标准分类` : '加载统计中…'}
           icon={<Layers className="w-4 h-4" />}
           tone="default"
-          active={selectedStatus === 'all' && selectedSeries === 'all'}
-          onClick={() => updateParams({ status: null, series_slug: null })}
+          active={
+            !publishedToday &&
+            !curriculumOnly &&
+            selectedStatus === 'all' &&
+            selectedSeries === 'all'
+          }
+          onClick={() =>
+            updateParams({
+              status: null,
+              published_today: null,
+              curriculum_only: null,
+              series_slug: null,
+            })
+          }
         />
         <AdminStatCard
           label="已发布"
@@ -588,8 +608,23 @@ const HotspotManager: React.FC = () => {
           subtext={stats ? `占全库 ${publishRate}%` : '公开可见'}
           icon={<CheckCircle2 className="w-4 h-4" />}
           tone="emerald"
-          active={selectedStatus === 'published'}
-          onClick={() => updateParams({ status: selectedStatus === 'published' ? null : 'published' })}
+          active={
+            !publishedToday &&
+            !curriculumOnly &&
+            selectedSeries === 'all' &&
+            selectedStatus === 'published'
+          }
+          onClick={() =>
+            updateParams({
+              status:
+                !publishedToday && !curriculumOnly && selectedStatus === 'published'
+                  ? null
+                  : 'published',
+              published_today: null,
+              curriculum_only: null,
+              series_slug: null,
+            })
+          }
         />
         <AdminStatCard
           label="草稿 / 已隐藏"
@@ -597,26 +632,53 @@ const HotspotManager: React.FC = () => {
           subtext={stats ? `草稿 ${stats.draft} · 隐藏 ${stats.hidden}` : '待处理内容'}
           icon={<EyeOff className="w-4 h-4" />}
           tone="amber"
-          active={selectedStatus === 'draft' || selectedStatus === 'hidden'}
-          onClick={() =>
-            updateParams({
-              status: selectedStatus === 'draft' ? 'hidden' : 'draft',
-            })
+          active={
+            !publishedToday &&
+            !curriculumOnly &&
+            selectedSeries === 'all' &&
+            (selectedStatus === 'draft' || selectedStatus === 'hidden')
           }
+          onClick={() => {
+            const isActive =
+              !publishedToday &&
+              !curriculumOnly &&
+              selectedSeries === 'all' &&
+              (selectedStatus === 'draft' || selectedStatus === 'hidden');
+            const defaultTarget: StatusFilter =
+              (stats?.draft ?? 0) > 0 || (stats?.hidden ?? 0) === 0 ? 'draft' : 'hidden';
+            updateParams({
+              status: isActive ? null : defaultTarget,
+              published_today: null,
+              curriculum_only: null,
+              series_slug: null,
+              sort_by: 'published_at',
+              sort_order: 'desc',
+            });
+          }}
         />
         <AdminStatCard
           label="今日已发布"
           value={stats ? stats.today_published.toLocaleString() : '—'}
-          subtext="点击按最新发布排序"
+          subtext={publishedToday ? '已筛选今日发布 · 点击取消' : '点击筛选今日发布'}
           icon={<TrendingUp className="w-4 h-4" />}
           tone="sky"
-          active={sortBy === 'published_at' && sortOrder === 'desc' && selectedStatus === 'published'}
+          active={publishedToday}
           onClick={() =>
-            updateParams({
-              status: 'published',
-              sort_by: 'published_at',
-              sort_order: 'desc',
-            })
+            updateParams(
+              publishedToday
+                ? {
+                    published_today: null,
+                    status: null,
+                  }
+                : {
+                    published_today: '1',
+                    status: 'published',
+                    curriculum_only: null,
+                    series_slug: null,
+                    sort_by: 'published_at',
+                    sort_order: 'desc',
+                  },
+            )
           }
         />
         <AdminStatCard
@@ -624,18 +686,34 @@ const HotspotManager: React.FC = () => {
           value={stats ? `${stats.curriculum_count} 讲` : '—'}
           subtext={
             stats?.avg_review_score != null
-              ? `平均评审分 ${Number(stats.avg_review_score).toFixed(1)}`
-              : '点击按评审分排序'
+              ? `均分 ${Number(stats.avg_review_score).toFixed(1)} · ${
+                  curriculumOnly || selectedSeries !== 'all' ? '已筛选专栏' : '点击筛选专栏'
+                }`
+              : '点击筛选教学专栏'
           }
           icon={<BookOpen className="w-4 h-4" />}
           tone="indigo"
-          active={sortBy === 'review_score'}
-          onClick={() =>
-            updateParams({
-              sort_by: 'review_score',
-              sort_order: 'desc',
-            })
-          }
+          active={curriculumOnly || selectedSeries !== 'all'}
+          onClick={() => {
+            const isCurriculumActive = curriculumOnly || selectedSeries !== 'all';
+            updateParams(
+              isCurriculumActive
+                ? {
+                    curriculum_only: null,
+                    series_slug: null,
+                    sort_by: 'published_at',
+                    sort_order: 'desc',
+                  }
+                : {
+                    curriculum_only: '1',
+                    series_slug: null,
+                    status: null,
+                    published_today: null,
+                    sort_by: 'lesson_order',
+                    sort_order: 'asc',
+                  },
+            );
+          }}
         />
       </div>
 
@@ -684,11 +762,23 @@ const HotspotManager: React.FC = () => {
 
             <select
               aria-label="教学路径专栏筛选"
-              value={selectedSeries}
-              onChange={(e) => updateParams({ series_slug: e.target.value })}
+              value={selectedSeries !== 'all' ? selectedSeries : curriculumOnly ? '__curriculum__' : 'all'}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === '__curriculum__') {
+                  updateParams({ curriculum_only: '1', series_slug: null });
+                } else if (v === 'all') {
+                  updateParams({ curriculum_only: null, series_slug: null });
+                } else {
+                  updateParams({ curriculum_only: null, series_slug: v });
+                }
+              }}
               className={`${SELECT_CLS} max-w-[200px]`}
             >
               <option value="all">全部专栏 / 路径</option>
+              <option value="__curriculum__">
+                全部教学专栏{stats ? ` (${stats.curriculum_count})` : ''}
+              </option>
               {seriesOptions.map((s) => (
                 <option key={s.slug} value={s.slug}>
                   {s.title} ({s.count})
@@ -727,6 +817,7 @@ const HotspotManager: React.FC = () => {
               <option value="heat_score:desc">热度最高</option>
               <option value="review_score:desc">评审分最高</option>
               <option value="review_score:asc">评审分最低（查漏）</option>
+              <option value="lesson_order:asc">专栏讲次正序</option>
               <option value="created_at:desc">最新入库</option>
             </select>
           </>
@@ -749,12 +840,29 @@ const HotspotManager: React.FC = () => {
           <AdminTabs
             items={statusTabs}
             activeId={selectedStatus}
-            onChange={(id) => updateParams({ status: id === 'all' ? null : id })}
+            onChange={(id) =>
+              updateParams({
+                status: id === 'all' ? null : id,
+                published_today: id === 'published' ? (publishedToday ? '1' : null) : null,
+              })
+            }
           />
-          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            命中 <span className="font-semibold text-slate-800 dark:text-slate-200">{total.toLocaleString()}</span> 篇
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            {publishedToday && (
+              <AdminBadge tone="sky" size="xs">
+                仅今日发布
+              </AdminBadge>
+            )}
+            {(curriculumOnly || selectedSeries !== 'all') && (
+              <AdminBadge tone="indigo" size="xs">
+                教学专栏筛选中
+              </AdminBadge>
+            )}
+            <span>
+              命中 <span className="font-semibold text-slate-800 dark:text-slate-200">{total.toLocaleString()}</span> 篇
+            </span>
             {selectedIds.length > 0 && (
-              <span className="ml-2 text-sky-600 dark:text-sky-400 font-medium">
+              <span className="text-sky-600 dark:text-sky-400 font-medium">
                 · 已选 {selectedIds.length} 篇
               </span>
             )}

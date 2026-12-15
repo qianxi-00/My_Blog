@@ -102,9 +102,12 @@ export const getPendingPrompts = async (params?: {
   return response.data;
 };
 
-// 管理员无缓存列表（全状态、搜索、分类、排序）
+export type PromptAdminSourceFilter = 'all' | 'coze' | 'admin' | 'user' | 'import';
+
+// 管理员无缓存列表（全状态、来源、搜索、分类、排序）
 export const getAdminPrompts = async (params?: {
   status?: PromptAdminStatusFilter;
+  source?: PromptAdminSourceFilter;
   category?: string;
   search?: string;
   sort?: PromptAdminSort;

@@ -34,6 +34,7 @@ import {
   getPromptAdminStats,
   Prompt,
   PromptAdminSort,
+  PromptAdminSourceFilter,
   PromptAdminStats,
   PromptAdminStatusFilter,
   PromptBatchAction,
@@ -145,6 +146,7 @@ const PromptManager: React.FC = () => {
 
   // Filters
   const [statusTab, setStatusTab] = useState<PromptAdminStatusFilter>('all');
+  const [sourceFilter, setSourceFilter] = useState<PromptAdminSourceFilter>('all');
   const [category, setCategory] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
@@ -179,6 +181,7 @@ const PromptManager: React.FC = () => {
     try {
       const res = await getAdminPrompts({
         status: statusTab,
+        source: sourceFilter === 'all' ? undefined : sourceFilter,
         category: category === 'all' ? undefined : category,
         search: search || undefined,
         sort,
@@ -195,7 +198,7 @@ const PromptManager: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [statusTab, category, search, sort, page, showToast]);
+  }, [statusTab, sourceFilter, category, search, sort, page, showToast]);
 
   const refreshAll = useCallback(async () => {
     await Promise.all([loadList(), loadStats()]);
@@ -222,6 +225,7 @@ const PromptManager: React.FC = () => {
     setSearch('');
     setCategory('all');
     setStatusTab('all');
+    setSourceFilter('all');
     setSort('latest');
     setPage(1);
   };
@@ -408,7 +412,9 @@ const PromptManager: React.FC = () => {
     [stats],
   );
 
-  const hasFilters = Boolean(search || category !== 'all' || statusTab !== 'all');
+  const hasFilters = Boolean(
+    search || category !== 'all' || statusTab !== 'all' || sourceFilter !== 'all',
+  );
 
   return (
     <div className="space-y-5 pb-16">
@@ -439,9 +445,10 @@ const PromptManager: React.FC = () => {
           subtext={stats ? `覆盖 ${stats.categories.length} 个分类` : '加载中…'}
           icon={<Sparkles className="w-4 h-4" />}
           tone="default"
-          active={statusTab === 'all'}
+          active={statusTab === 'all' && sourceFilter === 'all'}
           onClick={() => {
             setStatusTab('all');
+            setSourceFilter('all');
             setPage(1);
           }}
         />
@@ -455,9 +462,10 @@ const PromptManager: React.FC = () => {
           }
           icon={<CheckCircle2 className="w-4 h-4" />}
           tone="emerald"
-          active={statusTab === 'approved'}
+          active={statusTab === 'approved' && sourceFilter === 'all'}
           onClick={() => {
-            setStatusTab('approved');
+            setSourceFilter('all');
+            setStatusTab((prev) => (prev === 'approved' ? 'all' : 'approved'));
             setPage(1);
           }}
         />
@@ -467,9 +475,10 @@ const PromptManager: React.FC = () => {
           subtext={stats ? `已驳回 ${stats.rejected} 条` : '社区投稿'}
           icon={<Clock className="w-4 h-4" />}
           tone="amber"
-          active={statusTab === 'pending'}
+          active={statusTab === 'pending' && sourceFilter === 'all'}
           onClick={() => {
-            setStatusTab('pending');
+            setSourceFilter('all');
+            setStatusTab((prev) => (prev === 'pending' ? 'all' : 'pending'));
             setPage(1);
           }}
         />
@@ -478,11 +487,18 @@ const PromptManager: React.FC = () => {
           value={stats ? stats.coze_synced.toLocaleString() : '—'}
           subtext={
             stats
-              ? `累计使用 ${stats.total_usage.toLocaleString()} · 点赞 ${stats.total_likes.toLocaleString()}`
+              ? `点击筛选 Coze · 累计用 ${stats.total_usage.toLocaleString()} · 赞 ${stats.total_likes.toLocaleString()}`
               : '自动同步'
           }
           icon={<Zap className="w-4 h-4" />}
           tone="indigo"
+          active={sourceFilter === 'coze'}
+          onClick={() => {
+            const nextSource: PromptAdminSourceFilter = sourceFilter === 'coze' ? 'all' : 'coze';
+            setSourceFilter(nextSource);
+            if (nextSource === 'coze') setStatusTab('all');
+            setPage(1);
+          }}
         />
       </div>
 
@@ -523,6 +539,21 @@ const PromptManager: React.FC = () => {
                 setPage(1);
               }}
             />
+            <select
+              aria-label="来源筛选"
+              value={sourceFilter}
+              onChange={(e) => {
+                setSourceFilter(e.target.value as PromptAdminSourceFilter);
+                setPage(1);
+              }}
+              className="h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+            >
+              <option value="all">全部来源</option>
+              <option value="coze">Coze 同步{stats ? ` (${stats.coze_synced})` : ''}</option>
+              <option value="admin">管理员</option>
+              <option value="user">社区投稿</option>
+              <option value="import">批量导入</option>
+            </select>
             <select
               aria-label="排序方式"
               value={sort}

@@ -207,6 +207,8 @@ export interface HotspotListParams {
   topic_tag?: string;
   series_key?: string;
   series_slug?: string;
+  curriculum_only?: boolean;
+  published_today?: boolean;
   source?: string;
   source_type?: string;
   source_domain?: string;

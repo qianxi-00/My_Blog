@@ -1034,6 +1034,24 @@ def test_hotspots_admin_stats_over_105_tags_sources_sorting_and_batch(tmp_path: 
             assert r_series.status_code == 200
             assert [x["lesson_order"] for x in r_series.json()["data"]] == [6, 5, 4, 3, 2, 1]
 
+            r_curr = await client.get(
+                "/api/v1/hotspots",
+                params={"curriculum_only": "true", "sort_by": "lesson_order", "sort_order": "asc", "page_size": 20},
+                headers=headers,
+            )
+            assert r_curr.status_code == 200
+            assert r_curr.json()["total"] == st_data["curriculum_count"] == 6
+            assert [x["lesson_order"] for x in r_curr.json()["data"]] == [1, 2, 3, 4, 5, 6]
+
+            r_today = await client.get(
+                "/api/v1/hotspots",
+                params={"published_today": "true", "page_size": 20},
+                headers=headers,
+            )
+            assert r_today.status_code == 200
+            assert r_today.json()["total"] == st_data["today_published"]
+            assert all(x["status"] == "published" for x in r_today.json()["data"])
+
             # 4. POST /api/v1/hotspots/admin/batch (publish / hide / draft / delete)
             draft_ids = seeded_ids[100:102]  # 2 draft rows
             r_pub = await client.post(
@@ -1248,6 +1266,16 @@ def test_prompts_articles_comments_users_and_sag2_ops_admin_apis(tmp_path: Path,
             assert ps["coze_synced"] == 1
             assert ps["total_usage"] == 92
             assert ps["total_likes"] == 56
+
+            r_coze = await client.get(
+                "/api/v1/prompts/admin/list",
+                params={"status": "all", "source": "coze"},
+                headers=headers,
+            )
+            assert r_coze.status_code == 200
+            assert r_coze.json()["total"] == ps["coze_synced"] == 1
+            assert r_coze.json()["data"][0]["id"] == p1_id
+            assert r_coze.json()["data"][0]["source"] == "coze"
 
             r_pb1 = await client.post(
                 "/api/v1/prompts/admin/batch",
