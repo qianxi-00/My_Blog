@@ -19,6 +19,7 @@ export interface PendingSummary {
 export interface PipelineTodayCounts {
   pending: number;
   running: number;
+  polishing?: number;
   done: number;
   failed: number;
   total: number;
@@ -27,6 +28,7 @@ export interface PipelineTodayCounts {
 export interface PipelineAllJobCounts {
   pending: number;
   running: number;
+  polishing?: number;
   done: number;
   failed: number;
 }
@@ -48,7 +50,7 @@ export interface PipelineJobItem {
   id: number;
   topic_id: number;
   title: string;
-  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  status: 'pending' | 'running' | 'polishing' | 'done' | 'failed' | string;
   scheduled_at?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
@@ -59,14 +61,123 @@ export interface PipelineJobItem {
   worker?: string | null;
 }
 
+export interface CurriculumTrackProgress {
+  series_key: string;
+  title: string;
+  total_lessons: number;
+  published_count: number;
+  pending_count: number;
+  completed: boolean;
+}
+
+export interface CurriculumProgressSummary {
+  tracks: CurriculumTrackProgress[];
+  total_lessons: number;
+  published_count: number;
+  pending_count: number;
+  phase1_completed: boolean;
+}
+
+export interface ReworkCounts {
+  pending: number;
+  running: number;
+  done: number;
+  failed: number;
+  legacy_auto_today: number;
+  legacy_auto_cap: number;
+}
+
+export type ReworkMode = 'admin_polish' | 'admin_full_rework';
+
+export interface ReworkJobItem {
+  id: number;
+  hotspot_id?: number | null;
+  topic_id?: number | null;
+  title: string;
+  mode: 'auto_polish_draft' | 'admin_polish' | 'admin_full_rework' | 'legacy_auto_polish' | string;
+  priority: number;
+  status: 'pending' | 'running' | 'done' | 'failed' | string;
+  instruction?: string | null;
+  before_score?: number | null;
+  after_score?: number | null;
+  attempts: number;
+  worker?: string | null;
+  error?: string | null;
+  created_at?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
 export interface PipelineOverview {
   today_cst: string;
   daily_quota: number;
+  schedule_window?: string;
   today_counts: PipelineTodayCounts;
   all_job_counts: PipelineAllJobCounts;
   bank_counts: PipelineBankCounts;
   daily_7d: PipelineDailyStat[];
   recent_jobs: PipelineJobItem[];
+  curriculum_progress?: CurriculumProgressSummary;
+  phase1_completed?: boolean;
+  rework_counts?: ReworkCounts;
+  recent_rework_jobs?: ReworkJobItem[];
+}
+
+export type QualityAuditFilter = 'all' | 'low_score' | 'missing_media' | 'short_body';
+
+export interface QualityAuditItem {
+  id: number;
+  title: string;
+  slug: string;
+  topic_date?: string | null;
+  primary_category?: string | null;
+  series_key?: string | null;
+  series_title?: string | null;
+  lesson_order?: number | null;
+  published_at?: string | null;
+  img_count: number;
+  table_count: number;
+  mermaid_count: number;
+  char_count: number;
+  review_score?: number | null;
+  issues: string[];
+  has_pending_rework?: boolean;
+}
+
+export interface QualityAuditSummary {
+  total_scanned: number;
+  low_score_count: number;
+  missing_media_count: number;
+  short_body_count: number;
+}
+
+export interface QualityAuditResponse {
+  data: QualityAuditItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  summary: QualityAuditSummary;
+}
+
+export interface ReworkHotspotResponse extends ReworkJobItem {
+  deduped?: boolean;
+  message?: string;
+}
+
+export interface BatchReworkResponse {
+  created_count: number;
+  skipped_count: number;
+  not_found_ids: number[];
+  created_job_ids: number[];
+  message: string;
+}
+
+export interface BatchRequeueResponse {
+  requeued_count: number;
+  requeued_job_ids: number[];
+  skipped_old_count: number;
+  message: string;
 }
 
 export interface EmailStatusResponse {
@@ -116,6 +227,41 @@ export const requeuePipelineJob = async (
   jobId: number
 ): Promise<PipelineJobItem & { message?: string }> => {
   const res = await api.post(`/admin/ops/pipeline-jobs/${jobId}/requeue`);
+  return res.data;
+};
+
+export const batchRequeuePipelineJobs = async (payload?: {
+  job_ids?: number[];
+  since_date?: string;
+}): Promise<BatchRequeueResponse> => {
+  const res = await api.post('/admin/ops/pipeline-jobs/batch-requeue', payload || {});
+  return res.data;
+};
+
+export const reworkHotspot = async (
+  hotspotId: number,
+  payload: { mode: ReworkMode; instruction?: string }
+): Promise<ReworkHotspotResponse> => {
+  const res = await api.post(`/admin/ops/hotspots/${hotspotId}/rework`, payload);
+  return res.data;
+};
+
+export const getHotspotQualityAudit = async (params?: {
+  page?: number;
+  page_size?: number;
+  filter_type?: QualityAuditFilter;
+  search?: string;
+}): Promise<QualityAuditResponse> => {
+  const res = await api.get('/admin/ops/hotspots/quality-audit', { params });
+  return res.data;
+};
+
+export const batchReworkHotspots = async (payload: {
+  hotspot_ids: number[];
+  mode: ReworkMode;
+  instruction?: string;
+}): Promise<BatchReworkResponse> => {
+  const res = await api.post('/admin/ops/hotspots/batch-rework', payload);
   return res.data;
 };
 

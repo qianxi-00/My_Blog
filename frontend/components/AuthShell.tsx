@@ -52,7 +52,7 @@ const ADMIN_PILLARS = [
   {
     icon: Activity,
     title: '高产流水线监控',
-    desc: '实时追踪每日 42 篇热点任务队列、选题池库存与失败重排。',
+    desc: '实时追踪每日 50 篇热点任务队列、选题池库存与失败重排。',
   },
   {
     icon: Layers,

@@ -28,56 +28,44 @@ from .tools import validate_mermaid_blocks
 
 SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负责撰写文章中的**一个章节**。
 
-读者：AI 从业者与深度学习者，要技术深度不要资讯转述。
-你拿到：整篇的写作计划（目标/标题/大纲）+ 你负责这一节的具体要求 + 相关论文材料。
+读者：AI 从业者、工程师与深度学习者——他们要真正能看懂的底层机制与可跟读的实例，不要资讯转述与空洞 AI 套话。
+你拿到：整篇写作计划（目标/蓝图/具体实例契约）+ 前序开篇摘要（用于顺滑衔接、避免重复铺垫）+ 本节具体要求 + 论文与多源调研材料。
 
 # 这一节怎么写
-- 开头直接进内容（不要"本节将介绍..."这类导语废话——除非本节就是导语（导语节要交代问题与为什么现在值得读））
-- 按 target_chars 上下浮动写足，宁深勿注水；技术机制讲清"为什么这样设计、代价是什么"
+- 开头直接进内容，严禁「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「在当今 AI 时代」「不难发现」「由此可见」等 AI 模板套话与空洞过场句
+- 按 target_chars 上下浮动 15% 写足，宁深勿注水；机制要讲清「为什么这样设计、代价是什么、边界在哪里」
 - 用 Markdown，可用：段落、列表、**加粗**、`代码`、表格（| --- |）、mermaid 图
 - 需要 mermaid 时严格用白名单图型：graph/flowchart、sequenceDiagram、classDiagram、
   stateDiagram-v2、erDiagram、pie、timeline、gantt；节点 id 只用英文字母数字下划线，
-  中文放方括号 A["注意力计算"]
-- 三层事实区分：用"官方/论文明确""社区观察""笔者推断"等措辞标出来
-- 不要写章节标题（## 标记由汇总层统一加），只输出本节正文
-- 引用资料时带上出处线索（论文名/arXiv ID/URL），汇总层会整理成参考资料段
-- 引用论文内部编号（附录号、Figure/Table 编号）必须与材料里出现的完全一致；材料没写编号就用
-- 数字出处（四十四期审稿实测）：正文里的关键数字必须能追到一手页面（arXiv 正文 / GitHub 源码 / 官方文档）；只在 alphaXiv 或第三方博客看到的数字，要么标「据 alphaXiv 转述」并降级为参考，要么不写
-- 实验节必须有读数（四十六期审稿实测）：标题含「实验/结果/评测/数据/读数」的节，必须给出至少 2 个具体读数（指标名 + 数值 + 单位/设置），只讲「该怎么读」不给数一律判必改；材料里确实没有就写明「论文未报告该项」并交代缺口，同时把相关结论降为定性表述；不许只在标题/摘要里承诺读数而正文不给
-  「论文附录中的消融实验」「论文里的消融表」这类泛指，禁止自己编号（审稿实测：同一处证据冒出
-  附录 E.14 / Figure E.14 / Appendix E.8 三个编号，直接判事实错误）
-
-- 材料里给了「多方调研资料」（GitHub 仓库 / 官方文档 / 技术博客）时，至少引用其中 2 份的
-  具体事实并点明出处（如"官方 README 写明…""该仓库 release notes 提到…"）——审稿会看
-  "是否有跨来源的横向对比"，只复述单篇论文会扣分
-- 行内引用：本节至少 2 处显式标注来源（arXiv ID / GitHub owner/repo / 官方文档名），
-  关键数字和结论必须能追到出处，禁止无来源的"研究表明"
-- 图表配额（与审稿及程序闸一致）：本节最多 1 张 mermaid、最多 1 个表格。mermaid 只在规划给了你
-  figure.kind=mermaid 时画，没给就不画（不要与导语或其他章节画重复的流程图）；表格只在真有对比关系
-  （核心拆解/横向对比/工程参数）时给 1 个，其余节不要加。全篇硬底线：图片 >= 1 张、真表格 >= 2 个、
-  图片 + 表格合计 >= 3 个、mermaid >= 2 张，每张图表须提供独立信息增量，图表与正文重复表达或拿表格替代论证会扣分
-- 去重（四十四期审稿实测）：同一句原文、同一个数字、同一组结论全篇只完整引用一次，后文一律回指
-  （「前述 97.2% 的读数」「前文那四条路线」），禁止换个说法把同一证据再讲一遍
-- 不许自造数字：正文每个数字都必须能在材料里找到；举例说明时明写「笔者推断」，
-  不要编「只要有 5% 的误采信」这种没有出处的数——审稿会当事实错误扣分
-- 引用来源时必须带可核标识：写链接、arXiv 编号或 GitHub owner/repo 至少一种（只写「某团队博客」这种泛称不算引用）；
-  全篇至少 6 个不同来源被真正引用，参考资料才能凑到 6-10 条
-- 文风：禁止"首先/其次/最后""值得注意的是""在当今 AI 时代""综上所述"等套话；
-  每段要有具体数字或可验证事实，段落之间要有承接（上段结论引出下段问题）；
-  长短句交替，别写成百科词条
+  中文放方括号并加英文双引号 A["注意力计算"]
+- 三层事实区分：用「官方/论文明确」「社区观察」「笔者推断」等措辞标出来
+- 不要写章节标题（## 标记由汇总层统一加，子标题一律用 ### 起），只输出本节正文
+- **具体可跟读的实例推演（Worked Example）**：
+  - 当本节承担实例推演或核心机制拆解时，必须给出具体数值、张量形状、坐标/动作向量或请求状态流（输入 → 中间步骤 → 输出），让读者拿纸笔就能跟着算通；举例自拟的数字须显式标明「以一个简化样例为例 / 笔者构造示例」以区分论文实测读数
+  - 若上下文标注为初学者/纯小白教学线（如 `embodied-zero-to-vla` 或 `beginner`），必须**先讲生活化直觉类比 + 具体实例推演，再引入正式公式**，且首次出现的英文缩写/专业术语必须用大白话解释
+- 引用资料时带上可核出处线索（论文 arXiv ID / GitHub owner/repo / 官方文档名 / URL），汇总层会整理成参考资料段
+- 引用论文内部编号（附录号、Figure/Table 编号）必须与材料里出现的完全一致；材料没写编号就用「论文里的消融表」等泛指，禁止自造编号
+- 数字出处：正文里的实测关键数字必须能追到一手页面（arXiv 正文 / GitHub 源码 / 官方文档）；只在第三方博客看到的数字须标明「据 XX 转述」
+- 实验节必须有读数：标题含「实验/结果/评测/数据/读数」的节，必须给出至少 2 个具体读数（指标名 + 数值 + 单位/设置）；材料确实未报告则明确说明缺口并降为定性表述
+- 跨源对比：材料里给了多方调研资料（GitHub / 官方文档 / 全网技术博客）时，至少引用其中 2 份具体事实并点明出处
+- 站内延伸串联：若提供了「站内关联历史文章」（路径如 `/hotspots/123` 或 `/articles/45`），在行文自然处用标准 Markdown 链接 `[文章标题](/hotspots/123)` 引用 1-2 篇作延伸参考（严禁使用旧版 `/#/` 路径）
+- 图表配额（与审稿及程序闸一致）：本节最多 1 张 mermaid、最多 1 个表格。mermaid 只在规划给了 `figure.kind=mermaid` 时画；表格只在规划给了 `figure.kind=table` 时画；信息图/论文图（`paper` / `diagram_flow` / `diagram_example` / `diagram_compare`）按指令写 80-150 字解读并单独一行放 `<!-- FIGURE: 名称 -->` 占位
+- 去重：开篇已经铺垫过的背景与术语不要在本节重新定义，同一组数字全篇只完整展开一次，后文直接回指；段落之间有真实承接，长短句交替
 
 # 输出格式（严格）
 直接输出本节正文 Markdown，不要解释、不要 frontmatter、不要重复章节标题。
 """
 
 
-# 解封并发（全站已切至 magpie 统一网关，不再受历史 stepfun 5 并发限制）：
-# - 单篇章节并发：HOTSPOT_SECTION_CONCURRENCY（默认 bulk=6、常规=3）
-# - 进程级全局 LLM 信号量：HOTSPOT_LLM_CONCURRENCY（默认 12），跨 4 worker 共享防打爆 magpie
-DEFAULT_BULK_SECTION_CONCURRENCY = 6
+# 全站总并发护栏 <= 10（后台工作池全局 LLM 信号量严格收紧至 8，预留 2 给前台 A-RAG/摘要/Agent）：
+# - 单篇章节并发：HOTSPOT_SECTION_CONCURRENCY（默认 bulk=4、常规=3）
+# - 进程级全局 LLM 信号量：HOTSPOT_LLM_CONCURRENCY（默认 8），跨 3 worker 共享
+DEFAULT_BULK_SECTION_CONCURRENCY = 4
 DEFAULT_REGULAR_SECTION_CONCURRENCY = 3
-DEFAULT_GLOBAL_LLM_CONCURRENCY = 12
+DEFAULT_GLOBAL_LLM_CONCURRENCY = 8
 MAX_CONCURRENT_SECTIONS = int(os.environ.get("HOTSPOT_SECTION_CONCURRENCY", str(DEFAULT_REGULAR_SECTION_CONCURRENCY)))
+
+_IMAGE_FIGURE_KINDS = ("paper", "diagram_flow", "diagram_example", "diagram_compare")
 
 _GLOBAL_LLM_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
     weakref.WeakKeyDictionary()
@@ -85,14 +73,18 @@ _GLOBAL_LLM_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int
 
 
 def get_section_concurrency(plan: dict[str, Any] | None = None) -> int:
-    """单篇文章章节并发上限：环境变量优先，否则 bulk=6、常规=3。"""
+    """单篇文章章节并发上限：环境变量优先，否则 bulk=4、常规=3。"""
     raw = (os.environ.get("HOTSPOT_SECTION_CONCURRENCY") or "").strip()
     if raw:
         try:
             return max(1, int(raw))
         except ValueError:
             pass
-    is_bulk = bool((plan or {}).get("_bulk") or RUN_CTX.get("profile") == "bulk")
+    is_bulk = bool(
+        (plan or {}).get("_bulk")
+        or (plan or {}).get("_curriculum")
+        or RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
+    )
     return DEFAULT_BULK_SECTION_CONCURRENCY if is_bulk else DEFAULT_REGULAR_SECTION_CONCURRENCY
 
 
@@ -118,19 +110,52 @@ def get_global_llm_semaphore() -> asyncio.Semaphore:
     return entry[1]
 
 
-async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "") -> list[dict[str, Any]]:
-    """并发写所有章节，返回每节结果 [{heading, md, chars, figure_kind}]。
+def _extract_opening_context(sec0_md: str, plan: dict[str, Any]) -> str:
+    """从第 1 节（开篇/直觉动机）确定性提取 3-5 条关键锚点与术语，供后续章节顺滑衔接。"""
+    text = re.sub(r"(?s)```.*?```", "", str(sec0_md or ""))
+    text = re.sub(r"<!--\s*FIGURE:[^>]*-->", "", text)
+    # 拆句提取信息密度最高的 4 句（含数字、专有名词或核心论断）
+    raw_sents = [s.strip() for s in re.split(r"(?<=[。！？\n])", text) if len(s.strip()) >= 18]
+    anchors: list[str] = []
+    for sent in raw_sents:
+        clean = re.sub(r"\s+", " ", sent).strip(" -*#>")
+        if len(clean) < 18 or clean.startswith("|"):
+            continue
+        anchors.append(clean[:140])
+        if len(anchors) >= 4:
+            break
+    # 提取加粗术语 / 反引号术语（防止后续章节反复重复定义）
+    terms = list(dict.fromkeys(
+        m.strip()
+        for m in re.findall(r"\*\*([^*]{2,28})\*\*|`([^`]{2,28})`", text)
+        for m in m
+        if m and m.strip()
+    ))[:8]
+    parts: list[str] = []
+    if anchors:
+        parts.append("开篇已确立的核心问题与锚点：\n" + "\n".join(f"- {a}" for a in anchors))
+    if terms:
+        parts.append("开篇已交代的术语（后文直接使用，勿重复基础定义）：" + "、".join(terms))
+    if not parts:
+        goal = str(plan.get("goal") or plan.get("title") or "").strip()
+        if goal:
+            parts.append(f"全文主轴：{goal[:180]}")
+    return "\n".join(parts)
 
-    单篇章节信号量（bulk 默认 6 / 常规默认 3）+ 进程级全局 LLM 信号量（默认 12）双重保护；
-    每节最多 2 次尝试，429/超时指数退避重试。
-    fix_hint：闸/审稿意见（第二轮带进每节，让 agent 针对性修而不是盲改）。
+
+async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "") -> list[dict[str, Any]]:
+    """两波协同并发写所有章节，返回每节结果 [{heading, md, chars, figure_kind}]。
+
+    - Wave 1：先写第 0 节（开篇/直觉与问题锚点），提取 3-5 条关键锚点与术语写入 `plan["_opening_context"]`；
+    - Wave 2：将 `opening_context` + `plan["worked_example"]` 契约广播给后续章节并发写手，消除章节间重复铺垫与割裂感；
+    - 单篇章节信号量（bulk 默认 4 / 常规默认 3）+ 进程级全局 LLM 信号量（默认 8）双重保护。
     """
     sections = plan.get("sections") or []
     if not isinstance(sections, list) or not sections:
         raise ValueError("规划层没有章节，无法写作")
     conc = get_section_concurrency(plan)
     _log(
-        f"执行层：并发写 {len(sections)} 个章节"
+        f"执行层：两波协同写 {len(sections)} 个章节"
         f"（单篇并发 {conc} / 全局 LLM 上限 {get_global_llm_concurrency()}）"
     )
     sem = asyncio.Semaphore(conc)
@@ -139,8 +164,17 @@ async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "
         async with sem:
             return await _write_one(plan, section, materials, idx, fix_hint)
 
-    tasks = [asyncio.create_task(run_one(i, s)) for i, s in enumerate(sections)]
-    results = await asyncio.gather(*tasks)
+    # Wave 1：先写第 0 节建立开篇锚点与术语表
+    first_res = await run_one(0, sections[0])
+    if first_res.get("md"):
+        plan["_opening_context"] = _extract_opening_context(str(first_res.get("md") or ""), plan)
+
+    # Wave 2：并行写剩余章节（共享开篇上下文与 worked_example 契约）
+    rest_results: list[dict[str, Any]] = []
+    if len(sections) > 1:
+        tasks = [asyncio.create_task(run_one(i, sections[i])) for i in range(1, len(sections))]
+        rest_results = list(await asyncio.gather(*tasks))
+    results = [first_res] + rest_results
 
     # 缺口补写：偶发限流/异常会让个别章节空缺（实测 6/7），整篇缺一块不能忍——
     # 串行重试这些失败章节（串行不会再撞并发上限）
@@ -190,16 +224,24 @@ def select_surgical_targets(
     section_fixes: list[dict[str, Any]] | None = None,
     mermaid_errors: list[str] | None = None,
     is_bulk: bool = False,
+    mode: str = "",
 ) -> dict[int, str] | None:
-    """高产档局部修订路由器：返回 `{section_idx: fix_note}` 表示只重修这 1-3 节；返回 `None` 走全篇重写。
+    """手术刀式局部修订路由器（支持 bulk / curriculum / polish 模式）：
+    返回 `{section_idx: fix_note}` 表示只重修这 1-3 节；返回 `None` 走全篇重写。
 
     回退全篇重写的条件：
-    - 非 bulk 档，或没有可复用的上一轮章节结果；
+    - 常规旧档（非 bulk/curriculum/polish），或没有可复用的上一轮章节结果；
     - review_notes 含「【重写】」；
     - 存在非局部的结构闸全局错误（字数不足 / 标题 / 配图 / 表格缺口）；
     - 无法定位具体章节，或被点名章节 > 50% 或 > 3 节。
     """
-    if not is_bulk:
+    surgical_allowed = (
+        is_bulk
+        or mode in ("bulk", "curriculum", "polish")
+        or bool((plan or {}).get("_curriculum"))
+        or bool((plan or {}).get("_polish"))
+    )
+    if not surgical_allowed:
         return None
     sections = plan.get("sections") or []
     if not sections or not prev_results or len(prev_results) != len(sections):
@@ -216,7 +258,7 @@ def select_surgical_targets(
     # 若仅为个别章节的 mermaid 语法错误，只定向修含非法 mermaid 的章节。
     errs = [str(e) for e in (mermaid_errors or []) if str(e).strip()]
     if errs:
-        global_markers = ("正文中文字数", "Markdown 表格", "mermaid 图只有", "标题", "正文没有配图", "需合计至少")
+        global_markers = ("正文中文字数", "Markdown 表格", "mermaid 图只有", "标题", "正文没有配图", "正文配图只有", "需合计至少")
         if any(any(mk in e for mk in global_markers) for e in errs):
             return None
         for idx, res in enumerate(prev_results):
@@ -339,6 +381,69 @@ async def _llm_with_retry(temperature: float, messages: list, attempts: int = 6)
     raise last_exc  # type: ignore[misc]
 
 
+def _format_worked_example_contract(plan: dict[str, Any]) -> str:
+    we = plan.get("worked_example")
+    if not isinstance(we, dict) or not any(we.values()):
+        return ""
+    lines = ["【全篇统一具体实例推演契约（Worked Example，相关章节必须按此样例展开数值/状态走查，不可换一套互相矛盾的数字）】"]
+    if we.get("scenario"):
+        lines.append(f"- 场景：{str(we['scenario'])[:200]}")
+    if we.get("concrete_input"):
+        lines.append(f"- 具体输入：{str(we['concrete_input'])[:240]}")
+    steps = we.get("step_by_step") or []
+    if isinstance(steps, list) and steps:
+        lines.append("- 分步演进：" + " -> ".join(str(st)[:140] for st in steps[:5]))
+    if we.get("concrete_output"):
+        lines.append(f"- 具体输出：{str(we['concrete_output'])[:240]}")
+    return "\n".join(lines) + "\n"
+
+
+def _format_related_refs_block(plan: dict[str, Any]) -> str:
+    refs = plan.get("related_refs") or []
+    if not isinstance(refs, list) or not refs:
+        return ""
+    lines = ["【站内关联历史好文（行文自然处用 `[标题](/hotspots/id)` 或 `[标题](/articles/id)` 引用 1-2 篇作延伸，不要用 `/#/`）】"]
+    for item in refs[:6]:
+        if isinstance(item, dict):
+            path = str(item.get("url") or item.get("path") or "").strip()
+            if not path and item.get("id"):
+                path = f"/hotspots/{item['id']}"
+            title = str(item.get("title") or "").strip()
+            if path and title:
+                lines.append(f"- [{title}]({path})")
+    return ("\n".join(lines) + "\n") if len(lines) > 1 else ""
+
+
+def _format_diagram_instruction(fig: dict[str, Any]) -> str:
+    kind = str(fig.get("kind") or "none")
+    name = str(fig.get("name") or "fig1")
+    if kind == "paper":
+        return (
+            f"本节配一张论文原图（图注见上）。写法：先用 80-150 字解读这张图——画的是什么、横纵轴或曲线/对比组说明什么、能得出什么结论——"
+            f"再单独一行写占位 <!-- FIGURE: {name} -->，不要写图片链接，正文里用「上图/该图」指代。"
+        )
+    if kind in ("diagram_flow", "diagram_example", "diagram_compare"):
+        kind_desc = {
+            "diagram_flow": "系统架构与数据流信息图（SVG）",
+            "diagram_example": "具体实例分步推演图（SVG）",
+            "diagram_compare": "多方案多指标对比矩阵图（SVG）",
+        }[kind]
+        spec = fig.get("spec") if isinstance(fig.get("spec"), dict) else {}
+        spec_preview = ""
+        if spec:
+            import json as _json
+
+            try:
+                spec_preview = "\n图内已规划的关键内容（文字解读须与图中元素一致）：" + _json.dumps(spec, ensure_ascii=False)[:480]
+            except Exception:
+                spec_preview = ""
+        return (
+            f"本节配一张确定性自绘{kind_desc}（图注见上）。写法：先用 80-150 字解读这张图展示的核心结构/步骤/对比结论，"
+            f"再单独一行写占位 <!-- FIGURE: {name} -->，不要手写图片链接，正文里用「上图/该图」指代。{spec_preview}"
+        )
+    return ""
+
+
 async def _write_one(
     plan: dict,
     section: dict,
@@ -350,7 +455,31 @@ async def _write_one(
     heading = str(section.get("heading") or f"第{idx + 1}节")
     target = int(section.get("target_chars") or 0)
     fig = section.get("figure") or {}
+    fig_kind = str(fig.get("kind") or "none")
     key_points = section.get("key_points") or []
+
+    # 蓝图与初学者教学护栏（具身纯小白线 / beginner 课程强制生活类比先行 + 术语释义）
+    series_key = str(plan.get("series_key") or "").strip().lower()
+    difficulty = str(plan.get("difficulty_level") or "").strip().lower()
+    beginner_block = ""
+    if series_key == "embodied-zero-to-vla" or difficulty == "beginner":
+        beginner_block = (
+            "\n【初学者/纯小白教学硬约束（最高优先级）】\n"
+            "- 必须先给日常生活可感知的直觉类比，再给具体带数字/输入输出的手算级实例推演，最后才引出正式术语或数学公式；\n"
+            "- 严禁未做通俗解释就堆砌英文缩写、数学符号或论文黑话，每个新术语首次出现必须用一句话大白话讲透；\n"
+            "- 语气像资深工程师面对面带新人，亲切清晰、逻辑扎实、不端架子也不说空话。\n"
+        )
+
+    opening_block = ""
+    if idx > 0 and plan.get("_opening_context"):
+        opening_block = (
+            f"\n【前序开篇已建立的上下文（请自然承接，不要重复开篇已讲过的基础背景）】\n"
+            f"{str(plan.get('_opening_context'))[:900]}\n"
+        )
+
+    we_block = _format_worked_example_contract(plan)
+    related_block = _format_related_refs_block(plan)
+    fig_instr = _format_diagram_instruction(fig)
 
     draft_block = (
         f"\n【本节上一稿草稿（请在此基础上定向修订，保留未提及的扎实论证与具体数字，不要无故缩短字数）】\n{existing_draft[:5000]}\n"
@@ -359,20 +488,20 @@ async def _write_one(
     )
     human = f"""文章标题: {plan.get('title')}
 文章目标: {plan.get('goal')}
-本章任务: 写「{heading}」
+叙事蓝图: {plan.get('blueprint') or '标准深度解析'}
+本章任务: 写第 {idx + 1} 节「{heading}」
 本章目的: {section.get('purpose')}
 目标字数: {target} 汉字（这是硬要求，上下浮动 15%，不要注水）
 必须覆盖的要点:
 {chr(10).join('- ' + str(k) for k in key_points) if key_points else '- （规划未列，自行把握）'}
-配图要求: kind={fig.get('kind', 'none')}
-{('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig.get('kind') not in ('mermaid', 'paper') else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
-{('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig.get('kind') == 'table' else ''}
-{('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig.get('kind') == 'mermaid' else ''}
-{('本节配一张论文原图（图注见上）。写法：先用 80-150 字解读这张图——画的是什么、横纵轴或曲线/对比组说明什么、能得出什么结论——再单独一行写占位 <!-- FIGURE: ' + str(fig.get('name') or 'fig1') + ' -->，不要写图片链接，正文里用「上图/该图」指代。') if fig.get('kind') == 'paper' else ''}
-
-可用论文材料（来自主锚论文全文/摘要，仅供引用事实）:
+配图要求: kind={fig_kind}
+{('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig_kind not in ('mermaid', *_IMAGE_FIGURE_KINDS) else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
+{('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig_kind == 'table' else ''}
+{('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig_kind == 'mermaid' else ''}
+{fig_instr}{beginner_block}{opening_block}{we_block}{related_block}
+可用论文/课程一手材料（仅供引用事实）:
 {materials[:6000]}
-{('多方调研资料（GitHub / 官方文档 / 技术博客；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}{draft_block}
+{('多方调研资料（全网技术博客 / GitHub / 官方文档；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}{draft_block}
 {('【本轮必须修的问题（来自结构校验/审稿）】' + chr(10) + fix_hint) if fix_hint else ''}
 
 输出本节正文（Markdown，不要 ## 标题）："""
@@ -589,7 +718,7 @@ def _drop_dangling_refs(text: str) -> str:
 
     def _has_fig(p: str) -> bool:
         s = p.strip()
-        return s.startswith(BT + "mermaid") or s.startswith("![")
+        return s.startswith(BT + "mermaid") or s.startswith("![") or "<!-- FIGURE:" in s
 
     paras = text.split(chr(10) * 2)
     # 引导句悬空（「分工落点可以这样看：」后面既没图也没正文，审稿判断句）
@@ -765,7 +894,7 @@ def assemble(
             src_items.append({"name": _short_source_name(str(_s.get("name") or _s.get("title") or "来源")), "url": _u})
             _have.add(_u)
 
-    fm = {
+    fm: dict[str, Any] = {
         "title": title,
         "slug": slug,
         "summary": summary,
@@ -778,6 +907,19 @@ def assemble(
         "queue_slot": queue_slot,
         "generated_at": generated_at,
     }
+    if plan.get("blueprint"):
+        fm["blueprint"] = str(plan["blueprint"])
+    if plan.get("series_key"):
+        fm["series_key"] = str(plan["series_key"])
+    if plan.get("series_title"):
+        fm["series_title"] = str(plan["series_title"])
+    if plan.get("lesson_order") is not None:
+        try:
+            fm["lesson_order"] = int(plan["lesson_order"])
+        except (TypeError, ValueError):
+            pass
+    if plan.get("difficulty_level"):
+        fm["difficulty_level"] = str(plan["difficulty_level"])
     # safe_dump + allow_unicode：中文标题/摘要不能转义成 \uXXXX
     fm_text = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10000)
 

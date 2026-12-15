@@ -1013,7 +1013,11 @@ async def materialize_hotspot(
         )
         or 0
     )
+    from .hot_topic_service import build_series_info, resolve_related_hotspots
+
     prev_item, next_item = await _get_hotspot_neighbors(db, topic.created_at, topic.id)
+    series_info = await build_series_info(db, topic)
+    related_hotspots = await resolve_related_hotspots(db, topic)
 
     sources = topic.sources or []
     source_types = [
@@ -1046,6 +1050,13 @@ async def materialize_hotspot(
         "status": topic.status,
         "primary_category": topic.primary_category,
         "topic_tag": topic.topic_tag,
+        "series_key": getattr(topic, "series_key", None),
+        "series_title": getattr(topic, "series_title", None),
+        "lesson_order": getattr(topic, "lesson_order", None),
+        "difficulty_level": getattr(topic, "difficulty_level", None),
+        "review_score": getattr(topic, "review_score", None),
+        "series_info": series_info,
+        "related_hotspots": related_hotspots,
         "published_at": topic.published_at.isoformat() if topic.published_at else None,
         "article_id": topic.article_id,
         "comment_count": int(comment_count),

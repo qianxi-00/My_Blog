@@ -22,8 +22,127 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 
-from .graph import _extract_json, _llm, _log
+from .graph import _extract_json, _llm, _log, ainvoke_llm_guarded
 from .paper_tools import fetch_paper as _fetch_paper_impl, search_papers, search_papers_multi
+
+
+VALID_BLUEPRINTS: tuple[str, ...] = (
+    "embodied_walkthrough",
+    "beginner_tutorial",
+    "framework_engineering",
+    "mechanism_anatomy",
+    "comparative_teardown",
+)
+
+BLUEPRINT_GUIDES: dict[str, dict[str, Any]] = {
+    "embodied_walkthrough": {
+        "label": "具身智能纯小白直觉与手算走查",
+        "rhythm": "生活场景与问题直觉 → 核心物理/机器人概念大白话拆解 → 手算级具体数值与输入输出推演 → 系统架构与感知-规划-控制闭环 → 仿真与真机常见坑 → 实战自检与延伸阅读",
+        "closing_heading": "实战自检与延伸阅读",
+        "closing_purpose": "用 3 个自检问题检验理解、点明真机落地的核心边界，并自然衔接到下一讲与站内延伸案例",
+    },
+    "beginner_tutorial": {
+        "label": "零门槛系统教学教程",
+        "rhythm": "直觉动机与现实痛点 → 手算级具体样例推演（先算再讲公式） → 核心原理解构 → 工程实现与调参要点 → 常见误区与适用边界 → 本讲速查与下步延伸",
+        "closing_heading": "本讲速查与实战延伸",
+        "closing_purpose": "沉淀一张心智模型速查清单、交代新手最易踩的边界条件，并串联站内实战文章",
+    },
+    "framework_engineering": {
+        "label": "工程框架与系统实现深剖",
+        "rhythm": "工程痛点与架构全景 → 核心组件与协议/调度机制 → 真实请求/状态流实例走查 → 性能账本（吞吐/显存/延迟）与横向对比 → 生产踩坑与失效边界 → 工程落地清单",
+        "closing_heading": "工程落地清单与取舍边界",
+        "closing_purpose": "给出面向生产选型的可执行决策条件、关键监控指标与不适合硬套的场景",
+    },
+    "mechanism_anatomy": {
+        "label": "前沿论文与底层机制解剖",
+        "rhythm": "要破解的核心瓶颈 → 关键机制与设计动机 → 具体张量/数值实例走查 → 消融实验与跨源数据对比 → 工程代价与失效条件 → 核心判断与外推边界",
+        "closing_heading": "核心判断与工程边界",
+        "closing_purpose": "收束全文最值得记住的机制结论、明确哪些结论可迁移到工程实践以及外推红线",
+    },
+    "comparative_teardown": {
+        "label": "多方案横向拆解与选型横评",
+        "rhythm": "对比维度与评测口径 → 候选路线核心机制拆解 → 同一输入样例下的分步对照推演 → 多维实测数据与代价对比 → 各路线失效边界与隐藏成本 → 选型决策清单",
+        "closing_heading": "选型决策清单与适用边界",
+        "closing_purpose": "按业务约束给出清晰路线选择建议，标出评测口径差异与误用风险",
+    },
+}
+
+_CLOSING_HEADING_RE = re.compile(
+    r"结论|总结|展望|收束|边界|清单|延伸|思考|小结|自检|下讲|落地|取舍|决策|避坑|复盘|实践|速查"
+)
+
+
+def select_blueprint(topic: dict[str, Any]) -> str:
+    """根据选题来源、教学路线、题材与摘要确定性选择动态叙事蓝图。"""
+    if not isinstance(topic, dict):
+        return "mechanism_anatomy"
+
+    # 1) 显式指定优先（含 syllabus_json 内置 blueprint）
+    explicit = str(topic.get("blueprint") or "").strip()
+    if explicit in VALID_BLUEPRINTS:
+        return explicit
+
+    syllabus_raw = topic.get("syllabus_json")
+    syllabus: dict[str, Any] = {}
+    if isinstance(syllabus_raw, dict):
+        syllabus = syllabus_raw
+    elif isinstance(syllabus_raw, str) and syllabus_raw.strip():
+        try:
+            import json as _json
+
+            parsed = _json.loads(syllabus_raw)
+            if isinstance(parsed, dict):
+                syllabus = parsed
+        except Exception:
+            syllabus = {}
+
+    syl_bp = str(syllabus.get("blueprint") or "").strip()
+    if syl_bp in VALID_BLUEPRINTS:
+        return syl_bp
+
+    series_key = str(topic.get("series_key") or syllabus.get("series_key") or "").strip().lower()
+    difficulty = str(topic.get("difficulty_level") or syllabus.get("difficulty_level") or "").strip().lower()
+    source = str(topic.get("source") or "").strip().lower()
+    genre = str(topic.get("topic_genre") or syllabus.get("topic_genre") or "").strip()
+    text_blob = " ".join(
+        str(x or "")
+        for x in (
+            topic.get("title"),
+            topic.get("abstract"),
+            genre,
+            series_key,
+            syllabus.get("learning_goal"),
+        )
+    ).lower()
+
+    # 2) 具身智能纯小白线或机器人/VLA 题材
+    if series_key == "embodied-zero-to-vla" or "具身" in genre or re.search(
+        r"\b(embodied|vla|humanoid|sim2real|mujoco|isaac|lerobot|manipulation|locomotion|diffusion policy|action chunking)\b|具身智能|机器人控制|机械臂",
+        text_blob,
+    ):
+        return "embodied_walkthrough"
+
+    # 3) 系统教学课 / 初学者轨道
+    if source == "curriculum" or difficulty == "beginner" or bool(series_key):
+        if any(k in series_key for k in ("agent", "inference")) and difficulty not in ("beginner", ""):
+            return "framework_engineering"
+        return "beginner_tutorial"
+
+    # 4) 横向对比 / 评测基准 / 路线选型
+    if re.search(
+        r"\b(benchmark|survey|comparison|versus|vs\.?|leaderboard|ablation study)\b|横向对比|横评|选型|评测基准|对比分析",
+        text_blob,
+    ):
+        return "comparative_teardown"
+
+    # 5) Agent 工程 / 推理系统 / 开源框架
+    if any(k in genre for k in ("Agent", "推理优化", "系统", "框架")) or re.search(
+        r"\b(agent|harness|mcp|vllm|sglang|tensorrt|triton|cuda|kernel|serving|framework|runtime|sandbox|tool use|pagedattention|kv cache)\b|智能体框架|推理引擎|部署系统",
+        text_blob,
+    ):
+        return "framework_engineering"
+
+    return "mechanism_anatomy"
 
 
 @tool
@@ -279,7 +398,7 @@ async def _plan_once(
     for _round in range(2):
         for _ in range(8):
             try:
-                resp = await llm.ainvoke(msgs)
+                resp = await ainvoke_llm_guarded(llm, msgs, attempts=1, label="planner")
             except Exception as exc:
                 msg = str(exc)
                 low = msg.lower()
@@ -552,11 +671,13 @@ def ensure_table_quota(plan: dict[str, Any], minimum: int = 2) -> dict[str, Any]
     return plan
 
 def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
-    """四十四期：审稿连续多轮判「缺独立导语 / 缺独立影响与意义 / 末节不是结论」。
+    """结构规整（蓝图感知）：
 
-    规划层 prompt 里已写死这三条（硬约束 8），但实测 8 节规划仍给成
-    背景/核心x4/横向/风险/结论——prompt 约束不落地。这里做确定性补齐：
-    首节补「导语」、结论前补「影响与意义」、末节标题补「结论」前缀。
+    - 当 `plan.get("blueprint")` 已设置（v2 动态叙事蓝图：`embodied_walkthrough` /
+      `beginner_tutorial` / `framework_engineering` / `mechanism_anatomy` /
+      `comparative_teardown`）时，仅做重名章节去重与首尾闭合兜底，**绝不强插**
+      「导语：这篇在回答什么」「风险与局限」「影响与意义」等老式八股标题。
+    - 当 `blueprint` 缺失（兼容旧版 regular 模式与历史单测）时，保留既有补齐逻辑。
     """
     secs = plan.get("sections") or []
     if not isinstance(secs, list) or not secs:
@@ -567,7 +688,9 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
     _seen: dict[str, dict] = {}
     _dedup = []
     for _s in secs:
-        _h = str((_s or {}).get("heading") or "").strip()
+        if not isinstance(_s, dict):
+            continue
+        _h = str(_s.get("heading") or "").strip()
         _k = _h.split("：", 1)[0].split(":", 1)[0].strip()
         if _k and _k in _seen:
             try:
@@ -581,6 +704,32 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
     if len(_dedup) != len(secs):
         secs = _dedup
         plan["sections"] = secs
+    if not secs:
+        return plan
+
+    blueprint = str(plan.get("blueprint") or "").strip()
+    if blueprint:
+        # 动态蓝图模式：只保证首节有干净标题 + 末节有收束/实践/边界闭合，不插老式八股
+        if not str((secs[0] or {}).get("heading") or "").strip():
+            secs[0]["heading"] = "从一个具体问题出发"
+        last_head = str((secs[-1] or {}).get("heading") or "").strip()
+        if not _CLOSING_HEADING_RE.search(last_head):
+            guide = BLUEPRINT_GUIDES.get(blueprint) or BLUEPRINT_GUIDES["mechanism_anatomy"]
+            secs.append({
+                "heading": guide["closing_heading"],
+                "purpose": guide["closing_purpose"],
+                "target_chars": 600,
+                "key_points": [
+                    "沉淀本篇最值得带走的核心心智模型或工程判断",
+                    "指出适用边界、常见失效条件或新手易踩的误区",
+                    "自然衔接延伸阅读或下一讲主题",
+                ],
+                "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
+            })
+        plan["sections"] = secs
+        return plan
+
+    # 兼容旧版 regular 模式（无 blueprint 字段）
     heads = [str((s or {}).get("heading") or "") for s in secs]
 
     _last_head = heads[-1].split("：", 1)[0].strip()

@@ -84,6 +84,16 @@ class Settings(BaseSettings):
     PIPELINE_API_BASE: str = "https://api.stepfun.com/step_plan/v1"
     PIPELINE_MODEL: str = "step-5-preview"
     PIPELINE_CRON_KEY: Optional[str] = None
+
+    # ====================================
+    # 联网搜索（双 Key AnySearch + DeepSeek 纯工具 Search 备援）与旧文翻新配额
+    # ====================================
+    ANYSEARCH_API_KEYS: str = ""
+    ANYSEARCH_API_KEY: str = ""
+    ANYSEARCH_API_BASE: str = "https://api.anysearch.com"
+    DEEPSEEK_SEARCH_API_KEY: str = ""
+    DEEPSEEK_SEARCH_DAILY_CAP: int = 200
+    LEGACY_AUTO_POLISH_DAILY_CAP: int = 10
     
     # ====================================
     # Agent AI 配置（管理后台 AI 助手）

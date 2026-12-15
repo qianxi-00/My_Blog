@@ -297,7 +297,7 @@ def test_admin_ops_auth_cache_headers_and_endpoints(tmp_path: Path):
             assert r_empty.status_code == 200
             assert r_empty.headers.get("cache-control") == "private, no-store"
             empty_data = r_empty.json()
-            assert empty_data["daily_quota"] == 42
+            assert empty_data["daily_quota"] == 50
             assert empty_data["today_counts"]["total"] == 0
             assert len(empty_data["daily_7d"]) == 7
             assert empty_data["recent_jobs"] == []
@@ -450,9 +450,9 @@ def test_admin_ops_auth_cache_headers_and_endpoints(tmp_path: Path):
             assert r_pipe.headers.get("cache-control") == "private, no-store"
             pipe = r_pipe.json()
             assert pipe["today_cst"] == today_cst.isoformat()
-            assert pipe["daily_quota"] == 42
-            assert pipe["today_counts"] == {"pending": 0, "running": 0, "done": 1, "failed": 1, "total": 2}
-            assert pipe["all_job_counts"] == {"pending": 0, "running": 0, "done": 2, "failed": 1}
+            assert pipe["daily_quota"] == 50
+            assert pipe["today_counts"] == {"pending": 0, "running": 0, "polishing": 0, "done": 1, "failed": 1, "total": 2}
+            assert pipe["all_job_counts"] == {"pending": 0, "running": 0, "polishing": 0, "done": 2, "failed": 1}
             assert pipe["bank_counts"] == {"pending": 1, "used": 2, "skipped": 0, "total": 3}
             assert pipe["daily_7d"][-1] == {"date": today_cst.isoformat(), "done": 1, "failed": 1}
             assert pipe["daily_7d"][-2] == {

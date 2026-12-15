@@ -22,6 +22,7 @@ REPO=/data/blog/repo-tmp
 LIVE=qianxi-blog
 STATIC_CACHE_DIR=/data/blog/static-cache
 RESTART_WORKER="${RESTART_WORKER:-0}"
+SYNC_RUNTIME_ENV="${SYNC_RUNTIME_ENV:-0}"
 
 cd "$REPO"
 export GIT_SSH_COMMAND="ssh -i /root/.ssh/github_my_blog_deploy_repo -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
@@ -65,24 +66,33 @@ fi
 ENVF=$(mktemp /tmp/ci_env.XXXXXX); chmod 600 "$ENVF"
 docker inspect "$LIVE" --format '{{range .Config.Env}}{{println .}}{{end}}' > "$ENVF"
 grep -q '^JWT_SECRET_KEY=' "$ENVF" || { echo "!! 从现容器抓 env 失败（缺 JWT_SECRET_KEY）"; rm -f "$ENVF"; exit 1; }
-# 十九期：runtime.env 增量合并。容器 env 是"自我延续"设计（从现容器继承），
-# 往 runtime.env 加新键永远进不去容器（PIPELINE_* 三键实测漏掉）——继承容器
-# 现值后，把 runtime.env 里容器还没有的键补进来：runtime.env 成为可增键的
-# 单一来源；已有键仍以容器现值为准（避免旧值把线上覆盖回滚）。
+# 十九期：runtime.env 增量合并（默认 SYNC_RUNTIME_ENV=0 仅补入新键，保留容器现值）。
+# 当显式传 SYNC_RUNTIME_ENV=1 时，用 /data/blog/runtime.env 覆盖容器同名旧键（用于切换模型路由/并发参数）。
 if [ -f /data/blog/runtime.env ]; then
   cut -d= -f1 "$ENVF" | sort -u > /tmp/ci_env_keys.$$
   added=0
+  updated=0
   while IFS= read -r line; do
     key="${line%%=*}"
     case "$key" in ''|\#*) continue;; esac
-    if ! grep -qx "$key" /tmp/ci_env_keys.$$; then
+    if grep -qx "$key" /tmp/ci_env_keys.$$; then
+      if [ "$SYNC_RUNTIME_ENV" = "1" ]; then
+        ENVF_TMP=$(mktemp /tmp/ci_env_tmp.XXXXXX); chmod 600 "$ENVF_TMP"
+        grep -v "^${key}=" "$ENVF" > "$ENVF_TMP" || true
+        printf '%s\n' "$line" >> "$ENVF_TMP"
+        mv -f "$ENVF_TMP" "$ENVF"
+        updated=$((updated+1))
+        echo "  同步覆盖键: $key"
+      fi
+    else
       printf '%s\n' "$line" >> "$ENVF"
+      echo "$key" >> /tmp/ci_env_keys.$$
       added=$((added+1))
       echo "  补入新键: $key"
     fi
   done < /data/blog/runtime.env
   rm -f /tmp/ci_env_keys.$$
-  echo "  runtime.env 增量合并: $added 个新键"
+  echo "  runtime.env 合并完成: added=$added updated=$updated (SYNC_RUNTIME_ENV=$SYNC_RUNTIME_ENV)"
 fi
 if ! grep -q '^MATERIALIZE_DIR=' "$ENVF"; then
   echo "MATERIALIZE_DIR=/data/static-cache" >> "$ENVF"
@@ -118,11 +128,20 @@ if [ "$ok" != "1" ]; then
 fi
 echo "  health: $(curl -fsS --max-time 5 http://127.0.0.1:8000/health)"
 
-echo "=== 5/5 公网冒烟 & 更新 worker 镜像标签 ==="
+echo "=== 5/5 公网冒烟、同步宿主脚本 & 更新 worker 镜像标签 ==="
 API=$(curl -s -o /dev/null -w '%{http_code}' 'https://blog.qianxi7988.me/api/v1/articles?page=1&page_size=1')
 HOME=$(curl -s -o /dev/null -w '%{http_code}' https://blog.qianxi7988.me/)
 [ "$API" = "200" ] && [ "$HOME" = "200" ] || { echo "!! 公网冒烟失败 api=$API home=$HOME（容器本地健康，可能是网络层问题）"; exit 1; }
 echo "  公网 api=$API home=$HOME"
+
+# 同步宿主机定时任务脚本，消除仓库 scripts/bulk 与 /data/blog/scripts 漂移
+mkdir -p /data/blog/scripts
+cp -f "$REPO"/scripts/bulk/*.py /data/blog/scripts/
+if [ -f "$REPO/scripts/tag_hotspots.py" ]; then
+  cp -f "$REPO/scripts/tag_hotspots.py" /data/blog/scripts/
+fi
+chmod +x /data/blog/scripts/*.py
+echo "  宿主脚本已同步至 /data/blog/scripts/"
 
 # 更新稳定标签 qianxi-blog:current，供独立低优容器 qianxi-hotspot-worker.service 使用
 docker tag "$IMAGE" qianxi-blog:current

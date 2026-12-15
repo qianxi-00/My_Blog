@@ -1,11 +1,15 @@
 """管理员运维与高产流水线监控 API
 
 能力概览：
-- GET  /api/v1/admin/ops/pending-summary           —— 聚合待审队列计数（评论/文章/Prompt/论坛举报）
-- GET  /api/v1/admin/ops/pipeline-overview         —— 42篇/天高产热点流水线监控（CST 时区对齐）
-- POST /api/v1/admin/ops/pipeline-jobs/{id}/requeue —— 将 failed 任务重入 pending 队列
-- GET  /api/v1/admin/ops/system-health             —— 数据库/预渲染覆盖率/缓存/SMTP 脱敏健康摘要
-- POST /api/v1/admin/ops/cache/refresh             —— 清理核心缓存并尽力重建全局快照
+- GET  /api/v1/admin/ops/pending-summary                —— 聚合待审队列计数（评论/文章/Prompt/论坛举报）
+- GET  /api/v1/admin/ops/pipeline-overview              —— 50篇/天高产热点流水线 + 教学专栏 + 精修队列监控（CST 对齐）
+- POST /api/v1/admin/ops/pipeline-jobs/{id}/requeue     —— 将单条 failed 任务重入 pending 队列
+- POST /api/v1/admin/ops/pipeline-jobs/batch-requeue    —— 批量重入近期 failed 任务（默认跳过历史周末失败批次）
+- POST /api/v1/admin/ops/hotspots/{id}/rework           —— 单篇高优返稿精修 / 彻底回炉入队
+- GET  /api/v1/admin/ops/hotspots/quality-audit         —— 已发布热点质量体检（低分/缺图/短文）
+- POST /api/v1/admin/ops/hotspots/batch-rework          —— 批量入炉精修 / 彻底回炉
+- GET  /api/v1/admin/ops/system-health                  —— 数据库/预渲染覆盖率/缓存/SMTP 脱敏健康摘要
+- POST /api/v1/admin/ops/cache/refresh                  —— 清理核心缓存并尽力重建全局快照
 
 所有接口强制管理员鉴权 + `Cache-Control: private, no-store`。
 """
@@ -14,10 +18,12 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, time, timedelta, timezone
-from typing import Any, Dict, List, Optional
+import re
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Dict, List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +37,7 @@ from ...models.article import Article, ArticleBody
 from ...models.comment import Comment
 from ...models.forum import ForumReport
 from ...models.hot_topic import HotTopic, HotTopicBody
-from ...models.hotspot_bulk import HotspotGenJob, HotspotTopicBank
+from ...models.hotspot_bulk import HotspotGenJob, HotspotReworkJob, HotspotTopicBank
 from ...models.prompt import Prompt
 from ...models.user import User
 from ...services import prerender_service
@@ -41,11 +47,43 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 CST = timezone(timedelta(hours=8))
-DAILY_PIPELINE_QUOTA = 42
+DAILY_PIPELINE_QUOTA = 50
+PIPELINE_SCHEDULE_WINDOW = "00:30–23:30 CST"
+
+_IMG_MD_RE = re.compile(r"!\[[^\]]*\]\([^)\s]+\)")
+_IMG_HTML_RE = re.compile(r"<img\b[^>]*\bsrc=", re.IGNORECASE)
+_TABLE_SEP_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
+_MERMAID_RE = re.compile(r"```\s*mermaid\b", re.IGNORECASE)
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+class HotspotReworkRequest(BaseModel):
+    mode: Literal["admin_polish", "admin_full_rework"] = "admin_polish"
+    instruction: Optional[str] = Field(None, max_length=2000)
+
+
+class BatchReworkRequest(BaseModel):
+    hotspot_ids: List[int] = Field(..., min_length=1, max_length=100)
+    mode: Literal["admin_polish", "admin_full_rework"] = "admin_polish"
+    instruction: Optional[str] = Field(None, max_length=2000)
+
+
+class BatchRequeueRequest(BaseModel):
+    job_ids: Optional[List[int]] = None
+    since_date: Optional[str] = None
 
 
 def _now_cst() -> datetime:
     return datetime.now(CST)
+
+
+def _cst_day_bounds_in_local_naive(cst_date: date) -> tuple[datetime, datetime]:
+    """将 CST 某日零点边界换算到当前运行环境 `datetime.now()` 所在时区的 naive datetime。"""
+    cst_start = datetime.combine(cst_date, time.min)
+    cst_end = cst_start + timedelta(days=1)
+    offset_hours = round((_now_cst().replace(tzinfo=None) - datetime.now()).total_seconds() / 3600)
+    delta = timedelta(hours=offset_hours)
+    return cst_start - delta, cst_end - delta
 
 
 def _iso_or_none(value: Optional[datetime]) -> Optional[str]:
@@ -68,6 +106,70 @@ def _serialize_job(job: HotspotGenJob, title: Optional[str]) -> Dict[str, Any]:
         "error": job.error,
         "hot_topic_id": job.hotspot_id,
         "hotspot_id": job.hotspot_id,
+    }
+
+
+def _serialize_rework_job(
+    job: HotspotReworkJob,
+    hotspot_title: Optional[str] = None,
+    topic_title: Optional[str] = None,
+) -> Dict[str, Any]:
+    resolved_title = (
+        hotspot_title
+        or topic_title
+        or (f"热点 #{job.hotspot_id}" if job.hotspot_id else None)
+        or (f"选题 #{job.topic_id}" if job.topic_id else f"Rework #{job.id}")
+    )
+    return {
+        "id": job.id,
+        "hotspot_id": job.hotspot_id,
+        "topic_id": job.topic_id,
+        "title": resolved_title,
+        "mode": job.mode,
+        "priority": int(job.priority or 0),
+        "status": job.status,
+        "instruction": job.instruction,
+        "before_score": job.before_score,
+        "after_score": job.after_score,
+        "attempts": int(job.attempts or 0),
+        "worker": job.worker,
+        "error": job.error,
+        "created_at": _iso_or_none(job.created_at),
+        "started_at": _iso_or_none(job.started_at),
+        "finished_at": _iso_or_none(job.finished_at),
+    }
+
+
+def _diagnose_hotspot_quality(body_md: Optional[str], review_score: Optional[int]) -> Dict[str, Any]:
+    text_md = body_md or ""
+    img_count = len(_IMG_MD_RE.findall(text_md)) + len(_IMG_HTML_RE.findall(text_md))
+    table_count = len(_TABLE_SEP_RE.findall(text_md))
+    mermaid_count = len(_MERMAID_RE.findall(text_md))
+    cjk_count = len(_CJK_RE.findall(text_md))
+    char_count = cjk_count if cjk_count > 0 else len(re.sub(r"\s+", "", text_md))
+
+    issues: List[str] = []
+    if review_score is None:
+        issues.append("未记录审稿分")
+    elif review_score < 85:
+        issues.append(f"审稿分低于 85 ({review_score})")
+
+    if img_count < 2:
+        issues.append(f"配图不足 ({img_count}/2)")
+    if table_count < 2:
+        issues.append(f"表格不足 ({table_count}/2)")
+    if mermaid_count < 2:
+        issues.append(f"Mermaid 图不足 ({mermaid_count}/2)")
+    if char_count < 4500:
+        issues.append(f"正文偏短 ({char_count} 字)")
+
+    return {
+        "img_count": img_count,
+        "table_count": table_count,
+        "mermaid_count": mermaid_count,
+        "char_count": char_count,
+        "review_score": review_score,
+        "issues": issues,
     }
 
 
@@ -124,7 +226,7 @@ async def get_pipeline_overview(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """高产档（42篇/天）热点流水线监控总览（按北京时间 UTC+8 对齐 scheduled_at）。"""
+    """高产档（50篇/天 · 00:30–23:30 CST）热点流水线、一期教学进度与精修队列监控总览。"""
     set_private_no_store(response)
 
     today_cst_date = _now_cst().date()
@@ -133,8 +235,8 @@ async def get_pipeline_overview(
     today_end = today_start + timedelta(days=1)
     window_start = today_start - timedelta(days=6)
 
-    today_counts = {"pending": 0, "running": 0, "done": 0, "failed": 0, "total": 0}
-    all_job_counts = {"pending": 0, "running": 0, "done": 0, "failed": 0}
+    today_counts = {"pending": 0, "running": 0, "polishing": 0, "done": 0, "failed": 0, "total": 0}
+    all_job_counts = {"pending": 0, "running": 0, "polishing": 0, "done": 0, "failed": 0}
     bank_counts = {"pending": 0, "used": 0, "skipped": 0, "total": 0}
     daily_7d_map: Dict[str, Dict[str, Any]] = {}
     for offset in range(6, -1, -1):
@@ -142,6 +244,27 @@ async def get_pipeline_overview(
         daily_7d_map[d_str] = {"date": d_str, "done": 0, "failed": 0}
 
     recent_jobs: List[Dict[str, Any]] = []
+    legacy_cap = int(getattr(settings, "LEGACY_AUTO_POLISH_DAILY_CAP", 10) or 10)
+    rework_counts = {
+        "pending": 0,
+        "running": 0,
+        "done": 0,
+        "failed": 0,
+        "legacy_auto_today": 0,
+        "legacy_auto_cap": legacy_cap,
+    }
+    recent_rework_jobs: List[Dict[str, Any]] = []
+
+    try:
+        from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
+    except Exception:
+        CURRICULUM_TRACKS = []
+
+    curriculum_tracks_progress: List[Dict[str, Any]] = []
+    total_curr_lessons = 0
+    total_curr_published = 0
+    total_curr_pending = 0
+    phase1_completed = False
 
     try:
         # 1. 今日（CST）任务状态分布
@@ -214,16 +337,123 @@ async def get_pipeline_overview(
         ).all()
         recent_jobs = [_serialize_job(job, title) for job, title in job_rows]
     except (OperationalError, ProgrammingError) as exc:
-        logger.warning("pipeline-overview 查询降级返回空统计: %s", exc)
+        logger.warning("pipeline-overview 主队列查询降级返回空统计: %s", exc)
+
+    # 6. 一期教学路径进度统计
+    try:
+        pub_rows = (
+            await db.execute(
+                select(HotTopic.series_key, func.count(HotTopic.id))
+                .where(
+                    HotTopic.status == "published",
+                    HotTopic.series_key.is_not(None),
+                    HotTopic.series_key != "",
+                )
+                .group_by(HotTopic.series_key)
+            )
+        ).all()
+        published_by_series = {str(k): int(v or 0) for k, v in pub_rows if k}
+
+        pend_rows = (
+            await db.execute(
+                select(HotspotTopicBank.series_key, func.count(HotspotTopicBank.id))
+                .where(
+                    HotspotTopicBank.source == "curriculum",
+                    HotspotTopicBank.status == "pending",
+                    HotspotTopicBank.series_key.is_not(None),
+                    HotspotTopicBank.series_key != "",
+                )
+                .group_by(HotspotTopicBank.series_key)
+            )
+        ).all()
+        pending_by_series = {str(k): int(v or 0) for k, v in pend_rows if k}
+
+        for track in CURRICULUM_TRACKS:
+            skey = track["series_key"]
+            declared_total = int(track.get("total_lessons") or len(track.get("lessons") or []))
+            pub_cnt = published_by_series.get(skey, 0)
+            pend_cnt = pending_by_series.get(skey, 0)
+            completed = declared_total > 0 and pub_cnt >= declared_total
+            total_curr_lessons += declared_total
+            total_curr_published += pub_cnt
+            total_curr_pending += pend_cnt
+            curriculum_tracks_progress.append(
+                {
+                    "series_key": skey,
+                    "title": track.get("series_title") or track.get("title") or skey,
+                    "total_lessons": declared_total,
+                    "published_count": pub_cnt,
+                    "pending_count": pend_cnt,
+                    "completed": completed,
+                }
+            )
+        phase1_completed = bool(curriculum_tracks_progress) and all(
+            t["completed"] for t in curriculum_tracks_progress
+        )
+    except (OperationalError, ProgrammingError) as exc:
+        logger.warning("pipeline-overview 教学进度查询降级: %s", exc)
+
+    # 7. 独立精修与旧文翻新队列统计
+    try:
+        rw_rows = (
+            await db.execute(
+                select(HotspotReworkJob.status, func.count(HotspotReworkJob.id)).group_by(
+                    HotspotReworkJob.status
+                )
+            )
+        ).all()
+        for st, cnt in rw_rows:
+            if st in ("pending", "running", "done", "failed"):
+                rework_counts[st] = int(cnt or 0)
+
+        today_local_start, today_local_end = _cst_day_bounds_in_local_naive(today_cst_date)
+        legacy_today = (
+            await db.scalar(
+                select(func.count(HotspotReworkJob.id)).where(
+                    HotspotReworkJob.mode == "legacy_auto_polish",
+                    HotspotReworkJob.created_at >= today_local_start,
+                    HotspotReworkJob.created_at < today_local_end,
+                )
+            )
+            or 0
+        )
+        rework_counts["legacy_auto_today"] = int(legacy_today)
+
+        recent_rw_rows = (
+            await db.execute(
+                select(HotspotReworkJob, HotTopic.title, HotspotTopicBank.title)
+                .outerjoin(HotTopic, HotspotReworkJob.hotspot_id == HotTopic.id)
+                .outerjoin(HotspotTopicBank, HotspotReworkJob.topic_id == HotspotTopicBank.id)
+                .order_by(HotspotReworkJob.id.desc())
+                .limit(30)
+            )
+        ).all()
+        recent_rework_jobs = [
+            _serialize_rework_job(rw_job, hotspot_title=ht_title, topic_title=tb_title)
+            for rw_job, ht_title, tb_title in recent_rw_rows
+        ]
+    except (OperationalError, ProgrammingError) as exc:
+        logger.warning("pipeline-overview 精修队列查询降级: %s", exc)
 
     return {
         "today_cst": today_cst_str,
         "daily_quota": DAILY_PIPELINE_QUOTA,
+        "schedule_window": PIPELINE_SCHEDULE_WINDOW,
         "today_counts": today_counts,
         "all_job_counts": all_job_counts,
         "bank_counts": bank_counts,
         "daily_7d": list(daily_7d_map.values()),
         "recent_jobs": recent_jobs,
+        "curriculum_progress": {
+            "tracks": curriculum_tracks_progress,
+            "total_lessons": total_curr_lessons,
+            "published_count": total_curr_published,
+            "pending_count": total_curr_pending,
+            "phase1_completed": phase1_completed,
+        },
+        "phase1_completed": phase1_completed,
+        "rework_counts": rework_counts,
+        "recent_rework_jobs": recent_rework_jobs,
     }
 
 
@@ -253,6 +483,8 @@ async def requeue_pipeline_job(
     job.error = None
     job.started_at = None
     job.finished_at = None
+    if hasattr(job, "next_retry_at"):
+        job.next_retry_at = None
     await db.commit()
     await db.refresh(job)
 
@@ -263,6 +495,355 @@ async def requeue_pipeline_job(
     payload = _serialize_job(job, title)
     payload["message"] = "任务已重新加入队列"
     return payload
+
+
+@router.post("/pipeline-jobs/batch-requeue")
+async def batch_requeue_pipeline_jobs(
+    payload: Optional[BatchRequeueRequest] = None,
+    response: Response = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """批量重入失败的流水线任务：默认跳过早期被忽略的历史周末失败批次，显式传 job_ids 时按列表全量重入。"""
+    if response is not None:
+        set_private_no_store(response)
+
+    req = payload or BatchRequeueRequest()
+    today_cst_date = _now_cst().date()
+    requeued_ids: List[int] = []
+    skipped_old_count = 0
+
+    if req.job_ids:
+        unique_ids = list(dict.fromkeys(int(i) for i in req.job_ids if int(i) > 0))
+        jobs = (
+            await db.execute(
+                select(HotspotGenJob).where(
+                    HotspotGenJob.id.in_(unique_ids),
+                    HotspotGenJob.status == "failed",
+                )
+            )
+        ).scalars().all()
+        eligible_jobs = list(jobs)
+    else:
+        since_dt: Optional[datetime] = None
+        if req.since_date:
+            try:
+                parsed_date = date.fromisoformat(req.since_date.strip())
+                since_dt = datetime.combine(parsed_date, time.min)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="since_date 格式无效，需为 YYYY-MM-DD",
+                ) from exc
+        else:
+            since_dt = datetime.combine(today_cst_date - timedelta(days=1), time.min)
+
+        all_failed = (
+            await db.execute(select(HotspotGenJob).where(HotspotGenJob.status == "failed"))
+        ).scalars().all()
+
+        eligible_jobs = []
+        for job in all_failed:
+            sched = job.scheduled_at
+            if sched is None:
+                skipped_old_count += 1
+                continue
+            # 未显式指定 since_date 时，默认跳过早于今天的周末历史失败批次
+            if not req.since_date and sched.date() < today_cst_date and sched.weekday() in (5, 6):
+                skipped_old_count += 1
+                continue
+            if since_dt is not None and sched < since_dt:
+                skipped_old_count += 1
+                continue
+            eligible_jobs.append(job)
+
+    for job in eligible_jobs:
+        job.status = "pending"
+        job.error = None
+        job.started_at = None
+        job.finished_at = None
+        if hasattr(job, "next_retry_at"):
+            job.next_retry_at = None
+        requeued_ids.append(int(job.id))
+
+    if requeued_ids:
+        await db.commit()
+
+    return {
+        "requeued_count": len(requeued_ids),
+        "requeued_job_ids": requeued_ids,
+        "skipped_old_count": skipped_old_count,
+        "message": (
+            f"已批量重入 {len(requeued_ids)} 条失败任务"
+            + (f"（跳过 {skipped_old_count} 条早期历史失败）" if skipped_old_count else "")
+        ),
+    }
+
+
+@router.get("/hotspots/quality-audit")
+async def get_hotspot_quality_audit(
+    response: Response,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    filter_type: str = Query("all"),
+    search: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """扫描已发布热点的图/表/Mermaid/字数与审稿分，筛出待精修或待回炉的旧文。"""
+    set_private_no_store(response)
+
+    normalized_filter = (filter_type or "all").strip().lower()
+    if normalized_filter not in {"all", "low_score", "missing_media", "short_body"}:
+        normalized_filter = "all"
+
+    stmt = (
+        select(
+            HotTopic.id,
+            HotTopic.title,
+            HotTopic.slug,
+            HotTopic.topic_date,
+            HotTopic.primary_category,
+            HotTopic.series_key,
+            HotTopic.series_title,
+            HotTopic.lesson_order,
+            HotTopic.published_at,
+            HotTopic.review_score,
+            HotTopic.analysis_md,
+            HotTopicBody.analysis_md.label("body_md"),
+        )
+        .outerjoin(HotTopicBody, HotTopic.id == HotTopicBody.topic_id)
+        .where(HotTopic.status == "published")
+    )
+
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(HotTopic.title.ilike(like))
+
+    rows = (await db.execute(stmt)).all()
+
+    active_rework_ids: set[int] = set()
+    try:
+        rw_active = (
+            await db.execute(
+                select(HotspotReworkJob.hotspot_id).where(
+                    HotspotReworkJob.hotspot_id.is_not(None),
+                    HotspotReworkJob.status.in_(("pending", "running")),
+                )
+            )
+        ).scalars().all()
+        active_rework_ids = {int(hid) for hid in rw_active if hid is not None}
+    except (OperationalError, ProgrammingError):
+        active_rework_ids = set()
+
+    diagnosed_all: List[Dict[str, Any]] = []
+    low_score_count = 0
+    missing_media_count = 0
+    short_body_count = 0
+
+    for row in rows:
+        md = row.body_md if row.body_md else row.analysis_md
+        diag = _diagnose_hotspot_quality(md, row.review_score)
+
+        is_low_score = diag["review_score"] is None or diag["review_score"] < 85
+        is_missing_media = (
+            diag["img_count"] < 2 or diag["table_count"] < 2 or diag["mermaid_count"] < 2
+        )
+        is_short_body = diag["char_count"] < 4500
+
+        if is_low_score:
+            low_score_count += 1
+        if is_missing_media:
+            missing_media_count += 1
+        if is_short_body:
+            short_body_count += 1
+
+        include = (
+            normalized_filter == "all"
+            or (normalized_filter == "low_score" and is_low_score)
+            or (normalized_filter == "missing_media" and is_missing_media)
+            or (normalized_filter == "short_body" and is_short_body)
+        )
+        if not include:
+            continue
+
+        diagnosed_all.append(
+            {
+                "id": int(row.id),
+                "title": row.title,
+                "slug": row.slug,
+                "topic_date": row.topic_date.isoformat() if row.topic_date else None,
+                "primary_category": row.primary_category,
+                "series_key": row.series_key,
+                "series_title": row.series_title,
+                "lesson_order": row.lesson_order,
+                "published_at": _iso_or_none(row.published_at),
+                "img_count": diag["img_count"],
+                "table_count": diag["table_count"],
+                "mermaid_count": diag["mermaid_count"],
+                "char_count": diag["char_count"],
+                "review_score": diag["review_score"],
+                "issues": diag["issues"],
+                "has_pending_rework": int(row.id) in active_rework_ids,
+            }
+        )
+
+    diagnosed_all.sort(
+        key=lambda item: (
+            -len(item["issues"]),
+            item["review_score"] if item["review_score"] is not None else -1,
+            item["char_count"],
+            -item["id"],
+        )
+    )
+
+    total = len(diagnosed_all)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    offset = (page - 1) * page_size
+    page_items = diagnosed_all[offset : offset + page_size]
+
+    return {
+        "data": page_items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "summary": {
+            "total_scanned": len(rows),
+            "low_score_count": low_score_count,
+            "missing_media_count": missing_media_count,
+            "short_body_count": short_body_count,
+        },
+    }
+
+
+@router.post("/hotspots/{hotspot_id}/rework")
+async def rework_hotspot(
+    hotspot_id: int,
+    payload: HotspotReworkRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """为指定热点创建高优先级（priority=10）的返稿精修或彻底回炉任务（同篇 pending/running 自动去重）。"""
+    set_private_no_store(response)
+
+    topic = (
+        await db.execute(select(HotTopic).where(HotTopic.id == hotspot_id))
+    ).scalar_one_or_none()
+    if topic is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
+
+    existing = (
+        await db.execute(
+            select(HotspotReworkJob)
+            .where(
+                HotspotReworkJob.hotspot_id == hotspot_id,
+                HotspotReworkJob.status.in_(("pending", "running")),
+            )
+            .order_by(HotspotReworkJob.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        data = _serialize_rework_job(existing, hotspot_title=topic.title)
+        data["deduped"] = True
+        data["message"] = "该热点已在精修队列中，无需重复入队"
+        return data
+
+    cleaned_instruction = (payload.instruction or "").strip() or None
+    job = HotspotReworkJob(
+        hotspot_id=hotspot_id,
+        mode=payload.mode,
+        priority=10,
+        status="pending",
+        instruction=cleaned_instruction,
+        before_score=getattr(topic, "review_score", None),
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    data = _serialize_rework_job(job, hotspot_title=topic.title)
+    data["deduped"] = False
+    data["message"] = (
+        "已加入高优彻底回炉队列" if payload.mode == "admin_full_rework" else "已加入高优返稿精修队列"
+    )
+    return data
+
+
+@router.post("/hotspots/batch-rework")
+async def batch_rework_hotspots(
+    payload: BatchReworkRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """批量将选中的热点加入高优精修/回炉队列（自动跳过不存在或已在队列中的文章）。"""
+    set_private_no_store(response)
+
+    unique_ids = list(dict.fromkeys(int(hid) for hid in payload.hotspot_ids if int(hid) > 0))
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="hotspot_ids 不能为空")
+
+    topic_rows = (
+        await db.execute(
+            select(HotTopic.id, HotTopic.review_score).where(HotTopic.id.in_(unique_ids))
+        )
+    ).all()
+    existing_topics = {int(r.id): r.review_score for r in topic_rows}
+
+    active_rows = (
+        await db.execute(
+            select(HotspotReworkJob.hotspot_id).where(
+                HotspotReworkJob.hotspot_id.in_(list(existing_topics.keys()) or [-1]),
+                HotspotReworkJob.status.in_(("pending", "running")),
+            )
+        )
+    ).scalars().all()
+    active_ids = {int(hid) for hid in active_rows if hid is not None}
+
+    cleaned_instruction = (payload.instruction or "").strip() or None
+    not_found_ids: List[int] = []
+    skipped_count = 0
+    created_jobs: List[HotspotReworkJob] = []
+
+    for hid in unique_ids:
+        if hid not in existing_topics:
+            not_found_ids.append(hid)
+            continue
+        if hid in active_ids:
+            skipped_count += 1
+            continue
+        job = HotspotReworkJob(
+            hotspot_id=hid,
+            mode=payload.mode,
+            priority=10,
+            status="pending",
+            instruction=cleaned_instruction,
+            before_score=existing_topics[hid],
+        )
+        db.add(job)
+        created_jobs.append(job)
+
+    if created_jobs:
+        await db.commit()
+        for job in created_jobs:
+            await db.refresh(job)
+
+    created_job_ids = [int(job.id) for job in created_jobs]
+    return {
+        "created_count": len(created_job_ids),
+        "skipped_count": skipped_count,
+        "not_found_ids": not_found_ids,
+        "created_job_ids": created_job_ids,
+        "message": (
+            f"已批量入队 {len(created_job_ids)} 篇"
+            + (f"，跳过已在队列 {skipped_count} 篇" if skipped_count else "")
+            + (f"，未找到 {len(not_found_ids)} 篇" if not_found_ids else "")
+        ),
+    }
 
 
 def _resolve_sqlite_file_path(db: AsyncSession) -> Optional[str]:

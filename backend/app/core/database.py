@@ -172,6 +172,24 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "comments": [
         ("edited_at", "DATETIME"),
     ],
+    # 2026-12-15 v2 教学路径、历史关联与审稿分数回溯
+    "hot_topics": [
+        ("series_key", "VARCHAR(64)"),
+        ("series_title", "VARCHAR(120)"),
+        ("lesson_order", "INTEGER"),
+        ("difficulty_level", "VARCHAR(24)"),
+        ("related_ids_json", "TEXT"),
+        ("review_score", "INTEGER"),
+    ],
+    "hotspot_topic_bank": [
+        ("series_key", "VARCHAR(64)"),
+        ("lesson_order", "INTEGER"),
+        ("syllabus_json", "TEXT"),
+        ("tech_depth_score", "INTEGER"),
+    ],
+    "hotspot_gen_jobs": [
+        ("next_retry_at", "DATETIME"),
+    ],
 }
 
 
@@ -182,6 +200,8 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_hot_topics_status_heat_pub_id", "hot_topics", "status, heat_score DESC, published_at DESC, id DESC"),
     ("ix_hot_topics_status_date_id", "hot_topics", "status, topic_date DESC, id DESC"),
     ("ix_hot_topics_status_topic_tag_created_id", "hot_topics", "status, topic_tag, created_at DESC, id DESC"),
+    ("ix_hot_topics_series_lesson", "hot_topics", "series_key, lesson_order"),
+    ("ix_hotspot_rework_jobs_status_prio_id", "hotspot_rework_jobs", "status, priority DESC, id ASC"),
     ("ix_articles_status_pub_created", "articles", "status, published_at DESC, created_at DESC"),
     ("ix_comments_target_status_id", "comments", "target_type, status, target_id"),
 ]

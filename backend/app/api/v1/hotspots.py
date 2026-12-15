@@ -43,10 +43,14 @@ from ...schemas.hot_topic import (
     HotTopicTaskRunResponse,
     HotTopicUpdateRequest,
     HotFetchJobResponse,
+    LearningPathItem,
+    LearningPathOverview,
+    SeriesLessonItem,
 )
 from ...services.cache_purge import purge_hotspot, schedule_purge
 from ...services.hot_topic_service import (
     build_hotspot_search_clause,
+    build_series_info,
     create_hot_topic,
     create_hot_topics_from_sources,
     ensure_hotspot_settings,
@@ -57,6 +61,7 @@ from ...services.hot_topic_service import (
     list_hot_jobs,
     list_hot_topics,
     publish_hot_topic,
+    resolve_related_hotspots,
     update_hot_topic,
 )
 
@@ -161,6 +166,11 @@ def _to_list_item(topic, comment_count: int = 0) -> HotTopicListItem:
         status=topic.status,
         primary_category=topic.primary_category,
         topic_tag=topic.topic_tag,
+        series_key=getattr(topic, "series_key", None),
+        series_title=getattr(topic, "series_title", None),
+        lesson_order=getattr(topic, "lesson_order", None),
+        difficulty_level=getattr(topic, "difficulty_level", None),
+        review_score=getattr(topic, "review_score", None),
         published_at=topic.published_at,
         article_id=topic.article_id,
         comment_count=comment_count,
@@ -187,6 +197,8 @@ def _to_detail(
     body: Optional[HotTopicBody] = None,
     prev_item: Optional[dict[str, Any]] = None,
     next_item: Optional[dict[str, Any]] = None,
+    series_info: Optional[dict[str, Any]] = None,
+    related_hotspots: Optional[list[dict[str, Any]]] = None,
 ) -> HotTopicDetailResponse:
     source_types = _normalized_source_types(topic.sources or [])
     source_domains = _normalized_source_domains(topic.sources or [])
@@ -205,6 +217,13 @@ def _to_detail(
         status=topic.status,
         primary_category=topic.primary_category,
         topic_tag=topic.topic_tag,
+        series_key=getattr(topic, "series_key", None),
+        series_title=getattr(topic, "series_title", None),
+        lesson_order=getattr(topic, "lesson_order", None),
+        difficulty_level=getattr(topic, "difficulty_level", None),
+        review_score=getattr(topic, "review_score", None),
+        series_info=series_info,
+        related_hotspots=related_hotspots or [],
         published_at=topic.published_at,
         article_id=topic.article_id,
         comment_count=comment_count,
@@ -258,6 +277,7 @@ async def get_hotspots(
     primary_category: Optional[str] = Query(None),
     category: Optional[str] = Query(None),
     topic_tag: Optional[str] = Query(None),
+    series_key: Optional[str] = Query(None),
     sort: Optional[str] = Query("latest"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
@@ -266,6 +286,7 @@ async def get_hotspots(
     resolved_search = (q or search or "").strip() or None
     resolved_category = (category or primary_category or "").strip() or None
     resolved_topic_tag = (topic_tag or "").strip() or None
+    resolved_series_key = (series_key or "").strip() or None
     resolved_source = (source_type or source or "").strip() or None
     resolved_from_date = topic_date_from or from_date
     resolved_to_date = topic_date_to or to_date
@@ -290,6 +311,7 @@ async def get_hotspots(
             to_date=resolved_to_date,
             category=resolved_category,
             topic_tag=resolved_topic_tag,
+            series_key=resolved_series_key,
             sort=sort,
         )
         hit = await cache_get_bytes(cache_key)
@@ -309,6 +331,7 @@ async def get_hotspots(
         to_date=resolved_to_date,
         primary_category=resolved_category,
         topic_tag=resolved_topic_tag,
+        series_key=resolved_series_key,
         sort=sort,
         admin_mode=admin_mode,
     )
@@ -506,6 +529,94 @@ async def get_hotspots_meta(
     return build_public_json_response(request, raw_bytes, etag)
 
 
+@router.get("/paths", response_model=LearningPathOverview)
+async def get_hotspot_learning_paths(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """返回一期 5 条结构化 AI 系统教学路径及当前已发布讲次进度。"""
+    cache_key = _cache_key("paths", phase="phase1")
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
+
+    try:
+        from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
+    except Exception:
+        CURRICULUM_TRACKS = []
+
+    rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.series_key,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+            )
+            .where(HotTopic.status == "published")
+            .where(HotTopic.series_key.isnot(None))
+            .where(HotTopic.series_key != "")
+            .order_by(func.coalesce(HotTopic.lesson_order, 999999).asc(), HotTopic.id.asc())
+        )
+    ).all()
+
+    lessons_by_track: dict[str, list[SeriesLessonItem]] = {}
+    for row in rows:
+        key = (row.series_key or "").strip()
+        if not key:
+            continue
+        lessons_by_track.setdefault(key, []).append(
+            SeriesLessonItem(
+                id=int(row.id),
+                title=row.title,
+                slug=row.slug,
+                lesson_order=row.lesson_order,
+                difficulty_level=row.difficulty_level,
+            )
+        )
+
+    track_items: list[LearningPathItem] = []
+    total_lessons_all = 0
+    published_lessons_all = 0
+
+    for track in CURRICULUM_TRACKS:
+        skey = track["series_key"]
+        lessons = lessons_by_track.get(skey, [])
+        declared_total = int(track.get("total_lessons") or len(track.get("lessons") or []) or len(lessons))
+        pub_cnt = len(lessons)
+        total_lessons_all += declared_total
+        published_lessons_all += pub_cnt
+        track_items.append(
+            LearningPathItem(
+                series_key=skey,
+                title=track.get("series_title") or track.get("title") or skey,
+                subtitle=track.get("subtitle"),
+                description=track.get("description"),
+                difficulty_level=track.get("difficulty_range") or track.get("difficulty_level"),
+                beginner_friendly=bool(track.get("beginner_friendly", False)),
+                primary_category=track.get("primary_category"),
+                total_lessons=declared_total,
+                published_count=pub_cnt,
+                completed=(declared_total > 0 and pub_cnt >= declared_total),
+                lessons=lessons,
+            )
+        )
+
+    phase1_completed = bool(track_items) and all(item.completed for item in track_items)
+    resp = LearningPathOverview(
+        phase="phase1",
+        total_tracks=len(track_items),
+        total_lessons=total_lessons_all,
+        published_lessons=published_lessons_all,
+        phase1_completed=phase1_completed,
+        tracks=track_items,
+    )
+    raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_META_CACHE_TTL)
+    return build_public_json_response(request, raw_bytes, etag)
+
+
 @router.get("/{topic_id}", response_model=HotTopicDetailResponse)
 async def get_hotspot_detail(
     topic_id: int,
@@ -531,12 +642,16 @@ async def get_hotspot_detail(
     body = await get_hot_topic_body(db, topic.id)
     prev_item, next_item = await get_adjacent_hot_topics(db, topic)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
+    series_info = await build_series_info(db, topic)
+    related_hotspots = await resolve_related_hotspots(db, topic)
     resp = _to_detail(
         topic,
         comment_count=comment_counts.get(topic.id, 0),
         body=body,
         prev_item=prev_item,
         next_item=next_item,
+        series_info=series_info,
+        related_hotspots=related_hotspots,
     )
     if not admin_mode and cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_DETAIL_CACHE_TTL)

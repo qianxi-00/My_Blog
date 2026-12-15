@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""热点选题库采集器（三源均衡版：arXiv 列表 + HuggingFace Daily Papers + AIHOT 高分精选）
+"""热点选题库采集器（v2 硬核 AI 技术四源版：arXiv + HuggingFace Daily + AIHOT 纯技术流 + GitHub 前沿框架雷达）
 
 数据源：
-  1. arXiv 月度列表页 /list/{cat}/{YYYY-MM}?show=2000 + /abs/{id} 补摘要（按分区均衡配额防偏科）
+  1. arXiv 月度列表页 /list/{cat}/{YYYY-MM}?show=2000 + /abs/{id} 补摘要（按 7 大硬核分区均衡配额防偏科）
   2. HuggingFace daily_papers（https://huggingface.co/api/daily_papers?limit=100）——社区高赞论文与官方代码库优先加权
-  3. 本地 AIHOT 静态精选流（/var/www/blog/dist/data/ai-feed.json）——补充高分产品/开源/模型发布一手事件
+  3. 本地 AIHOT 静态精选流（/var/www/blog/dist/data/ai-feed.json）——严选开源框架/模型架构/系统机制，剔除融资与纯产品公关稿
+  4. GitHub 前沿开源框架雷达（GitHub Search API + README 实质内容校验，离线/限流时安全降级跳过）
 
 输出：写 SQLite 的 hotspot_topic_bank（UNIQUE(external_id) 幂等）。
 
 用法：
   python3 harvest_topics.py --months 6 --per-month 250 --max-abstracts 2000
-  python3 harvest_topics.py --sources hf,aihot --dry-run
+  python3 harvest_topics.py --sources hf,aihot,github --dry-run
 """
 from __future__ import annotations
 
@@ -23,78 +24,141 @@ import sqlite3
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import defaultdict
 
 DB = os.environ.get("BLOG_DB_PATH", "/data/blog/data/blog.db")
 LOG = "/data/blog/logs/harvest-topics.log"
 DEFAULT_AIHOT_FEED = "/var/www/blog/dist/data/ai-feed.json"
-UA = "Mozilla/5.0 (compatible; QianxiBlogHarvester/2.0; +https://blog.qianxi7988.me)"
+UA = "Mozilla/5.0 (compatible; QianxiBlogHarvester/3.0; +https://blog.qianxi7988.me)"
 CATS = ["cs.LG", "cs.CL", "cs.AI", "cs.CV", "cs.RO", "cs.DC"]
 
-# 优化后的高区分度关键词表：
-# - 扩充「训练与数据」词表（解决存量告急问题）
-# - 收窄「记忆RAG与Agent」里的宽泛词（去掉裸 memory/planning，避免把 GPU 显存优化划给 Agent）
-GENRES = {
-    "架构与MoE": [
-        "moe", "mixture of experts", "mixture-of-experts", "architecture", "transformer",
-        "sparse attention", "linear attention", "diffusion transformer", "state space",
-        "mamba", "hybrid architecture", "routing", "residual connection",
+# v2 七大硬核 AI 技术分区（中英双语关键词，同时支撑 arXiv/HF/GitHub 与中文 AIHOT 纯技术条目）
+GENRES: dict[str, list[str]] = {
+    "Agent工程与框架": [
+        "agent harness", "agentic", "mcp", "model context protocol", "tool use", "tool calling",
+        "function calling", "agent memory", "episodic memory", "working memory", "context engineering",
+        "multi-agent", "sandbox", "coding agent", "computer use", "computer-use", "web agent",
+        "gui agent", "autonomous agent", "langgraph", "react agent", "swe-bench", "browser agent",
+        "retrieval-augmented", "rag", "trajectory", "智能体", "多智能体", "上下文工程", "工具调用",
     ],
-    "训练与数据": [
-        "pretrain", "pre-train", "pretraining", "post-train", "post-training", "mid-training",
-        "scaling law", "data curation", "data mixture", "data filtering", "dataset",
-        "distillation", "curriculum", "synthetic data", "fine-tuning", "finetuning",
-        "lora", "sft", "optimizer", "muon", "adamw", "tokenizer", "tokenization",
-        "continual learning", "checkpoint", "fp8 training", "training dynamics",
+    "模型架构与基础设计": [
+        "moe", "mixture of experts", "mixture-of-experts", "mla", "multi-head latent attention",
+        "gqa", "grouped-query attention", "linear attention", "sparse attention",
+        "native sparse attention", "mamba", "state space", "ssm", "hybrid architecture",
+        "dit", "diffusion transformer", "tokenizer", "tokenization", "scaling law",
+        "rope", "rotary position", "transformer", "pretrain", "pre-train", "pretraining",
+        "mid-training", "optimizer", "muon", "residual connection", "deltanet", "architecture",
+        "routing", "混合专家", "注意力机制", "模型架构", "位置编码", "基础模型", "开源模型",
     ],
-    "推理优化与系统": [
-        "kv cache", "kv-cache", "inference", "serving", "quantization", "speculative decoding",
-        "throughput", "latency", "compiler", "kernel", "triton", "cuda", "parallelism",
-        "scheduling", "pruning", "compression", "edge deployment", "fp4", "int4", "gpu memory",
+    "具身智能与世界模型": [
+        "vla", "vision-language-action", "embodied", "humanoid", "manipulation", "locomotion",
+        "sim2real", "sim-to-real", "isaac sim", "isaac lab", "mujoco", "diffusion policy",
+        "action chunking", "world model", "lerobot", "bimanual", "dexterous", "robotics",
+        "robotic", "teleoperation", "visuomotor", "quadruped", "具身智能", "机器人", "世界模型", "机械臂",
     ],
-    "强化学习与对齐": [
-        "reinforcement learning", "rlhf", "dpo", "grpo", "ppo", "policy gradient",
-        "reward model", "verifiable reward", "alignment", "reasoning rl", "test-time scaling",
-        "preference optimization", "self-play",
+    "推理优化与系统工程": [
+        "kv cache", "kv-cache", "pagedattention", "prefill-decode", "disaggregated serving",
+        "speculative decoding", "eagle", "multi-token prediction", "vllm", "sglang",
+        "radixattention", "fp8", "fp4", "int4", "quantization", "triton", "cuda", "kernel",
+        "flashattention", "tensor parallel", "expert parallel", "pipeline parallel", "parallelism",
+        "serving", "inference", "gpu memory", "continuous batching", "chunked prefill",
+        "compiler", "throughput", "latency", "pruning", "compression", "edge deployment",
+        "推理引擎", "推理优化", "量化", "内核", "显存", "吞吐", "投机采样", "长上下文部署",
     ],
-    "记忆RAG与Agent": [
-        "agent memory", "episodic memory", "working memory", "retrieval-augmented", "rag",
-        "coding agent", "multi-agent", "tool use", "tool calling", "mcp", "long-context",
-        "long context", "autonomous agent", "computer use", "web agent", "agentic",
+    "强化学习与后训练": [
+        "grpo", "rlvr", "verifiable reward", "ppo", "dpo", "rlhf", "prm", "process reward",
+        "test-time scaling", "test-time compute", "self-play", "reinforcement learning",
+        "policy gradient", "preference optimization", "post-training", "post-train",
+        "reasoning rl", "reward model", "actor-critic", "direct preference", "alignment",
+        "fine-tuning", "finetuning", "lora", "sft", "distillation", "synthetic data",
+        "强化学习", "后训练", "推理模型", "奖励模型", "偏好优化", "蒸馏",
     ],
-    "多模态与生成": [
-        "multimodal", "vision-language", "vlm", "video generation", "image generation",
-        "speech", "audio", "3d generation", "world model", "embodied", "omni-modal",
+    "多模态与生成机制": [
+        "vlm", "vision-language", "multimodal", "omni-modal", "video generation",
+        "image generation", "spatial intelligence", "unified understanding", "flow matching",
+        "rectified flow", "3d vae", "visual token", "anyres", "siglip", "clip",
+        "speech", "audio", "3d generation", "text-to-video", "text-to-image",
+        "多模态", "视频生成", "图像生成", "扩散模型", "视觉语言", "空间智能",
     ],
-    "评测与安全": [
-        "benchmark", "evaluation", "robustness", "hallucination", "interpretability",
-        "mechanistic", "privacy", "jailbreak", "prompt injection", "red teaming", "safety",
+    "前沿AI框架与评测安全": [
+        "benchmark", "evaluation", "mechanistic interpretability", "interpretability",
+        "prompt injection", "jailbreak", "red teaming", "hallucination", "robustness",
+        "safety", "privacy", "verifier", "formal verification", "ai framework",
+        "open-source framework", "evaluation harness", "评测基准", "可解释性", "安全对齐", "开源框架",
     ],
 }
 
-# 每个月 arXiv 采集时各分区占比上限（防止单一分区占 57% 淹没其余方向）
-ARXIV_GENRE_SHARE = {
-    "架构与MoE": 0.16,
-    "训练与数据": 0.20,
-    "推理优化与系统": 0.17,
-    "强化学习与对齐": 0.15,
-    "记忆RAG与Agent": 0.12,
-    "多模态与生成": 0.11,
-    "评测与安全": 0.09,
+# 每个月 arXiv 采集时各分区占比上限（与 enqueue_jobs.py 的 FRONTIER_GENRE_MIX 对齐）
+ARXIV_GENRE_SHARE: dict[str, float] = {
+    "Agent工程与框架": 0.24,
+    "模型架构与基础设计": 0.20,
+    "具身智能与世界模型": 0.14,
+    "推理优化与系统工程": 0.14,
+    "强化学习与后训练": 0.12,
+    "多模态与生成机制": 0.10,
+    "前沿AI框架与评测安全": 0.06,
 }
 
+# 剔除非 AI 通用算法创新的垂类临床/天文/传统金融/气象套壳噪声
 EXCLUDE = [
-    "physics", "astro", "quantum chemistry", "biology", "clinical",
-    "medical imaging", "economics", "finance", "social",
+    "physics", "astrophys", "astro", "astronomy", "cosmology", "quantum chemistry",
+    "molecular dynamics", "genomic", "histopatholog", "radiology", "mri segmentation",
+    "ct scan", "ultrasound", "electrocardiogram", "clinical trial", "clinical",
+    "patient cohort", "medical imaging", "pathology", "oncology", "cardiology",
+    "biology", "economics", "econometric", "stock price", "stock market",
+    "portfolio optimization", "cryptocurrency", "finance", "financial forecasting",
+    "social media sentiment", "crop yield", "soil moisture", "traffic flow prediction",
+]
+
+# 命中核心 AI 算法/系统机制关键词时免除误杀
+ALGO_BREAKTHROUGH_GUARD = [
+    "transformer", "mixture of experts", "mixture-of-experts", "kv cache", "kv-cache",
+    "speculative decoding", "grpo", "rlvr", "diffusion policy", "vision-language-action",
+    "world model", "agentic", "multi-agent", "flashattention", "mamba", "flow matching",
+    "pagedattention", "mechanistic interpretability", "sparse attention", "linear attention",
+]
+
+# AIHOT 纯公关/融资/榜单口水战过滤词
+AIHOT_PR_REJECT = [
+    "融资", "估值", "亿美元", "亿元人民币", "上市", "ipo", "裁员", "起诉", "诉讼",
+    "专利战", "涨价", "降价促销", "会员订阅", "股价", "市值", "收购传闻", "高管离职",
+    "人事变动", "口水战", "登顶榜单", "广告营销", "融资轮",
+    "funding round", "valuation", "series a", "series b", "series c", "lawsuit",
+    "layoff", "pricing tier", "ipo filing", "acquired for",
+]
+
+# AIHOT 必须具备的硬核技术信号（开源仓库 / 技术报告 / 架构 / 推理 / 智能体 / 具身 / RL 机制）
+AIHOT_TECH_SIGNALS = [
+    "开源", "架构", "内核", "kernel", "推理", "inference", "量化", "fp8", "fp4", "int4",
+    "moe", "mla", "attention", "kv cache", "kv-cache", "triton", "cuda", "vllm", "sglang",
+    "agent", "智能体", "mcp", "sandbox", "沙盒", "harness", "框架", "framework", "sdk",
+    "rl", "grpo", "rlvr", "ppo", "dpo", "后训练", "强化学习", "蒸馏", "benchmark", "评测",
+    "vla", "具身", "机器人", "世界模型", "world model", "diffusion", "flow matching",
+    "multimodal", "多模态", "vlm", "技术报告", "technical report", "论文", "paper",
+    "github.com", "huggingface.co", "arxiv.org",
 ]
 
 AIHOT_ALLOWED_CATEGORIES = {
     "model", "models", "ai-models",
-    "product", "products", "ai-products",
-    "industry", "firsthand", "opensource", "open-source",
-    "模型", "产品", "行业", "一手", "开源",
+    "opensource", "open-source",
+    "research", "paper", "tech", "engineering", "framework",
+    "product", "products", "ai-products", "firsthand", "industry",
+    "模型", "开源", "技术", "研究", "论文", "一手", "产品", "行业",
 }
+
+GITHUB_RADAR_QUERIES = [
+    ("agent framework OR mcp OR coding-agent OR multi-agent", "Agent工程与框架"),
+    ("vllm OR sglang OR inference-engine OR speculative-decoding OR fp8", "推理优化与系统工程"),
+    ("embodied-ai OR robotics vla OR lerobot OR world-model", "具身智能与世界模型"),
+    ("grpo OR rlhf OR post-training OR verifiable-rewards llm", "强化学习与后训练"),
+    ("diffusion-transformer OR flow-matching OR multimodal vlm", "多模态与生成机制"),
+]
+
+GITHUB_SKIP_NAME_PATTERNS = (
+    "awesome-", "curated-", "papers-list", "reading-list", "prompt-list", "cheatsheet",
+)
 
 
 def log(msg: str) -> None:
@@ -108,8 +172,11 @@ def log(msg: str) -> None:
         pass
 
 
-def get(url: str, timeout: int = 60) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
+def get(url: str, timeout: int = 60, headers: dict[str, str] | None = None) -> str:
+    req_headers = {"User-Agent": UA}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
     return raw.decode("utf-8", errors="ignore")
@@ -158,7 +225,58 @@ def classify(text: str) -> tuple[str, int]:
 
 def excluded(title: str) -> bool:
     low = (title or "").lower()
+    if any(g in low for g in ALGO_BREAKTHROUGH_GUARD):
+        return False
     return any(x in low for x in EXCLUDE)
+
+
+def is_aihot_technical(title: str, summary: str, reason: str, url: str) -> tuple[bool, str, int]:
+    """严格判定 AIHOT 条目是否具备实质技术机制，剔除纯融资/公关/套壳新闻。"""
+    blob = f"{title} {summary} {reason}".lower()
+    url_low = (url or "").lower()
+    if any(pr in blob for pr in AIHOT_PR_REJECT):
+        return False, "", 0
+    has_tech_signal = any(sig in blob or sig in url_low for sig in AIHOT_TECH_SIGNALS)
+    if not has_tech_signal:
+        return False, "", 0
+    genre, hits = classify(blob)
+    if hits == 0 or not genre:
+        return False, "", 0
+    return True, genre, hits
+
+
+def _ensure_bank_schema(con: sqlite3.Connection) -> None:
+    con.execute(
+        """CREATE TABLE IF NOT EXISTS hotspot_topic_bank (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source VARCHAR(16) NOT NULL,
+            external_id VARCHAR(64) NOT NULL UNIQUE,
+            title VARCHAR(300) NOT NULL,
+            abstract TEXT,
+            url VARCHAR(500),
+            published_date DATE,
+            categories VARCHAR(200),
+            topic_genre VARCHAR(32),
+            score NUMERIC(6,2) DEFAULT 0,
+            status VARCHAR(12) DEFAULT 'pending',
+            created_at DATETIME,
+            series_key VARCHAR(64),
+            lesson_order INTEGER,
+            syllabus_json TEXT,
+            tech_depth_score INTEGER
+        )"""
+    )
+    existing_cols = {row[1] for row in con.execute("PRAGMA table_info(hotspot_topic_bank)").fetchall()}
+    for col, ddl in (
+        ("series_key", "VARCHAR(64)"),
+        ("lesson_order", "INTEGER"),
+        ("syllabus_json", "TEXT"),
+        ("tech_depth_score", "INTEGER"),
+    ):
+        if col not in existing_cols:
+            con.execute(f"ALTER TABLE hotspot_topic_bank ADD COLUMN {col} {ddl}")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_bank_status_score ON hotspot_topic_bank(status, score DESC)")
+    con.commit()
 
 
 def used_external_ids(con: sqlite3.Connection) -> set[str]:
@@ -232,20 +350,25 @@ def harvest_hf_daily(
         upvotes = int(p.get("upvotes") or it.get("upvotes") or 0)
         gh_repo = str(p.get("githubRepo") or "").strip()
         pub_date = str(p.get("publishedAt") or it.get("publishedAt") or "")[:10] or dt.date.today().isoformat()
-        genre, hits = classify(f"{title} {summary[:400]}")
+        genre, hits = classify(f"{title} {summary[:500]}")
         if not genre:
-            genre = "架构与MoE"
+            genre = "模型架构与基础设计"
 
-        # 社区热度先验打分：基准 52 + upvotes 加成（最多 26）+ 官方代码库加成（14）+ 摘要加成（6）
-        score = round(min(98.0, 52.0 + min(26.0, upvotes * 0.65) + (14.0 if gh_repo else 0.0) + (6.0 if len(summary) >= 150 else 0.0)), 2)
+        score = round(
+            min(98.0, 52.0 + min(26.0, upvotes * 0.65) + (14.0 if gh_repo else 0.0) + (6.0 if len(summary) >= 150 else 0.0)),
+            2,
+        )
+        tech_depth = min(98, int(round(60 + hits * 6 + (12 if gh_repo else 0) + min(12, upvotes * 0.3))))
 
         if aid in existing:
             if not dry_run:
                 cur = con.execute(
                     "UPDATE hotspot_topic_bank SET score = CASE WHEN score < ? THEN ? ELSE score END, "
+                    "topic_genre = ?, "
+                    "tech_depth_score = CASE WHEN tech_depth_score IS NULL OR tech_depth_score < ? THEN ? ELSE tech_depth_score END, "
                     "abstract = CASE WHEN (abstract IS NULL OR length(abstract) < 120) AND length(?) >= 120 THEN ? ELSE abstract END "
                     "WHERE external_id = ? AND status = 'pending'",
-                    (score, score, summary, summary, aid),
+                    (score, score, genre, tech_depth, tech_depth, summary, summary, aid),
                 )
                 boosted += cur.rowcount
             continue
@@ -264,13 +387,14 @@ def harvest_hf_daily(
             score,
             "pending",
             now_str,
+            tech_depth,
         ))
 
     if not dry_run and inserted_rows:
         con.executemany(
             """INSERT OR IGNORE INTO hotspot_topic_bank
-            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at, tech_depth_score)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             inserted_rows,
         )
         con.commit()
@@ -287,7 +411,7 @@ def harvest_aihot_feed(
     max_items: int = 40,
     dry_run: bool = False,
 ) -> int:
-    """从本地已同步的 ai-feed.json 采集高分产品/模型发布/开源事件，丰富非论文选题多样性。"""
+    """从本地 ai-feed.json 严选具备架构/开源框架/系统机制细节的技术条目，剔除融资与纯产品公关稿。"""
     if not feed_path or not os.path.isfile(feed_path):
         log(f"aihot_feed_skip: file not found ({feed_path})")
         return 0
@@ -300,6 +424,7 @@ def harvest_aihot_feed(
     candidates = list(data.get("selected") or [])
     now_str = dt.datetime.now().isoformat(timespec="seconds")
     rows = []
+    rejected_pr = 0
     for it in candidates:
         if len(rows) >= max_items:
             break
@@ -321,11 +446,9 @@ def harvest_aihot_feed(
         orig_url = str(links.get("original") or links.get("aihot") or "").strip()
         if not orig_url or orig_url.lower() in seen:
             continue
-        # 若原文直链是 arXiv 论文，避免与 arXiv/HF 渠道重复
         m_ax = re.search(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})", orig_url)
         if m_ax and (m_ax.group(1) in seen or m_ax.group(1) in existing):
             continue
-        # 跳过无法稳定抓取的微信公众号/纯短视频/推文短链，优先博客/官方文档/GitHub/新闻站
         if any(dom in orig_url.lower() for dom in ("mp.weixin.qq.com", "youtube.com", "youtu.be", "bilibili.com", "x.com/", "twitter.com/")):
             continue
 
@@ -334,10 +457,17 @@ def harvest_aihot_feed(
         reason = re.sub(r"\s+", " ", str(it.get("reason") or "")).strip()
         if not title or len(summary) < 40:
             continue
+
+        ok, genre, hits = is_aihot_technical(title, summary, reason, orig_url)
+        if not ok:
+            rejected_pr += 1
+            continue
+
         src_name = str((it.get("source") or {}).get("name") or "AIHOT").strip()
         pub_date = str(it.get("publishedAt") or it.get("discoveredAt") or "")[:10] or dt.date.today().isoformat()
         abstract = f"{summary}\n推荐理由（{src_name}）：{reason}" if reason else f"{summary}（来源：{src_name}）"
         bank_score = round(min(97.0, 44.0 + ai_score * 0.58), 2)
+        tech_depth = min(96, int(round(58 + hits * 8 + max(0, ai_score - 75) * 0.6)))
 
         existing.add(ext_id)
         rows.append((
@@ -347,22 +477,144 @@ def harvest_aihot_feed(
             abstract[:3000],
             orig_url[:500],
             pub_date,
-            cat or "product",
-            "产品与开源生态",
+            cat or "tech",
+            genre,
             bank_score,
             "pending",
             now_str,
+            tech_depth,
         ))
 
     if not dry_run and rows:
         con.executemany(
             """INSERT OR IGNORE INTO hotspot_topic_bank
-            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at, tech_depth_score)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             rows,
         )
         con.commit()
-    log(f"aihot_feed scanned={len(candidates)} new={len(rows)} min_score={min_score}")
+    log(f"aihot_feed scanned={len(candidates)} new={len(rows)} rejected_non_tech={rejected_pr} min_score={min_score}")
+    return len(rows)
+
+
+def _fetch_github_readme(full_name: str, default_branch: str) -> str:
+    for fname in ("README.md", "readme.md"):
+        raw_url = f"https://raw.githubusercontent.com/{full_name}/{default_branch}/{fname}"
+        try:
+            text = get(raw_url, timeout=15)
+            if text and len(text.strip()) >= 200:
+                cleaned = re.sub(r"<[^>]+>", " ", text)
+                cleaned = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", cleaned)
+                cleaned = re.sub(r"\s+", " ", cleaned).strip()
+                return cleaned[:1600]
+        except Exception:
+            continue
+    return ""
+
+
+def harvest_github_radar(
+    con: sqlite3.Connection,
+    seen: set[str],
+    existing: set[str],
+    max_items: int = 25,
+    min_stars: int = 300,
+    dry_run: bool = False,
+) -> int:
+    """前沿开源框架雷达：采集近期活跃且 README 有实质工程内容的 AI Agent/推理/具身/RL 仓库。"""
+    since_date = (dt.date.today() - dt.timedelta(days=45)).isoformat()
+    headers = {"Accept": "application/vnd.github+json"}
+    gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if gh_token:
+        headers["Authorization"] = f"Bearer {gh_token}"
+
+    now_str = dt.datetime.now().isoformat(timespec="seconds")
+    rows = []
+    scanned = 0
+
+    for query_terms, fallback_genre in GITHUB_RADAR_QUERIES:
+        if len(rows) >= max_items:
+            break
+        q = f"({query_terms}) stars:>={min_stars} pushed:>={since_date}"
+        api_url = (
+            "https://api.github.com/search/repositories?"
+            + urllib.parse.urlencode({"q": q, "sort": "stars", "order": "desc", "per_page": "10"})
+        )
+        try:
+            payload = json.loads(get(api_url, timeout=20, headers=headers))
+            items = payload.get("items") or []
+        except Exception as exc:
+            log(f"github_radar_skip query={fallback_genre}: {str(exc)[:90]}")
+            continue
+
+        for repo in items:
+            if len(rows) >= max_items:
+                break
+            scanned += 1
+            if not isinstance(repo, dict):
+                continue
+            full_name = str(repo.get("full_name") or "").strip()
+            html_url = str(repo.get("html_url") or "").strip()
+            if not full_name or not html_url:
+                continue
+            if any(pat in full_name.lower() for pat in GITHUB_SKIP_NAME_PATTERNS):
+                continue
+            ext_id = f"gh:{full_name.lower()}"[:64]
+            if ext_id in existing or html_url.lower() in seen:
+                continue
+
+            desc = re.sub(r"\s+", " ", str(repo.get("description") or "")).strip()
+            topics = " ".join(str(t) for t in (repo.get("topics") or []))
+            stars = int(repo.get("stargazers_count") or 0)
+            lang = str(repo.get("language") or "").strip()
+            branch = str(repo.get("default_branch") or "main").strip()
+            pushed_at = str(repo.get("pushed_at") or "")[:10] or dt.date.today().isoformat()
+
+            if len(desc) < 25 or excluded(f"{full_name} {desc}"):
+                continue
+
+            readme_excerpt = _fetch_github_readme(full_name, branch)
+            if len(readme_excerpt) < 240:
+                continue
+
+            classify_text = f"{full_name} {desc} {topics} {readme_excerpt[:600]}"
+            genre, hits = classify(classify_text)
+            if hits == 0:
+                genre = fallback_genre
+
+            title = f"{full_name}: {desc}"[:300]
+            abstract = (
+                f"开源项目 {full_name}（Stars={stars}, Language={lang or 'N/A'}）：{desc}\n"
+                f"README 摘要：{readme_excerpt[:1200]}"
+            )[:3000]
+            score = round(min(96.0, 58.0 + min(24.0, stars / 400.0) + min(12.0, hits * 3.0)), 2)
+            tech_depth = min(96, int(round(66 + hits * 5 + min(12, stars / 600.0))))
+
+            existing.add(ext_id)
+            rows.append((
+                "github_radar",
+                ext_id,
+                title,
+                abstract,
+                html_url[:500],
+                pushed_at,
+                f"github:{lang or 'multi'},stars:{stars}"[:200],
+                genre,
+                score,
+                "pending",
+                now_str,
+                tech_depth,
+            ))
+        time.sleep(0.6)
+
+    if not dry_run and rows:
+        con.executemany(
+            """INSERT OR IGNORE INTO hotspot_topic_bank
+            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at, tech_depth_score)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+            rows,
+        )
+        con.commit()
+    log(f"github_radar scanned={scanned} new={len(rows)}")
     return len(rows)
 
 
@@ -399,7 +651,6 @@ def harvest_arxiv_lists(
             log(f"list {cat} {ym} items={len(items)} kept={added}")
             time.sleep(1)
 
-    # 按月份 + 分区均衡配额挑选（防止单一分区占 57% 淹没「训练与数据」等稀缺方向）
     by_month_genre: dict[tuple[str, str], list[tuple[int, str, str, str, str]]] = defaultdict(list)
     months_seen: set[str] = set()
     for aid, (title, genre, ym, cat, hits) in candidates.items():
@@ -409,7 +660,6 @@ def harvest_arxiv_lists(
     picked: dict[str, tuple[str, str, str, str, int]] = {}
     for ym in sorted(months_seen, reverse=True):
         month_picked = 0
-        # 1) 按目标占比为每个分区保留名额
         for genre, share in ARXIV_GENRE_SHARE.items():
             cap = max(8, int(round(per_month * share)))
             lst = by_month_genre.get((ym, genre), [])
@@ -418,7 +668,6 @@ def harvest_arxiv_lists(
                 if aid not in picked and month_picked < per_month:
                     picked[aid] = (title, g, ym, cat, hits)
                     month_picked += 1
-        # 2) 不足 per_month 时按剩余最高命中补齐
         if month_picked < per_month:
             rest = []
             for genre in GENRES:
@@ -450,11 +699,12 @@ def harvest_arxiv_lists(
         freshness = max(0.0, 40.0 - months_ago * 6.0)
         kw = min(30.0, hits * 10.0)
         has_abs = 10.0 if len(abstract) >= 150 else 0.0
-        cat_w = 12.0 if cat in ("cs.LG", "cs.CL", "cs.AI") else 8.0
+        cat_w = 12.0 if cat in ("cs.LG", "cs.CL", "cs.AI", "cs.RO") else 8.0
         score = round(freshness + kw + has_abs + cat_w, 2)
+        tech_depth = min(95, int(round(52 + hits * 8 + (12 if len(abstract) >= 200 else 0))))
         rows.append((
             "arxiv_list", aid, title[:300], abstract, f"https://arxiv.org/abs/{aid}",
-            date or f"{ym}-01", cat, genre, score, "pending", now_str,
+            date or f"{ym}-01", cat, genre, score, "pending", now_str, tech_depth,
         ))
         if len(rows) % 100 == 0:
             log(f"enriched {len(rows)} last={aid}")
@@ -462,8 +712,8 @@ def harvest_arxiv_lists(
     if not dry_run and rows:
         con.executemany(
             """INSERT OR IGNORE INTO hotspot_topic_bank
-            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+            (source, external_id, title, abstract, url, published_date, categories, topic_genre, score, status, created_at, tech_depth_score)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
             rows,
         )
         con.commit()
@@ -473,35 +723,23 @@ def harvest_arxiv_lists(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--db", default="", help="SQLite 数据库路径（默认读 BLOG_DB_PATH）")
     ap.add_argument("--months", type=int, default=6)
     ap.add_argument("--max-abstracts", type=int, default=1200)
     ap.add_argument("--per-month", type=int, default=250)
-    ap.add_argument("--sources", default="arxiv,hf,aihot", help="逗号分隔：arxiv,hf,aihot")
+    ap.add_argument("--sources", default="arxiv,hf,aihot,github", help="逗号分隔：arxiv,hf,aihot,github")
     ap.add_argument("--aihot-feed", default=DEFAULT_AIHOT_FEED)
     ap.add_argument("--aihot-min-score", type=int, default=76)
+    ap.add_argument("--github-max-items", type=int, default=25)
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
+    db_path = args.db or os.environ.get("BLOG_DB_PATH", DB)
     sources = {s.strip().lower() for s in args.sources.split(",") if s.strip()}
 
-    con = sqlite3.connect(DB, timeout=30)
+    con = sqlite3.connect(db_path, timeout=30)
     con.execute("PRAGMA busy_timeout=15000")
-    con.execute("""CREATE TABLE IF NOT EXISTS hotspot_topic_bank (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        source VARCHAR(16) NOT NULL,
-        external_id VARCHAR(64) NOT NULL UNIQUE,
-        title VARCHAR(300) NOT NULL,
-        abstract TEXT,
-        url VARCHAR(500),
-        published_date DATE,
-        categories VARCHAR(200),
-        topic_genre VARCHAR(32),
-        score NUMERIC(6,2) DEFAULT 0,
-        status VARCHAR(12) DEFAULT 'pending',
-        created_at DATETIME
-    )""")
-    con.execute("CREATE INDEX IF NOT EXISTS ix_bank_status_score ON hotspot_topic_bank(status, score DESC)")
-    con.commit()
+    _ensure_bank_schema(con)
 
     seen = used_external_ids(con)
     existing = {r[0] for r in con.execute("SELECT external_id FROM hotspot_topic_bank")}
@@ -514,6 +752,12 @@ def main() -> int:
             con, seen, existing,
             feed_path=args.aihot_feed,
             min_score=args.aihot_min_score,
+            dry_run=args.dry_run,
+        )
+    if "github" in sources:
+        harvest_github_radar(
+            con, seen, existing,
+            max_items=args.github_max_items,
             dry_run=args.dry_run,
         )
     if "arxiv" in sources:

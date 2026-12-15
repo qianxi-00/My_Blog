@@ -157,6 +157,9 @@ def _normalize_sort(sort: Optional[str]) -> str:
         "featured": "hottest",
         "top": "hottest",
         "top3": "hottest",
+        "lesson": "lesson",
+        "lesson_order": "lesson",
+        "order": "lesson",
     }
     return mapping.get(value, "latest")
 
@@ -560,12 +563,14 @@ async def list_hot_topics(
     to_date: Optional[date] = None,
     primary_category: Optional[str] = None,
     topic_tag: Optional[str] = None,
+    series_key: Optional[str] = None,
     sort: Optional[str] = None,
     admin_mode: bool = False,
 ):
     normalized_page = max(1, page)
     normalized_page_size = max(1, min(page_size or HOTSPOT_PAGE_SIZE_DEFAULT, HOTSPOT_PAGE_SIZE_MAX))
     normalized_sort = _normalize_sort(sort)
+    normalized_series_key = (series_key or "").strip() or None
 
     # 仅投影 HotTopic.id 以 100% 命中复合覆盖索引，避免扫主表大行
     base_query = select(HotTopic.id)
@@ -606,6 +611,8 @@ async def list_hot_topics(
         base_query = base_query.where(HotTopic.primary_category == primary_category.strip())
     if topic_tag:
         base_query = base_query.where(HotTopic.topic_tag == topic_tag.strip())
+    if normalized_series_key:
+        base_query = base_query.where(HotTopic.series_key == normalized_series_key)
 
     if requires_dedup:
         base_query = base_query.group_by(HotTopic.id)
@@ -616,6 +623,12 @@ async def list_hot_topics(
             HotTopic.heat_score.desc(),
             HotTopic.published_at.desc(),
             HotTopic.id.desc(),
+        )
+    elif normalized_sort == "lesson" or (normalized_series_key and normalized_sort == "latest"):
+        # 专栏学习模式严格按讲次升序排列（第 1 讲 → 末讲）
+        ordered_ids_query = base_query.order_by(
+            func.coalesce(HotTopic.lesson_order, 999999).asc(),
+            HotTopic.id.asc(),
         )
     else:
         # "latest" 按 **created_at**（真实写作时间）排，不用 published_at。
@@ -656,6 +669,11 @@ async def list_hot_topics(
                 HotTopic.status,
                 HotTopic.primary_category,
                 HotTopic.topic_tag,
+                HotTopic.series_key,
+                HotTopic.series_title,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+                HotTopic.review_score,
                 HotTopic.published_at,
                 HotTopic.article_id,
                 HotTopic.created_at,
@@ -672,6 +690,150 @@ async def list_hot_topics(
     ordered_items = [items_by_id[item_id] for item_id in page_ids if item_id in items_by_id]
 
     return ordered_items, int(total)
+
+
+async def build_series_info(db: AsyncSession, topic: HotTopic) -> Optional[Dict[str, Any]]:
+    """构造所属教学专栏的目录、进度与上一讲/下一讲导航数据。"""
+    series_key = (getattr(topic, "series_key", None) or "").strip()
+    if not series_key:
+        return None
+
+    rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+            )
+            .where(HotTopic.status == "published")
+            .where(HotTopic.series_key == series_key)
+            .order_by(func.coalesce(HotTopic.lesson_order, 999999).asc(), HotTopic.id.asc())
+        )
+    ).all()
+
+    lessons = [
+        {
+            "id": int(r.id),
+            "title": r.title,
+            "slug": r.slug,
+            "lesson_order": r.lesson_order,
+            "difficulty_level": r.difficulty_level,
+        }
+        for r in rows
+    ]
+
+    track_meta = None
+    try:
+        from .hotspot_pipeline.curriculum_catalog import get_track_meta
+
+        track_meta = get_track_meta(series_key)
+    except Exception:
+        track_meta = None
+
+    series_title = (
+        (track_meta or {}).get("series_title")
+        or getattr(topic, "series_title", None)
+        or series_key
+    )
+    total_lessons = int((track_meta or {}).get("total_lessons") or len(lessons))
+    if len(lessons) > total_lessons:
+        total_lessons = len(lessons)
+
+    prev_lesson: Optional[Dict[str, Any]] = None
+    next_lesson: Optional[Dict[str, Any]] = None
+    current_idx = next((idx for idx, item in enumerate(lessons) if item["id"] == topic.id), None)
+    if current_idx is not None:
+        if current_idx > 0:
+            prev_lesson = lessons[current_idx - 1]
+        if current_idx + 1 < len(lessons):
+            next_lesson = lessons[current_idx + 1]
+    elif getattr(topic, "lesson_order", None) is not None and lessons:
+        cur_order = int(topic.lesson_order)
+        for item in lessons:
+            item_order = item.get("lesson_order")
+            if item_order is None:
+                continue
+            if item_order < cur_order:
+                prev_lesson = item
+            elif item_order > cur_order and next_lesson is None:
+                next_lesson = item
+
+    return {
+        "series_key": series_key,
+        "series_title": series_title,
+        "total_lessons": total_lessons,
+        "published_count": len(lessons),
+        "current_order": getattr(topic, "lesson_order", None),
+        "lessons": lessons,
+        "prev_lesson": prev_lesson,
+        "next_lesson": next_lesson,
+    }
+
+
+async def resolve_related_hotspots(db: AsyncSession, topic: HotTopic) -> List[Dict[str, Any]]:
+    """从 topic.related_ids_json 安全解析并拉取站内已发布的延伸实战热点。"""
+    import json
+
+    raw = getattr(topic, "related_ids_json", None)
+    if not raw:
+        return []
+
+    parsed: Any = raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except Exception:
+            return []
+
+    if isinstance(parsed, dict):
+        parsed = parsed.get("related_ids") or parsed.get("ids") or []
+    if not isinstance(parsed, list):
+        return []
+
+    ordered_ids: List[int] = []
+    seen: set[int] = set()
+    for entry in parsed:
+        candidate = entry.get("id") if isinstance(entry, dict) else entry
+        try:
+            tid = int(candidate)
+        except (TypeError, ValueError):
+            continue
+        if tid <= 0 or tid == topic.id or tid in seen:
+            continue
+        seen.add(tid)
+        ordered_ids.append(tid)
+        if len(ordered_ids) >= 8:
+            break
+
+    if not ordered_ids:
+        return []
+
+    rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+            )
+            .where(HotTopic.status == "published")
+            .where(HotTopic.id.in_(ordered_ids))
+        )
+    ).all()
+    by_id = {
+        int(r.id): {
+            "id": int(r.id),
+            "title": r.title,
+            "slug": r.slug,
+            "primary_category": r.primary_category,
+            "topic_tag": r.topic_tag,
+        }
+        for r in rows
+    }
+    return [by_id[tid] for tid in ordered_ids if tid in by_id]
 
 
 async def get_hot_topic_body(db: AsyncSession, topic_id: int) -> Optional[HotTopicBody]:

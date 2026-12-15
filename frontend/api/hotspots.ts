@@ -8,7 +8,7 @@ import {
 } from '../utils/swrCache';
 
 export type HotspotStatus = 'draft' | 'published' | 'hidden';
-export type HotspotSort = 'latest' | 'hottest';
+export type HotspotSort = 'latest' | 'hottest' | 'lesson';
 
 export interface TocItem {
   id: string;
@@ -20,6 +20,56 @@ export interface AdjacentHotspotItem {
   id: number;
   title: string;
   slug?: string;
+}
+
+export interface SeriesLessonItem {
+  id: number;
+  title: string;
+  slug: string;
+  lesson_order?: number | null;
+  difficulty_level?: string | null;
+}
+
+export interface SeriesInfo {
+  series_key: string;
+  series_title: string;
+  total_lessons: number;
+  published_count: number;
+  current_order?: number | null;
+  lessons: SeriesLessonItem[];
+  prev_lesson?: SeriesLessonItem | null;
+  next_lesson?: SeriesLessonItem | null;
+}
+
+export interface RelatedHotspotItem {
+  id: number;
+  title: string;
+  slug: string;
+  primary_category?: string | null;
+  topic_tag?: string | null;
+}
+
+export interface LearningPath {
+  series_key: string;
+  title: string;
+  subtitle?: string | null;
+  description?: string | null;
+  difficulty_level?: string | null;
+  beginner_friendly?: boolean;
+  primary_category?: string | null;
+  total_lessons: number;
+  published_count: number;
+  completed: boolean;
+  lessons: SeriesLessonItem[];
+}
+
+export interface LearningPathOverview {
+  phase: string;
+  total_tracks: number;
+  total_lessons: number;
+  published_lessons: number;
+  phase1_completed: boolean;
+  tracks: LearningPath[];
 }
 
 export interface HotTopicSource {
@@ -44,6 +94,11 @@ export interface HotTopicListItem {
   primary_category?: string;
   /** 十六期：LLM 归一主题标签（归档页按主题分组用） */
   topic_tag?: string | null;
+  series_key?: string | null;
+  series_title?: string | null;
+  lesson_order?: number | null;
+  difficulty_level?: string | null;
+  review_score?: number | null;
   published_at?: string;
   article_id?: number;
   source_count: number;
@@ -66,6 +121,10 @@ export interface HotTopicDetail extends HotTopicListItem {
   /** 内嵌上一篇（更新的已发布热点）与下一篇（更早的已发布热点） */
   prev?: AdjacentHotspotItem | null;
   next?: AdjacentHotspotItem | null;
+  /** 教学专栏上下文与目录 */
+  series_info?: SeriesInfo | null;
+  /** 站内关联历史好文 */
+  related_hotspots?: RelatedHotspotItem[];
   key_points_json?: Record<string, unknown>;
   created_at: string;
   updated_at: string;
@@ -138,6 +197,7 @@ export interface HotspotListParams {
   search?: string;
   tag?: string;
   topic_tag?: string;
+  series_key?: string;
   source?: string;
   source_type?: string;
   topic_date?: string;
@@ -171,6 +231,18 @@ export const getHotspots = async (params: HotspotListParams = {}): Promise<Pagin
 
   const response = await api.get('/hotspots', { params: query });
   return response.data;
+};
+
+/** 获取一期 AI 系统教学路径与各专栏发布进度 */
+export const getLearningPaths = async (): Promise<LearningPathOverview> => {
+  return swrFetch<LearningPathOverview>(
+    'hotspots:paths:phase1',
+    async () => {
+      const response = await api.get('/hotspots/paths');
+      return response.data as LearningPathOverview;
+    },
+    3 * 60 * 1000,
+  );
 };
 
 /**

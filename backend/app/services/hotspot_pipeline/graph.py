@@ -31,11 +31,11 @@ import yaml
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from ...core.config import settings
 from ...core.database import async_session_maker
-from ...models.hot_topic import HotTopic, HotTopicSource
+from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
 from .prompts import (
     BULK_REVIEWER_SYSTEM_PROMPT,
     GROK_DEFAULT_MAX_TOKENS,
@@ -114,13 +114,14 @@ class PipelineState(TypedDict):
     # 二十三期 harness 中间态（老图不用这几个字段，TypedDict 允许缺省）
     plan: dict  # 规划层产物：目标/todolist/章节大纲/配图计划
     section_results: list[dict]  # 执行层产物：每节 {heading, md, chars}
+    polish_pending: bool  # True = 满轮次 75-84 分转入待精修池，不发布
     hotspot_id: int | None
     failed_reason: str
     log: Annotated[list[str], operator.add]
 
 # 高产档运行上下文：PipelineState 没有 bulk_topic / publish_at 这两个键，
 # 塞进 initial state 会被 LangGraph 按 schema 丢掉（实测计划层拿到空 topic）。
-# 使用 ContextVar 隔离每个 asyncio Task：4 个并发 worker 互不覆盖，
+# 使用 ContextVar 隔离每个 asyncio Task：并发 worker 互不覆盖，
 # 同时保持 dict 接口（RUN_CTX.get / [] / clear）100% 向后兼容。
 _RUN_CTX_VAR: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "hotspot_pipeline_run_ctx", default=None
@@ -165,22 +166,19 @@ class _ContextDict(MutableMapping[str, Any]):
 
 
 RUN_CTX: _ContextDict = _ContextDict()
-# 高产档（bulk）调参：产量优先，但保留分数与结构硬底线。
-# 精品档（默认）仍用 MIN_REVIEW_SCORE / MAX_REVISION_ROUNDS / MAX_RESEARCH_TOOL_CALLS。
-# 注意 revision_round 在每次 review 节点结束时递增（首审后=1）：
-# max_revision=2 表示首审若 revise 且 <80 分，允许触发 1 轮局部章节精修（patch_sections），
-# 二审若仍未到 80 分再按 fallback_score=76 兜底发布，避免局部精修机制 0% 触发。
+# v2 深度质量档（bulk / curriculum / polish）：
+# 彻底取消 76 分带病兜底直发，硬门槛提至 85 分，最多 3 轮审稿回修；
+# 满轮次仍 75-84 分则转入 polish_queue（hotspot_rework_jobs），< 75 分触发清盘重跑。
 BULK_PROFILE = {
-    "min_score": 80,
-    "max_revision": 2,
-    "fallback_score": 76,
-    "research_calls": 14,
+    "min_score": 85,
+    "max_revision": 3,
+    "research_calls": 8,
 }
 
 
 def _profile() -> dict:
-    """当前任务档位参数（bulk=高产档，否则精品档）。"""
-    if RUN_CTX.get("profile") == "bulk":
+    """当前任务档位参数（bulk/curriculum/polish=v2 85 分严格档，否则兼容常规档）。"""
+    if RUN_CTX.get("profile") in ("bulk", "curriculum", "polish"):
         return BULK_PROFILE
     return {
         "min_score": MIN_REVIEW_SCORE,
@@ -195,18 +193,11 @@ def _profile() -> dict:
 
 
 def _llm(temperature: float = 0.0, max_tokens: int = GROK_DEFAULT_MAX_TOKENS) -> ChatOpenAI:
-    """流水线专用模型链路：step-5-preview @ stepfun step_plan 渠道。
+    """流水线专用模型链路（容器 env PIPELINE_API_BASE/KEY/MODEL，走 magpie 路由组）。
 
-    独立 PIPELINE_* 配置（runtime.env 注入），不占 A-RAG 的 OPENAI_*（grok）链路。
+    独立 PIPELINE_* 配置（runtime.env 注入），不占 A-RAG 的 OPENAI_* 链路。
     显式断言：key 缺失直接炸——ChatOpenAI 在 api_key=None 时会静默 fallback 到
-    环境变量 OPENAI_API_KEY（那是 grok 的 key），拿 grok key 打 stepfun 必 401，
-    错误信息还非常有误导性。宁可启动即失败，不带病跑。
-
-    超时（二十四期末调）：写作本来就是慢活——规划层要读论文全文（一次
-    fetch_paper 就几十万字符），章节层一次要吐 800-1000 汉字的技术正文，
-    step-5-preview 在 step_plan 渠道实测单次调用 2-5 分钟不罕见。
-    900s 时偶发 'read operation timed out' 把整轮 run 打挂。放宽到 1500s
-    （25 分钟）仍低于 cron 间隔，不会挤掉下一轮。
+    环境变量 OPENAI_API_KEY，宁可启动即失败，不带病跑。
     """
     if not settings.PIPELINE_API_KEY:
         raise RuntimeError(
@@ -218,9 +209,44 @@ def _llm(temperature: float = 0.0, max_tokens: int = GROK_DEFAULT_MAX_TOKENS) ->
         model=settings.PIPELINE_MODEL,
         temperature=temperature,
         max_tokens=max_tokens,
-        timeout=1500,  # 25 分钟：读论文全文/写 800+ 字章节都够（实测 900s 曾超时）
+        timeout=1500,  # 25 分钟：读论文全文/写 800+ 字章节都够
         max_retries=2,
     )
+
+
+async def ainvoke_llm_guarded(
+    llm: Any,
+    messages: Any,
+    *,
+    attempts: int = 4,
+    label: str = "llm",
+) -> Any:
+    """全流水线统一的全局 LLM 信号量守卫（严格遵守 HOTSPOT_LLM_CONCURRENCY <= 8）。
+
+    429/限流/超时均先释放信号量再退避重试，避免占着槽位空等导致并发死锁。
+    """
+    from .writer import get_global_llm_semaphore
+
+    sem = get_global_llm_semaphore()
+    last_exc: Exception | None = None
+    max_try = max(1, int(attempts))
+    for i in range(max_try):
+        try:
+            async with sem:
+                return await llm.ainvoke(messages)
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if i >= max_try - 1:
+                raise
+            msg = str(exc)
+            low = msg.lower()
+            if "429" in msg or "rate_limit" in low or "concurrency" in low or "timeout" in low or "timed out" in low:
+                wait = min(60, 5 * (2 ** i))
+                _log(f"{label} 限流/超时（{msg[:60]}）——释放信号量 {wait}s 后重试({i + 2}/{max_try})")
+                await asyncio.sleep(wait)
+                continue
+            raise
+    raise last_exc  # type: ignore[misc]
 
 
 def _extract_json(text: str) -> dict:
@@ -423,7 +449,13 @@ async def pick_topic(state: PipelineState) -> dict:
         candidates_raw = await search_aihot.ainvoke({"category": ""})
         prompt = TOPIC_PICK_PROMPT.format(candidates=candidates_raw, recent_titles=recent_titles)
 
-    result = _extract_json(_llm(temperature=0.3).invoke(prompt).content)
+    resp = await ainvoke_llm_guarded(
+        _llm(temperature=0.3),
+        [HumanMessage(content=prompt)],
+        attempts=3,
+        label="pick_topic",
+    )
+    result = _extract_json(resp.content if isinstance(resp.content, str) else str(resp.content))
     topic = result.get("topic", "")
     _log(f"选题: {topic}（{result.get('primary_category', '?')}）")
     return {
@@ -448,15 +480,19 @@ async def research(state: PipelineState) -> dict:
     model_with_tools = _llm(temperature=0.2).bind_tools(RESEARCH_TOOLS)
 
     intro = "开始收集资料。"
+    extra_hints = state.get("research_hints") or ""
     if prefetched:
         already = "\n".join(
             f"- {s.get('name', '?')} ({s.get('url')})" for s in prefetched[:8]
         )
         intro = (
-            "系统已并行预抓取到以下一手来源（无需重复抓取相同 URL，请仅针对剩余缺口补充检索）：\n"
+            "系统已并行预抓取到以下一手来源（无需重复抓取相同 URL，请用 web_search / fetch_url / search_github / search_blog_history 补充跨源基准、代码实现细节与站内关联好文）：\n"
             + already
+            + (f"\n\n推荐检索线索：\n{extra_hints}" if extra_hints else "")
             + "\n\n请补充缺失角度的资料后直接输出完整 sources JSON。"
         )
+    elif extra_hints:
+        intro = f"请优先围绕以下线索调用 web_search / search_github / fetch_url / search_blog_history 收集一手资料：\n{extra_hints}\n\n收集够后输出完整 sources JSON。"
     messages: list[Any] = [SystemMessage(content=system), HumanMessage(content=intro)]
 
     async def _run_tool_call(call: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -471,7 +507,12 @@ async def research(state: PipelineState) -> dict:
 
     tool_calls_made = 0
     while tool_calls_made < max_calls:
-        resp = await model_with_tools.ainvoke(messages)
+        resp = await ainvoke_llm_guarded(
+            model_with_tools,
+            messages,
+            attempts=3,
+            label="research",
+        )
         messages.append(resp)
         calls = getattr(resp, "tool_calls", None) or []
         if not calls:
@@ -490,14 +531,17 @@ async def research(state: PipelineState) -> dict:
         getattr(last, "content", "")
     )
     if needs_summary:
-        summary = await _llm(temperature=0.2).ainvoke(
+        summary = await ainvoke_llm_guarded(
+            _llm(temperature=0.2),
             messages
             + [
                 HumanMessage(
                     content="资料收集阶段到此为止（工具调用已达上限或尚未汇总）。"
                     "请立即基于以上材料输出 sources JSON，禁止再调用任何工具。"
                 )
-            ]
+            ],
+            attempts=3,
+            label="research-summary",
         )
         messages.append(summary)
 
@@ -517,7 +561,8 @@ async def research(state: PipelineState) -> dict:
     # 仍空则程序化从 ToolMessage 里抽 URL 兜底——绝不给 write 空手。
     if not sources:
         _log("检索汇总为空，触发强约束二次总结")
-        retry = await _llm(temperature=0.0).ainvoke(
+        retry_resp = await ainvoke_llm_guarded(
+            _llm(temperature=0.0),
             messages
             + [
                 HumanMessage(
@@ -525,10 +570,12 @@ async def research(state: PipelineState) -> dict:
                     "必须包含你在工具结果里实际见过的每一份来源（至少 3 份），"
                     "每份含 name/url/kind/facts。sources 为空数组=任务失败。"
                 )
-            ]
+            ],
+            attempts=3,
+            label="research-retry",
         )
         try:
-            sources = _extract_json(retry.content).get("sources") or []
+            sources = _extract_json(retry_resp.content).get("sources") or []
         except ValueError as exc:
             _log(f"二次总结仍不是合法 JSON（{exc}）")
             sources = []
@@ -582,7 +629,19 @@ async def research(state: PipelineState) -> dict:
         _aid = str((RUN_CTX.get("bulk_topic") or {}).get("external_id") or "")
         _have = {str(s.get("url") or "") for s in sources}
         _extra: list[dict] = []
-        if _title:
+        if _title and "web_search" in RESEARCH_TOOLS_BY_NAME:
+            try:
+                _ws = await RESEARCH_TOOLS_BY_NAME["web_search"].ainvoke({"query": _title})
+                for _u in re.findall(r"https?://[^\s)>\]}\"']+", str(_ws)):
+                    if _u in _have or "localhost" in _u:
+                        continue
+                    _have.add(_u)
+                    _extra.append({"name": _u.split("/")[2][:60], "url": _u, "kind": "community", "facts": ["全网技术检索补充来源"]})
+                    if len(sources) + len(_extra) >= 4:
+                        break
+            except Exception as _exc:  # noqa: BLE001
+                _log(f"补检索 web_search 失败: {str(_exc)[:80]}")
+        if _title and len(sources) + len(_extra) < 4:
             try:
                 _gh = await RESEARCH_TOOLS_BY_NAME["search_github"].ainvoke({"query": _title})
                 for _u in re.findall(r"https://github\.com/[\w.\-]+/[\w.\-]+", str(_gh)):
@@ -594,7 +653,7 @@ async def research(state: PipelineState) -> dict:
                         break
             except Exception as _exc:  # noqa: BLE001
                 _log(f"补检索 GitHub 失败: {str(_exc)[:80]}")
-        if _aid and len(sources) + len(_extra) < 4:
+        if _aid and re.fullmatch(r"\d{4}\.\d{4,5}", _aid) and len(sources) + len(_extra) < 4:
             _hf = f"https://huggingface.co/papers/{_aid}"
             if _hf not in _have:
                 try:
@@ -650,9 +709,13 @@ async def write(state: PipelineState) -> dict:
             + REVISION_INSTRUCTION.format(review_notes=instruction, draft_md=state.get("draft_md", ""))
         )
 
-    draft = _llm(temperature=0.7).invoke(
-        [SystemMessage(content=base), HumanMessage(content="请输出完整文章。")]
-    ).content
+    resp = await ainvoke_llm_guarded(
+        _llm(temperature=0.7),
+        [SystemMessage(content=base), HumanMessage(content="请输出完整文章。")],
+        attempts=3,
+        label="write",
+    )
+    draft = resp.content if isinstance(resp.content, str) else str(resp.content)
     _log(f"稿件产出: {_chinese_chars(_parse_frontmatter(draft)[1])} 汉字（第 {round_ + 1} 稿）")
     return {"draft_md": draft, "log": [f"写作产出第 {round_ + 1} 稿"]}
 
@@ -669,13 +732,27 @@ async def check_mermaid(state: PipelineState) -> dict:
     fm, body = _parse_frontmatter(draft)
     errors: list[str] = []
 
+    plan = state.get("plan") or {}
+    is_legacy_rework_file = bool(state.get("rework_file")) and not RUN_CTX.get("target_hotspot_id")
+    is_v2 = (
+        not is_legacy_rework_file
+        and (
+            RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
+            or bool(plan.get("_bulk"))
+            or bool(plan.get("_curriculum"))
+            or bool(plan.get("blueprint"))
+        )
+    )
+    min_chars = 4800 if is_v2 else MIN_BODY_CHARS
+    min_imgs = 2 if is_v2 else 1
+    min_img_plus_table = 4 if is_v2 else 3
+
     # 闸 1：mermaid 白名单结构校验
     errors += validate_mermaid_blocks(draft)
 
-    # 闸 2：表格与 mermaid 数量（四十三期：千禧要求"图表再多一点"）
+    # 闸 2：表格与 mermaid 数量
     import re as _re
-    # 只数"表头行 + 分隔行"组成的真表格（旧正则会把 --- 分隔线也数进来，
-    # 导致审稿说"只有 1 个表"而程序闸认为有 3 个）
+    # 只数"表头行 + 分隔行"组成的真表格
     table_count = len(_re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
     mermaid_count = len(_re.findall(r"```mermaid", draft))
     if table_count < 2:
@@ -683,57 +760,50 @@ async def check_mermaid(state: PipelineState) -> dict:
     if mermaid_count < 2:
         errors.append(f"mermaid 图只有 {mermaid_count} 个，需至少 2 个（机制/流程/架构用图表达）")
 
-    # 闸 3：正文字数程序化硬闸（审稿 LLM 实测放水：5368 字打 93 分——
-    # 字数这种可计算指标必须代码判，不依赖 LLM 自觉）。
-    # 二十四期：目标由规划层按选题丰度动态定（plan.target_chars），
-    # 程序只守 4500 硬底——固定 6000 会让"选题本就撑不到 6000"的稿子
-    # 反复回修直到超轮落 failed。
+    # 闸 3：正文字数程序化硬闸（v2 深度稿硬底 4800，兼容旧档 4500）
     chars = _chinese_chars(body)
-    plan = state.get("plan") or {}
     want = int(plan.get("target_chars") or DEFAULT_TARGET_CHARS)
-    want = max(MIN_BODY_CHARS, min(want, 9000))  # 夹在 [4500, 9000]
-    if chars < MIN_BODY_CHARS:
+    want = max(min_chars, min(want, 9000))
+    if chars < min_chars:
         errors.append(
-            f"正文中文字数 {chars} < 硬底 {MIN_BODY_CHARS}（不含 frontmatter/表格/代码块），"
-            f"需扩写约 {MIN_BODY_CHARS - chars} 字——在保持结构的前提下加深核心拆解与横向对比"
+            f"正文中文字数 {chars} < 硬底 {min_chars}（不含 frontmatter/表格/代码块），"
+            f"需扩写约 {min_chars - chars} 字——在保持结构的前提下加深具体实例推演与横向对比"
         )
     elif chars < want * 0.9:
-        # 未达动态目标但不低于硬底：提示性偏差，交审稿权衡（不直接判死，
-        # 避免"差 200 字"这种小事又触发一轮整篇重写）
-        _log(f"字数 {chars} 未达动态目标 {want}（高于硬底 {MIN_BODY_CHARS}，交审稿判）")
+        _log(f"字数 {chars} 未达动态目标 {want}（高于硬底 {min_chars}，交审稿判）")
 
-    # 闸 4（二十二期）：标题长度——41-47 字的"主标题：副标题补充"式标题
-    # 在详情页视觉压迫过强（text-5xl 黑体时代尤甚），千禧拍板"标题别搞太长"。
-    # 程序挡 32+；28-32 灰色区交审稿把关。
+    # 闸 4：标题长度（上限 32 字）
     title = str(fm.get("title") or "").strip()
     if not title:
-        # 空标题必须挡死（实测 10-15：规划层丢了 title，闸只判长度所以
-        # "标题 0 字"被判通过，带着空标题一路到审稿）。这是发布必需字段。
         errors.append("frontmatter 缺 title（标题是发布必需字段，不能为空）")
     elif len(title) > MAX_TITLE_CHARS:
         errors.append(
             f"标题 {len(title)} 字 > 上限 {MAX_TITLE_CHARS}——删掉'主标题：副标题补充'式冗余，"
-            f"一句话说清技术主题（≤28 字），细节移到 summary/导语"
+            f"一句话说清技术主题（≤28 字），细节移到 summary/开篇"
         )
 
-    # 闸 5（2026-12 口径）：图片至少 1 张，且图片 + 表格合计至少 3 个
+    # 闸 5（v2 口径）：图片 >= 2 张，且图片 + 表格 >= 4（旧档保持 >=1 与 >=3 兼容）
     img_count = len(_re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
-    if img_count < 1:
-        errors.append("正文没有配图：图片至少 1 张（论文原图 / 自绘图任一均可）")
-    if img_count + table_count < 3:
+    if img_count < min_imgs:
+        if img_count == 0:
+            errors.append(f"正文没有配图：图片至少 {min_imgs} 张（论文原图 / 自绘 SVG 信息图任一均可）")
+        else:
+            errors.append(f"正文配图只有 {img_count} 张，需至少 {min_imgs} 张（论文原图 + 自绘架构/实例推演 SVG）")
+    if img_count + table_count < min_img_plus_table:
         errors.append(
             f"图片 {img_count} 张 + 表格 {table_count} 张 = {img_count + table_count}，"
-            "需合计至少 3 个（图和表都算数）"
+            f"需合计至少 {min_img_plus_table} 个（图和表都算数）"
         )
     status = "通过" if not errors else f"失败 {len(errors)} 处"
-    _log(f"结构校验（mermaid {mermaid_count}/表格 {table_count}/图片 {img_count}/字数 {chars}/标题 {len(title)}）: {status}")
+    _log(
+        f"结构校验（mermaid {mermaid_count}/表格 {table_count}/图片 {img_count}>={min_imgs}"
+        f"/字数 {chars}>={min_chars}/标题 {len(title)}）: {status}"
+    )
     update: dict = {
         "draft_md": draft,
         "mermaid_errors": errors,
         "log": [f"结构校验 {status}（字数 {chars}）"],
     }
-    # 结构闸失败计入 structure_round 独立预算（与审稿 revision_round 分池——
-    # 共池时字数扩写吃光预算，审稿 revise 直接超轮冤杀稿件，dry-run 实测教训）
     if errors:
         update["structure_round"] = state.get("structure_round", 0) + 1
     return update
@@ -756,34 +826,53 @@ def _route_after_mermaid(state: PipelineState) -> Literal["write", "review", "re
 
 
 async def review(state: PipelineState) -> dict:
-    # 审稿调用带退避重试：二十三期实测章节并发写完后立刻审稿会撞渠道并发
-    # 上限（429），审稿一挂整篇白跑——必须自己扛住重试
-    from .writer import get_global_llm_semaphore
-
-    is_bulk = RUN_CTX.get("profile") == "bulk" or state.get("mode") == "bulk"
+    # 审稿调用统一走全局信号量守卫，防止与写作并发突破 <= 8 上限
+    plan = state.get("plan") or {}
+    is_bulk = (
+        RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
+        or state.get("mode") in ("bulk", "curriculum", "polish")
+        or bool(plan.get("_bulk"))
+        or bool(plan.get("blueprint"))
+    )
     reviewer_prompt = BULK_REVIEWER_SYSTEM_PROMPT if is_bulk else REVIEWER_SYSTEM_PROMPT
-    sem = get_global_llm_semaphore()
+
+    # 传递动态蓝图与教学路线上下文给审稿 Agent，避免误套八股结构并严格把关纯小白教学可读性
+    ctx_parts: list[str] = []
+    bp = str(plan.get("blueprint") or "").strip()
+    sk = str(plan.get("series_key") or (RUN_CTX.get("bulk_topic") or {}).get("series_key") or "").strip()
+    diff = str(plan.get("difficulty_level") or (RUN_CTX.get("bulk_topic") or {}).get("difficulty_level") or "").strip()
+    if bp:
+        ctx_parts.append(f"blueprint={bp}")
+    if sk:
+        ctx_parts.append(f"series_key={sk}")
+    if diff:
+        ctx_parts.append(f"difficulty_level={diff}")
+    review_payload = (
+        f"[审稿上下文: {', '.join(ctx_parts)}]\n\n{state['draft_md']}"
+        if ctx_parts
+        else state["draft_md"]
+    )
 
     content: str = ""
     last_exc: Exception | None = None
     for attempt in range(4):
         try:
-            async with sem:
-                resp = await _llm(temperature=0).ainvoke(
-                    [
-                        SystemMessage(content=reviewer_prompt),
-                        HumanMessage(content=state["draft_md"]),
-                    ]
-                )
+            resp = await ainvoke_llm_guarded(
+                _llm(temperature=0),
+                [
+                    SystemMessage(content=reviewer_prompt),
+                    HumanMessage(content=review_payload),
+                ],
+                attempts=1,
+                label="review",
+            )
             content = resp.content if isinstance(resp.content, str) else str(resp.content)
             if content.strip():
                 break
-            # **空内容也要重试**（三十期实测）：偶发返回空 body（不抛异常），
-            # 重试一次避免误判审稿不可用。
             _log(f"审稿返回空内容（第 {attempt + 1}/4 次）——10s 后重试")
             await asyncio.sleep(10)
             continue
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             last_exc = exc
             msg = str(exc)
             low = msg.lower()
@@ -794,7 +883,6 @@ async def review(state: PipelineState) -> dict:
                 continue
             break
     if not content or not content.strip():
-        # 审稿彻底失败：**不动稿件**，只是这一轮不给结论。
         strikes = int(state.get("review_strikes", 0)) + 1
         _log(f"审稿调用失败（{last_exc or '空内容'}，第 {strikes} 次）——本轮不给结论，留待重试，不作废稿件")
         return {
@@ -809,23 +897,24 @@ async def review(state: PipelineState) -> dict:
     try:
         result = _extract_json(content)
     except Exception as exc:  # noqa: BLE001
-        # 四十四期修：审稿 notes 变长后偶发裸换行/未转义引号，先带严格 JSON 提醒重试一次
         _log(f"审稿 JSON 解析失败（{str(exc)[:80]}）——严格 JSON 重试一次")
         try:
-            async with sem:
-                resp2 = await _llm(temperature=0).ainvoke(
-                    [
-                        SystemMessage(content=reviewer_prompt),
-                        HumanMessage(
-                            content=(
-                                state["draft_md"]
-                                + "\n\n【上一次输出不是合法 JSON，解析报错：" + str(exc)[:120] + "】"
-                                + "\n请重新审稿并只输出一个单行合法 JSON 对象：notes 最多 6 条、每条 ≤120 字；"
-                                + "字符串内不得出现裸换行或英文双引号（需要引号用「」）；前后不要任何解释文字。"
-                            )
-                        ),
-                    ]
-                )
+            resp2 = await ainvoke_llm_guarded(
+                _llm(temperature=0),
+                [
+                    SystemMessage(content=reviewer_prompt),
+                    HumanMessage(
+                        content=(
+                            review_payload
+                            + "\n\n【上一次输出不是合法 JSON，解析报错：" + str(exc)[:120] + "】"
+                            + "\n请重新审稿并只输出一个单行合法 JSON 对象：notes 最多 6 条、每条 ≤120 字；"
+                            + "字符串内不得出现裸换行或英文双引号（需要引号用「」）；前后不要任何解释文字。"
+                        )
+                    ),
+                ],
+                attempts=2,
+                label="review-json-retry",
+            )
             content2 = resp2.content if isinstance(resp2.content, str) else str(resp2.content)
             result = _extract_json(content2)
         except Exception as exc2:  # noqa: BLE001
@@ -854,13 +943,13 @@ async def review(state: PipelineState) -> dict:
                     **({"section_index": item["section_index"]} if item.get("section_index") is not None else {}),
                 })
 
-    # 二十期质量加固：分数程序门槛（bulk=80，常规=82）。
+    # 程序质量硬门槛：v2 bulk/curriculum/polish 严格 >= 85 分（取消 76 分带病发布）
     _min_score = _profile()["min_score"]
     if verdict == "pass" and score < _min_score:
         verdict = "revise"
         notes.insert(0, f"【程序门槛】审稿分 {score} < 发布线 {_min_score}——按下列意见润色提质后重交")
 
-    _log(f"审稿({'bulk' if is_bulk else 'regular'}): {verdict} score={score} tag={result.get('topic_tag', '?')} fixes={len(section_fixes)}")
+    _log(f"审稿({'v2' if is_bulk else 'regular'}): {verdict} score={score} tag={result.get('topic_tag', '?')} fixes={len(section_fixes)}")
     _log("审稿意见: " + " ／ ".join(str(n)[:150] for n in notes[:6])[:800])
     return {
         "review_verdict": verdict,
@@ -874,43 +963,61 @@ async def review(state: PipelineState) -> dict:
     }
 
 
-def _route_after_review(state: PipelineState) -> Literal["write", "enqueue", "retry", "failed", "review"]:
-    """审稿后路由。
+def _route_after_review(
+    state: PipelineState,
+) -> Literal["write", "enqueue", "polish_queue", "retry", "failed", "review"]:
+    """审稿后路由（v2 严格 >= 85 发布线，彻底取消 76 分兜底直发）。
 
-    三十期加 "review" 自环：审稿服务不可用（空返回/连续失败）时 verdict=""
-    ——此时**不能**回 write（会把整篇重写），也不能发布（没审过）。
-    正确做法是原地重试审稿；重试用尽（review_strikes 超预算）才落 failed。
+    - verdict == "pass" 且分数达标 → enqueue/publish
+    - verdict == ""（审稿服务不可用）→ 原地重试 review（最多 MAX_REVIEW_STRIKES 次）
+    - revision_round < max_revision → 回 write/sections 局部或整篇修订
+    - revision_round >= max_revision：
+      - bulk / curriculum 档且 75 <= score < 85 → 转入 `polish_queue`（不发布，进入 `hotspot_rework_jobs`）
+      - score < 75 或常规档 → 未重试过则 `retry` 清盘重跑，否则 `failed`
     """
     verdict = state.get("review_verdict", "revise")
-    if verdict == "pass":
+    score = int(state.get("review_score") or 0)
+    min_score = int(_profile()["min_score"])
+    if verdict == "pass" and score >= min_score:
         return "enqueue"
     if not verdict:  # 审稿服务不可用：原地重试审稿，不动稿件
-        # 计数在 review 节点里累加并写回 state（路由函数里改 state 不持久化）
         if int(state.get("review_strikes", 0)) < MAX_REVIEW_STRIKES:
             return "review"
         return "failed"
     if state.get("revision_round", 0) < _profile()["max_revision"]:
         return "write"
-    # 高产档兜底：回修轮次用尽但分数到兜底线就直接发，不再清盘重跑
-    if RUN_CTX.get("profile") == "bulk" and int(state.get("review_score") or 0) >= BULK_PROFILE["fallback_score"]:
-        _log(f"高产档兜底发布：审稿 {state.get('review_score')} 分（revise，轮次已尽）")
-        return "enqueue"
+    prof = RUN_CTX.get("profile")
+    if prof in ("bulk", "curriculum"):
+        if 75 <= score < min_score:
+            _log(f"审稿满轮次仍为 {score} 分（75-{min_score - 1}），转入待精修池 polish_queue，不直接发布")
+            return "polish_queue"
+        if not state.get("retry_used", False) and not state.get("rework_file"):
+            return "retry"
+        return "failed"
+    if prof == "polish":
+        return "failed"
     if not state.get("retry_used", False) and not state.get("rework_file"):
-        return "retry"  # 二十一期 loop 闭环：审稿超轮先自动回炉重跑一次（rework 模式除外）
+        return "retry"
     return "failed"
 
 
-async def retry(state: PipelineState) -> dict:
-    """二十一期 loop 闭环：超轮/超预算不清盘——清空本轮产物自动回选题重跑。
+async def polish_queue(state: PipelineState) -> dict:
+    """终态节点：满轮次仍 75-84 分时拒绝带病发布，标记 `polish_pending=True` 交 worker 入精修队列。"""
+    score = int(state.get("review_score") or 0)
+    msg = f"审稿满轮次得分 {score}（未达 85 发布线），已转入待精修池（不直接发布）"
+    _log(msg)
+    return {
+        "polish_pending": True,
+        "failed_reason": "",
+        "log": [msg],
+    }
 
-    千禧拍板"failed 之后要返工，不能就这么没了"。重跑走全新链
-    （重新选题+查重（含队列存稿）+检索+写作），而非拿死稿硬磨——
-    实测同一稿反复扩写每轮只涨 500-1500 字，换思路比重写更有救。
-    retry_used 防无限循环：只有一次自动重试机会。
-    """
+
+async def retry(state: PipelineState) -> dict:
+    """二十一期 loop 闭环：超轮/超预算不清盘——清空本轮产物自动回选题重跑。"""
     _log(
         f"超轮自动回炉（结构 {state.get('structure_round', 0)}/{MAX_STRUCTURE_ROUNDS}，"
-        f"审稿 {state.get('revision_round', 0)}/{MAX_REVISION_ROUNDS}）——清盘重跑"
+        f"审稿 {state.get('revision_round', 0)}/{_profile()['max_revision']}）——清盘重跑"
     )
     return {
         "topic": "",
@@ -926,7 +1033,7 @@ async def retry(state: PipelineState) -> dict:
         "revision_round": 0,
         "structure_round": 0,
         "retry_used": True,
-        # 二十三期 harness 中间态也要清（否则旧章节/旧规划会污染重跑）
+        "polish_pending": False,
         "plan": {},
         "section_results": [],
         "log": ["自动回炉：清盘重新选题"],
@@ -1003,62 +1110,184 @@ def _compute_heat_score(review_score: int = 0, source_count: int = 0, bank_score
     return round(max(55.0, min(98.0, r_part + s_part + b_part)), 1)
 
 
+def _collect_related_ids(plan: dict, bulk_topic: dict, draft_md: str, exclude_id: int | None = None) -> list[int]:
+    """合并规划层/大纲里的 related_ids 与正文内链 `/hotspots/{id}`，去重保序。"""
+    raw_ids: list[Any] = []
+    for src in (plan.get("related_ids"), bulk_topic.get("related_ids")):
+        if isinstance(src, list):
+            raw_ids.extend(src)
+    syl = bulk_topic.get("syllabus_json")
+    if isinstance(syl, str) and syl.strip():
+        try:
+            syl = json.loads(syl)
+        except Exception:
+            syl = None
+    if isinstance(syl, dict) and isinstance(syl.get("related_ids"), list):
+        raw_ids.extend(syl["related_ids"])
+    for m in re.finditer(r"/hotspots/(\d+)\b", str(draft_md or "")):
+        raw_ids.append(int(m.group(1)))
+
+    out: list[int] = []
+    seen: set[int] = set()
+    for val in raw_ids:
+        try:
+            iid = int(val)
+        except (TypeError, ValueError):
+            continue
+        if iid <= 0 or (exclude_id is not None and iid == exclude_id) or iid in seen:
+            continue
+        seen.add(iid)
+        out.append(iid)
+    return out[:8]
+
+
 async def publish(state: PipelineState) -> dict:
     fm, body = _parse_frontmatter(state["draft_md"])
+    plan = state.get("plan") or {}
+    bulk_topic = RUN_CTX.get("bulk_topic") or {}
+    target_id_raw = RUN_CTX.get("target_hotspot_id")
+    target_id = int(target_id_raw) if target_id_raw else None
+
+    series_key = str(plan.get("series_key") or bulk_topic.get("series_key") or fm.get("series_key") or "").strip() or None
+    series_title = str(plan.get("series_title") or bulk_topic.get("series_title") or fm.get("series_title") or "").strip() or None
+    lesson_order_raw = (
+        plan.get("lesson_order")
+        if plan.get("lesson_order") is not None
+        else (bulk_topic.get("lesson_order") if bulk_topic.get("lesson_order") is not None else fm.get("lesson_order"))
+    )
+    lesson_order: int | None = None
+    if lesson_order_raw is not None:
+        try:
+            lesson_order = int(lesson_order_raw)
+        except (TypeError, ValueError):
+            lesson_order = None
+    difficulty_level = (
+        str(plan.get("difficulty_level") or bulk_topic.get("difficulty_level") or fm.get("difficulty_level") or "").strip()
+        or None
+    )
+    review_score_val = int(state.get("review_score") or 0) or None
+    related_ids = _collect_related_ids(plan, bulk_topic, state["draft_md"], exclude_id=target_id)
+    related_ids_json = json.dumps(related_ids, ensure_ascii=False) if related_ids else None
+    new_sources = [s for s in (fm.get("sources") or state.get("sources") or []) if isinstance(s, dict) and s.get("url")][:8]
+    computed_heat = _compute_heat_score(
+        review_score=int(state.get("review_score") or 0),
+        source_count=len(new_sources),
+        bank_score=float(bulk_topic.get("score") or 0.0),
+    )
+
     try:
         async with async_session_maker() as db:
-            topic = HotTopic(
-                topic_date=dt.date.fromisoformat(str(fm.get("topic_date") or _now_bj().date())),
-                title=str(fm.get("title") or state["topic"])[:220],
-                slug=str(fm.get("slug") or f"pipeline-{int(_now_bj().timestamp())}")[:220],
-                summary=str(fm.get("summary") or "")[:2000],
-                analysis_md=state["draft_md"],
-                heat_score=_compute_heat_score(
-                    review_score=int(state.get("review_score") or 0),
-                    source_count=len(fm.get("sources") or state.get("sources") or []),
-                    bank_score=float((RUN_CTX.get("bulk_topic") or {}).get("score") or 0.0),
-                ),
-                status="published",
-                primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
-                topic_tag=state.get("topic_tag") or None,
-                published_at=(
-                    min(
-                        dt.datetime.fromisoformat(str(RUN_CTX.get("publish_at"))),
-                        _now_bj().replace(tzinfo=None),
-                    )
-                    if RUN_CTX.get("publish_at")
-                    else _now_bj().replace(tzinfo=None)
-                ),
-                created_by=1,  # 历史流水线同款：admin#1 名义发布
-            )
-            # 多 worker 并发时同一 slug 会撞唯一索引（实测 job#2 因此整篇作废）：
-            # 落库前先查一次，重名就加短后缀；并发窗口内的竞态由外层重试兜底。
-            taken = (await db.execute(select(HotTopic.id).where(HotTopic.slug == topic.slug))).scalar_one_or_none()
-            if taken:
-                topic.slug = f"{topic.slug[:205]}-{int(_now_bj().timestamp()) % 100000}"
-            db.add(topic)
-            await db.flush()
-            for s in (fm.get("sources") or state.get("sources") or [])[:8]:
-                url = str(s.get("url") or "")
-                if not url:
-                    continue
-                db.add(
-                    HotTopicSource(
-                        topic_id=topic.id,
-                        source_type="manual",
-                        source_name=str(s.get("name") or url)[:100],
-                        source_domain=url.split("/")[2][:120] if "://" in url else None,
-                        source_url=url[:1000],
-                        quality_score=1.0,
-                    )
+            if target_id is not None:
+                # 原地精修 / 回炉更新：严格保留 id / slug / published_at / created_at
+                topic = (await db.execute(select(HotTopic).where(HotTopic.id == target_id))).scalar_one_or_none()
+                if topic is None:
+                    raise ValueError(f"原地更新目标热点不存在: hot_topic#{target_id}")
+                new_title = str(fm.get("title") or "").strip()
+                if new_title:
+                    topic.title = new_title[:220]
+                new_summary = str(fm.get("summary") or "").strip()
+                if new_summary:
+                    topic.summary = new_summary[:2000]
+                topic.analysis_md = state["draft_md"]
+                topic.heat_score = max(float(topic.heat_score or 0.0), computed_heat)
+                new_cat = state.get("primary_category") or fm.get("primary_category")
+                if new_cat:
+                    topic.primary_category = str(new_cat)[:50]
+                if state.get("topic_tag"):
+                    topic.topic_tag = str(state["topic_tag"])[:30]
+                if series_key:
+                    topic.series_key = series_key[:64]
+                if series_title:
+                    topic.series_title = series_title[:120]
+                if lesson_order is not None:
+                    topic.lesson_order = lesson_order
+                if difficulty_level:
+                    topic.difficulty_level = difficulty_level[:24]
+                if related_ids_json:
+                    topic.related_ids_json = related_ids_json
+                if review_score_val is not None:
+                    topic.review_score = review_score_val
+                topic.updated_at = dt.datetime.now()
+
+                # 同步刷新垂直正文表（清掉旧 hash 确保 materialize_hotspot 重渲染 HTML/TOC）
+                body_row = (
+                    await db.execute(select(HotTopicBody).where(HotTopicBody.topic_id == topic.id))
+                ).scalar_one_or_none()
+                if body_row is not None:
+                    body_row.analysis_md = state["draft_md"]
+                    body_row.content_hash = None
+                    body_row.updated_at = dt.datetime.now()
+
+                # 有有效新来源时替换来源行
+                if new_sources:
+                    await db.execute(delete(HotTopicSource).where(HotTopicSource.topic_id == topic.id))
+                    for s in new_sources:
+                        url = str(s.get("url") or "")
+                        db.add(
+                            HotTopicSource(
+                                topic_id=topic.id,
+                                source_type="manual",
+                                source_name=str(s.get("name") or url)[:100],
+                                source_domain=url.split("/")[2][:120] if "://" in url else None,
+                                source_url=url[:1000],
+                                quality_score=1.0,
+                            )
+                        )
+                await db.commit()
+                _log(f"已原地更新 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
+            else:
+                topic = HotTopic(
+                    topic_date=dt.date.fromisoformat(str(fm.get("topic_date") or _now_bj().date())),
+                    title=str(fm.get("title") or state["topic"])[:220],
+                    slug=str(fm.get("slug") or f"pipeline-{int(_now_bj().timestamp())}")[:220],
+                    summary=str(fm.get("summary") or "")[:2000],
+                    analysis_md=state["draft_md"],
+                    heat_score=computed_heat,
+                    status="published",
+                    primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
+                    topic_tag=state.get("topic_tag") or None,
+                    series_key=series_key[:64] if series_key else None,
+                    series_title=series_title[:120] if series_title else None,
+                    lesson_order=lesson_order,
+                    difficulty_level=difficulty_level[:24] if difficulty_level else None,
+                    related_ids_json=related_ids_json,
+                    review_score=review_score_val,
+                    published_at=(
+                        min(
+                            dt.datetime.fromisoformat(str(RUN_CTX.get("publish_at"))),
+                            _now_bj().replace(tzinfo=None),
+                        )
+                        if RUN_CTX.get("publish_at")
+                        else _now_bj().replace(tzinfo=None)
+                    ),
+                    created_by=1,  # 历史流水线同款：admin#1 名义发布
                 )
-            await db.commit()
-            _log(f"已发布 hot_topic id={topic.id}: {topic.title}")
-            # 发布即预渲染/静态物化（Scheme A）：严格包裹在 try/except 中，绝不影响已提交的发布事务
+                # 多 worker 并发时同一 slug 会撞唯一索引：落库前先查一次，重名加短后缀
+                taken = (await db.execute(select(HotTopic.id).where(HotTopic.slug == topic.slug))).scalar_one_or_none()
+                if taken:
+                    topic.slug = f"{topic.slug[:205]}-{int(_now_bj().timestamp()) % 100000}"
+                db.add(topic)
+                await db.flush()
+                for s in new_sources:
+                    url = str(s.get("url") or "")
+                    db.add(
+                        HotTopicSource(
+                            topic_id=topic.id,
+                            source_type="manual",
+                            source_name=str(s.get("name") or url)[:100],
+                            source_domain=url.split("/")[2][:120] if "://" in url else None,
+                            source_url=url[:1000],
+                            quality_score=1.0,
+                        )
+                    )
+                await db.commit()
+                _log(f"已发布 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
+
+            # 发布/更新即预渲染与静态物化（含全局快照刷新），严格包裹在 try/except 中
             try:
                 from .. import prerender_service
 
-                await prerender_service.materialize_hotspot(db, topic.id)
+                await prerender_service.materialize_hotspot(db, topic.id, refresh_globals=True)
             except ImportError:
                 pass
             except Exception as mat_exc:  # noqa: BLE001
@@ -1074,6 +1303,7 @@ async def publish(state: PipelineState) -> dict:
                             f"/api/v1/hotspots/{topic.id}",
                             f"/content/hotspots/{topic.id}.json",
                             "/api/v1/hotspots",
+                            "/api/v1/hotspots/paths",
                             "/api/v1/hotspots/meta",
                             "/data/home-bootstrap.json",
                             "/data/hotspots-meta.json",
@@ -1083,17 +1313,13 @@ async def publish(state: PipelineState) -> dict:
                 pass
             except Exception as purge_exc:  # noqa: BLE001
                 _log(f"发布期缓存刷新异常（不影响发布）: {purge_exc}")
-            # 三十一期修：slug 之前在 publish 里没定义（只有 fm 里的值），
-            # 调用时报 NameError 被外层 except 吞成"发布失败（数据库）"——
-            # 文章其实已经入库了，但错误信息是假的，且 pending 没归档。
-            # 从 frontmatter 取 slug（与入库用的是同一个值），并把归档调用
-            # 单独 try 一遍：归档失败绝不能影响发布结果。
             try:
                 _archive_published_queue_files(str(fm.get("slug") or ""))
-            except Exception as arc_exc:
+            except Exception as arc_exc:  # noqa: BLE001
                 _log(f"归档 pending 存稿异常（不影响发布）: {arc_exc}")
-            return {"hotspot_id": topic.id, "log": [f"发布成功 hot_topic#{topic.id}"]}
-    except Exception as exc:
+            action = "原地更新成功" if target_id is not None else "发布成功"
+            return {"hotspot_id": topic.id, "log": [f"{action} hot_topic#{topic.id}"]}
+    except Exception as exc:  # noqa: BLE001
         reason = f"发布失败（数据库）: {exc}"
         _log(reason)
         return {"failed_reason": reason, "log": [reason]}
@@ -1156,6 +1382,7 @@ def build_graph():
     builder.add_node("write", write)
     builder.add_node("check_mermaid", check_mermaid)
     builder.add_node("review", review)
+    builder.add_node("polish_queue", polish_queue)
     builder.add_node("retry", retry)
     builder.add_node("failed", failed)
     builder.add_node("enqueue", enqueue)
@@ -1173,9 +1400,16 @@ def build_graph():
     builder.add_conditional_edges(
         "review",
         _route_after_review,
-        {"write": "write", "enqueue": "enqueue", "retry": "retry", "failed": "failed",
-         "review": "review"},   # 三十期：审稿服务不可用 → 原地重试审稿
+        {
+            "write": "write",
+            "enqueue": "enqueue",
+            "polish_queue": "polish_queue",
+            "retry": "retry",
+            "failed": "failed",
+            "review": "review",
+        },
     )
+    builder.add_edge("polish_queue", END)
     builder.add_edge("retry", "pick_topic")
     builder.add_edge("failed", END)
     builder.add_conditional_edges("enqueue", _route_after_enqueue, {"publish": "publish", "__end__": END})
@@ -1227,6 +1461,7 @@ async def run_pipeline(
         "structure_round": 0,
         "retry_used": False,
         "review_strikes": 0,
+        "polish_pending": False,
         "hotspot_id": None,
         "failed_reason": "",
         "log": [],

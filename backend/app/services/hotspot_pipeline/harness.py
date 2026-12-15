@@ -32,11 +32,15 @@ from .graph import (
     _chinese_chars,
     _llm,
     _log,
+    _now_bj,
     _parse_frontmatter,
     _route_after_enqueue,
+    ainvoke_llm_guarded,
+    async_session_maker,
     check_mermaid,
     enqueue,
     failed,
+    polish_queue,
     publish,
     research,
     retry,
@@ -48,23 +52,23 @@ from .graph import (
     RUN_CTX,
 )
 from .planner import plan_article, validate_plan
-from .prompts import KNOWLEDGE_TRACKS
+from .prompts import KNOWLEDGE_TRACKS, POLISH_SYSTEM_PROMPT
 from .tools import search_aihot
 from .writer import assemble, patch_sections, postprocess_draft, select_surgical_targets, write_sections
 from .paper_tools import extract_paper_links, fetch_paper, search_papers
 
 
 async def plan_node(state: dict) -> dict:
-    """规划层节点：定目标/todolist/章节/配图，选题=锚定主锚论文。"""
+    """规划层节点：定目标/todolist/章节/配图，支持前沿 bulk 与一期教学 curriculum。"""
     mode = state.get("mode", "hot")
     track_slot = state.get("track_slot", "")
-    # KNOWLEDGE_TRACKS 是 slot→线名 的 str 映射
     track_name = KNOWLEDGE_TRACKS.get(track_slot, "")
-    if mode == "bulk":
-        # 高产档：选题由 hotspot_topic_bank 预先给定，跳过检索直接读论文出计划
+    if mode == "bulk" or (mode == "curriculum" and bool(RUN_CTX.get("bulk_topic"))):
+        # 高产前沿与一期系统教学：选题由 hotspot_topic_bank 预先给定，直接走 v2 蓝图规划
         from .bulk import plan_from_paper
         _recent = RUN_CTX.get("recent_titles") or _PLAN_CTX.get("recent_titles") or ""
         plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {}, _recent)
+        tag_label = "curriculum" if plan.get("_curriculum") else "bulk"
         return {
             "plan": plan,
             "topic": str(plan.get("goal") or "")[:200],
@@ -72,12 +76,10 @@ async def plan_node(state: dict) -> dict:
             "topic_tag": plan.get("topic_tag") or "技术",
             "primary_category": plan.get("primary_category") or "其他",
             "structure_round": 0,
-            "log": [f"[bulk] 计划就绪: {plan.get('title')}"]
+            "log": [f"[{tag_label}] 计划就绪({plan.get('blueprint', '-')}): {plan.get('title')}"],
         }
 
     if mode == "hot":
-        # hot 模式：从 AIHOT 池取线索（但选题主体是论文）。
-        # @tool 装饰后是 StructuredTool，必须 .invoke 不能直接调用
         hint = (await search_aihot.ainvoke({"category": "paper"}))[:1500]
     else:
         hist = _PLAN_CTX.get("lesson_history") or "（无）"
@@ -95,8 +97,6 @@ async def plan_node(state: dict) -> dict:
     errs = validate_plan(plan, used_ids)
     if errs:
         _log(f"规划层校验不通过: {errs[:3]}")
-        # 撞题（锚点论文重复）不能靠"修一次"糊过去——必须换论文重选。
-        # 实测：把它交给 _repair_plan 时，模型只会改标题措辞，锚点还是那篇。
         if any("撞题" in e for e in errs):
             _log("检测到锚点论文撞题——重新选题（换论文）")
             plan = await plan_article(
@@ -108,8 +108,6 @@ async def plan_node(state: dict) -> dict:
                 used_arxiv_ids=used_ids,
             )
             errs = validate_plan(plan, used_ids)
-        # 修一次 + 程序兜底。兜底后仍不合法（只有内容类问题）才继续往下走：
-        # 让结构闸与审稿去判，而不是在这里浪费整条管线
         if errs:
             plan = await _repair_plan(plan, errs)
             remaining = validate_plan(plan, used_ids)
@@ -121,7 +119,6 @@ async def plan_node(state: dict) -> dict:
     plan = _normalize_structure(plan)
     from .planner import ensure_table_quota as _ensure_table_quota
     plan = _ensure_table_quota(plan)
-    materials = plan.get("_paper_material", "")
     return {
         "plan": plan,
         "topic": plan.get("goal", "")[:200],
@@ -134,34 +131,30 @@ async def plan_node(state: dict) -> dict:
 
 
 async def _repair_plan(plan: dict, errs: list[str]) -> dict:
-    """把校验问题回灌给 LLM 修一次规划；修不动就用程序兜底裁剪。
-
-    二十三期实测：修复轮 LLM 常把论文材料原文吐回来当"修复结果"（JSON 解析
-    直接炸）。此时不能"保留原计划"带病往下走——超 32 字标题和 9 节都会一路
-    带到审稿扣分。程序裁剪是更可靠的最后一道。
-    """
+    """把校验问题回灌给 LLM 修一次规划；修不动就用程序兜底裁剪。"""
     try:
-        resp = await _llm(temperature=0).ainvoke([
-            SystemMessage(
-                content=(
-                    "你是技术主编。修下面这份写作计划里被程序校验挑出的问题，"
-                    "只输出修好的完整 JSON 计划，不要输出任何论文原文或解释。"
-                )
-            ),
-            HumanMessage(
-                content=f"问题清单:\n- " + "\n- ".join(errs)
-                + f"\n\n原计划（只含 JSON 字段）:\n{yaml.safe_dump(_plan_without_material(plan), allow_unicode=True)[:4000]}"
-            ),
-        ])
+        resp = await ainvoke_llm_guarded(
+            _llm(temperature=0),
+            [
+                SystemMessage(
+                    content=(
+                        "你是技术主编。修下面这份写作计划里被程序校验挑出的问题，"
+                        "只输出修好的完整 JSON 计划，不要输出任何论文原文或解释。"
+                    )
+                ),
+                HumanMessage(
+                    content=f"问题清单:\n- " + "\n- ".join(errs)
+                    + f"\n\n原计划（只含 JSON 字段）:\n{yaml.safe_dump(_plan_without_material(plan), allow_unicode=True)[:4000]}"
+                ),
+            ],
+            attempts=2,
+            label="repair_plan",
+        )
         text = resp.content if isinstance(resp.content, str) else str(resp.content)
         from .graph import _extract_json
 
         fixed = _extract_json(text)  # 带中文引号修复的健壮解析
         fixed["_paper_material"] = plan.get("_paper_material", "")
-        # 修复轮也可能返回"残缺 JSON"（实测 10-15 09:20：模型吐出的计划
-        # 缺 title/slug，解析成功所以不走 except 分支，缺字段就带病下行，
-        # 一路到结构闸变成"标题 0 字"反复回修）。所以修复结果也要过一遍
-        # 程序兜底——它专门负责补/裁可程序判定的字段。
         merged = dict(plan)
         merged.update({k: v for k, v in fixed.items() if v not in (None, "", [], {})})
         return _coerce_plan(merged, errs)
@@ -442,42 +435,123 @@ async def prefetch_paper_sources(plan: dict) -> list[dict]:
     return sources
 
 
-async def _gather_research(plan: dict) -> list[dict]:
-    """多方调研：先确定性并行预抓取（<3s），再按需用 LLM 工具循环补齐缺口。
+async def _prefetch_related_blog_refs(plan: dict) -> None:
+    """用站内检索工具为当前主题补充 2-4 篇关联历史好文，注入 plan['related_refs'] 与 plan['related_ids']。"""
+    existing_refs = list(plan.get("related_refs") or [])
+    existing_ids = list(plan.get("related_ids") or [])
+    if len(existing_refs) >= 3:
+        return
+    try:
+        from .tools import find_related_blog_posts
+    except Exception:
+        return
 
-    高产档（bulk）：若主锚论文 + 预抓取来源已 >= 4 条，直接跳过串行 LLM 调研循环；
-    不足 4 条时仅用低预算（<=6 次工具调用）补齐缺口，大幅削减等待与 token 消耗。
-    常规/课程档：保留完整调研深度，同时把预抓取来源注入起点避免重复抓取。
+    query_parts = [
+        str(plan.get("title") or ""),
+        str(plan.get("topic_tag") or ""),
+        " ".join(str(q) for q in (plan.get("_search_queries") or [])[:2]),
+    ]
+    query = " ".join(p.strip() for p in query_parts if p and p.strip())[:160]
+    if not query:
+        return
+
+    try:
+        posts = await find_related_blog_posts(query, limit=6)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"站内关联检索失败（忽略）: {str(exc)[:80]}")
+        return
+
+    seen_paths = {str(r.get("url") or r.get("path") or "") for r in existing_refs if isinstance(r, dict)}
+    target_id = RUN_CTX.get("target_hotspot_id")
+    for post in posts or []:
+        if not isinstance(post, dict):
+            continue
+        url = str(post.get("url") or post.get("path") or "").strip()
+        title = str(post.get("title") or "").strip()
+        if not url or not title or url in seen_paths:
+            continue
+        if target_id and url == f"/hotspots/{target_id}":
+            continue
+        seen_paths.add(url)
+        existing_refs.append({"id": post.get("id"), "title": title, "url": url})
+        if url.startswith("/hotspots/"):
+            try:
+                hid = int(post.get("id") or url.rsplit("/", 1)[-1])
+                if hid > 0 and hid not in existing_ids and (not target_id or hid != int(target_id)):
+                    existing_ids.append(hid)
+            except (TypeError, ValueError):
+                pass
+        if len(existing_refs) >= 5:
+            break
+
+    if existing_refs:
+        plan["related_refs"] = existing_refs[:6]
+    if existing_ids:
+        plan["related_ids"] = existing_ids[:8]
+
+
+async def _gather_research(plan: dict) -> list[dict]:
+    """多方自主调研（v2）：前沿与教学课均不再跳过 agentic research！
+
+    1. 先并行预抓取论文内嵌 GitHub/HF 来源 + 站内历史关联好文；
+    2. 再运行受控的 LLM 调研工具循环（`max_research_calls = 6..8`），调用
+       `web_search` / `search_blog_history` / `fetch_url` / `search_github` 补齐跨源基准、
+       开源工程实现细节与站内延伸阅读。
     """
     prefetched: list[dict] = []
+    is_curriculum = bool(plan.get("_curriculum"))
     try:
-        prefetched = await prefetch_paper_sources(plan)
+        if is_curriculum:
+            await _prefetch_related_blog_refs(plan)
+        else:
+            prefetched_res, _ = await asyncio.gather(
+                prefetch_paper_sources(plan),
+                _prefetch_related_blog_refs(plan),
+                return_exceptions=True,
+            )
+            if isinstance(prefetched_res, list):
+                prefetched = prefetched_res
     except Exception as exc:  # noqa: BLE001
-        _log(f"并行预抓取异常（回退常规调研）: {exc}")
+        _log(f"并行预抓取异常（继续自主调研）: {exc}")
 
-    is_bulk = bool(plan.get("_bulk") or RUN_CTX.get("profile") == "bulk")
-    has_anchor = bool(
-        plan.get("_paper_arxiv_id")
-        or (plan.get("anchor_paper") or {}).get("arxiv_id")
-        or (RUN_CTX.get("bulk_topic") or {}).get("external_id")
+    is_v2 = bool(
+        plan.get("_bulk")
+        or is_curriculum
+        or RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
     )
-    total_distinct = len(prefetched) + (1 if has_anchor else 0)
-    if is_bulk and total_distinct >= 4:
-        _log(f"[bulk] 预抓取已凑齐 {total_distinct} 份来源（含主锚），跳过串行 LLM 调研循环")
-        return prefetched
+    queries = plan.get("_search_queries") or []
+    hints_lines: list[str] = []
+    if queries:
+        hints_lines.append("课程/技术检索词：" + " | ".join(str(q) for q in queries[:5]))
+    if plan.get("blueprint"):
+        hints_lines.append(f"叙事蓝图：{plan.get('blueprint')}（重点查可验证数值、开源实现与社区实测对比）")
+    if plan.get("series_title"):
+        hints_lines.append(f"所属教学路径：{plan.get('series_title')} 第 {plan.get('lesson_order') or 1} 讲")
 
     try:
         research_state: dict[str, Any] = {
             "topic": str(plan.get("title") or ""),
             "direction": str(plan.get("goal") or ""),
             "prefetched_sources": prefetched,
+            "research_hints": "\n".join(hints_lines),
         }
-        if is_bulk:
-            gap = max(1, 4 - total_distinct)
-            research_state["max_research_calls"] = min(6, max(4, gap * 2 + 2))
+        if is_v2:
+            # 永不跳过 research：教学课给 8 次预算，前沿预抓取充足给 6 次、否则给 8 次
+            research_state["max_research_calls"] = 8 if (is_curriculum or len(prefetched) < 3) else 6
         out = await research(research_state)  # type: ignore[arg-type]
-        return [s for s in (out.get("sources") or []) if isinstance(s, dict) and s.get("url")]
-    except Exception as exc:
+        gathered = [s for s in (out.get("sources") or []) if isinstance(s, dict) and s.get("url")]
+        # 把调研中发现的站内 /hotspots/{id} 也并入 related_ids
+        rel_ids = list(plan.get("related_ids") or [])
+        for s in gathered:
+            m = re.search(r"/hotspots/(\d+)\b", str(s.get("url") or ""))
+            if m:
+                hid = int(m.group(1))
+                if hid > 0 and hid not in rel_ids:
+                    rel_ids.append(hid)
+        if rel_ids:
+            plan["related_ids"] = rel_ids[:8]
+        return gathered
+    except Exception as exc:  # noqa: BLE001
         _log(f"多方调研失败（不影响写作）: {exc}")
         return prefetched
 
@@ -498,20 +572,10 @@ def _research_materials(sources: list[dict]) -> str:
 
 
 async def write_sections_node(state: dict) -> dict:
-    """执行层节点：并发写所有章节（每章一个 agent，信号量限流）。
-
-    每次重写章节都重置 structure_round —— 结构闸的"轮次"指的是"第几稿"，
-    章节重写就是新一稿；不重置会让第二稿直接撞超轮上限（老图每次 write 都是
-    整篇重写所以看不出来）。
-    """
+    """执行层节点：两波协同并发写所有章节（每章一个 agent，信号量限流）。"""
     plan = dict(state.get("plan") or {})
     materials = plan.get("_paper_material", "")
 
-    # 四十二期：二十三期 harness 重写时把老图的 research 节点（GitHub / arXiv /
-    # 任意网页 / AIHOT 四个工具，产 5-8 份一手资料）整个丢了，只剩主锚论文一条
-    # 来源——实测 #709~#716 每篇都只有 1 条来源，审稿"是否有跨来源的横向对比"
-    # 根本没法满足。这里在写作之前补一次调研，事实要点并进写作材料。
-    # 只在第一稿做；回修重写章节时复用结果，不重复烧钱。
     if not plan.get("_research_done"):
         plan["_research_sources"] = await _gather_research(plan)
         plan["_research_materials"] = _research_materials(plan["_research_sources"])
@@ -523,7 +587,13 @@ async def write_sections_node(state: dict) -> dict:
     mermaid_errors = list(state.get("mermaid_errors") or [])
     review_notes = str(state.get("review_notes") or "")
     section_fixes = list(state.get("review_section_fixes") or [])
-    is_bulk = bool(plan.get("_bulk") or RUN_CTX.get("profile") == "bulk" or state.get("mode") == "bulk")
+    is_bulk = bool(
+        plan.get("_bulk")
+        or plan.get("_curriculum")
+        or plan.get("_polish")
+        or RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
+        or state.get("mode") in ("bulk", "curriculum", "polish")
+    )
 
     targets = select_surgical_targets(
         plan=plan,
@@ -532,16 +602,16 @@ async def write_sections_node(state: dict) -> dict:
         section_fixes=section_fixes,
         mermaid_errors=mermaid_errors,
         is_bulk=is_bulk,
+        mode=str(state.get("mode") or ""),
     )
     if targets:
         results = await patch_sections(plan, prev_results, targets, materials)
         log_msg = f"章节局部修订完成: 仅重修 {len(targets)}/{len(results)} 节"
     else:
-        # 回修时带上闸/审稿意见：让章节 agent 知道这轮要修什么
         fixes = "\n".join(f"- {e}" for e in mermaid_errors)[:1500]
         notes = review_notes[:800]
         results = await write_sections(plan, materials, fix_hint=f"{fixes}\n{notes}".strip())
-        log_msg = f"章节并发写作完成: {len([r for r in results if r.get('md')])}/{len(results)} 节"
+        log_msg = f"章节两波写作完成: {len([r for r in results if r.get('md')])}/{len(results)} 节"
     return {
         "plan": plan,
         "section_results": results,
@@ -552,7 +622,7 @@ async def write_sections_node(state: dict) -> dict:
 
 
 async def assemble_node(state: dict) -> dict:
-    """汇总层节点：拼成整篇 + 插入论文原图（下载暂存，给宿主推）。"""
+    """汇总层节点：拼成整篇 + 注入论文原图与多型确定性 SVG 信息图。"""
     plan = state.get("plan") or {}
     results = state.get("section_results") or []
     topic_date = state.get("topic_date") or dt.date.today().isoformat()
@@ -563,32 +633,8 @@ async def assemble_node(state: dict) -> dict:
     sources = _plan_sources(plan, draft=body_md)
     draft = assemble(plan, results, sources, topic_date, generated_at, queue_slot=state.get("queue_slot") or "pipeline")
 
-    # 配图占位替换：把 <!-- FIGURE: xxx --> 换成真实 markdown 图（推图在宿主做，先用 raw URL）
+    # 配图注入：论文原图 + diagram_flow/diagram_example/diagram_compare SVG 信息图，并保证 >= 2 张图
     draft, figure_note = await _inject_figures(draft, plan)
-    # 图 + 表合计不足 3 个时再补一张自绘结构图（图的下界已由 _inject_figures 保证）
-    _imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
-    _tbls = len(re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
-    if _imgs + _tbls < 3:
-        import json as _json2
-        import time as _time2
-        from pathlib import Path as _Path2
-
-        from .charts import stage_outline as _stage_outline
-
-        _extra = _stage_outline(plan.get("slug") or "chart", draft)
-        if _extra:
-            _it = (_json2.loads(_extra).get("staged") or [{}])[0]
-            _img_url = _it.get("url") or _it.get("raw_url")
-            if _img_url:
-                _cap = str(_it.get("caption") or "")
-                _img = f"![{_cap}]({_img_url})\n\n*{_cap}*"
-                _m = re.search(r"^(## .*?)\n", draft, re.M)
-                _pos = _m.end() if _m else 0
-                draft = draft[: _pos] + "\n" + _img + "\n" + draft[_pos:]
-                _pend = _Path2("/data/pipeline/figures/_pending")
-                _pend.mkdir(parents=True, exist_ok=True)
-                (_pend / f"{plan.get('slug') or 'chart'}-extra-{int(_time2.time())}.json").write_text(_extra, encoding="utf-8")
-                _log("图+表不足 3 个，补一张自绘结构图")
 
     # 确定性后处理（10ms、零 LLM 成本）：表编号连续化 + Mermaid 中文节点自动加引号 + 清理悬空引导句与残留占位
     draft = postprocess_draft(draft)
@@ -645,174 +691,347 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
     return src
 
 
-async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
-    """把规划里的 paper 图占位替换成真实 markdown 图片。
+_SVG_DIAGRAM_KINDS = ("diagram_flow", "diagram_example", "diagram_compare")
 
-    流程（容器内做不了 git）：stage_figures 下载到共享卷 → manifest 落
-    _pending/ → 宿主 cron push_figures_watch.sh 推 My_image → raw URL 变 200。
-    推送失败时 raw URL 404，宿主侧 _failed/ 留档可人工重推。
-    """
+
+def _insert_image_in_draft(draft: str, img_md: str, anchor: str = "", used_heads: set[str] | None = None) -> tuple[str, str]:
+    """把图片插入到指定章节或尚未有图的合适正文小节中，返回 (new_draft, inserted_heading)。"""
+    used = used_heads if used_heads is not None else set()
+    if anchor:
+        m = re.search(rf"^## {re.escape(anchor)}[^\n]*\n(.*?)(?=^## |\Z)", draft, re.M | re.S)
+        if m:
+            block = m.group(1)
+            lines = block.split("\n")
+            last_tbl = -1
+            for li, ln in enumerate(lines):
+                if ln.startswith("|"):
+                    last_tbl = li
+            if last_tbl >= 0:
+                offset = m.start(1) + len("\n".join(lines[: last_tbl + 1]))
+                draft = draft[:offset] + "\n\n" + img_md + "\n" + draft[offset:]
+            else:
+                draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
+            used.add(anchor)
+            return draft, anchor
+
+    # 找第一个非参考资料、尚未挂图且尚无图片的正文小节
+    matches = list(re.finditer(r"^## ([^\n]+)\n(.*?)(?=^## |\Z)", draft, re.M | re.S))
+    preferred: list[re.Match[str]] = []
+    fallback: list[re.Match[str]] = []
+    for m in matches:
+        head = m.group(1).strip()
+        if head == "参考资料":
+            continue
+        if head not in used and "![" not in m.group(2):
+            preferred.append(m)
+        else:
+            fallback.append(m)
+    target = (preferred[1] if len(preferred) > 1 else (preferred[0] if preferred else (fallback[0] if fallback else None)))
+    if target is not None:
+        head = target.group(1).strip()
+        draft = draft[: target.end(2)] + "\n\n" + img_md + "\n" + draft[target.end(2) :]
+        used.add(head)
+        return draft, head
+
+    m0 = re.search(r"^(## .*?)\n", draft, re.M)
+    pos = m0.end() if m0 else 0
+    return draft[:pos] + "\n" + img_md + "\n" + draft[pos:], ""
+
+
+def _write_pending_manifest(slug: str, staged_items: list[dict], suffix: str = "") -> None:
+    """把已暂存图片清单落入 _pending/ 供宿主 push_figures_watch.sh 异步冷备推图床。"""
+    if not staged_items:
+        return
+    import json as _json
+    import time as _time
+
+    try:
+        pend = Path("/data/pipeline/figures/_pending")
+        pend.mkdir(parents=True, exist_ok=True)
+        tag = f"-{suffix}" if suffix else ""
+        mf = pend / f"{slug or 'fig'}{tag}-{_time.strftime('%Y%m%d-%H%M%S')}.json"
+        mf.write_text(_json.dumps({"staged": staged_items}, ensure_ascii=False), encoding="utf-8")
+    except OSError as exc:
+        _log(f"写入 figures/_pending 清单失败（单测/只读环境可忽略）: {exc}")
+
+
+def _ensure_min_svg_images(
+    draft: str,
+    slug: str,
+    plan: dict | None = None,
+    *,
+    min_imgs: int = 2,
+    used_heads: set[str] | None = None,
+) -> tuple[str, list[dict]]:
+    """确定性保底：若正文图片不足 `min_imgs` 张，用 charts.py 补绘高可读性 SVG 信息图。"""
     import json as _json
 
-    from .paper_tools import stage_figures
-
-    # 按章节顺序建占位符映射：slug 相同，同 caption 出现在多节时按序消耗
-    by_cap: dict[str, list[dict]] = {}
-    for s in plan.get("sections") or []:
-        f = s.get("figure") or {}
-        if f.get("kind") == "paper" and f.get("source_url"):
-            cap = str(f.get("caption") or "")
-            by_cap.setdefault(cap, []).append(
-                {"url": f["source_url"], "name": f.get("name") or f"fig{len(by_cap)}", "caption": cap}
-            )
-    if not by_cap:
-        # 论文没有可抓取配图 → 用正文里数据最密的表格自绘一张（用户允许自己生成）
-        from .charts import stage_chart as _stage_chart
-
-        _man = _stage_chart(plan.get("slug") or "chart", draft)
-        if not _man:
-            return draft, ""
-        _log("论文无可引用配图，改用正文表格自绘数据图")
-        items: list[dict] = []
-        manifest = _man
-        try:
-            data = _json.loads(manifest)
-        except Exception as exc:
-            _log(f"自绘配图清单解析失败: {exc}")
-            return draft, ""
-        staged = data.get("staged") or []
-        failed: list = []
-    else:
-        items = [it for group in by_cap.values() for it in group]
-        manifest = stage_figures(plan.get("slug") or "fig", _json.dumps(items))
-        try:
-            data = _json.loads(manifest)
-        except Exception as exc:
-            _log(f"配图清单解析失败，跳过论文原图: {exc}")
-            return draft, ""
-        staged = data.get("staged") or []
-        failed = data.get("failed") or []
-    if not staged:
-        # 推图失败也要有图：直接引用论文原图地址（arXiv 允许热链）
-        plan_figs = [
-            (str((s.get("figure") or {}).get("caption") or ""), str((s.get("figure") or {}).get("source_url") or ""))
-            for s in (plan.get("sections") or [])
-            if (s.get("figure") or {}).get("kind") == "paper" and (s.get("figure") or {}).get("source_url")
-        ]
-        if plan_figs:
-            cap0, url0 = plan_figs[0]
-            img0 = f"![{cap0}]({url0})\n\n*{cap0}*" if cap0 else f"![]({url0})"
-            m0 = re.search(r"^(## .*?)\n", draft, re.M)
-            pos = m0.end() if m0 else 0
-            draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
-            _log("推图失败，改用论文原图直链兜底")
-            return draft, f"论文原图全部下载失败（{len(failed)}），已用直链兜底"
-        # 论文本身没有可引用配图 → 用正文数据表自绘一张（用户允许自己生成）
-        from .charts import stage_chart as _stage_chart
-        _man = _stage_chart(plan.get("slug") or "chart", draft)
-        if _man:
-            staged = _json.loads(_man).get("staged") or []
-            manifest = _man
-            _log("论文无可引用配图，改用正文表格自绘数据图")
-        if not staged:
-            return draft, (f"论文原图全部下载失败（{len(failed)}）" if failed else "")
-
-    # 逐张替换占位符：先精确匹配 caption，再按 caption 前缀定位章节插到节末兜底
-    used: set[int] = set()
-    def _fig_name(cap: str) -> str:
-        for it in items:
-            c = str(it.get("caption") or "")
-            if c and cap and (c.startswith(cap[:60]) or cap.startswith(c[:60])):
-                return str(it.get("name") or "")
-        return ""
-
-    used_heads: set[str] = set()
+    from . import charts as _charts
     from .paper_tools import clean_figure_caption
-    for item in staged:
+
+    staged_extra: list[dict] = []
+    cur_imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
+    if cur_imgs >= min_imgs:
+        return draft, staged_extra
+
+    plan = plan or {}
+    fm, _ = _parse_frontmatter(draft)
+    title = str(plan.get("title") or fm.get("title") or "核心机制解析").strip()[:32]
+    heads = [
+        ln[3:].strip()
+        for ln in draft.splitlines()
+        if ln.startswith("## ") and ln[3:].strip() != "参考资料"
+    ]
+    used = used_heads if used_heads is not None else set()
+
+    candidates: list[tuple[str, str, dict, str]] = []
+    # 1) 优先从 worked_example 合成实例推演图
+    we = plan.get("worked_example") if isinstance(plan.get("worked_example"), dict) else {}
+    if hasattr(_charts, "stage_svg_diagram"):
+        steps_raw = we.get("step_by_step") or []
+        steps = [
+            {"title": f"步骤 {i + 1}", "detail": str(st)[:48], "data_out": f"状态 #{i + 1}"}
+            for i, st in enumerate(steps_raw[:4])
+            if str(st).strip()
+        ]
+        if not steps:
+            steps = [
+                {"title": "步骤 1：输入编码", "detail": "原始输入转为结构化表征", "data_out": "输入张量"},
+                {"title": "步骤 2：核心计算", "detail": "执行关键路由/机制推演", "data_out": "中间状态"},
+                {"title": "步骤 3：输出验证", "detail": "输出最终决策并校验边界", "data_out": "可验证结果"},
+            ]
+        candidates.append((
+            "auto-example",
+            "diagram_example",
+            {
+                "title": f"{title} 实例推演",
+                "subtitle": str(we.get("scenario") or fm.get("summary") or "具体样例分步走查")[:48],
+                "input_box": {"label": "具体输入", "value": str(we.get("concrete_input") or "样例输入参数")[:60]},
+                "steps": steps,
+                "output_box": {"label": "具体输出", "value": str(we.get("concrete_output") or "最终输出结果")[:60]},
+            },
+            f"{title}：具体样例分步推演图（自绘 SVG）",
+        ))
+        # 2) 从正文小节合成架构/分析流图
+        if len(heads) >= 3:
+            stages = [
+                {
+                    "name": h[:18],
+                    "detail": f"第 {i + 1} 环节核心推演",
+                    "badge": f"Stage {i + 1}",
+                    "highlight": i in (1, 2),
+                }
+                for i, h in enumerate(heads[:5])
+            ]
+            candidates.append((
+                "auto-flow",
+                "diagram_flow",
+                {
+                    "title": f"{title} 架构与分析流",
+                    "subtitle": str(plan.get("goal") or fm.get("summary") or "模块协作与数据流向")[:48],
+                    "stages": stages,
+                    "takeaway": str(fm.get("summary") or "从问题动机到工程边界的完整链路")[:64],
+                },
+                f"{title}：系统架构与链路流转（自绘 SVG）",
+            ))
+
+    for name, kind, spec, cap in candidates:
+        if cur_imgs >= min_imgs:
+            break
+        try:
+            man_str = _charts.stage_svg_diagram(slug or "chart", name, kind, spec, cap)
+            if not man_str:
+                continue
+            items = _json.loads(man_str).get("staged") or []
+            if not items:
+                continue
+            it = items[0]
+            img_u = it.get("url") or it.get("raw_url") or ""
+            if not img_u or img_u in draft:
+                continue
+            cap_clean = clean_figure_caption(str(it.get("caption") or cap), max_len=160)
+            img_md = f"![{cap_clean}]({img_u})\n\n*{cap_clean}*"
+            draft, _ = _insert_image_in_draft(draft, img_md, used_heads=used)
+            staged_extra.append(it)
+            cur_imgs += 1
+        except Exception as exc:  # noqa: BLE001
+            _log(f"自动补绘 SVG ({kind}) 失败: {str(exc)[:80]}")
+
+    # 3) 若仍不足 min_imgs，复用 stage_chart 与 stage_outline 兜底
+    for fn_name, fn in (("stage_chart", _charts.stage_chart), ("stage_outline", _charts.stage_outline)):
+        if cur_imgs >= min_imgs:
+            break
+        try:
+            man_str = fn(slug or "chart", draft)
+            if not man_str:
+                continue
+            items = _json.loads(man_str).get("staged") or []
+            if not items:
+                continue
+            it = items[0]
+            img_u = it.get("url") or it.get("raw_url") or ""
+            if not img_u or img_u in draft:
+                continue
+            cap_clean = clean_figure_caption(str(it.get("caption") or ""), max_len=160)
+            img_md = f"![{cap_clean}]({img_u})\n\n*{cap_clean}*" if cap_clean else f"![]({img_u})"
+            draft, _ = _insert_image_in_draft(draft, img_md, anchor=str(it.get("anchor") or ""), used_heads=used)
+            staged_extra.append(it)
+            cur_imgs += 1
+        except Exception as exc:  # noqa: BLE001
+            _log(f"兜底图表 {fn_name} 失败: {str(exc)[:80]}")
+
+    if staged_extra:
+        _log(f"确定性补绘自绘 SVG {len(staged_extra)} 张（当前总图片数 {cur_imgs}）")
+    return draft, staged_extra
+
+
+async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
+    """把规划里的论文原图 + 多型确定性 SVG 信息图占位替换成真实 Markdown 图片，保证 >= 2 张图。"""
+    import json as _json
+
+    from . import charts as _charts
+    from .paper_tools import clean_figure_caption, stage_figures
+
+    slug = str(plan.get("slug") or "fig")
+    paper_items: list[dict] = []
+    svg_items: list[dict] = []
+    for s in plan.get("sections") or []:
+        if not isinstance(s, dict):
+            continue
+        f = s.get("figure") or {}
+        kind = str(f.get("kind") or "none")
+        head = str(s.get("heading") or "")
+        if kind == "paper" and f.get("source_url"):
+            paper_items.append({
+                "url": f["source_url"],
+                "name": str(f.get("name") or f"fig{len(paper_items) + 1}"),
+                "caption": str(f.get("caption") or ""),
+                "anchor": head,
+            })
+        elif kind in _SVG_DIAGRAM_KINDS and isinstance(f.get("spec"), dict):
+            svg_items.append({
+                "kind": kind,
+                "name": str(f.get("name") or f"svg{len(svg_items) + 1}"),
+                "caption": str(f.get("caption") or ""),
+                "spec": f["spec"],
+                "anchor": head,
+            })
+
+    # 额外未挂到具体章节但规划层产出的 SVG 规格（用于补齐 >=2 张图）
+    for extra in (plan.get("_svg_diagrams_extra") or []):
+        if isinstance(extra, dict) and str(extra.get("kind") or "") in _SVG_DIAGRAM_KINDS and isinstance(extra.get("spec"), dict):
+            svg_items.append({
+                "kind": str(extra["kind"]),
+                "name": str(extra.get("name") or f"svg{len(svg_items) + 1}"),
+                "caption": str(extra.get("caption") or ""),
+                "spec": extra["spec"],
+                "anchor": "",
+            })
+
+    all_staged: list[dict] = []
+    failed: list = []
+
+    # 1) 暂存论文原图
+    if paper_items:
+        try:
+            manifest = stage_figures(slug, _json.dumps(paper_items))
+            data = _json.loads(manifest)
+            for st in data.get("staged") or []:
+                # 回填规划层 name / anchor 便于精确替换占位符
+                cap_st = str(st.get("caption") or "")
+                for pi in paper_items:
+                    pc = str(pi.get("caption") or "")
+                    if pc and cap_st and (pc.startswith(cap_st[:60]) or cap_st.startswith(pc[:60])):
+                        st.setdefault("_fig_name", pi["name"])
+                        st.setdefault("anchor", pi.get("anchor") or "")
+                        break
+                all_staged.append(st)
+            failed = data.get("failed") or []
+        except Exception as exc:  # noqa: BLE001
+            _log(f"论文原图暂存失败，继续尝试 SVG 信息图: {exc}")
+
+    # 2) 暂存规划层确定性 SVG 信息图（架构流 / 实例推演 / 对比矩阵）
+    if svg_items and hasattr(_charts, "stage_svg_diagram"):
+        for sv in svg_items:
+            try:
+                man_str = _charts.stage_svg_diagram(
+                    slug,
+                    sv["name"],
+                    sv["kind"],
+                    sv["spec"],
+                    sv["caption"],
+                    anchor=sv.get("anchor") or "",
+                )
+                if not man_str:
+                    continue
+                for st in _json.loads(man_str).get("staged") or []:
+                    st["_fig_name"] = sv["name"]
+                    if sv.get("anchor") and not st.get("anchor"):
+                        st["anchor"] = sv["anchor"]
+                    all_staged.append(st)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"SVG 信息图渲染失败 ({sv.get('kind')}): {str(exc)[:100]}")
+
+    # 3) 逐张替换占位符或定位章节插入
+    used_heads: set[str] = set()
+    for item in all_staged:
         cap = clean_figure_caption(str(item.get("caption") or ""), max_len=160)
         img_u = item.get("url") or item.get("raw_url") or ""
+        if not img_u:
+            continue
         img_md = f"![{cap}]({img_u})\n\n*{cap}*" if cap else f"![]({img_u})"
-        nm = _fig_name(cap)
+        nm = str(item.get("_fig_name") or "")
         tokens = ([f"<!-- FIGURE: {nm} -->"] if nm else []) + ([f"<!-- FIGURE: {cap} -->"] if cap else []) + ["<!-- FIGURE: -->"]
         hit_ph = False
         for tk in tokens:
             if tk in draft:
                 draft = draft.replace(tk, img_md, 1)
-                used.add(id(item))
+                if item.get("anchor"):
+                    used_heads.add(str(item["anchor"]))
                 hit_ph = True
                 break
         if hit_ph:
             continue
-        anc = str(item.get("anchor") or "")
-        if anc:
-            m = re.search(rf"^## {re.escape(anc)}[^\n]*\n", draft, re.M)
-            if m:
-                rs = m.end()
-                nxt = re.search(r"^## ", draft[rs:], re.M)
-                re_ = rs + (nxt.start() if nxt else len(draft) - rs)
-                block = draft[rs:re_]
-                last_tbl = -1
-                for li, ln in enumerate(block.split("\n")):
-                    if ln.startswith("|"):
-                        last_tbl = li
-                pos = rs + (len("\n".join(block.split("\n")[: last_tbl + 1])) if last_tbl >= 0 else 0)
-                draft = draft[:pos] + "\n" + img_md + "\n" + draft[pos:]
-                used.add(id(item))
-                continue
-        hit = False
-        for sec in plan.get("sections") or []:
-            f = sec.get("figure") or {}
-            fc = str(f.get("caption") or "")
-            if f.get("kind") != "paper" or not fc:
-                continue
-            # 推图清单把图注截到 160 字，整串比较永远不相等，按前 60 字认亲
-            if not (fc.startswith(cap[:60]) or cap.startswith(fc[:60])):
-                continue
-            head = str(sec.get("heading") or "")
-            if head in used_heads:
-                continue
-            m = re.search(rf"^## {re.escape(head)}[^\n]*\n(.*?)(?=^## |\Z)", draft, re.M | re.S)
-            if m:
-                draft = draft[: m.end(1)] + "\n\n" + img_md + "\n" + draft[m.end(1) :]
-                hit = True
-                used_heads.add(head)
-            break
-        if not hit:
-            _log(f"配图未找到插入位置（可能被后续回修改掉）：{cap[:40]}")
 
-    # 最后一道保险：整篇仍然一张图都没有 → 把第一张挂到首节
-    if staged and "![" not in draft:
-        first = staged[0]
-        cap0 = str(first.get("caption") or "")
-        url0 = first.get("url") or first.get("raw_url") or ""
+        draft, inserted_head = _insert_image_in_draft(
+            draft, img_md, anchor=str(item.get("anchor") or ""), used_heads=used_heads
+        )
+        if inserted_head:
+            used_heads.add(inserted_head)
+
+    # 4) 论文原图下载全失败且没有其他图时，保留原图热链兜底
+    if not all_staged and paper_items:
+        p0 = paper_items[0]
+        cap0, url0 = clean_figure_caption(p0["caption"], max_len=160), p0["url"]
         img0 = f"![{cap0}]({url0})\n\n*{cap0}*" if cap0 else f"![]({url0})"
-        m0 = re.search(r"^(## .*?)\n", draft, re.M)
-        pos = m0.end() if m0 else 0
-        draft = draft[:pos] + "\n" + img0 + "\n" + draft[pos:]
-        _log("配图兜底：挂到首节")
+        draft, _ = _insert_image_in_draft(draft, img0, anchor=p0.get("anchor") or "", used_heads=used_heads)
+        _log("论文原图下载失败，改用原图直链兜底")
 
-    # 清掉没被替换的占位注释（论文图抓取失败会残留），属发表级瑕疵
+    # 5) 数量保底：v2 运行要求 >= 2 张真实图片，不足则确定性补绘 SVG
+    is_v2 = bool(
+        plan.get("_bulk")
+        or plan.get("_curriculum")
+        or plan.get("blueprint")
+        or RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
+    )
+    min_imgs = 2 if is_v2 else 1
+    draft, extra_staged = _ensure_min_svg_images(draft, slug, plan, min_imgs=min_imgs, used_heads=used_heads)
+    all_staged.extend(extra_staged)
+
+    # 清掉没被替换的占位注释
     draft = re.sub(r"(?m)^[ \t]*<!--\s*FIGURE:[^\n]*?-->[ \t]*\n?", "", draft)
 
-    # 排队待宿主推图床：容器里没有 git，宿主脚本也不在容器挂载内
-    # （容器只挂 /data/blog/data → /data），所以容器侧只负责把 manifest
-    # 落进共享卷的 _pending/，宿主 cron（push_figures_watch.sh，每 2 分钟）
-    # 逐个推送并移到 _done/。推送与出稿解耦，不再依赖容器能看到钩子。
-    import time as _time
-
-    pend = Path("/data/pipeline/figures/_pending")
-    pend.mkdir(parents=True, exist_ok=True)
-    mf = pend / f"{plan.get('slug') or 'fig'}-{_time.strftime('%Y%m%d-%H%M%S')}.json"
-    mf.write_text(manifest, encoding="utf-8")
-    note = f"论文原图 {len(staged)} 张已排队待推图床（宿主 cron 2 分钟内处理）"
-
+    # 清理内部临时字段后写 _pending 清单给宿主推图床冷备
+    clean_staged = [{k: v for k, v in it.items() if not str(k).startswith("_")} for it in all_staged]
+    _write_pending_manifest(slug, clean_staged)
+    note = f"配图 {len(clean_staged)} 张（含原图与自绘 SVG）已就绪"
     if failed:
-        _log(f"{len(failed)} 张论文图下载失败")
+        _log(f"{len(failed)} 张论文图下载失败（已由 SVG 补位）")
     return draft, note
 
 
 # ---------------------------------------------------------------------------
-# 回检层：超字数/超轮 → 回规划重来（复用 retry）；review 不过 → 回重写
+# 回检层：超字数/超轮 → 回规划重来（复用 retry）；review 不过 → 回重写 / 待精修池
 # ---------------------------------------------------------------------------
 
 
@@ -822,13 +1041,10 @@ def _route_harness_check(state: dict) -> Literal["sections", "review", "retry", 
     return "sections" if r == "write" else r  # type: ignore[return-value]
 
 
-def _route_harness_review(state: dict) -> Literal["sections", "enqueue", "retry", "failed", "rework_fix", "review"]:
-    """审稿 revise 适配：老图返回 "write" → harness 重写章节。
-
-    回炉模式没有 plan（没有章节可分包），只能整篇重写——走老图的 write。
-    三十期：老图新增 "review" 自环（审稿服务不可用 → 原地重试），
-    这里原样透传，不映射成 sections——审稿抖动不该触发章节重写。
-    """
+def _route_harness_review(
+    state: dict,
+) -> Literal["sections", "enqueue", "polish_queue", "retry", "failed", "rework_fix", "review"]:
+    """审稿路由适配：revise 回 sections/rework_fix；75-84 满轮转 polish_queue；服务抖动原地重试 review。"""
     r = _route_after_review(state)
     if r == "write":
         if state.get("rework_file"):
@@ -838,11 +1054,7 @@ def _route_harness_review(state: dict) -> Literal["sections", "enqueue", "retry"
 
 
 async def rework_fix_node(state: dict) -> dict:
-    """回炉模式的整篇修：没有规划（无章节可分包），只能拿闸/审稿意见整篇重写。
-
-    直接复用老图的 write 节点——它读 state["draft_md"] + mermaid_errors +
-    review_notes 做修订，不依赖 plan。
-    """
+    """回炉模式的整篇修：没有规划（无章节可分包），只能拿闸/审稿意见整篇修订。"""
     from .graph import write as _legacy_write
 
     _log("回炉修：无规划可分包，按闸/审稿意见整篇修订")
@@ -851,26 +1063,17 @@ async def rework_fix_node(state: dict) -> dict:
 
 
 def build_harness_graph():
-    """harness 版主图（在老图基础上把 write 拆成 plan/sections/assemble 三段）。"""
+    """harness 版主图（plan → sections → assemble → check → review → enqueue/polish_queue/publish）。"""
     from langgraph.graph import END, START, StateGraph
 
     from .graph import PipelineState
 
     def _route_entry(state: dict) -> Literal["check", "plan"]:
-        """回炉模式：已有底稿就跳过规划+写作，直进结构闸（闸→审→发短链）。
-
-        二十四期末补：harness 以前没有这个入口分支，传 rework_file 会被
-        无视、白跑一遍完整选题流程。
-        """
         if state.get("rework_file") and state.get("draft_md"):
             return "check"
         return "plan"
 
     def _route_check(state: dict) -> Literal["sections", "review", "retry", "failed", "rework_fix"]:
-        """结构闸路由：老图 "write" → harness 重写章节。
-
-        回炉模式（无 plan、无章节可分包）→ rework_fix 整篇修。
-        """
         r = _route_harness_check(state)
         if r == "sections" and state.get("rework_file"):
             return "rework_fix"
@@ -880,10 +1083,11 @@ def build_harness_graph():
     builder.add_node("plan", plan_node)
     builder.add_node("sections", write_sections_node)
     builder.add_node("assemble", assemble_node)
-    builder.add_node("rework_fix", rework_fix_node)   # 回炉整篇修（无规划时用）
-    builder.add_node("check", check_mermaid)      # 复用二十二期字数/标题/mermaid 闸
-    builder.add_node("review", review)            # 复用二十期审稿（含 85 分门槛）
-    builder.add_node("retry", retry)              # 复用二十一期回炉
+    builder.add_node("rework_fix", rework_fix_node)
+    builder.add_node("check", check_mermaid)
+    builder.add_node("review", review)
+    builder.add_node("polish_queue", polish_queue)
+    builder.add_node("retry", retry)
     builder.add_node("failed", failed)
     builder.add_node("enqueue", enqueue)
     builder.add_node("publish", publish)
@@ -893,18 +1097,25 @@ def build_harness_graph():
     builder.add_edge("sections", "assemble")
     builder.add_edge("assemble", "check")
     builder.add_conditional_edges(
-        "check", _route_check,
-        {"sections": "sections", "review": "review", "retry": "retry", "failed": "failed",
-         "rework_fix": "rework_fix"},
+        "check",
+        _route_check,
+        {"sections": "sections", "review": "review", "retry": "retry", "failed": "failed", "rework_fix": "rework_fix"},
     )
     builder.add_conditional_edges(
-        "review", _route_harness_review,
-        # 审稿 revise → 回章节重写（不是整篇重写！只重写被判不合格的章节更省）
-        # 三十期：review 自环 = 审稿服务不可用时原地重试，不动稿件
-        {"sections": "sections", "enqueue": "enqueue", "retry": "retry", "failed": "failed",
-         "rework_fix": "rework_fix", "review": "review"},
+        "review",
+        _route_harness_review,
+        {
+            "sections": "sections",
+            "enqueue": "enqueue",
+            "polish_queue": "polish_queue",
+            "retry": "retry",
+            "failed": "failed",
+            "rework_fix": "rework_fix",
+            "review": "review",
+        },
     )
-    builder.add_edge("rework_fix", "check")   # 修完回闸
+    builder.add_edge("polish_queue", END)
+    builder.add_edge("rework_fix", "check")
     builder.add_edge("retry", "plan")
     builder.add_edge("failed", END)
     builder.add_conditional_edges("enqueue", _route_after_enqueue, {"publish": "publish", "__end__": END})
@@ -922,16 +1133,20 @@ async def run_harness(
     rework_file: str = "",
     bulk_topic: dict | None = None,
     publish_at: str = "",
+    target_hotspot_id: int | None = None,
+    profile: str = "",
 ) -> dict:
-    """跑一次 harness（返回最终 state）。recent_titles/lesson_history 供规划层查重。
-
-    rework_file 非空 = 回炉：拿存量稿做底稿，跳过规划层直接进汇总/回检
-    （闸→审→发短链）。二十四期末补：以前这个参数在 state 里占了位但
-    从没被使用，harness 模式传 rework 会被静默忽略、白跑一遍完整流程。
-    """
+    """跑一次 Agentic Editorial Harness（返回最终 state）。"""
     graph = build_harness_graph()
+    is_curriculum = bool(
+        mode == "curriculum"
+        or (bulk_topic and (str(bulk_topic.get("source") or "") == "curriculum" or bool(bulk_topic.get("series_key"))))
+    )
+    eff_mode = "curriculum" if (is_curriculum and bulk_topic) else mode
+    eff_profile = profile or ("curriculum" if is_curriculum else ("bulk" if (bulk_topic or mode == "bulk") else ""))
+
     initial: dict[str, Any] = {
-        "mode": mode,
+        "mode": eff_mode,
         "track_slot": track_slot,
         "queue_slot": "pipeline",
         "publish": publish_flag,
@@ -950,15 +1165,14 @@ async def run_harness(
         "structure_round": 0,
         "retry_used": False,
         "review_strikes": 0,
+        "polish_pending": False,
         "rework_file": rework_file,
         "hotspot_id": None,
         "failed_reason": "",
         "log": [],
-        # harness 专用中间态
         "plan": {},
         "section_results": [],
     }
-    # 回炉：读底稿，从 frontmatter 取 topic/direction（老图 run_pipeline 同款逻辑）
     if rework_file:
         p = Path(rework_file)
         if not p.is_file():
@@ -968,12 +1182,9 @@ async def run_harness(
         initial["topic"] = str(fm.get("title") or p.stem)
         initial["direction"] = str(fm.get("summary") or "")[:300]
         _log(f"回炉模式: {p.name}（{initial['topic'][:40]}）")
-    # 查重清单自己查（已发布 DB + 队列存稿），不靠调用方传——二十一期修的
-    # "同题 5 变体堆积"能力不能因为换了入口就丢。
-    # 注意：这里曾被重复定义的第二份 run_harness 覆盖成"用调用方传入的空字符串"，
-    # 导致去重清单长期为空、撞题频发（10-14 用户报障根因）。只保留这一份。
+
     global _PLAN_CTX
-    is_bulk_run = bool(bulk_topic or mode == "bulk")
+    is_bulk_run = bool(bulk_topic or mode in ("bulk", "curriculum"))
     _recent_titles = recent_titles or await recent_titles_for_dedupe()
     _lesson_history = lesson_history or _recent_titles
     _used_arxiv_ids = set() if is_bulk_run else await used_arxiv_ids_for_dedupe()
@@ -986,7 +1197,8 @@ async def run_harness(
         {
             "bulk_topic": bulk_topic or {},
             "publish_at": publish_at or "",
-            "profile": "bulk" if (bulk_topic or mode == "bulk") else "",
+            "profile": eff_profile,
+            "target_hotspot_id": target_hotspot_id,
             "recent_titles": _recent_titles,
         }
     )
@@ -994,8 +1206,472 @@ async def run_harness(
         return await graph.ainvoke(initial)
     finally:
         RUN_CTX.reset_task_ctx(ctx_token)
-        if not bulk_topic and mode != "bulk":
+        if not bulk_topic and mode not in ("bulk", "curriculum"):
             _PLAN_CTX = {}
+
+
+# ---------------------------------------------------------------------------
+# 返稿精修与回炉闭环（auto_polish_draft / admin_polish / legacy_auto_polish / admin_full_rework）
+# ---------------------------------------------------------------------------
+
+_SLOP_MARKERS = ("首先", "其次", "最后", "值得注意的是", "在当今 AI 时代", "综上所述", "总而言之", "不难发现")
+
+
+def _deterministic_audit_issues(draft_md: str) -> list[str]:
+    """对既有文章/草稿做零成本结构与反套话体检，产出具体精修提示。"""
+    fm, body = _parse_frontmatter(draft_md)
+    issues: list[str] = []
+    imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft_md))
+    tbls = len(re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft_md))
+    mms = len(re.findall(r"```mermaid", draft_md))
+    chars = _chinese_chars(body)
+    if imgs < 2:
+        issues.append(f"当前配图仅 {imgs} 张（需 >= 2 张），请保留现有配图并留出清晰机制/实例解读")
+    if tbls < 2:
+        issues.append(f"当前真 Markdown 表格仅 {tbls} 个（需 >= 2 个），请补齐对比或工程参数表")
+    if mms < 2:
+        issues.append(f"当前 Mermaid 图仅 {mms} 张（需 >= 2 张），请补画白名单 Mermaid 架构或流程图")
+    if chars < 4800:
+        issues.append(f"当前正文中文字数 {chars} < 4800，请通过具体数值/张量实例推演与工程对比扩充深度")
+    slop_hits = [w for w in _SLOP_MARKERS if body.count(w) >= 2]
+    if slop_hits:
+        issues.append(f"存在 AI 套话（{'/'.join(slop_hits[:4])}），请改写为自然有因果承接的技术行文")
+    if not fm.get("title"):
+        issues.append("frontmatter 缺少 title 或格式残缺，请补全标准 9 字段 YAML frontmatter")
+    return issues
+
+
+def _strip_markdown_fences(raw: str) -> str:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:markdown|md)?\s*\r?\n", "", text, flags=re.I)
+        text = re.sub(r"\r?\n```\s*$", "", text)
+    return text.strip()
+
+
+async def _polish_loop(
+    *,
+    draft_md: str,
+    plan: dict[str, Any],
+    sources: list[dict[str, Any]],
+    instruction: str,
+    target_hotspot_id: int | None,
+    publish_at: str,
+    before_score: int | None = None,
+    max_rounds: int = 3,
+) -> dict[str, Any]:
+    """受控精修闭环：诊断/调研补料 → POLISH_SYSTEM_PROMPT 精修 → SVG 补图 → 结构闸 → 审稿(>=85) → 发布/原地更新。"""
+    import json as _json
+
+    fm0, _ = _parse_frontmatter(draft_md)
+    title0 = str(plan.get("title") or fm0.get("title") or "技术深度解析").strip()
+    slug0 = str(plan.get("slug") or fm0.get("slug") or f"polish-{int(_now_bj().timestamp())}").strip()
+    plan = dict(plan)
+    plan.setdefault("title", title0)
+    plan.setdefault("slug", slug0)
+    plan["_polish"] = True
+
+    # 1) 站内关联好文 + 缺口调研补料（如来源不足 4 条或指令要求补数据）
+    await _prefetch_related_blog_refs(plan)
+    extra_research_block = ""
+    if len(sources) < 4 or (instruction and any(k in instruction for k in ("数据", "对比", "参考", "最新", "来源", "基准"))):
+        try:
+            r_out = await research({
+                "topic": title0,
+                "direction": str(plan.get("goal") or fm0.get("summary") or title0)[:200],
+                "prefetched_sources": sources,
+                "max_research_calls": 4,
+                "research_hints": f"精修补料重点：{instruction[:160]}" if instruction else "",
+            })  # type: ignore[arg-type]
+            new_srcs = [s for s in (r_out.get("sources") or []) if isinstance(s, dict) and s.get("url")]
+            if new_srcs:
+                sources = new_srcs
+                extra_research_block = _research_materials(sources)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"[polish] 补充调研异常（继续精修）: {str(exc)[:80]}")
+
+    # 2) 若无初始分，先跑一次体检诊断（不浪费修订轮次）
+    audit_issues = _deterministic_audit_issues(draft_md)
+    cur_notes = "\n".join(f"- {x}" for x in audit_issues)
+    cur_score = before_score
+    if cur_score is None:
+        diag = await review({
+            "mode": "polish",
+            "draft_md": draft_md,
+            "plan": plan,
+            "revision_round": 0,
+            "review_strikes": 0,
+        })  # type: ignore[arg-type]
+        if diag.get("review_score"):
+            cur_score = int(diag["review_score"])
+            before_score = cur_score
+        if diag.get("review_notes"):
+            cur_notes = (cur_notes + "\n" + str(diag["review_notes"])).strip()
+
+    related_refs_text = ""
+    if plan.get("related_refs"):
+        related_refs_text = "\n".join(
+            f"- [{r.get('title')}]({r.get('url') or r.get('path')})"
+            for r in (plan.get("related_refs") or [])[:5]
+            if isinstance(r, dict) and r.get("title")
+        )
+
+    cur_draft = draft_md
+    last_score = int(cur_score or 0)
+    last_tag = str(plan.get("topic_tag") or fm0.get("topic_tag") or "技术")
+    last_cat = str(plan.get("primary_category") or fm0.get("primary_category") or "AI模型")
+    last_errors: list[str] = []
+
+    for rnd in range(1, max_rounds + 1):
+        human_parts = [
+            f"当前精修轮次：第 {rnd}/{max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
+        ]
+        if instruction:
+            human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
+        if cur_notes:
+            human_parts.append(f"【审稿/体检诊断意见（逐条修复）】\n{cur_notes}")
+        if last_errors:
+            human_parts.append("【上一轮程序闸未通过项（必须全部修平）】\n" + "\n".join(f"- {e}" for e in last_errors))
+        if extra_research_block:
+            human_parts.append(f"【补充调研资料（可用于充实事实与参考资料段）】\n{extra_research_block[:4500]}")
+        if related_refs_text:
+            human_parts.append(f"【站内延伸参考（自然引用 1-2 篇，使用干净路径）】\n{related_refs_text}")
+        human_parts.append(f"【当前待精修完整稿件】\n{cur_draft}")
+
+        resp = await ainvoke_llm_guarded(
+            _llm(temperature=0.35),
+            [
+                SystemMessage(content=POLISH_SYSTEM_PROMPT),
+                HumanMessage(content="\n\n".join(human_parts)),
+            ],
+            attempts=3,
+            label=f"polish-r{rnd}",
+        )
+        candidate = _strip_markdown_fences(resp.content if isinstance(resp.content, str) else str(resp.content))
+        if not candidate or len(candidate) < 800:
+            last_errors = ["精修模型输出过短或为空"]
+            continue
+
+        # 补绘不足 2 张图的自绘 SVG 信息图，并跑确定性后处理
+        candidate, extra_staged = _ensure_min_svg_images(candidate, slug0, plan, min_imgs=2)
+        if extra_staged:
+            _write_pending_manifest(slug0, extra_staged, suffix=f"polish-r{rnd}")
+        candidate = postprocess_draft(candidate)
+
+        chk = await check_mermaid({
+            "mode": "polish",
+            "draft_md": candidate,
+            "plan": plan,
+            "structure_round": rnd - 1,
+            "rework_file": "",
+        })  # type: ignore[arg-type]
+        cur_draft = str(chk.get("draft_md") or candidate)
+        last_errors = list(chk.get("mermaid_errors") or [])
+        if last_errors:
+            _log(f"[polish] 第 {rnd} 轮结构闸未通过（{len(last_errors)} 处），继续下一轮")
+            continue
+
+        rev = await review({
+            "mode": "polish",
+            "draft_md": cur_draft,
+            "plan": plan,
+            "revision_round": rnd - 1,
+            "review_strikes": 0,
+        })  # type: ignore[arg-type]
+        last_score = int(rev.get("review_score") or 0)
+        verdict = str(rev.get("review_verdict") or "revise")
+        cur_notes = str(rev.get("review_notes") or "")
+        if rev.get("topic_tag"):
+            last_tag = str(rev["topic_tag"])
+
+        if verdict == "pass" and last_score >= 85:
+            fm_final, _ = _parse_frontmatter(cur_draft)
+            pub_state: dict[str, Any] = {
+                "mode": "polish",
+                "topic": str(fm_final.get("title") or title0),
+                "direction": str(fm_final.get("summary") or "")[:200],
+                "primary_category": str(fm_final.get("primary_category") or last_cat),
+                "topic_tag": last_tag,
+                "sources": fm_final.get("sources") or sources,
+                "draft_md": cur_draft,
+                "review_score": last_score,
+                "plan": plan,
+                "publish": True,
+                "queue_slot": str(fm_final.get("queue_slot") or "polish"),
+                "mermaid_errors": [],
+            }
+            if target_hotspot_id is None:
+                await enqueue(pub_state)  # type: ignore[arg-type]
+            pub_out = await publish(pub_state)  # type: ignore[arg-type]
+            return {
+                "hotspot_id": pub_out.get("hotspot_id"),
+                "before_score": before_score,
+                "after_score": last_score,
+                "draft_md": cur_draft,
+                "failed_reason": str(pub_out.get("failed_reason") or ""),
+            }
+
+    reason = (
+        f"精修 {max_rounds} 轮后仍未达 85 分发布线（score={last_score}, errs={len(last_errors)}），拒绝覆盖/发布"
+    )
+    _log(f"[polish] {reason}")
+    return {
+        "hotspot_id": None,
+        "before_score": before_score,
+        "after_score": last_score,
+        "draft_md": cur_draft,
+        "failed_reason": reason,
+    }
+
+
+async def _load_hotspot_for_rework(hotspot_id: int) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """从数据库读取待精修/回炉的既有热点及其来源列表。"""
+    from sqlalchemy import select as _select
+
+    from ...models.hot_topic import HotTopic, HotTopicSource
+
+    async with async_session_maker() as db:
+        topic = (await db.execute(_select(HotTopic).where(HotTopic.id == hotspot_id))).scalar_one_or_none()
+        if topic is None:
+            raise ValueError(f"热点不存在: hot_topic#{hotspot_id}")
+        src_rows = (
+            await db.execute(_select(HotTopicSource).where(HotTopicSource.topic_id == hotspot_id))
+        ).scalars().all()
+        topic_dict = {
+            "id": topic.id,
+            "title": topic.title,
+            "slug": topic.slug,
+            "summary": topic.summary or "",
+            "analysis_md": topic.analysis_md or "",
+            "primary_category": topic.primary_category or "AI模型",
+            "topic_tag": topic.topic_tag or "技术",
+            "series_key": getattr(topic, "series_key", None),
+            "series_title": getattr(topic, "series_title", None),
+            "lesson_order": getattr(topic, "lesson_order", None),
+            "difficulty_level": getattr(topic, "difficulty_level", None),
+            "related_ids_json": getattr(topic, "related_ids_json", None),
+            "review_score": getattr(topic, "review_score", None),
+        }
+        sources = [
+            {
+                "name": s.source_name,
+                "url": s.source_url,
+                "kind": "official",
+                "facts": [],
+            }
+            for s in src_rows
+            if s.source_url
+        ]
+        return topic_dict, sources
+
+
+async def _resolve_bank_topic_for_rework(
+    rework_job: dict[str, Any],
+    existing: dict[str, Any],
+    sources: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """为 admin_full_rework 解析原始 hotspot_topic_bank 记录，或从既有热点构造合成选题。"""
+    from sqlalchemy import select as _select
+
+    from ...models.hotspot_bulk import HotspotTopicBank
+
+    topic_id = rework_job.get("topic_id")
+    arxiv_id = ""
+    for s in sources:
+        m = re.search(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})", str(s.get("url") or ""))
+        if m:
+            arxiv_id = m.group(1)
+            break
+    if not arxiv_id:
+        m = re.search(r"(\d{4}\.\d{4,5})", str(existing.get("analysis_md") or ""))
+        if m:
+            arxiv_id = m.group(1)
+
+    bank_row = None
+    async with async_session_maker() as db:
+        if topic_id:
+            bank_row = (
+                await db.execute(_select(HotspotTopicBank).where(HotspotTopicBank.id == int(topic_id)))
+            ).scalar_one_or_none()
+        if bank_row is None and existing.get("series_key") and existing.get("lesson_order") is not None:
+            bank_row = (
+                await db.execute(
+                    _select(HotspotTopicBank).where(
+                        HotspotTopicBank.series_key == existing["series_key"],
+                        HotspotTopicBank.lesson_order == existing["lesson_order"],
+                    )
+                )
+            ).scalar_one_or_none()
+        if bank_row is None and arxiv_id:
+            bank_row = (
+                await db.execute(_select(HotspotTopicBank).where(HotspotTopicBank.external_id == arxiv_id))
+            ).scalar_one_or_none()
+
+    instruction = str(rework_job.get("instruction") or "").strip()
+    if bank_row is not None:
+        out = {
+            "source": bank_row.source,
+            "external_id": bank_row.external_id,
+            "title": bank_row.title,
+            "abstract": bank_row.abstract or existing.get("summary") or "",
+            "url": bank_row.url or "",
+            "topic_genre": bank_row.topic_genre or "",
+            "score": float(bank_row.score or 80.0),
+            "series_key": getattr(bank_row, "series_key", None) or existing.get("series_key"),
+            "lesson_order": getattr(bank_row, "lesson_order", None)
+            if getattr(bank_row, "lesson_order", None) is not None
+            else existing.get("lesson_order"),
+            "syllabus_json": getattr(bank_row, "syllabus_json", None),
+        }
+    else:
+        first_url = str(sources[0]["url"]) if sources else ""
+        out = {
+            "source": "curriculum" if existing.get("series_key") else ("arxiv_list" if arxiv_id else "rework"),
+            "external_id": arxiv_id or f"rework-{existing['id']}",
+            "title": existing["title"],
+            "abstract": (existing.get("summary") or "") + "\n" + str(existing.get("analysis_md") or "")[:1800],
+            "url": first_url,
+            "topic_genre": existing.get("topic_tag") or "",
+            "score": 85.0,
+            "series_key": existing.get("series_key"),
+            "series_title": existing.get("series_title"),
+            "lesson_order": existing.get("lesson_order"),
+            "difficulty_level": existing.get("difficulty_level"),
+        }
+    if instruction:
+        out["extra_instruction"] = instruction
+    return out
+
+
+async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
+    """执行独立精修/回炉队列任务（4 种模式统一入口，全程走全局信号量与 >=85 硬门槛）。
+
+    Modes:
+    - `auto_polish_draft`: 针对未发布 75-84 分草稿做深度精修 → 达 >=85 后发布上线；
+    - `admin_polish`: 后台定向返稿精修（结合人工 `instruction` + 审稿诊断）→ 达 >=85 后原地更新；
+    - `legacy_auto_polish`: 闲时每日最多 10 篇历史低质旧文自动翻新 → 达 >=85 后原地更新；
+    - `admin_full_rework`: 后台彻底回炉重造（完整重跑 Agentic Harness）→ 达 >=85 后原地替换。
+    """
+    import json as _json
+
+    mode = str(rework_job.get("mode") or "admin_polish").strip()
+    instruction = str(rework_job.get("instruction") or "").strip()
+    before_score = rework_job.get("before_score")
+    if before_score is not None:
+        try:
+            before_score = int(before_score)
+        except (TypeError, ValueError):
+            before_score = None
+
+    if mode == "auto_polish_draft":
+        draft_md = str(rework_job.get("draft_md") or "")
+        if not draft_md.strip():
+            return {"hotspot_id": None, "before_score": before_score, "after_score": None, "failed_reason": "待精修草稿为空"}
+        raw_plan = rework_job.get("plan_json")
+        plan: dict[str, Any] = {}
+        if isinstance(raw_plan, dict):
+            plan = dict(raw_plan)
+        elif isinstance(raw_plan, str) and raw_plan.strip():
+            try:
+                parsed = _json.loads(raw_plan)
+                if isinstance(parsed, dict):
+                    plan = parsed
+            except Exception:
+                plan = {}
+        fm, _ = _parse_frontmatter(draft_md)
+        sources = [s for s in (fm.get("sources") or []) if isinstance(s, dict) and s.get("url")]
+        publish_at = str(rework_job.get("publish_at") or "")
+        ctx_token = RUN_CTX.set_task_ctx({
+            "bulk_topic": plan.get("_bulk_topic") or {},
+            "publish_at": publish_at,
+            "profile": "polish",
+            "target_hotspot_id": None,
+        })
+        try:
+            return await _polish_loop(
+                draft_md=draft_md,
+                plan=plan,
+                sources=sources,
+                instruction=instruction,
+                target_hotspot_id=None,
+                publish_at=publish_at,
+                before_score=before_score,
+            )
+        finally:
+            RUN_CTX.reset_task_ctx(ctx_token)
+
+    hotspot_id_raw = rework_job.get("hotspot_id")
+    if not hotspot_id_raw:
+        return {"hotspot_id": None, "before_score": before_score, "after_score": None, "failed_reason": f"模式 {mode} 缺少 hotspot_id"}
+    hotspot_id = int(hotspot_id_raw)
+    existing, sources = await _load_hotspot_for_rework(hotspot_id)
+    if before_score is None and existing.get("review_score") is not None:
+        before_score = int(existing["review_score"])
+
+    if mode == "admin_full_rework":
+        topic = await _resolve_bank_topic_for_rework(rework_job, existing, sources)
+        is_curr = str(topic.get("source") or "") == "curriculum" or bool(topic.get("series_key"))
+        state = await run_harness(
+            mode="curriculum" if is_curr else "bulk",
+            track_slot="",
+            publish_flag=True,
+            bulk_topic=topic,
+            publish_at="",
+            target_hotspot_id=hotspot_id,
+            profile="curriculum" if is_curr else "bulk",
+        )
+        return {
+            "hotspot_id": state.get("hotspot_id"),
+            "before_score": before_score,
+            "after_score": int(state.get("review_score") or 0) or None,
+            "draft_md": str(state.get("draft_md") or ""),
+            "failed_reason": str(state.get("failed_reason") or ("" if state.get("hotspot_id") else "回炉未达 85 分发布线")),
+        }
+
+    # admin_polish / legacy_auto_polish
+    plan = {
+        "title": existing["title"],
+        "slug": existing["slug"],
+        "summary": existing["summary"],
+        "goal": existing["summary"] or existing["title"],
+        "primary_category": existing["primary_category"],
+        "topic_tag": existing["topic_tag"],
+        "series_key": existing.get("series_key"),
+        "series_title": existing.get("series_title"),
+        "lesson_order": existing.get("lesson_order"),
+        "difficulty_level": existing.get("difficulty_level"),
+        "blueprint": "embodied_walkthrough"
+        if existing.get("series_key") == "embodied-zero-to-vla"
+        else ("beginner_tutorial" if existing.get("series_key") else "mechanism_anatomy"),
+    }
+    if existing.get("related_ids_json"):
+        try:
+            plan["related_ids"] = _json.loads(existing["related_ids_json"])
+        except Exception:
+            pass
+    default_legacy_instr = (
+        "自动翻新旧文至 v2 >=85 分标准：补齐具体可手算/可跟读的实例推演（Worked Example）、"
+        "清理 AI 套话、补足 >=2 张真表格与 >=2 张 Mermaid 图，并串联站内相关技术好文。"
+    )
+    eff_instr = instruction or (default_legacy_instr if mode == "legacy_auto_polish" else "")
+    ctx_token = RUN_CTX.set_task_ctx({
+        "bulk_topic": plan,
+        "publish_at": "",
+        "profile": "polish",
+        "target_hotspot_id": hotspot_id,
+    })
+    try:
+        return await _polish_loop(
+            draft_md=existing["analysis_md"],
+            plan=plan,
+            sources=sources,
+            instruction=eff_instr,
+            target_hotspot_id=hotspot_id,
+            publish_at="",
+            before_score=before_score,
+        )
+    finally:
+        RUN_CTX.reset_task_ctx(ctx_token)
 
 
 # 规划层的查重上下文（模块级旁路：PipelineState 没这几个键，塞进去会触发

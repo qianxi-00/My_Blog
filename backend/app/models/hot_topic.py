@@ -52,6 +52,13 @@ class HotTopic(Base):
     # primary_category 是来源站的原始分类——中英混杂且同义重复
     # （"AI基础设施"90 vs "AI-Infrastructure"33），归档页主题分组用它不可用。
     topic_tag: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, index=True)
+    # v2 教学路径与质量回溯字段（均为可空后加列）
+    series_key: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+    series_title: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    lesson_order: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    difficulty_level: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    related_ids_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    review_score: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     created_by: Mapped[Optional[int]] = mapped_column(

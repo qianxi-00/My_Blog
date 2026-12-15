@@ -29,14 +29,16 @@ from app.services.hotspot_pipeline.writer import renumber_markdown_tables
 
 
 def test_bulk_surgical_revision_fires_once_before_fallback():
-    assert BULK_PROFILE["max_revision"] == 2
+    assert BULK_PROFILE["min_score"] == 85
+    assert BULK_PROFILE["max_revision"] == 3
+    assert "fallback_score" not in BULK_PROFILE
     assert BULK_MAX_MERMAID >= 4
-    assert "图片 + 真 Markdown 表格合计 >= 3" in BULK_REVIEWER_SYSTEM_PROMPT
+    assert "图片 + 真 Markdown 表格合计 >= 4" in BULK_REVIEWER_SYSTEM_PROMPT or "85 分" in BULK_REVIEWER_SYSTEM_PROMPT
     assert "最多 3 张" not in BULK_REVIEWER_SYSTEM_PROMPT or "不设「最多 3 张」" in BULK_REVIEWER_SYSTEM_PROMPT
 
     tok = RUN_CTX.set_task_ctx({"profile": "bulk"})
     try:
-        # After 1st review (revision_round=1) with revise 78 -> must trigger 1 surgical patch round!
+        # After 1st review (revision_round=1) with revise 78 -> must trigger surgical patch round
         r1 = _route_after_review({
             "review_verdict": "revise",
             "review_score": 78,
@@ -47,16 +49,16 @@ def test_bulk_surgical_revision_fires_once_before_fallback():
         })
         assert r1 == "write"
 
-        # After 2nd review (revision_round=2) with revise 78 -> fallback publish (>=76)
-        r2 = _route_after_review({
+        # After 3rd review (revision_round=3 == max_revision) with 78 (75-84) -> polish_queue, NOT direct enqueue!
+        r3 = _route_after_review({
             "review_verdict": "revise",
             "review_score": 78,
-            "revision_round": 2,
+            "revision_round": 3,
             "review_strikes": 0,
             "retry_used": False,
             "rework_file": "",
         })
-        assert r2 == "enqueue"
+        assert r3 == "polish_queue"
     finally:
         RUN_CTX.reset_task_ctx(tok)
 
@@ -204,10 +206,10 @@ def test_harvest_and_enqueue_multi_source_and_genre_balance(tmp_path: Path):
     sys.path.insert(0, str(REPO_ROOT / "scripts/bulk"))
     import harvest_topics as ht
 
-    g_train, _ = ht.classify("Muon Optimizer and Tokenizer Scaling Laws for Mid-Training")
-    assert g_train == "训练与数据"
+    g_arch, _ = ht.classify("Muon Optimizer and Tokenizer Scaling Laws for Mid-Training")
+    assert g_arch == "模型架构与基础设计"
     g_sys, _ = ht.classify("GPU Memory Compression and KV-Cache Quantization for Fast Serving")
-    assert g_sys == "推理优化与系统"
+    assert g_sys == "推理优化与系统工程"
 
     # Test enqueue_jobs --date handling
     res2 = subprocess.run(

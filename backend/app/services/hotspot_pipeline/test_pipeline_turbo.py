@@ -332,9 +332,9 @@ class TestFiguresAndConcurrencyAndPrompts(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("HOTSPOT_SECTION_CONCURRENCY", None)
             os.environ.pop("HOTSPOT_LLM_CONCURRENCY", None)
-            self.assertEqual(writer.get_section_concurrency({"_bulk": True}), 6)
+            self.assertEqual(writer.get_section_concurrency({"_bulk": True}), 4)
             self.assertEqual(writer.get_section_concurrency({"_bulk": False}), 3)
-            self.assertEqual(writer.get_global_llm_concurrency(), 12)
+            self.assertEqual(writer.get_global_llm_concurrency(), 8)
 
         async def _worker(worker_id: int) -> tuple[int, str, str]:
             tok = graph.RUN_CTX.set_task_ctx({"profile": "bulk", "publish_at": f"2026-12-11 0{worker_id}:00:00"})

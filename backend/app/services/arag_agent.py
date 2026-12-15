@@ -34,6 +34,8 @@ from .rag_retriever import (
 )
 
 _KNOWN_PROVIDERS = {"mynewapi", "cpa", "openrouter", "deepseek", "xem"}
+# Magpie 路由组与网关直通前缀：原样保留为 model_id，不得剥离
+_PASSTHROUGH_PREFIXES = {"group", "auto", "workbuddy-ai", "opencode-go"}
 
 
 class ReasoningChatOpenAI(ChatOpenAI):
@@ -101,11 +103,19 @@ ARAG_SYSTEM_PROMPT = """你是"小魄罗"，千禧博客（blog.qianxi7988.me）
 
 
 def _primary_model_id() -> str:
-    """从 OPENAI_MODEL / LLM_MODEL_CHAIN 解析裸模型 id（剥掉 provider 前缀）。"""
+    """从 OPENAI_MODEL / LLM_MODEL_CHAIN 解析模型 id。
+
+    - Magpie 路由组与网关透传前缀（group/、auto/、workbuddy-ai/、opencode-go/）原样保留。
+    - 其余已知本地 provider 前缀（mynewapi/、cpa/ 等）剥离首段，保留余下 model_id。
+    """
     chain = (getattr(settings, "LLM_MODEL_CHAIN", "") or "").strip()
-    ref = chain.split(",")[0].strip() if chain else (settings.OPENAI_MODEL or "")
+    ref = chain.split(",")[0].strip() if chain else (settings.OPENAI_MODEL or "").strip()
     if "/" in ref:
         head, rest = ref.split("/", 1)
+        head = head.strip()
+        rest = rest.strip()
+        if head in _PASSTHROUGH_PREFIXES:
+            return ref
         if head in _KNOWN_PROVIDERS and rest:
             return rest
     return ref

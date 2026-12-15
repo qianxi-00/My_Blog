@@ -24,6 +24,56 @@ class HotTopicSourceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class SeriesLessonItem(BaseModel):
+    id: int
+    title: str
+    slug: str
+    lesson_order: Optional[int] = None
+    difficulty_level: Optional[str] = None
+
+
+class HotTopicSeriesInfo(BaseModel):
+    series_key: str
+    series_title: str
+    total_lessons: int = 0
+    published_count: int = 0
+    current_order: Optional[int] = None
+    lessons: List[SeriesLessonItem] = Field(default_factory=list)
+    prev_lesson: Optional[SeriesLessonItem] = None
+    next_lesson: Optional[SeriesLessonItem] = None
+
+
+class RelatedHotspotItem(BaseModel):
+    id: int
+    title: str
+    slug: str
+    primary_category: Optional[str] = None
+    topic_tag: Optional[str] = None
+
+
+class LearningPathItem(BaseModel):
+    series_key: str
+    title: str
+    subtitle: Optional[str] = None
+    description: Optional[str] = None
+    difficulty_level: Optional[str] = None
+    beginner_friendly: bool = False
+    primary_category: Optional[str] = None
+    total_lessons: int = 0
+    published_count: int = 0
+    completed: bool = False
+    lessons: List[SeriesLessonItem] = Field(default_factory=list)
+
+
+class LearningPathOverview(BaseModel):
+    phase: str = "phase1"
+    total_tracks: int = 0
+    total_lessons: int = 0
+    published_lessons: int = 0
+    phase1_completed: bool = False
+    tracks: List[LearningPathItem] = Field(default_factory=list)
+
+
 class HotTopicListItem(BaseModel):
     id: int
     topic_date: date
@@ -35,6 +85,11 @@ class HotTopicListItem(BaseModel):
     primary_category: Optional[str] = None
     # 十六期：LLM 归一主题标签（归档页按主题分组用）
     topic_tag: Optional[str] = None
+    series_key: Optional[str] = None
+    series_title: Optional[str] = None
+    lesson_order: Optional[int] = None
+    difficulty_level: Optional[str] = None
+    review_score: Optional[int] = None
     published_at: Optional[datetime] = None
     article_id: Optional[int] = None
     comment_count: int = 0
@@ -58,6 +113,13 @@ class HotTopicDetailResponse(BaseModel):
     status: str
     primary_category: Optional[str] = None
     topic_tag: Optional[str] = None
+    series_key: Optional[str] = None
+    series_title: Optional[str] = None
+    lesson_order: Optional[int] = None
+    difficulty_level: Optional[str] = None
+    review_score: Optional[int] = None
+    series_info: Optional[HotTopicSeriesInfo] = None
+    related_hotspots: List[RelatedHotspotItem] = Field(default_factory=list)
     published_at: Optional[datetime] = None
     article_id: Optional[int] = None
     comment_count: int = 0

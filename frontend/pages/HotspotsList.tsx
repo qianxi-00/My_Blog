@@ -8,9 +8,12 @@ import {
   getFeaturedHotspots,
   getHotspots,
   getHotspotsMeta,
+  getLearningPaths,
   HotTopicListItem,
   HotTopicMeta,
   HotspotSort,
+  LearningPath,
+  LearningPathOverview,
   prefetchHotspotDetail,
 } from '../api/hotspots';
 
@@ -66,9 +69,171 @@ const parsePositiveInt = (value: string | null, fallback = 1) => {
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
 };
 
-const isSortMode = (value: string | null): value is HotspotSort => value === 'latest' || value === 'hottest';
+const isSortMode = (value: string | null): value is HotspotSort =>
+  value === 'latest' || value === 'hottest' || value === 'lesson';
 const isTimeRange = (value: string | null): value is TimeRange =>
   value === 'all' || value === 'today' || value === 'week' || value === 'month';
+
+const formatDifficultyLabel = (level?: string | null): { text: string; tone: string } | null => {
+  if (!level) return null;
+  const key = level.toLowerCase();
+  if (key === 'beginner') {
+    return {
+      text: '零基础',
+      tone: 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/25',
+    };
+  }
+  if (key === 'intermediate') {
+    return {
+      text: '进阶',
+      tone: 'bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/25',
+    };
+  }
+  if (key === 'advanced') {
+    return {
+      text: '深入',
+      tone: 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/25',
+    };
+  }
+  return {
+    text: level,
+    tone: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700',
+  };
+};
+
+interface LearningPathsSectionProps {
+  overview: LearningPathOverview | null;
+  loading: boolean;
+  selectedSeriesKey: string;
+  onSelectSeries: (seriesKey: string | null) => void;
+}
+
+const LearningPathsSection: React.FC<LearningPathsSectionProps> = ({
+  overview,
+  loading,
+  selectedSeriesKey,
+  onSelectSeries,
+}) => {
+  const tracks: LearningPath[] = overview?.tracks || [];
+  if (!loading && tracks.length === 0) return null;
+
+  return (
+    <section
+      id="learning-paths"
+      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+    >
+      <div className="border-b border-slate-200/80 dark:border-slate-800 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60 dark:bg-slate-950/40">
+        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
+          <Icons.BookOpen className="w-4 h-4 text-primary-500" />
+          <span>一期 AI 系统教学路径</span>
+          <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+            5 条从浅入深专栏 · 点击按讲次顺序学习
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          {overview && (
+            <span className="rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1 text-slate-600 dark:text-slate-300 tabular-nums">
+              已更新 {overview.published_lessons} / {overview.total_lessons} 讲
+            </span>
+          )}
+          {selectedSeriesKey && (
+            <button
+              type="button"
+              onClick={() => onSelectSeries(null)}
+              className="inline-flex items-center gap-1 rounded-md border border-primary-200 dark:border-primary-500/30 bg-primary-50 dark:bg-primary-500/10 px-2.5 py-1 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-100/80 dark:hover:bg-primary-500/20 transition-colors"
+            >
+              <Icons.X className="w-3 h-3" />
+              返回全部热点
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="p-4 md:p-5">
+        {loading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3" aria-busy="true">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-28 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 animate-pulse"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {tracks.map((track) => {
+              const isSelected = selectedSeriesKey === track.series_key;
+              const isBeginner =
+                Boolean(track.beginner_friendly) || track.series_key === 'embodied-zero-to-vla';
+              const totalLessons = Math.max(track.total_lessons || 0, track.published_count || 0, 1);
+              const pct = Math.min(100, Math.round((track.published_count / totalLessons) * 100));
+
+              return (
+                <button
+                  key={track.series_key}
+                  type="button"
+                  onClick={() => onSelectSeries(isSelected ? null : track.series_key)}
+                  className={`text-left rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 transition-all duration-150 ${
+                    isSelected
+                      ? 'border-primary-500 dark:border-primary-400 bg-primary-50/70 dark:bg-primary-500/15 ring-1 ring-primary-500/30'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      {isBeginner ? (
+                        <span className="inline-flex items-center rounded border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          纯小白友好
+                        </span>
+                      ) : track.completed ? (
+                        <span className="inline-flex items-center rounded border border-sky-200/80 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                          已完结
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          连载中
+                        </span>
+                      )}
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                        {track.published_count}/{track.total_lessons} 讲
+                      </span>
+                    </div>
+
+                    <div
+                      className={`text-xs sm:text-[13px] font-bold leading-snug line-clamp-2 ${
+                        isSelected
+                          ? 'text-primary-700 dark:text-primary-300'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {track.title}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none ${
+                          isSelected ? 'bg-primary-600 dark:bg-primary-400' : 'bg-primary-500/80'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      <span>{isSelected ? '正在查看专栏' : '按讲次学习'}</span>
+                      <span>{pct}%</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+};
 
 const formatMonthLabel = (month: string) => {
   const [year, mon] = month.split('-');
@@ -564,13 +729,20 @@ const HotspotsList: React.FC = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [meta, setMeta] = useState<HotTopicMeta | null>(null);
   const [featuredItems, setFeaturedItems] = useState<HotTopicListItem[]>([]);
+  const [learningPaths, setLearningPaths] = useState<LearningPathOverview | null>(null);
+  const [pathsLoading, setPathsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [searchInput, setSearchInput] = useState(searchParams.get('search') || '');
   const debounceTimerRef = useRef<number | null>(null);
 
   const page = parsePositiveInt(searchParams.get('page'), 1);
   const search = searchParams.get('search') || '';
-  const sort = isSortMode(searchParams.get('sort')) ? (searchParams.get('sort') as HotspotSort) : 'latest';
+  const selectedSeriesKey = searchParams.get('series_key') || '';
+  const sort = isSortMode(searchParams.get('sort'))
+    ? (searchParams.get('sort') as HotspotSort)
+    : selectedSeriesKey
+      ? 'lesson'
+      : 'latest';
   const timeRange = isTimeRange(searchParams.get('range')) ? (searchParams.get('range') as TimeRange) : 'all';
   const selectedCategory = searchParams.get('category') || 'all';
   const selectedSource = searchParams.get('source') || searchParams.get('source_type') || 'all';
@@ -623,7 +795,7 @@ const HotspotsList: React.FC = () => {
     }
   }, [selectedSource]);
 
-  // 1) 加载全局聚合元信息（优先静态 /data/hotspots-meta.json，3KB）+ 本周焦点 Top3
+  // 1) 加载全局聚合元信息（优先静态 /data/hotspots-meta.json，3KB）+ 本周焦点 Top3 + 一期教学路径
   useEffect(() => {
     let alive = true;
     getHotspotsMeta()
@@ -637,6 +809,16 @@ const HotspotsList: React.FC = () => {
         if (alive) setFeaturedItems(list);
       })
       .catch((err) => console.error('获取焦点热点失败', err));
+
+    setPathsLoading(true);
+    getLearningPaths()
+      .then((data) => {
+        if (alive) setLearningPaths(data);
+      })
+      .catch((err) => console.error('获取教学路径失败', err))
+      .finally(() => {
+        if (alive) setPathsLoading(false);
+      });
 
     return () => {
       alive = false;
@@ -663,6 +845,7 @@ const HotspotsList: React.FC = () => {
       page_size: PAGE_SIZE,
       status: 'published',
       sort,
+      series_key: selectedSeriesKey || undefined,
       primary_category: selectedCategory !== 'all' ? selectedCategory : undefined,
       source: selectedSource !== 'all' ? selectedSource : undefined,
       search: search.trim() || undefined,
@@ -687,13 +870,18 @@ const HotspotsList: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [page, sort, selectedCategory, selectedSource, search, resolvedDates.from, resolvedDates.to]);
+  }, [page, sort, selectedSeriesKey, selectedCategory, selectedSource, search, resolvedDates.from, resolvedDates.to]);
 
   useEffect(() => {
     if (!loading && page > totalPages) {
       updateQuery({ page: totalPages > 1 ? String(totalPages) : null });
     }
   }, [loading, page, totalPages]);
+
+  const activeTrack = useMemo(
+    () => (learningPaths?.tracks || []).find((track) => track.series_key === selectedSeriesKey) || null,
+    [learningPaths, selectedSeriesKey],
+  );
 
   const categoryStats = useMemo<StatItem[]>(() => {
     return (meta?.category_counts || [])
@@ -783,8 +971,26 @@ const HotspotsList: React.FC = () => {
     setSearchParams(new URLSearchParams());
   };
 
+  const handleSelectSeries = (seriesKey: string | null) => {
+    if (!seriesKey) {
+      updateQuery({ series_key: null, sort: null, page: null });
+      return;
+    }
+    updateQuery({
+      series_key: seriesKey,
+      sort: 'lesson',
+      category: null,
+      source: null,
+      source_type: null,
+      archive: null,
+      range: null,
+      page: null,
+    });
+  };
+
   const hasActiveFilters = Boolean(
     search.trim() ||
+      selectedSeriesKey ||
       selectedCategory !== 'all' ||
       selectedSource !== 'all' ||
       selectedArchive !== 'all' ||
@@ -876,15 +1082,49 @@ const HotspotsList: React.FC = () => {
         </div>
       </section>
 
-      <AiHotRankCard />
+      <LearningPathsSection
+        overview={learningPaths}
+        loading={pathsLoading}
+        selectedSeriesKey={selectedSeriesKey}
+        onSelectSeries={handleSelectSeries}
+      />
 
-      <HotspotTop3Carousel items={featuredItems} />
+      {!selectedSeriesKey && <AiHotRankCard />}
+
+      {!selectedSeriesKey && <HotspotTop3Carousel items={featuredItems} />}
+
+      {selectedSeriesKey && (
+        <section className="rounded-xl border border-primary-200/80 dark:border-primary-500/30 bg-primary-50/70 dark:bg-primary-500/10 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-primary-700 dark:text-primary-300">
+              <Icons.BookOpen className="w-4 h-4 shrink-0" />
+              <span>当前沉浸学习专栏：{activeTrack?.title || selectedSeriesKey}</span>
+              {activeTrack && (
+                <span className="rounded bg-white/80 dark:bg-slate-900/80 px-2 py-0.5 text-[11px] font-medium tabular-nums">
+                  已更新 {activeTrack.published_count} / {activeTrack.total_lessons} 讲
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              {activeTrack?.description || '以下内容已按第 1 讲 → 末讲顺序排列，建议顺次阅读并配合右侧延伸实战案例巩固。'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => handleSelectSeries(null)}
+            className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-primary-300/80 dark:border-primary-500/40 bg-white dark:bg-slate-900 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-500/20 transition-colors"
+          >
+            <Icons.X className="w-3.5 h-3.5" />
+            退出专栏筛选
+          </button>
+        </section>
+      )}
 
       <HotspotFilters
         search={searchInput}
         onSearchChange={handleSearchInputChange}
         onSubmit={handleSearchSubmit}
-        sort={sort}
+        sort={sort === 'lesson' ? 'latest' : sort}
         onSortChange={(value) => updateQuery({ sort: value, page: null })}
         timeRange={timeRange}
         onTimeRangeChange={(value) => updateQuery({ range: value, archive: null, page: null })}
@@ -910,18 +1150,28 @@ const HotspotsList: React.FC = () => {
           ) : items.length === 0 ? (
             <EmptyState
               icon={<Icons.TrendingUp className="w-5 h-5" />}
-              title="当前筛选条件下暂无热点"
-              description="尝试放宽时间范围或清除部分筛选条件"
+              title={selectedSeriesKey ? '该教学专栏首讲正在排期生成中' : '当前筛选条件下暂无热点'}
+              description={
+                selectedSeriesKey
+                  ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
+                  : '尝试放宽时间范围或清除部分筛选条件'
+              }
             />
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
                   本页 <span className="font-semibold text-slate-900 dark:text-white">{items.length}</span> 条 · 共{' '}
-                  <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条 · {dateRangeLabel}
+                  <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条 ·{' '}
+                  {selectedSeriesKey ? '按讲次顺序排列' : dateRangeLabel}
                 </div>
                 {hasActiveFilters && (
                   <div className="flex flex-wrap gap-1.5 text-xs">
+                    {selectedSeriesKey && (
+                      <span className="px-2 py-0.5 rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
+                        专栏：{activeTrack?.title || selectedSeriesKey}
+                      </span>
+                    )}
                     {selectedArchive !== 'all' && (
                       <span className="px-2 py-0.5 rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
                         归档：{formatMonthLabel(selectedArchive)}
@@ -950,6 +1200,7 @@ const HotspotsList: React.FC = () => {
                 {items.map((item, index) => {
                   const sourceBadges = getCardSourceBadges(item);
                   const globalRank = (page - 1) * PAGE_SIZE + index + 1;
+                  const diffBadge = formatDifficultyLabel(item.difficulty_level);
                   return (
                     <article
                       key={item.id}
@@ -960,9 +1211,20 @@ const HotspotsList: React.FC = () => {
                       <div className="space-y-3">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            {globalRank <= 3 && (
-                              <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
-                                NO.{globalRank}
+                            {item.lesson_order != null ? (
+                              <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900">
+                                第 {item.lesson_order} 讲
+                              </span>
+                            ) : (
+                              globalRank <= 3 && (
+                                <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
+                                  NO.{globalRank}
+                                </span>
+                              )
+                            )}
+                            {diffBadge && (
+                              <span className={`px-1.5 py-0.5 rounded border font-medium ${diffBadge.tone}`}>
+                                {diffBadge.text}
                               </span>
                             )}
                             <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">

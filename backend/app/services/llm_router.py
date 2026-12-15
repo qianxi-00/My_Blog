@@ -85,25 +85,39 @@ def _provider_credentials() -> Dict[str, Dict[str, str]]:
     return creds
 
 
+_KNOWN_PROVIDERS = frozenset({"mynewapi", "cpa", "openrouter", "deepseek", "xem"})
+# Magpie 路由组与上游网关直通前缀：原样作为 model_id 透传给网关，不得剥离前缀
+_PASSTHROUGH_PREFIXES = frozenset({"group", "auto", "workbuddy-ai", "opencode-go"})
+
+
 def _parse_model_ref(ref: str) -> tuple[str, str]:
     """
     解析 provider/model。
-    模型 id 本身可能含 '/'，例如 deepseek-ai/deepseek-v4-flash，
-    因此只在第一个 '/' 处拆分，且已知 provider 白名单。
+    模型 id 本身可能含 '/'，例如 deepseek-ai/deepseek-v4-flash 或 Magpie 的
+    group/blog-main、auto/default、workbuddy-ai/...、opencode-go/...，
+    因此仅当首段属于已知本地 provider 白名单时才拆分，透传前缀整段原样保留。
     """
     raw = (ref or "").strip()
     if not raw:
         raise ValueError("empty model ref")
 
-    known = {"mynewapi", "cpa", "openrouter", "deepseek", "xem"}
     if "/" in raw:
         provider, model_id = raw.split("/", 1)
         provider = provider.strip()
         model_id = model_id.strip()
-        if provider in known and model_id:
+        if provider in _PASSTHROUGH_PREFIXES:
+            return "default", raw
+        if provider in _KNOWN_PROVIDERS and model_id:
             return provider, model_id
     # 无已知 provider 前缀：整段当 model_id，走 default/mynewapi
     return "default", raw
+
+
+def _is_prefixed_or_passthrough(ref: str) -> bool:
+    if "/" not in ref:
+        return False
+    head = ref.split("/", 1)[0].strip()
+    return head in _KNOWN_PROVIDERS or head in _PASSTHROUGH_PREFIXES
 
 
 def _chain_from_settings() -> List[str]:
@@ -117,8 +131,8 @@ def _chain_from_settings() -> List[str]:
         return [x.strip() for x in explicit.split(",") if x.strip()]
 
     primary = (settings.OPENAI_MODEL or "grok-4.5").strip()
-    # 若 primary 未带 provider，补 mynewapi
-    if "/" not in primary or primary.split("/", 1)[0] not in {"mynewapi", "cpa", "openrouter", "deepseek", "xem"}:
+    # 若 primary 未带已知 provider 或网关透传前缀，补 mynewapi
+    if not _is_prefixed_or_passthrough(primary):
         primary = f"mynewapi/{primary}"
 
     fb_raw = (getattr(settings, "OPENAI_MODEL_FALLBACKS", None) or "").strip()
@@ -128,7 +142,7 @@ def _chain_from_settings() -> List[str]:
             item = item.strip()
             if not item:
                 continue
-            if "/" not in item or item.split("/", 1)[0] not in {"mynewapi", "cpa", "openrouter", "deepseek", "xem"}:
+            if not _is_prefixed_or_passthrough(item):
                 item = f"mynewapi/{item}"
             fallbacks.append(item)
     else:

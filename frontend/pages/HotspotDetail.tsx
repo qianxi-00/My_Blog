@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import PreRenderedArticle from '../components/PreRenderedArticle';
 import HotspotFloatingToolbar from '../components/HotspotFloatingToolbar';
+import HotspotSeriesDirectory from '../components/HotspotSeriesDirectory';
 import ReadingOutline, {
   ReadingOutlineMobileDrawer,
   ReadingOutlineTrigger,
@@ -226,6 +227,12 @@ const HotspotDetail: React.FC = () => {
 
   const auxiliaryPanel = (
     <div className="space-y-4">
+      <HotspotSeriesDirectory
+        currentHotspotId={hotspot.id}
+        seriesInfo={hotspot.series_info}
+        relatedHotspots={hotspot.related_hotspots}
+      />
+
       <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-5">
         <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5">内容信息</div>
         <div className="space-y-3.5 text-sm">
@@ -433,6 +440,34 @@ const HotspotDetail: React.FC = () => {
 
             <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90">
               <header className="px-5 sm:px-8 md:px-10 pt-7 md:pt-9 pb-6 border-b border-slate-200/80 dark:border-slate-800">
+                {hotspot.series_key && (
+                  <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+                    <Link
+                      to={`/hotspots?series_key=${encodeURIComponent(hotspot.series_key)}`}
+                      className="inline-flex items-center gap-1.5 rounded-md bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/25 px-2.5 py-1 text-primary-700 dark:text-primary-300 font-semibold hover:bg-primary-100/80 dark:hover:bg-primary-500/20 no-underline hover:no-underline transition-colors"
+                    >
+                      <Icons.BookOpen className="w-3.5 h-3.5" />
+                      {hotspot.series_title || hotspot.series_key}
+                    </Link>
+                    {hotspot.lesson_order != null && (
+                      <span className="inline-flex items-center rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 px-2 py-1 font-semibold tabular-nums">
+                        第 {hotspot.lesson_order} 讲
+                      </span>
+                    )}
+                    {hotspot.difficulty_level && (
+                      <span className="inline-flex items-center rounded-md border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-1 font-medium">
+                        {hotspot.difficulty_level === 'beginner'
+                          ? '零基础友好'
+                          : hotspot.difficulty_level === 'intermediate'
+                            ? '进阶实战'
+                            : hotspot.difficulty_level === 'advanced'
+                              ? '深度剖析'
+                              : hotspot.difficulty_level}
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 <h1 className={`font-bold tracking-tight leading-snug break-words text-slate-900 dark:text-white ${hotspot.title.length > 22 ? 'text-2xl md:text-3xl' : 'text-3xl md:text-[2.125rem]'}`}>
                   {hotspot.title}
                 </h1>
