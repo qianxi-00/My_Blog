@@ -1,12 +1,25 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { Icons } from './Icons';
 import { ChatMessage } from '../types';
 import MarkdownContent from './MarkdownContent';
-import AgentProcessStrip, { ProcessStep } from './AgentProcessStrip';
-import { createChatSession, streamAgenticChat, getChatHistory, ChatSession, getMyChatSessions, MyChatSessionItem } from '../api/chat';
+import type { ProcessStep } from './AgentProcessStrip';
+import {
+  createChatSession,
+  streamAgenticChat,
+  getChatHistory,
+  ChatSession,
+  getMyChatSessions,
+  MyChatSessionItem,
+  Sag2Trace,
+  normalizeSitePath,
+} from '../api/chat';
 import { createForumThread, getForumCategories } from '../api/forum';
 import { useConfirm } from './ConfirmDialog';
+
+type PetChatMessage = ChatMessage & {
+  sag2Traces?: Sag2Trace[];
+};
 
 type PetVariant = {
   id: string;
@@ -289,14 +302,12 @@ const EscalateToQianxi: React.FC<{ messages: ChatMessage[]; theme: PetTheme }> =
         return (
             <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                 ✅ 已转给千禧：{' '}
-                <a
-                    href={`/forum/threads/${result.id}`}
+                <Link
+                    to={`/forum/threads/${result.id}`}
                     className={`underline underline-offset-2 ${theme.messageAssistantText} font-medium hover:opacity-80`}
-                    target="_blank"
-                    rel="noopener noreferrer"
                 >
                     查看这个提问 →
-                </a>
+                </Link>
             </div>
         );
     }
@@ -343,16 +354,297 @@ const EscalateToQianxi: React.FC<{ messages: ChatMessage[]; theme: PetTheme }> =
     );
 };
 
+const PET_TOOL_META: Record<string, { label: string; runningLabel: string }> = {
+    sag2_search: { label: 'SAG2 多跳超图检索', runningLabel: 'SAG2 多跳超图检索中…' },
+    sag2_read_document: { label: '阅读站内全文', runningLabel: '阅读站内全文中…' },
+    sag2_corpus_map: { label: '知识库结构导航', runningLabel: '查阅知识库地图…' },
+    list_latest_content: { label: '最新文章与热点', runningLabel: '获取最新内容…' },
+    list_popular_content: { label: '高热精选内容', runningLabel: '获取热门精选…' },
+    get_site_facts: { label: '站点公开信息', runningLabel: '读取站点信息…' },
+    search_blog_articles: { label: '检索博客文章', runningLabel: '检索文章中…' },
+    search_blog_hotspots: { label: '检索热点分析', runningLabel: '检索热点中…' },
+    read_blog_article: { label: '读取文章全文', runningLabel: '读取文章中…' },
+};
+
+const PET_DOC_TYPE_LABEL: Record<string, { label: string; className: string }> = {
+    hotspot: { label: '热点', className: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30' },
+    hot_topic: { label: '热点', className: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30' },
+    article: { label: '文章', className: 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30' },
+    prompt: { label: 'Prompt', className: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30' },
+    forum: { label: '论坛', className: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30' },
+    thread: { label: '论坛', className: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30' },
+};
+
+const formatPetScorer = (trace: Sag2Trace): string => {
+    const b = (trace.scorer_backend || '').toLowerCase();
+    const ms = typeof trace.latency_ms === 'number' ? ` · ${Math.round(trace.latency_ms)}ms` : '';
+    if (b.includes('jev')) return `Jev 1.13 Free${ms}`;
+    if (b.includes('llm') || b.includes('rank')) return `LLM Output-Rank${ms}`;
+    return `BM25${ms}`;
+};
+
+/** 前台小魄罗升级版工具状态条：展示 SAG2 多跳检索状态 + 激活桥接词芯片 */
+const PetProcessStrip: React.FC<{ steps: ProcessStep[]; traces?: Sag2Trace[] }> = ({ steps, traces }) => {
+    const [showReasoning, setShowReasoning] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+
+    const reasoningStep = steps.find((s) => s.kind === 'reasoning' && s.reasoningText);
+    const toolSteps = steps.filter((s) => s.kind === 'tool');
+    const allDone = steps.every((s) => s.status !== 'running');
+
+    const bridgeTerms = useMemo(() => {
+        const set = new Set<string>();
+        for (const t of traces || []) {
+            for (const item of t.activated_bridge_terms || []) {
+                const term = typeof item === 'string' ? item : item?.term;
+                if (term) set.add(term);
+            }
+        }
+        return Array.from(set).slice(0, 6);
+    }, [traces]);
+
+    if (!steps.length) return null;
+
+    if (allDone && !expanded) {
+        const hasError = toolSteps.some((s) => s.status === 'error');
+        const hasSag2 = toolSteps.some((s) => (s.name || '').startsWith('sag2_'));
+        const parts: string[] = [];
+        if (toolSteps.length) {
+            parts.push(`${hasSag2 ? 'SAG2 多跳检索' : '站内检索'} ${toolSteps.length} 步 ${hasError ? '✗' : '✓'}`);
+        }
+        if (bridgeTerms.length > 0) {
+            parts.push(`已激活桥接词: ${bridgeTerms.slice(0, 3).join(' / ')}`);
+        } else if (reasoningStep) {
+            parts.push(`思考 ${reasoningStep.reasoningText!.length} 字`);
+        }
+        return (
+            <button
+                type="button"
+                onClick={() => setExpanded(true)}
+                title="点击展开检索过程"
+                className="mb-2 flex items-center justify-between gap-2 w-full rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-left text-[11px] text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-600 transition-colors"
+            >
+                <span className="truncate">{parts.join(' · ')}</span>
+                <Icons.ChevronRight className="w-3 h-3 shrink-0 text-slate-400" />
+            </button>
+        );
+    }
+
+    return (
+        <div className="mb-2 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/60 px-2.5 py-2 text-[11px] space-y-1.5">
+            {reasoningStep && (
+                <div>
+                    <button
+                        type="button"
+                        onClick={() => setShowReasoning((v) => !v)}
+                        className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                    >
+                        <Icons.ChevronRight className={`w-3 h-3 transition-transform ${showReasoning ? 'rotate-90' : ''}`} />
+                        <span className="font-medium">{showReasoning ? '收起思考' : '思考过程'}</span>
+                        <span className="opacity-70 tabular-nums">{reasoningStep.reasoningText!.length} 字</span>
+                    </button>
+                    {showReasoning && (
+                        <pre className="mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
+                            {reasoningStep.reasoningText}
+                        </pre>
+                    )}
+                </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5">
+                {toolSteps.map((step) => {
+                    const meta = PET_TOOL_META[step.name || ''] || {
+                        label: step.name || '只读工具',
+                        runningLabel: `${step.name || '工具'}执行中…`,
+                    };
+                    const running = step.status === 'running';
+                    return (
+                        <span
+                            key={step.id}
+                            title={step.input ? `${step.name}(${step.input})` : step.name}
+                            className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 transition-colors ${
+                                running
+                                    ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-600/60 dark:bg-sky-900/30 dark:text-sky-300'
+                                    : step.status === 'error'
+                                        ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700/60 dark:bg-rose-900/30 dark:text-rose-300'
+                                        : 'border-emerald-300/80 bg-emerald-50/80 text-emerald-700 dark:border-emerald-700/60 dark:bg-emerald-900/25 dark:text-emerald-300'
+                            }`}
+                        >
+                            {running && <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />}
+                            <span className="font-medium truncate">
+                                {running ? meta.runningLabel : meta.label}
+                            </span>
+                            {step.status === 'ok' && <span>✓</span>}
+                            {step.status === 'error' && <span>✗</span>}
+                            {step.summary && !running && (
+                                <span className="text-[10px] opacity-75 truncate max-w-[96px]">{step.summary}</span>
+                            )}
+                        </span>
+                    );
+                })}
+            </div>
+
+            {bridgeTerms.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500">已激活桥接词:</span>
+                    {bridgeTerms.map((term) => (
+                        <span
+                            key={term}
+                            className="inline-flex items-center rounded-full border border-indigo-200/80 bg-indigo-50/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+                        >
+                            {term}
+                        </span>
+                    ))}
+                </div>
+            )}
+
+            {allDone && (
+                <button
+                    type="button"
+                    onClick={() => setExpanded(false)}
+                    className="text-[10px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                >
+                    收起过程
+                </button>
+            )}
+        </div>
+    );
+};
+
+/** 紧凑可折叠 SAG2 证据与站内引用条（点击通过 BrowserRouter 直达站内内容，绝不使用 /#/） */
+const PetSag2EvidenceStrip: React.FC<{ traces: Sag2Trace[]; onNavigate?: () => void }> = ({
+    traces,
+    onNavigate,
+}) => {
+    const [open, setOpen] = useState(false);
+
+    const { citations, bridgeTerms, latestTrace } = useMemo(() => {
+        const citMap = new Map<
+            string,
+            { url: string; title: string; doc_type: string; hop?: number; score?: number; bridge_term?: string | null }
+        >();
+        const terms = new Set<string>();
+
+        for (const tr of traces) {
+            for (const bt of tr.activated_bridge_terms || []) {
+                const name = typeof bt === 'string' ? bt : bt?.term;
+                if (name) terms.add(name);
+            }
+            const sourceList =
+                tr.final_evidence && tr.final_evidence.length > 0
+                    ? tr.final_evidence
+                    : [
+                          ...(tr.hop1_seeds || []).map((s) => ({ ...s, hop: 1 })),
+                          ...(tr.hop2_discoveries || []).map((d) => ({ ...d, hop: 2 })),
+                      ];
+            for (const item of sourceList) {
+                if (!item.url) continue;
+                const path = normalizeSitePath(item.url);
+                const prev = citMap.get(path);
+                if (!prev || (item.score ?? 0) > (prev.score ?? 0)) {
+                    citMap.set(path, {
+                        url: path,
+                        title: item.title || path,
+                        doc_type: (item.doc_type || 'article').toLowerCase(),
+                        hop: item.hop,
+                        score: item.score,
+                        bridge_term: (item as any).bridge_term,
+                    });
+                }
+            }
+        }
+        return {
+            citations: Array.from(citMap.values()).slice(0, 8),
+            bridgeTerms: Array.from(terms).slice(0, 8),
+            latestTrace: traces[traces.length - 1],
+        };
+    }, [traces]);
+
+    if (!citations.length && !bridgeTerms.length) return null;
+
+    return (
+        <div className="mt-2 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/60 overflow-hidden text-xs">
+            <button
+                type="button"
+                onClick={() => setOpen((v) => !v)}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+            >
+                <div className="flex items-center gap-1.5 min-w-0">
+                    <Icons.ChevronRight
+                        className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
+                    />
+                    <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
+                        SAG2 站内引用 ({citations.length})
+                    </span>
+                    {latestTrace && (
+                        <span className="hidden sm:inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                            {formatPetScorer(latestTrace)}
+                        </span>
+                    )}
+                </div>
+                <span className="text-[10px] text-slate-400 shrink-0">{open ? '收起' : '展开'}</span>
+            </button>
+
+            {open && (
+                <div className="px-2.5 pb-2.5 pt-1.5 space-y-2 border-t border-slate-100 dark:border-slate-800">
+                    {bridgeTerms.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[10px] text-slate-400 dark:text-slate-500">桥接词:</span>
+                            {bridgeTerms.map((term) => (
+                                <span
+                                    key={term}
+                                    className="rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/25 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
+                                >
+                                    {term}
+                                </span>
+                            ))}
+                        </div>
+                    )}
+                    <div className="space-y-1">
+                        {citations.map((cit) => {
+                            const typeMeta = PET_DOC_TYPE_LABEL[cit.doc_type] || PET_DOC_TYPE_LABEL.article;
+                            return (
+                                <Link
+                                    key={cit.url}
+                                    to={cit.url}
+                                    onClick={onNavigate}
+                                    className="group flex items-center gap-1.5 rounded-md border border-slate-200/70 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/50 px-2 py-1 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+                                >
+                                    <span
+                                        className={`shrink-0 rounded border px-1 py-0.5 text-[9.5px] font-medium ${typeMeta.className}`}
+                                    >
+                                        {typeMeta.label}
+                                    </span>
+                                    <span className="flex-1 truncate text-[11.5px] text-slate-700 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">
+                                        {cit.title}
+                                    </span>
+                                    {cit.hop && (
+                                        <span className="shrink-0 font-mono text-[9.5px] text-slate-400">
+                                            H{cit.hop}
+                                        </span>
+                                    )}
+                                    <Icons.ChevronRight className="w-3 h-3 shrink-0 text-slate-300 group-hover:text-sky-500" />
+                                </Link>
+                            );
+                        })}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
 const ChatBubble: React.FC<{
-    msg: ChatMessage;
+    msg: PetChatMessage;
     theme: PetTheme;
     avatarSrc: string;
     currentVariantSrc: string;
     failedImages: React.MutableRefObject<Set<string>>;
     onAvatarError: () => void;
-    messages: ChatMessage[];
+    messages: PetChatMessage[];
     showEscalate?: boolean;
-}> = ({ msg, theme, avatarSrc, currentVariantSrc, failedImages, onAvatarError, messages, showEscalate }) => {
+    onNavigate?: () => void;
+}> = ({ msg, theme, avatarSrc, currentVariantSrc, failedImages, onAvatarError, messages, showEscalate, onNavigate }) => {
     const isUser = msg.role === 'user';
     return (
         <div className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -377,7 +669,7 @@ const ChatBubble: React.FC<{
                 }`}>
                 {!isUser && !msg.content && <TypingDots />}
                 {!isUser && msg.process && msg.process.length > 0 && (
-                    <AgentProcessStrip steps={msg.process} />
+                    <PetProcessStrip steps={msg.process} traces={msg.sag2Traces} />
                 )}
                 {isUser ? (
                     <span className="whitespace-pre-wrap break-words">{msg.content}</span>
@@ -406,6 +698,9 @@ const ChatBubble: React.FC<{
                         );
                     })()
                 )}
+                {!isUser && msg.sag2Traces && msg.sag2Traces.length > 0 && (
+                    <PetSag2EvidenceStrip traces={msg.sag2Traces} onNavigate={onNavigate} />
+                )}
                 {/* 十一期证据评估门：答案没引用来源时的软警示 */}
                 {!isUser && msg.evidenceWarning && (
                     <div className="mt-1.5 rounded-md bg-amber-50/80 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800/40 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
@@ -426,7 +721,7 @@ const DesktopPet: React.FC = () => {
   const [session, setSession] = useState<ChatSession | null>(null);
   // 检修补丁：统一确认弹窗（清空聊天用它，替换原生 window.confirm）
   const { confirm, confirmDialog } = useConfirm();
-  const [messages, setMessages] = useState<ChatMessage[]>([
+  const [messages, setMessages] = useState<PetChatMessage[]>([
     {
       id: '1',
       role: 'assistant',
@@ -897,7 +1192,7 @@ const DesktopPet: React.FC = () => {
       }
 
       const aiMessageId = (Date.now() + 1).toString();
-      const aiMessage: ChatMessage = {
+      const aiMessage: PetChatMessage = {
         id: aiMessageId,
         role: 'assistant',
         content: '',
@@ -905,7 +1200,7 @@ const DesktopPet: React.FC = () => {
       };
       setMessages(prev => [...prev, aiMessage]);
 
-      const patchAi = (patch: Partial<ChatMessage>) => {
+      const patchAi = (patch: Partial<PetChatMessage>) => {
         setMessages(prev => prev.map(msg => (msg.id === aiMessageId ? { ...msg, ...patch } : msg)));
       };
       const appendProcess = (steps: ProcessStep[]) => {
@@ -914,13 +1209,11 @@ const DesktopPet: React.FC = () => {
           return { ...msg, process: [...(msg.process || []), ...steps] };
         }));
       };
-      const patchProcess = (stepId: string, patch: Partial<ProcessStep>) => {
+      const appendTrace = (trace: Sag2Trace) => {
         setMessages(prev => prev.map(msg => {
-          if (msg.id !== aiMessageId || !msg.process) return msg;
-          return {
-            ...msg,
-            process: msg.process.map(step => (step.id === stepId ? { ...step, ...patch } : step)),
-          };
+          if (msg.id !== aiMessageId) return msg;
+          const existing = msg.sag2Traces || [];
+          return { ...msg, sag2Traces: [...existing, trace] };
         }));
       };
 
@@ -978,6 +1271,10 @@ const DesktopPet: React.FC = () => {
             }));
             break;
           }
+          case 'sag2_trace': {
+            appendTrace(event.trace);
+            break;
+          }
           case 'text': {
             fullContent += event.content;
             patchAi({ content: fullContent });
@@ -993,8 +1290,16 @@ const DesktopPet: React.FC = () => {
             patchAi({ content: fullContent });
             break;
           }
-          case 'done':
+          case 'done': {
+            if (event.sag2_traces && event.sag2_traces.length > 0) {
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                if (msg.sag2Traces && msg.sag2Traces.length > 0) return msg;
+                return { ...msg, sag2Traces: event.sag2_traces };
+              }));
+            }
             break;
+          }
         }
       });
       recordDebug('chat:stream_done');
@@ -1552,6 +1857,7 @@ const DesktopPet: React.FC = () => {
                   onAvatarError={() => setImageErrorTick((tick) => tick + 1)}
                   messages={messages}
                   showEscalate={msg.id === lastAssistantId}
+                  onNavigate={() => setIsOpen(false)}
                 />
               ))}
               <div ref={messagesEndRef} />

@@ -85,3 +85,39 @@ class PromptListResponse(BaseModel):
     
     class Config:
         from_attributes = True
+
+
+class AdminPromptResponse(PromptResponse):
+    """管理员 Prompt 列表响应模型（含来源标记与 usage_count 兼容字段）"""
+    source: str = "admin"
+    usage_count: int = 0
+
+
+class PromptCategoryFacet(BaseModel):
+    name: str
+    count: int
+
+
+class PromptAdminStatsResponse(BaseModel):
+    total: int = 0
+    approved: int = 0
+    pending: int = 0
+    rejected: int = 0
+    coze_synced: int = 0
+    total_usage: int = 0
+    total_likes: int = 0
+    categories: list[PromptCategoryFacet] = Field(default_factory=list)
+
+
+class PromptBatchRequest(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=200)
+    action: Literal["approve", "reject", "delete"]
+
+
+class PromptBatchResponse(BaseModel):
+    action: str
+    affected: int
+    affected_ids: list[int] = Field(default_factory=list)
+    not_found_ids: list[int] = Field(default_factory=list)
+    message: str
+

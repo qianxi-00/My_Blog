@@ -442,7 +442,6 @@ em {
 
 .page-enter {
   animation: page-enter 380ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform, filter;
 }
 
 /* 顶部路由切换彗星光束扫掠（RouteTransitionBar 使用） */
@@ -491,7 +490,6 @@ em {
 
 .tab-enter {
   animation: tab-enter 280ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
 }
 
 /* 页面主区块级联上浮（animation-fill-mode: backwards，结束后不留 transform） */

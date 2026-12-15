@@ -1,29 +1,54 @@
 /**
- * 管理后台「用户文章审核」「用户管理」两个面板
- * 由 pages/AdminDashboard.tsx 的 tab 直接渲染
+ * 管理后台「用户文章审核」「用户管理」「管理员与权限」三个面板
  */
-import React, { useEffect, useState } from 'react';
-import { Icons } from './Icons';
-import { Card } from './Shared';
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  Copy,
+  FileText,
+  KeyRound,
+  MailCheck,
+  Plus,
+  RotateCcw,
+  Search,
+  Shield,
+  ShieldAlert,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import Avatar from './Avatar';
+import { Button } from './Shared';
+import {
+  AdminBadge,
+  AdminBadgeTone,
+  AdminCard,
+  AdminEmptyState,
+  AdminModal,
+  AdminPagination,
+  AdminStatCard,
+  AdminToolbar,
+} from './admin/AdminPrimitives';
 import { useToast } from './Toast';
 import {
-    AdminUserItem,
-    ReviewArticle,
-    UserArticleStatus,
-    banUser,
-    getAdminUsers,
-    getAdminUsersStats,
-    getPendingReviewArticles,
-    reviewArticle,
-    unbanUser,
-    getAdmins,
-    createAdmin,
-    updateAdmin,
-    resetAdminPassword,
-    deleteAdmin,
+  AdminUserItem,
+  banUser,
+  createAdmin,
+  deleteAdmin,
+  getAdmins,
+  getAdminUsers,
+  getAdminUsersStats,
+  getPendingReviewArticles,
+  resetAdminPassword,
+  ReviewArticle,
+  reviewArticle,
+  unbanUser,
+  updateAdmin,
+  UserArticleStatus,
 } from '../api/users';
+import { notifyAdminPendingUpdated } from '../api/adminOps';
 import { useAuth } from '../contexts/AuthContext';
-import { Button } from './Shared';
 import { UserDetailDrawer } from './UserDetailDrawer';
 import { errorText } from '../utils/errors';
 import { useConfirm } from './ConfirmDialog';
@@ -31,860 +56,1129 @@ import { TH, TD } from '../constants';
 
 const PAGE_SIZE = 20;
 
-// 投稿状态徽章（与 UserCenter 保持一致）
-const STATUS_BADGES: Record<UserArticleStatus, { label: string; className: string }> = {
-    draft: { label: '草稿', className: 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600' },
-    pending_review: { label: '待审核', className: 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800' },
-    published: { label: '已发布', className: 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800' },
-    rejected: { label: '已驳回', className: 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800' },
+const SELECT_CLS =
+  'h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20';
+
+const INPUT_CLS =
+  'w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-100 text-sm focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 transition-colors placeholder-slate-400 dark:placeholder-slate-500';
+
+const ARTICLE_STATUS_BADGES: Record<
+  UserArticleStatus,
+  { label: string; tone: AdminBadgeTone }
+> = {
+  draft: { label: '草稿', tone: 'slate' },
+  pending_review: { label: '待审核', tone: 'amber' },
+  published: { label: '已发布', tone: 'emerald' },
+  rejected: { label: '已驳回', tone: 'rose' },
 };
 
-const FALLBACK_BADGE = 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-600';
-
-const statusBadge = (status: string) =>
-    STATUS_BADGES[status as UserArticleStatus] || { label: status, className: FALLBACK_BADGE };
-
-// 兼容分页响应结构差异：{data,total_pages}（PaginatedResponse）/ {items,...} / 裸数组
-const normalizePage = <T,>(response: unknown): { items: T[]; totalPages: number } => {
-    if (Array.isArray(response)) {
-        return { items: response as T[], totalPages: 1 };
-    }
-    const res = response as { data?: T[]; items?: T[]; total_pages?: number } | null | undefined;
-    return { items: res?.data || res?.items || [], totalPages: res?.total_pages || 1 };
+const normalizePage = <T,>(
+  response: unknown,
+): { items: T[]; total: number; totalPages: number } => {
+  if (Array.isArray(response)) {
+    return { items: response as T[], total: response.length, totalPages: 1 };
+  }
+  const res = response as
+    | { data?: T[]; items?: T[]; total?: number; total_pages?: number }
+    | null
+    | undefined;
+  const items = res?.data || res?.items || [];
+  return {
+    items,
+    total: res?.total ?? items.length,
+    totalPages: res?.total_pages || 1,
+  };
 };
 
-
-/**
- * 用户文章审核：待审核投稿列表 + 通过 / 驳回（驳回理由必填）
- */
+// ============================================================================
+// 1. UserArticleReviewPanel
+// ============================================================================
 export const UserArticleReviewPanel: React.FC = () => {
-    const { showToast } = useToast();
-    const [articles, setArticles] = useState<ReviewArticle[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [page, setPage] = useState(1);
-    const [totalPages, setTotalPages] = useState(1);
-    const [rejectingId, setRejectingId] = useState<number | null>(null);
-    const [rejectNote, setRejectNote] = useState('');
-    const [submitting, setSubmitting] = useState(false);
+  const { showToast } = useToast();
+  const [articles, setArticles] = useState<ReviewArticle[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [rejectingId, setRejectingId] = useState<number | null>(null);
+  const [rejectNote, setRejectNote] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-    const fetchPending = async () => {
-        setLoading(true);
-        try {
-            const response = await getPendingReviewArticles({ page, page_size: PAGE_SIZE });
-            const { items, totalPages: pages } = normalizePage<ReviewArticle>(response);
-            setTotalPages(pages);
-            // 当前页已审完时回退一页，避免停在空页
-            if (items.length === 0 && page > 1) {
-                setPage(page - 1);
-                return;
-            }
-            setArticles(items);
-        } catch (error) {
-            console.error('获取待审核投稿失败:', error);
-            showToast(errorText(error, '获取待审核投稿失败'), 'error');
-            setArticles([]);
-        } finally {
-            setLoading(false);
-        }
-    };
+  const fetchPending = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await getPendingReviewArticles({ page, page_size: PAGE_SIZE });
+      const { items, total: totalCount } = normalizePage<ReviewArticle>(response);
+      setTotal(totalCount);
+      if (items.length === 0 && page > 1) {
+        setPage(page - 1);
+        return;
+      }
+      setArticles(items);
+    } catch (error) {
+      console.error('获取待审核投稿失败:', error);
+      showToast(errorText(error, '获取待审核投稿失败'), 'error');
+      setArticles([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, showToast]);
 
-    useEffect(() => {
-        fetchPending();
-    }, [page]);
+  useEffect(() => {
+    void fetchPending();
+  }, [fetchPending]);
 
-    const closeReject = () => {
-        setRejectingId(null);
-        setRejectNote('');
-    };
+  const closeReject = () => {
+    setRejectingId(null);
+    setRejectNote('');
+  };
 
-    const handleApprove = async (article: ReviewArticle) => {
-        setSubmitting(true);
-        try {
-            await reviewArticle(article.id, { action: 'approve' });
-            showToast('已通过审核', 'success');
-            closeReject();
-            fetchPending();
-        } catch (error) {
-            showToast(errorText(error, '审核失败'), 'error');
-        } finally {
-            setSubmitting(false);
-        }
-    };
+  const handleApprove = async (article: ReviewArticle) => {
+    setSubmitting(true);
+    try {
+      await reviewArticle(article.id, { action: 'approve' });
+      showToast('已通过审核并发布', 'success');
+      closeReject();
+      notifyAdminPendingUpdated();
+      await fetchPending();
+    } catch (error) {
+      showToast(errorText(error, '审核失败'), 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-    const handleReject = async (article: ReviewArticle) => {
-        const note = rejectNote.trim();
-        if (!note) {
-            showToast('请填写驳回理由', 'error');
-            return;
-        }
-        setSubmitting(true);
-        try {
-            await reviewArticle(article.id, { action: 'reject', review_note: note });
-            showToast('已驳回该投稿', 'success');
-            closeReject();
-            fetchPending();
-        } catch (error) {
-            showToast(errorText(error, '驳回失败'), 'error');
-        } finally {
-            setSubmitting(false);
-        }
-    };
+  const handleReject = async (article: ReviewArticle) => {
+    const note = rejectNote.trim();
+    if (!note) {
+      showToast('请填写驳回理由', 'error');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await reviewArticle(article.id, { action: 'reject', review_note: note });
+      showToast('已驳回该投稿', 'success');
+      closeReject();
+      notifyAdminPendingUpdated();
+      await fetchPending();
+    } catch (error) {
+      showToast(errorText(error, '驳回失败'), 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
-    return (
-        <Card className="overflow-hidden">
-            {loading ? (
-                <div className="p-10 text-center text-slate-400 dark:text-slate-500">加载中...</div>
-            ) : articles.length === 0 ? (
-                <div className="p-10 text-center text-slate-400 dark:text-slate-500">没有待审核的投稿</div>
-            ) : (
-                <div className="overflow-x-auto">
-                    <table className="w-full">
-                        <thead>
-                            <tr className="border-b border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30">
-                                <th className={TH}>标题</th>
-                                <th className={TH}>作者</th>
-                                <th className={TH}>提交时间</th>
-                                <th className={TH}>状态</th>
-                                <th className={`${TH} text-right`}>操作</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-50 dark:divide-slate-700">
-                            {articles.map((article) => {
-                                const badge = statusBadge(article.status);
-                                return (
-                                    <React.Fragment key={article.id}>
-                                        <tr className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
-                                            <td className={TD}>
-                                                <span className="font-medium text-slate-700 dark:text-slate-200">{article.title}</span>
-                                                {article.category && (
-                                                    <span className="ml-2 text-xs text-slate-400 dark:text-slate-500">{article.category}</span>
-                                                )}
-                                            </td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>
-                                                {article.author?.display_name || article.author?.username || '-'}
-                                            </td>
-                                            <td className={`${TD} text-sm text-slate-500 dark:text-slate-400`}>
-                                                {new Date(article.created_at).toLocaleString('zh-CN')}
-                                            </td>
-                                            <td className={TD}>
-                                                <span className={`inline-flex items-center px-2 py-1 rounded-full text-xs font-medium ${badge.className}`}>
-                                                    {badge.label}
-                                                </span>
-                                            </td>
-                                            <td className={`${TD} text-right`}>
-                                                <div className="flex items-center justify-end gap-2">
-                                                    <button
-                                                        onClick={() => handleApprove(article)}
-                                                        disabled={submitting}
-                                                        title="通过审核并发布"
-                                                        className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm font-medium"
-                                                    >
-                                                        通过
-                                                    </button>
-                                                    <button
-                                                        onClick={() => {
-                                                            setRejectingId(rejectingId === article.id ? null : article.id);
-                                                            setRejectNote('');
-                                                        }}
-                                                        disabled={submitting}
-                                                        title="驳回并填写理由"
-                                                        className="px-3 py-1.5 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-800 rounded-lg hover:bg-red-100 dark:hover:bg-red-900/40 disabled:opacity-50 disabled:cursor-not-allowed transition-all text-sm font-medium"
-                                                    >
-                                                        驳回
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                        {rejectingId === article.id && (
-                                            <tr className="bg-slate-50 dark:bg-slate-900/30">
-                                                <td colSpan={5} className={TD}>
-                                                    <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">
-                                                        驳回理由 *
-                                                    </label>
-                                                    <textarea
-                                                        value={rejectNote}
-                                                        onChange={(e) => setRejectNote(e.target.value)}
-                                                        placeholder="请说明驳回原因，将同步给作者..."
-                                                        rows={3}
-                                                        className="w-full px-4 py-3 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none resize-none"
-                                                    />
-                                                    <div className="flex justify-end gap-3 mt-3">
-                                                        <button
-                                                            onClick={closeReject}
-                                                            className="px-4 py-2 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-all"
-                                                        >
-                                                            取消
-                                                        </button>
-                                                        <button
-                                                            onClick={() => handleReject(article)}
-                                                            disabled={!rejectNote.trim() || submitting}
-                                                            className="px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed shadow-md shadow-red-500/20"
-                                                        >
-                                                            {submitting ? '提交中...' : '确认驳回'}
-                                                        </button>
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        )}
-                                    </React.Fragment>
-                                );
-                            })}
-                        </tbody>
-                    </table>
-                </div>
-            )}
+  return (
+    <AdminCard padding="none" className="overflow-hidden">
+      {loading ? (
+        <div className="p-6 space-y-3">
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-12 rounded-lg skeleton" />
+          ))}
+        </div>
+      ) : articles.length === 0 ? (
+        <AdminEmptyState
+          icon={<FileText className="w-5 h-5" />}
+          title="没有待审核的用户投稿"
+          description="所有社区投稿均已处理完毕。"
+        />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
+              <tr>
+                <th className={TH}>标题</th>
+                <th className={TH}>作者</th>
+                <th className={TH}>提交时间</th>
+                <th className={TH}>状态</th>
+                <th className={`${TH} text-right`}>操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+              {articles.map((article) => {
+                const badge = ARTICLE_STATUS_BADGES[article.status] || {
+                  label: article.status,
+                  tone: 'slate' as const,
+                };
+                return (
+                  <React.Fragment key={article.id}>
+                    <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                      <td className={TD}>
+                        <div className="font-medium text-sm text-slate-900 dark:text-slate-100">
+                          {article.title}
+                        </div>
+                        {article.category && (
+                          <div className="mt-0.5">
+                            <AdminBadge tone="slate" size="xs">
+                              {article.category}
+                            </AdminBadge>
+                          </div>
+                        )}
+                      </td>
+                      <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>
+                        {article.author?.display_name || article.author?.username || '—'}
+                      </td>
+                      <td className={`${TD} text-xs text-slate-500 dark:text-slate-400 tabular-nums`}>
+                        {new Date(article.created_at).toLocaleString('zh-CN')}
+                      </td>
+                      <td className={TD}>
+                        <AdminBadge tone={badge.tone} dot size="xs">
+                          {badge.label}
+                        </AdminBadge>
+                      </td>
+                      <td className={`${TD} text-right`}>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleApprove(article)}
+                            disabled={submitting}
+                            className="!text-emerald-700 dark:!text-emerald-400 !border-emerald-200 dark:!border-emerald-500/30 hover:!bg-emerald-50 dark:hover:!bg-emerald-500/10"
+                          >
+                            通过
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setRejectingId(rejectingId === article.id ? null : article.id);
+                              setRejectNote('');
+                            }}
+                            disabled={submitting}
+                            className="!text-rose-600 dark:!text-rose-400 !border-rose-200 dark:!border-rose-500/30 hover:!bg-rose-50 dark:hover:!bg-rose-500/10"
+                          >
+                            驳回
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                    {rejectingId === article.id && (
+                      <tr className="bg-slate-50/90 dark:bg-slate-900/50">
+                        <td colSpan={5} className={TD}>
+                          <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                            驳回理由 <span className="text-rose-500">*</span>
+                          </label>
+                          <textarea
+                            value={rejectNote}
+                            onChange={(e) => setRejectNote(e.target.value)}
+                            placeholder="请说明驳回原因，将同步通知作者…"
+                            rows={3}
+                            className={`${INPUT_CLS} resize-none`}
+                          />
+                          <div className="flex justify-end gap-2 mt-2.5">
+                            <Button size="sm" variant="outline" onClick={closeReject}>
+                              取消
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => handleReject(article)}
+                              disabled={!rejectNote.trim() || submitting}
+                            >
+                              {submitting ? '提交中…' : '确认驳回'}
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
-            {/* 分页 */}
-            {!loading && totalPages > 1 && (
-                <div className="flex justify-center items-center gap-2 p-4 border-t border-slate-100 dark:border-slate-700">
-                    <button
-                        onClick={() => setPage((p) => Math.max(1, p - 1))}
-                        disabled={page === 1}
-                        className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                    >
-                        上一页
-                    </button>
-                    <span className="px-4 py-2 text-slate-500 dark:text-slate-400 font-medium">
-                        {page} / {totalPages}
-                    </span>
-                    <button
-                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                        disabled={page === totalPages}
-                        className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                    >
-                        下一页
-                    </button>
-                </div>
-            )}
-        </Card>
-    );
+      <AdminPagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
+    </AdminCard>
+  );
 };
 
-/**
- * 用户管理（2026-09-26 二期）：统计卡 + 筛选/排序 + 11 列表格 + 详情抽屉
- */
-type ManagedUser = AdminUserItem & { status?: 'active' | 'banned' };
+// ============================================================================
+// 2. AdminUserPanel (with Role & Email Verified filters + real Avatar + Drawer)
+// ============================================================================
+type ManagedUser = AdminUserItem & {
+  status?: 'active' | 'banned';
+  article_count?: number;
+  comment_count?: number;
+  last_login_at?: string | null;
+};
 
 const isBanned = (user: ManagedUser) => user.is_active === false || user.status === 'banned';
 
-const roleLabel = (role?: string) =>
-    role === 'super_admin' ? '超级管理员' : role === 'admin' ? '管理员' : '普通用户';
+const roleBadgeMeta = (role?: string): { label: string; tone: AdminBadgeTone } =>
+  role === 'super_admin'
+    ? { label: '超级管理员', tone: 'indigo' }
+    : role === 'admin'
+      ? { label: '管理员', tone: 'sky' }
+      : { label: '普通用户', tone: 'slate' };
 
 const fmtDateTime = (s?: string | null) => (s ? new Date(s).toLocaleString('zh-CN') : '—');
 
 interface UsersStats {
-    total: number;
-    regular: number;
-    admins: number;
-    banned: number;
-    today_new: number;
-    pending_articles: number;
+  total: number;
+  regular: number;
+  admins: number;
+  banned: number;
+  today_new: number;
+  pending_articles: number;
 }
 
 export const AdminUserPanel: React.FC = () => {
-    const { showToast } = useToast();
-    const { admin: me } = useAuth();
-    // 检修补丁：封禁/解封确认换统一 ConfirmDialog（原 window.confirm 深色下白框）
-    const { confirm, confirmDialog } = useConfirm();
-    const [users, setUsers] = useState<ManagedUser[]>([]);
-    const [stats, setStats] = useState<UsersStats | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [searchInput, setSearchInput] = useState('');
-    const [search, setSearch] = useState('');
-    const [statusFilter, setStatusFilter] = useState('');
-    const [sort, setSort] = useState('created_at');
-    const [order, setOrder] = useState<'asc' | 'desc'>('desc');
-    const [page, setPage] = useState(1);
-    const [totalPages, setTotalPages] = useState(1);
-    const [actingId, setActingId] = useState<number | null>(null);
-    const [detailId, setDetailId] = useState<number | null>(null);
+  const { showToast } = useToast();
+  const { confirm, confirmDialog } = useConfirm();
 
-    const fetchUsers = async () => {
-        setLoading(true);
-        try {
-            const response = await getAdminUsers({
-                search: search || undefined,
-                status: statusFilter || undefined,
-                sort,
-                order,
-                page,
-                page_size: PAGE_SIZE,
-            });
-            const { items, totalPages: pages } = normalizePage<ManagedUser>(response);
-            setTotalPages(pages);
-            // 当前页用户被清空时回退一页，避免停在空页
-            if (items.length === 0 && page > 1) {
-                setPage(page - 1);
-                return;
-            }
-            setUsers(items);
-        } catch (error) {
-            console.error('获取用户列表失败:', error);
-            showToast(errorText(error, '获取用户列表失败'), 'error');
-            setUsers([]);
-        } finally {
-            setLoading(false);
+  const [users, setUsers] = useState<ManagedUser[]>([]);
+  const [stats, setStats] = useState<UsersStats | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [searchInput, setSearchInput] = useState('');
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [roleFilter, setRoleFilter] = useState<string>('all');
+  const [emailVerifiedFilter, setEmailVerifiedFilter] = useState<string>('all');
+  const [sort, setSort] = useState('created_at');
+  const [order, setOrder] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [actingId, setActingId] = useState<number | null>(null);
+  const [detailId, setDetailId] = useState<number | null>(null);
+
+  const fetchUsers = useCallback(async () => {
+    setLoading(true);
+    try {
+      const response = await getAdminUsers({
+        search: search || undefined,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+        role: roleFilter === 'all' ? undefined : roleFilter,
+        email_verified: emailVerifiedFilter === 'all' ? undefined : emailVerifiedFilter,
+        sort,
+        order,
+        page,
+        page_size: PAGE_SIZE,
+      });
+      const { items, total: totalCount } = normalizePage<ManagedUser>(response);
+      setTotal(totalCount);
+      if (items.length === 0 && page > 1) {
+        setPage(page - 1);
+        return;
+      }
+      setUsers(items);
+    } catch (error) {
+      console.error('获取用户列表失败:', error);
+      showToast(errorText(error, '获取用户列表失败'), 'error');
+      setUsers([]);
+      setTotal(0);
+    } finally {
+      setLoading(false);
+    }
+  }, [page, search, statusFilter, roleFilter, emailVerifiedFilter, sort, order, showToast]);
+
+  const fetchStats = useCallback(async () => {
+    try {
+      setStats(await getAdminUsersStats());
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchUsers();
+  }, [fetchUsers]);
+
+  useEffect(() => {
+    void fetchStats();
+  }, [fetchStats]);
+
+  const handleSearch = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPage(1);
+    setSearch(searchInput.trim());
+  };
+
+  const resetFilters = () => {
+    setSearchInput('');
+    setSearch('');
+    setStatusFilter('all');
+    setRoleFilter('all');
+    setEmailVerifiedFilter('all');
+    setPage(1);
+  };
+
+  const handleToggleBan = async (user: ManagedUser) => {
+    const banned = isBanned(user);
+    const action = banned ? '解封' : '封禁';
+    const ok = await confirm({
+      title: `${action}用户`,
+      message: `确定要${action}用户「${user.display_name || user.username}」吗？`,
+      confirmText: action,
+      danger: !banned,
+    });
+    if (!ok) return;
+
+    setActingId(user.id);
+    try {
+      if (banned) await unbanUser(user.id);
+      else await banUser(user.id);
+      showToast(`${action}成功`, 'success');
+      await Promise.all([fetchUsers(), fetchStats()]);
+    } catch (error) {
+      showToast(errorText(error, `${action}失败`), 'error');
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  const thBtn = (key: string, label: string) => (
+    <th
+      className={`${TH} cursor-pointer select-none hover:text-slate-900 dark:hover:text-slate-100`}
+      onClick={() => {
+        if (sort === key) setOrder(order === 'desc' ? 'asc' : 'desc');
+        else {
+          setSort(key);
+          setOrder('desc');
         }
-    };
-
-    const fetchStats = async () => {
-        try {
-            setStats(await getAdminUsersStats());
-        } catch {
-            // 统计失败不打断列表
-        }
-    };
-
-    useEffect(() => {
-        fetchUsers();
-    }, [page, search, statusFilter, sort, order]);
-
-    useEffect(() => {
-        fetchStats();
-    }, []);
-
-    const handleSearch = (e: React.FormEvent) => {
-        e.preventDefault();
         setPage(1);
-        setSearch(searchInput.trim());
-    };
+      }}
+    >
+      {label}
+      {sort === key ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
+    </th>
+  );
 
-    const handleToggleBan = async (user: ManagedUser) => {
-        const banned = isBanned(user);
-        const action = banned ? '解封' : '封禁';
-        // 检修补丁：封禁是不可逆伤人操作 → danger
-        const ok = await confirm({
-            title: `${action}用户`,
-            message: `确定要${action}用户「${user.display_name || user.username}」吗？`,
-            confirmText: action,
-            danger: !banned,
-        });
-        if (!ok) return;
+  const hasFilters = Boolean(
+    search || statusFilter !== 'all' || roleFilter !== 'all' || emailVerifiedFilter !== 'all',
+  );
 
-        setActingId(user.id);
-        try {
-            if (banned) {
-                await unbanUser(user.id);
-            } else {
-                await banUser(user.id);
-            }
-            showToast(`${action}成功`, 'success');
-            fetchUsers();
-            fetchStats();
-        } catch (error) {
-            showToast(errorText(error, `${action}失败`), 'error');
-        } finally {
-            setActingId(null);
-        }
-    };
-
-    const thBtn = (key: string, label: string) => (
-        <th className={`${TH} cursor-pointer select-none hover:text-slate-700 dark:hover:text-slate-200`}
+  return (
+    <div className="space-y-5">
+      {/* 6 KPI stat cards */}
+      {stats && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3">
+          <AdminStatCard
+            label="总用户"
+            value={stats.total.toLocaleString()}
+            icon={<Users className="w-4 h-4" />}
+            active={roleFilter === 'all' && statusFilter === 'all'}
             onClick={() => {
-                if (sort === key) { setOrder(order === 'desc' ? 'asc' : 'desc'); }
-                else { setSort(key); setOrder('desc'); }
-                setPage(1);
-            }}>
-            {label}{sort === key ? (order === 'desc' ? ' ↓' : ' ↑') : ''}
-        </th>
-    );
-
-    return (
-        <div className="space-y-6">
-            {/* 统计卡 */}
-            {stats && (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                    {[
-                        { label: '总用户', value: stats.total },
-                        { label: '普通用户', value: stats.regular },
-                        { label: '管理员', value: stats.admins },
-                        { label: '已封禁', value: stats.banned },
-                        { label: '24h 新增', value: stats.today_new },
-                        { label: '待审投稿', value: stats.pending_articles },
-                    ].map((c) => (
-                        <Card key={c.label} className="p-4 text-center">
-                            <div className="text-2xl font-black text-slate-800 dark:text-slate-100">{c.value}</div>
-                            <div className="text-xs text-slate-400 dark:text-slate-500 mt-1">{c.label}</div>
-                        </Card>
-                    ))}
-                </div>
-            )}
-
-            {/* 搜索 + 筛选 */}
-            <Card className="p-4">
-                <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-4">
-                    <div className="flex-1 relative">
-                        <Icons.Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500" />
-                        <input
-                            type="text"
-                            placeholder="搜索用户名 / 昵称 / 邮箱..."
-                            value={searchInput}
-                            onChange={(e) => setSearchInput(e.target.value)}
-                            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none transition-all"
-                        />
-                    </div>
-                    <select
-                        value={statusFilter}
-                        onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
-                        className="px-3 py-2 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-lg text-sm focus:ring-2 focus:ring-cyan-500 outline-none"
-                    >
-                        <option value="">全部状态</option>
-                        <option value="active">正常</option>
-                        <option value="banned">已封禁</option>
-                    </select>
-                    <button
-                        type="submit"
-                        className="px-5 py-2 bg-cyan-500 text-white rounded-lg hover:bg-cyan-600 transition-colors text-sm font-medium shadow-md shadow-cyan-500/20"
-                    >
-                        搜索
-                    </button>
-                </form>
-            </Card>
-
-            {/* 用户列表 */}
-            <Card className="overflow-hidden">
-                {loading ? (
-                    <div className="p-10 text-center text-slate-400 dark:text-slate-500">加载中...</div>
-                ) : users.length === 0 ? (
-                    <div className="p-10 text-center text-slate-400 dark:text-slate-500">没有匹配的用户</div>
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full min-w-[920px]">
-                            <thead>
-                                <tr className="border-b border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30">
-                                    <th className={TH}>ID</th>
-                                    {thBtn('created_at', '用户名')}
-                                    <th className={TH}>昵称</th>
-                                    <th className={TH}>邮箱</th>
-                                    <th className={TH}>角色</th>
-                                    {thBtn('article_count', '文章')}
-                                    <th className={TH}>评论</th>
-                                    {thBtn('last_login_at', '最后登录')}
-                                    <th className={TH}>状态</th>
-                                    <th className="text-right p-4 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">操作</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-50 dark:divide-slate-700">
-                                {users.map((user) => {
-                                    const banned = isBanned(user);
-                                    return (
-                                        <tr key={user.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer" onClick={() => setDetailId(user.id)}>
-                                            <td className={`${TD} text-sm text-slate-400 dark:text-slate-500`}>{user.id}</td>
-                                            <td className={`${TD} font-medium text-slate-700 dark:text-slate-200`}>{user.username}</td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>
-                                                <div className="max-w-[140px] truncate" title={user.display_name || user.username}>
-                                                    {user.display_name || '-'}
-                                                </div>
-                                            </td>
-                                            <td className={`${TD} text-sm text-slate-500 dark:text-slate-400`}>
-                                                {user.email || <span className="text-slate-300 dark:text-slate-600">未绑定</span>}
-                                            </td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300 whitespace-nowrap`}>{roleLabel(user.role)}</td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>{(user as any).article_count ?? 0}</td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>{(user as any).comment_count ?? 0}</td>
-                                            <td className={`${TD} text-sm text-slate-500 dark:text-slate-400 whitespace-nowrap`}>{fmtDateTime((user as any).last_login_at)}</td>
-                                            <td className={TD}>
-                                                {banned ? (
-                                                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-full text-xs font-medium border border-red-200 dark:border-red-800 whitespace-nowrap">
-                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full"></span>
-                                                        已封禁
-                                                    </span>
-                                                ) : (
-                                                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 rounded-full text-xs font-medium border border-green-200 dark:border-green-800 whitespace-nowrap">
-                                                        <span className="w-1.5 h-1.5 bg-green-500 rounded-full"></span>
-                                                        正常
-                                                    </span>
-                                                )}
-                                            </td>
-                                            <td className={`${TD} text-right`} onClick={(e) => e.stopPropagation()}>
-                                                <div className="flex gap-2 justify-end">
-                                                    <button
-                                                        onClick={() => setDetailId(user.id)}
-                                                        className="px-3 py-1.5 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 transition-all whitespace-nowrap"
-                                                    >
-                                                        详情
-                                                    </button>
-                                                    {user.role !== 'super_admin' && (
-                                                        <button
-                                                            onClick={() => handleToggleBan(user)}
-                                                            disabled={actingId === user.id}
-                                                            title={banned ? '解封该用户' : '封禁该用户'}
-                                                            className={`px-3 py-1.5 border rounded-lg text-sm font-medium transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${banned
-                                                                ? 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-                                                                : 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/40'
-                                                                }`}
-                                                        >
-                                                            {banned ? '解封' : '封禁'}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-
-                {/* 分页 */}
-                {!loading && totalPages > 1 && (
-                    <div className="flex justify-center items-center gap-2 p-4 border-t border-slate-100 dark:border-slate-700">
-                        <button
-                            onClick={() => setPage((p) => Math.max(1, p - 1))}
-                            disabled={page === 1}
-                            className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                        >
-                            上一页
-                        </button>
-                        <span className="px-4 py-2 text-slate-500 dark:text-slate-400 font-medium">
-                            {page} / {totalPages}
-                        </span>
-                        <button
-                            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                            disabled={page === totalPages}
-                            className="px-4 py-2 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
-                        >
-                            下一页
-                        </button>
-                    </div>
-                )}
-            </Card>
-
-            {/* 详情抽屉 */}
-            <UserDetailDrawer
-                userId={detailId}
-                onClose={() => setDetailId(null)}
-                onChanged={() => { fetchUsers(); fetchStats(); }}
-            />
-
-            {/* 检修补丁：统一确认弹窗 */}
-            {confirmDialog}
+              setRoleFilter('all');
+              setStatusFilter('all');
+              setPage(1);
+            }}
+          />
+          <AdminStatCard
+            label="普通用户"
+            value={stats.regular.toLocaleString()}
+            icon={<UserCheck className="w-4 h-4" />}
+            tone="sky"
+            active={roleFilter === 'user'}
+            onClick={() => {
+              setRoleFilter(roleFilter === 'user' ? 'all' : 'user');
+              setPage(1);
+            }}
+          />
+          <AdminStatCard
+            label="管理员"
+            value={stats.admins.toLocaleString()}
+            icon={<Shield className="w-4 h-4" />}
+            tone="indigo"
+            active={roleFilter === 'admin'}
+            onClick={() => {
+              setRoleFilter(roleFilter === 'admin' ? 'all' : 'admin');
+              setPage(1);
+            }}
+          />
+          <AdminStatCard
+            label="已封禁"
+            value={stats.banned.toLocaleString()}
+            icon={<ShieldAlert className="w-4 h-4" />}
+            tone="rose"
+            active={statusFilter === 'banned'}
+            onClick={() => {
+              setStatusFilter(statusFilter === 'banned' ? 'all' : 'banned');
+              setPage(1);
+            }}
+          />
+          <AdminStatCard
+            label="24h 新增"
+            value={stats.today_new.toLocaleString()}
+            icon={<UserPlus className="w-4 h-4" />}
+            tone="emerald"
+          />
+          <AdminStatCard
+            label="待审投稿"
+            value={stats.pending_articles.toLocaleString()}
+            icon={<FileText className="w-4 h-4" />}
+            tone="amber"
+          />
         </div>
-    );
+      )}
+
+      {/* Search + Role / Status / Email Verified Filters */}
+      <AdminToolbar
+        search={
+          <form onSubmit={handleSearch} className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="搜索用户名 / 昵称 / 邮箱…"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+            />
+            {searchInput && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchInput('');
+                  setSearch('');
+                  setPage(1);
+                }}
+                aria-label="清空搜索"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </form>
+        }
+        filters={
+          <>
+            <select
+              aria-label="角色筛选"
+              value={roleFilter}
+              onChange={(e) => {
+                setRoleFilter(e.target.value);
+                setPage(1);
+              }}
+              className={SELECT_CLS}
+            >
+              <option value="all">全部角色</option>
+              <option value="user">普通用户</option>
+              <option value="admin">管理员</option>
+              <option value="super_admin">超级管理员</option>
+            </select>
+
+            <select
+              aria-label="状态筛选"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className={SELECT_CLS}
+            >
+              <option value="all">全部状态</option>
+              <option value="active">正常</option>
+              <option value="banned">已封禁</option>
+            </select>
+
+            <select
+              aria-label="邮箱验证筛选"
+              value={emailVerifiedFilter}
+              onChange={(e) => {
+                setEmailVerifiedFilter(e.target.value);
+                setPage(1);
+              }}
+              className={SELECT_CLS}
+            >
+              <option value="all">全部邮箱状态</option>
+              <option value="verified">已验证邮箱</option>
+              <option value="unverified">未验证 / 未绑定</option>
+            </select>
+          </>
+        }
+        actions={
+          <>
+            <Button size="sm" variant="secondary" onClick={handleSearch}>
+              搜索
+            </Button>
+            {hasFilters && (
+              <Button size="sm" variant="ghost" onClick={resetFilters}>
+                <RotateCcw className="w-3.5 h-3.5" />
+                重置
+              </Button>
+            )}
+          </>
+        }
+      />
+
+      {/* User Table */}
+      <AdminCard padding="none" className="overflow-hidden">
+        {loading ? (
+          <div className="p-6 space-y-3">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="h-12 rounded-lg skeleton" />
+            ))}
+          </div>
+        ) : users.length === 0 ? (
+          <AdminEmptyState
+            icon={<Users className="w-5 h-5" />}
+            title="没有匹配的用户"
+            description="尝试调整关键词、角色或邮箱验证状态筛选。"
+            action={
+              hasFilters ? (
+                <Button size="sm" variant="outline" onClick={resetFilters}>
+                  重置筛选
+                </Button>
+              ) : undefined
+            }
+          />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[960px] text-left border-collapse">
+              <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
+                <tr>
+                  <th className={`${TH} w-16`}>ID</th>
+                  {thBtn('created_at', '用户')}
+                  <th className={TH}>邮箱</th>
+                  <th className={TH}>角色</th>
+                  {thBtn('article_count', '文章 / 评论')}
+                  {thBtn('last_login_at', '最后登录')}
+                  <th className={TH}>状态</th>
+                  <th className={`${TH} text-right`}>操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {users.map((user) => {
+                  const banned = isBanned(user);
+                  const roleMeta = roleBadgeMeta(user.role);
+                  return (
+                    <tr
+                      key={user.id}
+                      onClick={() => setDetailId(user.id)}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+                    >
+                      <td className={`${TD} text-xs font-mono text-slate-400 dark:text-slate-500`}>
+                        #{user.id}
+                      </td>
+                      <td className={TD}>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar
+                            name={user.display_name || user.username}
+                            avatarUrl={user.avatar_url}
+                            className="w-8 h-8 text-xs shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate max-w-[180px]">
+                              {user.display_name || user.username}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate max-w-[180px]">
+                              @{user.username}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className={`${TD} text-xs text-slate-600 dark:text-slate-300`}>
+                        {user.email ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <span className="truncate max-w-[190px]">{user.email}</span>
+                            {user.email_verified ? (
+                              <span title="邮箱已验证">
+                                <MailCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                              </span>
+                            ) : (
+                              <AdminBadge tone="amber" size="xs">
+                                未验
+                              </AdminBadge>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-500">未绑定</span>
+                        )}
+                      </td>
+                      <td className={`${TD} whitespace-nowrap`}>
+                        <AdminBadge tone={roleMeta.tone} size="xs">
+                          {roleMeta.label}
+                        </AdminBadge>
+                      </td>
+                      <td className={`${TD} text-xs text-slate-600 dark:text-slate-300 tabular-nums whitespace-nowrap`}>
+                        文 {user.article_count ?? 0} · 评 {user.comment_count ?? 0}
+                      </td>
+                      <td className={`${TD} text-xs text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap`}>
+                        {fmtDateTime(user.last_login_at)}
+                      </td>
+                      <td className={`${TD} whitespace-nowrap`}>
+                        <AdminBadge tone={banned ? 'rose' : 'emerald'} dot size="xs">
+                          {banned ? '已封禁' : '正常'}
+                        </AdminBadge>
+                      </td>
+                      <td
+                        className={`${TD} text-right whitespace-nowrap`}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button size="sm" variant="outline" onClick={() => setDetailId(user.id)}>
+                            详情
+                          </Button>
+                          {user.role !== 'super_admin' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleToggleBan(user)}
+                              disabled={actingId === user.id}
+                              className={
+                                banned
+                                  ? '!text-emerald-700 dark:!text-emerald-400 !border-emerald-200 dark:!border-emerald-500/30 hover:!bg-emerald-50 dark:hover:!bg-emerald-500/10'
+                                  : '!text-rose-600 dark:!text-rose-400 !border-rose-200 dark:!border-rose-500/30 hover:!bg-rose-50 dark:hover:!bg-rose-500/10'
+                              }
+                            >
+                              {banned ? '解封' : '封禁'}
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        <AdminPagination page={page} pageSize={PAGE_SIZE} total={total} onPageChange={setPage} />
+      </AdminCard>
+
+      {/* Portal-mounted UserDetailDrawer */}
+      <UserDetailDrawer
+        userId={detailId}
+        onClose={() => setDetailId(null)}
+        onChanged={() => {
+          void fetchUsers();
+          void fetchStats();
+        }}
+      />
+
+      {confirmDialog}
+    </div>
+  );
 };
 
-/**
- * 管理员与权限（2026-09-26 二期，仅超管）：管理员列表 + 新增 / 停用 / 改密 / 删除
- */
+// ============================================================================
+// 3. AdminAccountsPanel (Super Admin Only — Portal Modals + Real Avatars)
+// ============================================================================
 export const AdminAccountsPanel: React.FC = () => {
-    const { showToast } = useToast();
-    const { admin: me } = useAuth();
-    // 检修补丁：停用/重置密码/删除管理员的确认换统一 ConfirmDialog
-    const { confirm, confirmDialog } = useConfirm();
-    const [admins, setAdmins] = useState<AdminUserItem[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [actingId, setActingId] = useState<number | null>(null);
-    const [showCreate, setShowCreate] = useState(false);
-    const [tempPassword, setTempPassword] = useState<string | null>(null);
-    const [pwdTarget, setPwdTarget] = useState<AdminUserItem | null>(null);
-    const [newPwd, setNewPwd] = useState('');
-    const [form, setForm] = useState({ username: '', password: '', display_name: '', email: '', role: 'admin' as 'admin' | 'super_admin' });
+  const { showToast } = useToast();
+  const { admin: me } = useAuth();
+  const { confirm, confirmDialog } = useConfirm();
 
-    const isSuper = me?.role === 'super_admin';
+  const [admins, setAdmins] = useState<AdminUserItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [actingId, setActingId] = useState<number | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [tempPassword, setTempPassword] = useState<string | null>(null);
+  const [pwdTarget, setPwdTarget] = useState<AdminUserItem | null>(null);
+  const [newPwd, setNewPwd] = useState('');
+  const [form, setForm] = useState({
+    username: '',
+    password: '',
+    display_name: '',
+    email: '',
+    role: 'admin' as 'admin' | 'super_admin',
+  });
 
-    const fetchAdmins = async () => {
-        setLoading(true);
-        try {
-            setAdmins(await getAdmins());
-        } catch (error) {
-            showToast(errorText(error, '获取管理员列表失败'), 'error');
-            setAdmins([]);
-        } finally {
-            setLoading(false);
-        }
-    };
+  const isSuper = me?.role === 'super_admin';
 
-    useEffect(() => {
-        fetchAdmins();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
-
-    if (!isSuper) {
-        return (
-            <Card className="p-10 text-center">
-                <div className="text-slate-400 dark:text-slate-500">管理员账号管理仅超级管理员可用</div>
-            </Card>
-        );
+  const fetchAdmins = useCallback(async () => {
+    setLoading(true);
+    try {
+      setAdmins(await getAdmins());
+    } catch (error) {
+      showToast(errorText(error, '获取管理员列表失败'), 'error');
+      setAdmins([]);
+    } finally {
+      setLoading(false);
     }
+  }, [showToast]);
 
-    const handleCreate = async (e: React.FormEvent) => {
-        e.preventDefault();
-        try {
-            const created = await createAdmin({
-                username: form.username.trim(),
-                password: form.password,
-                display_name: form.display_name.trim() || undefined,
-                email: form.email.trim() || undefined,
-                role: form.role,
-            });
-            showToast(`管理员 ${created.username} 已创建`, 'success');
-            setShowCreate(false);
-            setForm({ username: '', password: '', display_name: '', email: '', role: 'admin' });
-            fetchAdmins();
-        } catch (error) {
-            showToast(errorText(error, '创建失败'), 'error');
-        }
-    };
+  useEffect(() => {
+    if (isSuper) void fetchAdmins();
+  }, [isSuper, fetchAdmins]);
 
-    const handleToggleActive = async (admin: AdminUserItem) => {
-        const active = admin.is_active !== false;
-        const action = active ? '停用' : '启用';
-        const ok = await confirm({
-            title: `${action}管理员`,
-            message: `确定要${action}管理员「${admin.display_name || admin.username}」吗？${active ? '其所有登录会话将立即失效。' : ''}`,
-            confirmText: action,
-            danger: active,
-        });
-        if (!ok) return;
-        setActingId(admin.id);
-        try {
-            await updateAdmin(admin.id, { is_active: !active });
-            showToast(`${action}成功`, 'success');
-            fetchAdmins();
-        } catch (error) {
-            showToast(errorText(error, `${action}失败`), 'error');
-        } finally {
-            setActingId(null);
-        }
-    };
-
-    const handleResetPwd = async (admin: AdminUserItem) => {
-        if (!newPwd || newPwd.length < 6) {
-            showToast('新密码至少 6 位', 'error');
-            return;
-        }
-        const ok = await confirm({
-            title: '重置密码',
-            message: `确定重置「${admin.display_name || admin.username}」的密码吗？其所有登录会话将立即失效。`,
-            confirmText: '重置',
-            danger: true,
-        });
-        if (!ok) return;
-        setActingId(admin.id);
-        try {
-            await resetAdminPassword(admin.id, { new_password: newPwd });
-            setTempPassword(newPwd);
-            setPwdTarget(null);
-            setNewPwd('');
-            fetchAdmins();
-        } catch (error) {
-            showToast(errorText(error, '重置失败'), 'error');
-        } finally {
-            setActingId(null);
-        }
-    };
-
-    const handleDelete = async (admin: AdminUserItem) => {
-        const ok = await confirm({
-            title: '删除管理员',
-            message: `确定删除管理员「${admin.display_name || admin.username}」吗？此操作不可逆。`,
-            confirmText: '删除',
-            danger: true,
-        });
-        if (!ok) return;
-        setActingId(admin.id);
-        try {
-            await deleteAdmin(admin.id);
-            showToast('已删除', 'success');
-            fetchAdmins();
-        } catch (error) {
-            showToast(errorText(error, '删除失败'), 'error');
-        } finally {
-            setActingId(null);
-        }
-    };
-
-    const th = "text-left p-4 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider whitespace-nowrap";
-
+  if (!isSuper) {
     return (
-        <div className="space-y-6">
-            <div className="flex justify-end">
-                <button
-                    onClick={() => setShowCreate((v) => !v)}
-                    className="px-5 py-2 bg-cyan-500 text-white rounded-lg hover:bg-cyan-600 transition-colors text-sm font-medium shadow-md shadow-cyan-500/20"
-                >
-                    {showCreate ? '收起' : '+ 新增管理员'}
-                </button>
-            </div>
-
-            {/* 新增表单 */}
-            {showCreate && (
-                <Card className="p-6">
-                    <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">用户名 *</label>
-                            <input type="text" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })}
-                                className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none" required minLength={3} maxLength={30} />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">密码 *（≥6 位，创建后请转告）</label>
-                            <input type="text" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })}
-                                className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none font-mono" required minLength={6} maxLength={100} />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">昵称（选填）</label>
-                            <input type="text" value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })}
-                                className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none" maxLength={50} />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">邮箱（选填，用于找回密码）</label>
-                            <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })}
-                                className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none" />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">角色</label>
-                            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as 'admin' | 'super_admin' })}
-                                className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none">
-                                <option value="admin">管理员</option>
-                                <option value="super_admin">超级管理员</option>
-                            </select>
-                        </div>
-                        <div className="flex items-end">
-                            <button type="submit" className="w-full py-2.5 bg-cyan-500 text-white rounded-lg hover:bg-cyan-600 transition-colors text-sm font-medium">
-                                创建
-                            </button>
-                        </div>
-                    </form>
-                </Card>
-            )}
-
-            {/* 管理员列表 */}
-            <Card className="overflow-hidden">
-                {loading ? (
-                    <div className="p-10 text-center text-slate-400 dark:text-slate-500">加载中...</div>
-                ) : admins.length === 0 ? (
-                    <div className="p-10 text-center text-slate-400 dark:text-slate-500">还没有管理员</div>
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full">
-                            <thead>
-                                <tr className="border-b border-slate-100 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900/30">
-                                    <th className={th}>ID</th>
-                                    <th className={th}>用户名</th>
-                                    <th className={th}>昵称</th>
-                                    <th className={th}>邮箱</th>
-                                    <th className={th}>角色</th>
-                                    <th className={th}>注册时间</th>
-                                    <th className={th}>状态</th>
-                                    <th className="text-right p-4 text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">操作</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-50 dark:divide-slate-700">
-                                {admins.map((admin) => {
-                                    const active = admin.is_active !== false;
-                                    const isSelf = admin.id === me?.id;
-                                    return (
-                                        <tr key={admin.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
-                                            <td className={`${TD} text-sm text-slate-400 dark:text-slate-500`}>{admin.id}</td>
-                                            <td className={`${TD} font-medium text-slate-700 dark:text-slate-200`}>
-                                                {admin.username}{isSelf && <span className="ml-2 text-xs text-cyan-600 dark:text-cyan-400">(我)</span>}
-                                            </td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>{admin.display_name || '-'}</td>
-                                            <td className={`${TD} text-sm text-slate-500 dark:text-slate-400`}>{admin.email || <span className="text-slate-300 dark:text-slate-600">未绑定</span>}</td>
-                                            <td className={`${TD} text-sm text-slate-600 dark:text-slate-300`}>{roleLabel(admin.role)}</td>
-                                            <td className={`${TD} text-sm text-slate-500 dark:text-slate-400`}>{fmtDateTime(admin.created_at)}</td>
-                                            <td className={TD}>
-                                                {active ? (
-                                                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-400 rounded-full text-xs font-medium border border-green-200 dark:border-green-800">
-                                                        <span className="w-1.5 h-1.5 bg-green-500 rounded-full"></span>
-                                                        启用
-                                                    </span>
-                                                ) : (
-                                                    <span className="inline-flex items-center gap-1 px-2 py-1 bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 rounded-full text-xs font-medium border border-red-200 dark:border-red-800">
-                                                        <span className="w-1.5 h-1.5 bg-red-500 rounded-full"></span>
-                                                        停用
-                                                    </span>
-                                                )}
-                                            </td>
-                                            <td className={`${TD} text-right`}>
-                                                <div className="flex gap-2 justify-end">
-                                                    {!isSelf && admin.role !== 'super_admin' && (
-                                                        <button
-                                                            onClick={() => { setPwdTarget(admin); setNewPwd(''); }}
-                                                            className="px-3 py-1.5 border border-slate-200 dark:border-slate-600 text-slate-600 dark:text-slate-300 rounded-lg text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-700 transition-all"
-                                                        >
-                                                            改密
-                                                        </button>
-                                                    )}
-                                                    {!isSelf && (
-                                                        <button
-                                                            onClick={() => handleToggleActive(admin)}
-                                                            disabled={actingId === admin.id}
-                                                            className={`px-3 py-1.5 border rounded-lg text-sm font-medium transition-all disabled:opacity-50 ${active
-                                                                ? 'bg-red-50 dark:bg-red-900/20 text-red-600 dark:text-red-400 border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/40'
-                                                                : 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-                                                                }`}
-                                                        >
-                                                            {active ? '停用' : '启用'}
-                                                        </button>
-                                                    )}
-                                                    {!isSelf && admin.role !== 'super_admin' && (
-                                                        <button
-                                                            onClick={() => handleDelete(admin)}
-                                                            disabled={actingId === admin.id}
-                                                            className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-sm font-medium hover:bg-red-700 disabled:opacity-50 transition-colors"
-                                                        >
-                                                            删除
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-            </Card>
-
-            {/* 改密弹层 */}
-            {pwdTarget && (
-                <div className="fixed inset-0 z-50 flex items-center justify-center">
-                    <div className="absolute inset-0 bg-black/40" onClick={() => setPwdTarget(null)} />
-                    <div className="relative bg-white dark:bg-slate-800 rounded-2xl p-6 max-w-sm w-full mx-4 shadow-2xl">
-                        <h4 className="font-bold text-slate-800 dark:text-slate-100 mb-1">重置密码</h4>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                            为 {pwdTarget.display_name || pwdTarget.username} 设置新密码（≥6 位），其所有登录会话将立即失效。
-                        </p>
-                        <input
-                            type="text"
-                            value={newPwd}
-                            onChange={(e) => setNewPwd(e.target.value)}
-                            placeholder="新密码"
-                            className="w-full px-4 py-2.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 focus:ring-2 focus:ring-cyan-500 outline-none font-mono mb-4"
-                        />
-                        <div className="flex gap-2 justify-end">
-                            <Button variant="outline" onClick={() => setPwdTarget(null)}>取消</Button>
-                            <Button onClick={() => handleResetPwd(pwdTarget)} disabled={actingId === pwdTarget.id}>
-                                {actingId === pwdTarget.id ? '重置中...' : '确定重置'}
-                            </Button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* 创建后的临时密码提示 */}
-            {tempPassword && (
-                <div className="fixed inset-0 z-60 flex items-center justify-center">
-                    <div className="absolute inset-0 bg-black/50" onClick={() => setTempPassword(null)} />
-                    <div className="relative bg-white dark:bg-slate-800 rounded-2xl p-6 max-w-sm w-full mx-4 shadow-2xl">
-                        <h4 className="font-bold text-slate-800 dark:text-slate-100 mb-2">密码已重置（只显示这一次）</h4>
-                        <div className="font-mono text-2xl font-bold text-cyan-600 dark:text-cyan-400 bg-slate-50 dark:bg-slate-900 rounded-lg px-4 py-3 mb-3 tracking-wider select-all">
-                            {tempPassword}
-                        </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">请立即转告该管理员，关闭后无法再次查看。</p>
-                        <div className="flex gap-2 justify-end">
-                            <Button variant="outline" onClick={() => { navigator.clipboard?.writeText(tempPassword); showToast('已复制', 'success'); }}>复制</Button>
-                            <Button onClick={() => setTempPassword(null)}>我已保存</Button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* 检修补丁：统一确认弹窗 */}
-            {confirmDialog}
-        </div>
+      <AdminCard>
+        <AdminEmptyState
+          icon={<Shield className="w-5 h-5" />}
+          title="仅超级管理员可访问"
+          description="管理员账号新增、停用与权限分配功能仅对超级管理员开放。"
+        />
+      </AdminCard>
     );
+  }
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const created = await createAdmin({
+        username: form.username.trim(),
+        password: form.password,
+        display_name: form.display_name.trim() || undefined,
+        email: form.email.trim() || undefined,
+        role: form.role,
+      });
+      showToast(`管理员 ${created.username} 已创建`, 'success');
+      setShowCreate(false);
+      setForm({ username: '', password: '', display_name: '', email: '', role: 'admin' });
+      await fetchAdmins();
+    } catch (error) {
+      showToast(errorText(error, '创建失败'), 'error');
+    }
+  };
+
+  const handleToggleActive = async (admin: AdminUserItem) => {
+    const active = admin.is_active !== false;
+    const action = active ? '停用' : '启用';
+    const ok = await confirm({
+      title: `${action}管理员`,
+      message: `确定要${action}管理员「${admin.display_name || admin.username}」吗？${
+        active ? '其所有登录会话将立即失效。' : ''
+      }`,
+      confirmText: action,
+      danger: active,
+    });
+    if (!ok) return;
+    setActingId(admin.id);
+    try {
+      await updateAdmin(admin.id, { is_active: !active });
+      showToast(`${action}成功`, 'success');
+      await fetchAdmins();
+    } catch (error) {
+      showToast(errorText(error, `${action}失败`), 'error');
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  const handleResetPwd = async (admin: AdminUserItem) => {
+    if (!newPwd || newPwd.length < 6) {
+      showToast('新密码至少 6 位', 'error');
+      return;
+    }
+    const ok = await confirm({
+      title: '重置密码',
+      message: `确定重置「${admin.display_name || admin.username}」的密码吗？其所有登录会话将立即失效。`,
+      confirmText: '确认重置',
+      danger: true,
+    });
+    if (!ok) return;
+    setActingId(admin.id);
+    try {
+      await resetAdminPassword(admin.id, { new_password: newPwd });
+      setTempPassword(newPwd);
+      setPwdTarget(null);
+      setNewPwd('');
+      await fetchAdmins();
+    } catch (error) {
+      showToast(errorText(error, '重置失败'), 'error');
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  const handleDelete = async (admin: AdminUserItem) => {
+    const ok = await confirm({
+      title: '删除管理员',
+      message: `确定永久删除管理员「${admin.display_name || admin.username}」吗？此操作不可逆。`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    setActingId(admin.id);
+    try {
+      await deleteAdmin(admin.id);
+      showToast('管理员已删除', 'success');
+      await fetchAdmins();
+    } catch (error) {
+      showToast(errorText(error, '删除失败'), 'error');
+    } finally {
+      setActingId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <div className="text-xs text-slate-500 dark:text-slate-400">
+          当前共 <span className="font-semibold text-slate-800 dark:text-slate-200 tabular-nums">{admins.length}</span> 位管理员
+        </div>
+        <Button size="sm" onClick={() => setShowCreate((v) => !v)}>
+          <Plus className="w-3.5 h-3.5" />
+          {showCreate ? '收起表单' : '新增管理员'}
+        </Button>
+      </div>
+
+      {showCreate && (
+        <AdminCard padding="md">
+          <form onSubmit={handleCreate} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                用户名 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
+                className={INPUT_CLS}
+                required
+                minLength={3}
+                maxLength={30}
+                placeholder="3-30 位字母或数字"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                初始密码 <span className="text-rose-500">*</span>（≥6 位）
+              </label>
+              <input
+                type="text"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+                className={`${INPUT_CLS} font-mono`}
+                required
+                minLength={6}
+                maxLength={100}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                显示昵称（选填）
+              </label>
+              <input
+                type="text"
+                value={form.display_name}
+                onChange={(e) => setForm({ ...form, display_name: e.target.value })}
+                className={INPUT_CLS}
+                maxLength={50}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                邮箱（选填）
+              </label>
+              <input
+                type="email"
+                value={form.email}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
+                className={INPUT_CLS}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                角色
+              </label>
+              <select
+                value={form.role}
+                onChange={(e) =>
+                  setForm({ ...form, role: e.target.value as 'admin' | 'super_admin' })
+                }
+                className={INPUT_CLS}
+              >
+                <option value="admin">管理员</option>
+                <option value="super_admin">超级管理员</option>
+              </select>
+            </div>
+            <div className="flex items-end">
+              <Button type="submit" className="w-full">
+                确认创建
+              </Button>
+            </div>
+          </form>
+        </AdminCard>
+      )}
+
+      <AdminCard padding="none" className="overflow-hidden">
+        {loading ? (
+          <div className="p-6 space-y-3">
+            {Array.from({ length: 3 }).map((_, i) => (
+              <div key={i} className="h-12 rounded-lg skeleton" />
+            ))}
+          </div>
+        ) : admins.length === 0 ? (
+          <AdminEmptyState icon={<Shield className="w-5 h-5" />} title="暂无管理员账号" />
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left border-collapse">
+              <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
+                <tr>
+                  <th className={`${TH} w-16`}>ID</th>
+                  <th className={TH}>管理员</th>
+                  <th className={TH}>邮箱</th>
+                  <th className={TH}>角色</th>
+                  <th className={TH}>创建时间</th>
+                  <th className={TH}>状态</th>
+                  <th className={`${TH} text-right`}>操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {admins.map((admin) => {
+                  const active = admin.is_active !== false;
+                  const isSelf = admin.id === me?.id;
+                  const roleMeta = roleBadgeMeta(admin.role);
+
+                  return (
+                    <tr
+                      key={admin.id}
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                    >
+                      <td className={`${TD} text-xs font-mono text-slate-400`}>#{admin.id}</td>
+                      <td className={TD}>
+                        <div className="flex items-center gap-2.5">
+                          <Avatar
+                            name={admin.display_name || admin.username}
+                            avatarUrl={admin.avatar_url}
+                            className="w-8 h-8 text-xs shrink-0"
+                          />
+                          <div>
+                            <div className="text-sm font-medium text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                              <span>{admin.display_name || admin.username}</span>
+                              {isSelf && (
+                                <AdminBadge tone="sky" size="xs">
+                                  我
+                                </AdminBadge>
+                              )}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-400">
+                              @{admin.username}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className={`${TD} text-xs text-slate-500 dark:text-slate-400`}>
+                        {admin.email || '未绑定'}
+                      </td>
+                      <td className={TD}>
+                        <AdminBadge tone={roleMeta.tone} size="xs">
+                          {roleMeta.label}
+                        </AdminBadge>
+                      </td>
+                      <td className={`${TD} text-xs text-slate-500 dark:text-slate-400 tabular-nums`}>
+                        {fmtDateTime(admin.created_at)}
+                      </td>
+                      <td className={TD}>
+                        <AdminBadge tone={active ? 'emerald' : 'rose'} dot size="xs">
+                          {active ? '启用' : '停用'}
+                        </AdminBadge>
+                      </td>
+                      <td className={`${TD} text-right whitespace-nowrap`}>
+                        <div className="inline-flex items-center gap-1.5">
+                          {!isSelf && admin.role !== 'super_admin' && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                setPwdTarget(admin);
+                                setNewPwd('');
+                              }}
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              改密
+                            </Button>
+                          )}
+                          {!isSelf && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => handleToggleActive(admin)}
+                              disabled={actingId === admin.id}
+                              className={
+                                active
+                                  ? '!text-rose-600 dark:!text-rose-400 !border-rose-200 dark:!border-rose-500/30'
+                                  : '!text-emerald-700 dark:!text-emerald-400 !border-emerald-200 dark:!border-emerald-500/30'
+                              }
+                            >
+                              {active ? '停用' : '启用'}
+                            </Button>
+                          )}
+                          {!isSelf && admin.role !== 'super_admin' && (
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              onClick={() => handleDelete(admin)}
+                              disabled={actingId === admin.id}
+                            >
+                              删除
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </AdminCard>
+
+      {/* Portal-mounted Reset Admin Password Modal */}
+      <AdminModal
+        open={Boolean(pwdTarget)}
+        onClose={() => setPwdTarget(null)}
+        title="重置管理员密码"
+        subtitle={
+          pwdTarget
+            ? `为 ${pwdTarget.display_name || pwdTarget.username} 设置新密码（≥6 位），其所有旧会话将立即失效。`
+            : undefined
+        }
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setPwdTarget(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => pwdTarget && handleResetPwd(pwdTarget)}
+              disabled={!pwdTarget || actingId === pwdTarget.id}
+            >
+              {pwdTarget && actingId === pwdTarget.id ? '重置中…' : '确定重置'}
+            </Button>
+          </>
+        }
+      >
+        <input
+          type="text"
+          value={newPwd}
+          onChange={(e) => setNewPwd(e.target.value)}
+          placeholder="输入新密码（至少 6 位）"
+          className={`${INPUT_CLS} font-mono`}
+          autoFocus
+        />
+      </AdminModal>
+
+      {/* Portal-mounted Temporary Password Display Modal */}
+      <AdminModal
+        open={Boolean(tempPassword)}
+        onClose={() => setTempPassword(null)}
+        title="密码已重置（仅显示这一次）"
+        subtitle="请立即安全转告该管理员，关闭窗口后将无法再次查看。"
+        size="sm"
+        footer={
+          <>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (!tempPassword) return;
+                void navigator.clipboard?.writeText(tempPassword);
+                showToast('密码已复制', 'success');
+              }}
+            >
+              <Copy className="w-3.5 h-3.5" />
+              复制密码
+            </Button>
+            <Button size="sm" onClick={() => setTempPassword(null)}>
+              我已保存
+            </Button>
+          </>
+        }
+      >
+        <div className="font-mono text-2xl font-semibold text-sky-600 dark:text-sky-400 bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 rounded-xl px-4 py-3.5 tracking-wider text-center select-all">
+          {tempPassword}
+        </div>
+      </AdminModal>
+
+      {confirmDialog}
+    </div>
+  );
 };

@@ -190,6 +190,14 @@ export interface HotspotCreatePayload {
   upsert_strategy?: 'error' | 'update';
 }
 
+export type HotspotSortBy =
+  | 'published_at'
+  | 'heat_score'
+  | 'review_score'
+  | 'created_at'
+  | 'lesson_order';
+export type HotspotSortOrder = 'asc' | 'desc';
+
 export interface HotspotListParams {
   page?: number;
   page_size?: number;
@@ -198,8 +206,10 @@ export interface HotspotListParams {
   tag?: string;
   topic_tag?: string;
   series_key?: string;
+  series_slug?: string;
   source?: string;
   source_type?: string;
+  source_domain?: string;
   topic_date?: string;
   topic_date_from?: string;
   topic_date_to?: string;
@@ -207,7 +217,32 @@ export interface HotspotListParams {
   to?: string;
   primary_category?: string;
   sort?: HotspotSort;
+  sort_by?: HotspotSortBy;
+  sort_order?: HotspotSortOrder;
   admin?: boolean;
+}
+
+export interface HotspotAdminStats {
+  total: number;
+  published: number;
+  draft: number;
+  hidden: number;
+  today_published: number;
+  curriculum_count: number;
+  avg_review_score?: number | null;
+  categories: Array<{ name: string; count: number }>;
+  source_domains: Array<{ domain: string; count: number }>;
+  series: Array<{ slug: string; title: string; count: number }>;
+}
+
+export type HotspotBatchAction = 'publish' | 'hide' | 'draft' | 'delete';
+
+export interface HotspotBatchResult {
+  action: HotspotBatchAction | string;
+  affected: number;
+  affected_ids: number[];
+  not_found_ids: number[];
+  message: string;
 }
 
 export const getHotspots = async (params: HotspotListParams = {}): Promise<PaginatedResponse<HotTopicListItem>> => {
@@ -230,6 +265,25 @@ export const getHotspots = async (params: HotspotListParams = {}): Promise<Pagin
   }
 
   const response = await api.get('/hotspots', { params: query });
+  return response.data;
+};
+
+export const getHotspotAdminStats = async (): Promise<HotspotAdminStats> => {
+  const response = await api.get<HotspotAdminStats>('/hotspots/admin/stats');
+  return response.data;
+};
+
+export const batchHotspots = async (
+  ids: number[],
+  action: HotspotBatchAction,
+): Promise<HotspotBatchResult> => {
+  const response = await api.post<HotspotBatchResult>('/hotspots/admin/batch', {
+    ids,
+    action,
+  });
+  invalidateCache('hotspots:');
+  invalidateCache('site:home-bootstrap');
+  ids.forEach((id) => invalidateCache(hotspotDetailCacheKey(id)));
   return response.data;
 };
 

@@ -107,8 +107,8 @@ jobs:
               DO_BACKEND=true; DO_FRONTEND=true
             else
               CHANGED=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" || true)
-              if echo "$CHANGED" | grep -q '^backend/';  then DO_BACKEND=true;  fi
-              if echo "$CHANGED" | grep -q '^frontend/'; then DO_FRONTEND=true; fi
+              if echo "$CHANGED" | grep -qE '^(backend|sandbox)/'; then DO_BACKEND=true;  fi
+              if echo "$CHANGED" | grep -q '^frontend/';           then DO_FRONTEND=true; fi
             fi
           fi
           echo "backend=$DO_BACKEND frontend=$DO_FRONTEND"
@@ -119,7 +119,7 @@ jobs:
 
       - name: 无部署目标则跳过
         if: steps.what.outputs.do_backend != 'true' && steps.what.outputs.do_frontend != 'true'
-        run: echo "本次推送未触及 backend/ 或 frontend/，跳过部署。"
+        run: echo "本次推送未触及 backend/、sandbox/ 或 frontend/，跳过部署。"
 
       # 先同步服务器代码树（脚本随仓库走），再按目标调服务器上的部署脚本。
       # script_stop: 任一命令非零即中断并标红整个 job。

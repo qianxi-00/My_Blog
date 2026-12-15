@@ -14,7 +14,13 @@ export interface UserProfile {
     email?: string;
     avatar_url?: string;
     bio?: string;
+    github?: string;
+    bilibili?: string;
+    website?: string;
     role: Role;
+    email_verified?: boolean;
+    has_password?: boolean;
+    username_customized?: boolean;
     created_at: string;
 }
 
@@ -36,10 +42,13 @@ export interface ProfileUpdate {
     bio?: string;
     email?: string;
     avatar_url?: string;
+    github?: string;
+    bilibili?: string;
+    website?: string;
 }
 
 export interface PasswordUpdate {
-    old_password: string;
+    old_password?: string;
     new_password: string;
 }
 
@@ -149,8 +158,35 @@ export const updateCurrentUser = async (data: ProfileUpdate): Promise<UserProfil
 };
 
 // 修改当前用户密码
-export const updateCurrentUserPassword = async (data: PasswordUpdate): Promise<void> => {
-    await api.put('/users/me/password', data);
+export const updateCurrentUserPassword = async (data: PasswordUpdate): Promise<{
+    message?: string;
+    access_token?: string;
+    has_password?: boolean;
+}> => {
+    const response = await api.put('/users/me/password', data);
+    return response.data;
+};
+
+// 一次性设置正式用户名
+export const updateMyUsername = async (username: string): Promise<UserProfile> => {
+    const response = await api.put<UserProfile>('/users/me/username', { username });
+    return response.data;
+};
+
+// 上传用户头像（所有已登录用户，限制 5MB）
+export interface AvatarUploadResult {
+    url: string;
+    filename: string;
+    size: number;
+}
+
+export const uploadAvatar = async (file: File): Promise<AvatarUploadResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const response = await api.post<AvatarUploadResult>('/upload/avatar', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return response.data;
 };
 
 // 获取公开作者主页（作者信息 + 已发布文章）
@@ -218,11 +254,12 @@ export const reviewArticle = async (id: number, data: {
     return response.data;
 };
 
-// 用户管理列表（2026-09-26 二期：筛选/排序/统计）
+// 用户管理列表（支持搜索/状态/角色/邮箱验证/排序）
 export const getAdminUsers = async (params?: {
     search?: string;
     status?: string;
     role?: string;
+    email_verified?: string;
     sort?: string;
     order?: string;
     page?: number;
@@ -245,7 +282,7 @@ export const getAdminUsersStats = async (): Promise<{
     return response.data;
 };
 
-// 用户详情（资料 + 统计 + 最近文章 + 最近评论）
+// 用户详情（资料 + 统计 + 最近文章 / 论坛帖 / 提示词 / 评论）
 export interface AdminUserDetail extends AdminUserItem {
     email_verified?: boolean;
     last_login_at?: string;
@@ -256,6 +293,8 @@ export interface AdminUserDetail extends AdminUserItem {
         articles_rejected: number;
         articles_draft: number;
         comments_total: number;
+        threads_total?: number;
+        prompts_total?: number;
     };
     recent_articles?: Array<{
         id: number;
@@ -264,6 +303,27 @@ export interface AdminUserDetail extends AdminUserItem {
         category?: string;
         created_at: string;
         published_at?: string;
+    }>;
+    recent_threads?: Array<{
+        id: number;
+        title: string;
+        category_name?: string | null;
+        reply_count?: number;
+        like_count?: number;
+        view_count?: number;
+        is_solved?: boolean;
+        is_hidden?: boolean;
+        status?: string;
+        created_at: string;
+    }>;
+    recent_prompts?: Array<{
+        id: number;
+        title: string;
+        category?: string;
+        status: string;
+        use_count?: number;
+        like_count?: number;
+        created_at: string;
     }>;
     recent_comments?: Array<{
         id: number;
@@ -407,3 +467,131 @@ export const deleteMyPrompt = async (id: number): Promise<{ message: string }> =
     const response = await api.delete(`/users/me/prompts/${id}`);
     return response.data;
 };
+
+// ===== 我的帖子 / 收藏 / 点赞 / 评论（登录用户） =====
+
+export interface MyForumThread {
+    id: number;
+    category_id: number;
+    category_name?: string | null;
+    category_slug?: string | null;
+    title: string;
+    reply_count: number;
+    view_count: number;
+    like_count: number;
+    viewer_liked?: boolean;
+    is_pinned: boolean;
+    is_locked: boolean;
+    is_featured: boolean;
+    is_solved: boolean;
+    is_hidden: boolean;
+    accepted_post_id?: number | null;
+    last_post_at?: string | null;
+    created_at: string;
+}
+
+export const getMyThreads = async (params?: {
+    page?: number;
+    page_size?: number;
+}): Promise<PaginatedResponse<MyForumThread>> => {
+    const response = await api.get<PaginatedResponse<MyForumThread>>('/users/me/threads', { params });
+    return response.data;
+};
+
+export type BookmarkTargetType = 'article' | 'hotspot' | 'prompt' | 'thread';
+
+export interface BookmarkItem {
+    id: number;
+    target_type: BookmarkTargetType;
+    target_id: number;
+    title: string;
+    summary?: string | null;
+    link: string;
+    extra?: Record<string, unknown>;
+    created_at: string;
+}
+
+export const getMyBookmarks = async (params?: {
+    target_type?: BookmarkTargetType;
+    page?: number;
+    page_size?: number;
+}): Promise<PaginatedResponse<BookmarkItem>> => {
+    const response = await api.get<PaginatedResponse<BookmarkItem>>('/users/me/bookmarks', { params });
+    return response.data;
+};
+
+export const toggleBookmark = async (
+    target_type: BookmarkTargetType,
+    target_id: number,
+): Promise<{ bookmarked: boolean; target_type: string; target_id: number }> => {
+    const response = await api.post('/users/me/bookmarks/toggle', { target_type, target_id });
+    return response.data;
+};
+
+export const getBookmarkStatus = async (
+    target_type: BookmarkTargetType,
+    target_id: number,
+): Promise<{ bookmarked: boolean }> => {
+    const response = await api.get('/users/me/bookmarks/status', {
+        params: { target_type, target_id },
+    });
+    return response.data;
+};
+
+export interface LikedThreadItem {
+    id: number;
+    title: string;
+    category_name?: string | null;
+    like_count: number;
+    reply_count: number;
+    liked_at: string;
+    link: string;
+}
+
+export interface LikedPostItem {
+    id: number;
+    thread_id: number;
+    thread_title: string;
+    floor: number;
+    content_preview: string;
+    like_count: number;
+    liked_at: string;
+    link: string;
+}
+
+export interface MyLikesResponse {
+    threads: LikedThreadItem[];
+    posts: LikedPostItem[];
+    total_threads: number;
+    total_posts: number;
+}
+
+export const getMyLikes = async (params?: {
+    page?: number;
+    page_size?: number;
+}): Promise<MyLikesResponse> => {
+    const response = await api.get<MyLikesResponse>('/users/me/likes', { params });
+    return response.data;
+};
+
+export interface MyCommentItem {
+    id: number;
+    target_type: 'article' | 'hotspot' | string;
+    target_id: number;
+    target_title: string;
+    link: string;
+    content: string;
+    status: string;
+    like_count: number;
+    edited_at?: string | null;
+    created_at: string;
+}
+
+export const getMyComments = async (params?: {
+    page?: number;
+    page_size?: number;
+}): Promise<PaginatedResponse<MyCommentItem>> => {
+    const response = await api.get<PaginatedResponse<MyCommentItem>>('/users/me/comments', { params });
+    return response.data;
+};
+

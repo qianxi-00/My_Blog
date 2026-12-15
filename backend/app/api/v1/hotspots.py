@@ -4,14 +4,15 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import json
 import logging
 from typing import Any, Optional, Iterable
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.cache import build_public_json_response, set_private_no_store
@@ -31,13 +32,18 @@ from ...models.article import Tag
 from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
 from ...schemas.common import PaginatedResponse
 from ...schemas.hot_topic import (
+    HotTopicAdminStatsResponse,
     HotTopicArchiveCount,
+    HotTopicBatchRequest,
+    HotTopicBatchResponse,
     HotTopicCreateRequest,
     HotTopicDetailResponse,
+    HotTopicDomainCount,
     HotTopicFacetCount,
     HotTopicListItem,
     HotTopicMetaResponse,
     HotTopicPublishRequest,
+    HotTopicSeriesCount,
     HotTopicSourceResponse,
     HotTopicTaskRunRequest,
     HotTopicTaskRunResponse,
@@ -68,6 +74,7 @@ from ...services.hot_topic_service import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+CST = timezone(timedelta(hours=8))
 FRONTEND_PAGE_SIZE_DEFAULT = 12
 FRONTEND_PAGE_SIZE_MAX = 100
 HOTSPOT_LIST_CACHE_TTL = 60
@@ -116,12 +123,115 @@ async def _best_effort_materialize_hotspot(db: AsyncSession, topic_id: Optional[
         logger.warning("materialize_hotspot(%s) 失败: %s", topic_id, exc)
 
 
-def _normalized_source_types(sources: Iterable) -> list[str]:
-    return [s for s in _dedup_preserve_order([getattr(s, "source_type", None) for s in (sources or [])]) if s.lower() != "manual"]
+def _clean_source_domain(raw_domain: Optional[str], raw_url: Optional[str] = None) -> Optional[str]:
+    candidate = (raw_domain or "").strip().lower()
+    if not candidate and raw_url:
+        try:
+            candidate = (urlparse(str(raw_url).strip()).netloc or "").strip().lower()
+        except Exception:
+            candidate = ""
+    if "://" in candidate:
+        try:
+            candidate = (urlparse(candidate).netloc or "").strip().lower()
+        except Exception:
+            pass
+    if "/" in candidate:
+        candidate = candidate.split("/", 1)[0]
+    if ":" in candidate:
+        candidate = candidate.split(":", 1)[0]
+    if candidate.startswith("www."):
+        candidate = candidate[4:]
+    return candidate or None
+
+
+def _derive_source_type_from_domain(domain: str) -> str:
+    dom = (domain or "").strip().lower()
+    if dom == "arxiv.org" or dom.endswith(".arxiv.org"):
+        return "arxiv"
+    if dom == "github.com" or dom.endswith(".github.com") or dom.endswith(".githubusercontent.com"):
+        return "github"
+    if dom == "huggingface.co" or dom.endswith(".huggingface.co") or dom == "hf.co":
+        return "huggingface"
+    return "web"
 
 
 def _normalized_source_domains(sources: Iterable) -> list[str]:
-    return _dedup_preserve_order([getattr(s, "source_domain", None) for s in (sources or [])])
+    domains = [
+        _clean_source_domain(getattr(s, "source_domain", None), getattr(s, "source_url", None))
+        for s in (sources or [])
+    ]
+    return _dedup_preserve_order(domains)
+
+
+def _normalized_source_types(sources: Iterable, domains: Optional[list[str]] = None) -> list[str]:
+    explicit = [
+        s.lower()
+        for s in _dedup_preserve_order([getattr(s, "source_type", None) for s in (sources or [])])
+        if s.lower() != "manual"
+    ]
+    if explicit:
+        return explicit
+    resolved_domains = domains if domains is not None else _normalized_source_domains(sources)
+    if not resolved_domains:
+        return []
+    return _dedup_preserve_order([_derive_source_type_from_domain(d) for d in resolved_domains])
+
+
+def _parse_tags_json(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, (list, tuple, set)):
+        return [str(item).strip() for item in raw if item and str(item).strip()]
+    if isinstance(raw, str):
+        text_val = raw.strip()
+        if not text_val:
+            return []
+        try:
+            parsed = json.loads(text_val)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if item and str(item).strip()]
+        except Exception:
+            return [part.strip() for part in text_val.split(",") if part.strip()]
+    return []
+
+
+def _merged_topic_tags(topic) -> list[str]:
+    candidates: list[str] = []
+    # 1. ORM M2M tags
+    for t in getattr(topic, "tags", None) or []:
+        name = getattr(t, "name", None)
+        if name:
+            candidates.append(str(name).strip())
+    # 2. Optional tags_json column/attribute (JSON list)
+    candidates.extend(_parse_tags_json(getattr(topic, "tags_json", None)))
+    # 3. Already-loaded key_points_json["tags"] (avoid triggering lazy load)
+    kp = getattr(topic, "__dict__", {}).get("key_points_json")
+    if isinstance(kp, dict) and kp.get("tags"):
+        candidates.extend(_parse_tags_json(kp.get("tags")))
+    # 4. Normalized LLM topic_tag
+    topic_tag = getattr(topic, "topic_tag", None)
+    if topic_tag:
+        candidates.append(str(topic_tag).strip())
+
+    # Deduplicate (case-insensitive) and drop empty placeholders
+    seen_lower: set[str] = set()
+    merged: list[str] = []
+    for item in candidates:
+        cleaned = (item or "").strip()
+        if not cleaned or cleaned in {"无", "无标签", "-", "none", "null"}:
+            continue
+        key = cleaned.lower()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        merged.append(cleaned)
+
+    # Drop generic bare "AI" if more meaningful labels exist
+    if len(merged) > 1:
+        filtered = [t for t in merged if t.lower() != "ai"]
+        if filtered:
+            merged = filtered
+    return merged
 
 
 def _parse_toc_json(raw: Any) -> list[dict[str, Any]]:
@@ -154,8 +264,9 @@ async def _get_hotspot_comment_counts(db: AsyncSession, topic_ids: Iterable[int]
 
 
 def _to_list_item(topic, comment_count: int = 0) -> HotTopicListItem:
-    source_types = _normalized_source_types(topic.sources or [])
-    source_domains = _normalized_source_domains(topic.sources or [])
+    sources = topic.sources or []
+    source_domains = _normalized_source_domains(sources)
+    source_types = _normalized_source_types(sources, domains=source_domains)
     return HotTopicListItem(
         id=topic.id,
         topic_date=topic.topic_date,
@@ -174,8 +285,8 @@ def _to_list_item(topic, comment_count: int = 0) -> HotTopicListItem:
         published_at=topic.published_at,
         article_id=topic.article_id,
         comment_count=comment_count,
-        source_count=len(topic.sources or []),
-        tags=_dedup_preserve_order([t.name for t in (topic.tags or [])]),
+        source_count=len(sources),
+        tags=_merged_topic_tags(topic),
         source_type=source_types[0] if source_types else None,
         source_types=source_types,
         source_domains=source_domains,
@@ -200,8 +311,9 @@ def _to_detail(
     series_info: Optional[dict[str, Any]] = None,
     related_hotspots: Optional[list[dict[str, Any]]] = None,
 ) -> HotTopicDetailResponse:
-    source_types = _normalized_source_types(topic.sources or [])
-    source_domains = _normalized_source_domains(topic.sources or [])
+    sources = topic.sources or []
+    source_domains = _normalized_source_domains(sources)
+    source_types = _normalized_source_types(sources, domains=source_domains)
     analysis_md = (body.analysis_md if body and body.analysis_md else None) or topic.analysis_md
     rendered_html = body.rendered_html if body else None
     toc = _parse_toc_json(body.toc_json) if body else []
@@ -227,12 +339,12 @@ def _to_detail(
         published_at=topic.published_at,
         article_id=topic.article_id,
         comment_count=comment_count,
-        source_count=len(topic.sources or []),
+        source_count=len(sources),
         source_type=source_types[0] if source_types else None,
         source_types=source_types,
         source_domains=source_domains,
-        tags=_dedup_preserve_order([t.name for t in (topic.tags or [])]),
-        sources=[HotTopicSourceResponse.model_validate(s) for s in (topic.sources or [])],
+        tags=_merged_topic_tags(topic),
+        sources=[HotTopicSourceResponse.model_validate(s) for s in sources],
         rendered_html=rendered_html,
         toc=toc,
         prev=prev_item,
@@ -269,6 +381,7 @@ async def get_hotspots(
     tag: Optional[str] = Query(None),
     source: Optional[str] = Query(None, description="来源域名或来源类型"),
     source_type: Optional[str] = Query(None),
+    source_domain: Optional[str] = Query(None, description="来源域名筛选"),
     topic_date: Optional[date] = Query(None),
     topic_date_from: Optional[date] = Query(None),
     topic_date_to: Optional[date] = Query(None),
@@ -278,7 +391,10 @@ async def get_hotspots(
     category: Optional[str] = Query(None),
     topic_tag: Optional[str] = Query(None),
     series_key: Optional[str] = Query(None),
+    series_slug: Optional[str] = Query(None, description="教学专栏 slug（series_key 别名）"),
     sort: Optional[str] = Query("latest"),
+    sort_by: Optional[str] = Query(None, description="服务端排序字段: published_at/heat_score/review_score/created_at/lesson_order"),
+    sort_order: Optional[str] = Query("desc", description="排序方向: asc/desc"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
 ):
@@ -286,8 +402,14 @@ async def get_hotspots(
     resolved_search = (q or search or "").strip() or None
     resolved_category = (category or primary_category or "").strip() or None
     resolved_topic_tag = (topic_tag or "").strip() or None
-    resolved_series_key = (series_key or "").strip() or None
-    resolved_source = (source_type or source or "").strip() or None
+    resolved_series_key = (series_key or series_slug or "").strip() or None
+    resolved_source = (source_domain or source_type or source or "").strip() or None
+    resolved_sort_by = (sort_by or "").strip().lower() or None
+    resolved_sort_order = (sort_order or "desc").strip().lower()
+    if resolved_sort_order not in ("asc", "desc"):
+        resolved_sort_order = "desc"
+    if resolved_sort_by not in {None, "published_at", "heat_score", "review_score", "created_at", "lesson_order"}:
+        resolved_sort_by = None
     resolved_from_date = topic_date_from or from_date
     resolved_to_date = topic_date_to or to_date
 
@@ -313,6 +435,8 @@ async def get_hotspots(
             topic_tag=resolved_topic_tag,
             series_key=resolved_series_key,
             sort=sort,
+            sort_by=resolved_sort_by,
+            sort_order=resolved_sort_order if resolved_sort_by else None,
         )
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
@@ -333,6 +457,8 @@ async def get_hotspots(
         topic_tag=resolved_topic_tag,
         series_key=resolved_series_key,
         sort=sort,
+        sort_by=resolved_sort_by,
+        sort_order=resolved_sort_order,
         admin_mode=admin_mode,
     )
     comment_counts = await _get_hotspot_comment_counts(db, [i.id for i in items])
@@ -350,6 +476,197 @@ async def get_hotspots(
         return build_public_json_response(request, raw_bytes, etag)
 
     return resp
+
+
+def _cst_today_bounds() -> tuple[date, datetime, datetime]:
+    now_cst = datetime.now(CST)
+    today_cst = now_cst.date()
+    cst_start = datetime.combine(today_cst, time.min)
+    cst_end = cst_start + timedelta(days=1)
+    offset_hours = round((now_cst.replace(tzinfo=None) - datetime.now()).total_seconds() / 3600)
+    delta = timedelta(hours=offset_hours)
+    return today_cst, cst_start - delta, cst_end - delta
+
+
+@router.get("/admin/stats", response_model=HotTopicAdminStatsResponse)
+async def get_hotspots_admin_stats(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: Admin = Depends(get_current_admin),
+):
+    """管理员热点全库聚合统计（无缓存，彻底替代前端 page_size=100 截断统计）"""
+    set_private_no_store(response)
+
+    today_cst, today_local_start, today_local_end = _cst_today_bounds()
+    today_cst_start = datetime.combine(today_cst, time.min)
+    today_cst_end = today_cst_start + timedelta(days=1)
+
+    is_today_published = and_(
+        HotTopic.status == "published",
+        or_(
+            HotTopic.topic_date == today_cst,
+            and_(HotTopic.published_at >= today_local_start, HotTopic.published_at < today_local_end),
+            and_(HotTopic.published_at >= today_cst_start, HotTopic.published_at < today_cst_end),
+        ),
+    )
+    is_curriculum = and_(HotTopic.series_key.is_not(None), HotTopic.series_key != "")
+
+    agg_row = (
+        await db.execute(
+            select(
+                func.count(HotTopic.id),
+                func.sum(case((HotTopic.status == "published", 1), else_=0)),
+                func.sum(case((HotTopic.status == "draft", 1), else_=0)),
+                func.sum(case((HotTopic.status == "hidden", 1), else_=0)),
+                func.sum(case((is_today_published, 1), else_=0)),
+                func.sum(case((is_curriculum, 1), else_=0)),
+                func.avg(HotTopic.review_score),
+            )
+        )
+    ).one()
+
+    cat_rows = (
+        await db.execute(
+            select(HotTopic.primary_category, func.count(HotTopic.id))
+            .where(HotTopic.primary_category.is_not(None), HotTopic.primary_category != "")
+            .group_by(HotTopic.primary_category)
+            .order_by(func.count(HotTopic.id).desc(), HotTopic.primary_category.asc())
+        )
+    ).all()
+    categories = [HotTopicFacetCount(name=str(name), count=int(cnt or 0)) for name, cnt in cat_rows if name]
+
+    domain_rows = (
+        await db.execute(
+            select(HotTopicSource.source_domain, HotTopicSource.source_url, HotTopicSource.topic_id)
+        )
+    ).all()
+    domain_topics: dict[str, set[int]] = {}
+    for raw_dom, raw_url, tid in domain_rows:
+        dom = _clean_source_domain(raw_dom, raw_url)
+        if dom and tid is not None:
+            domain_topics.setdefault(dom, set()).add(int(tid))
+    source_domains = [
+        HotTopicDomainCount(domain=dom, count=len(tids))
+        for dom, tids in sorted(domain_topics.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:30]
+    ]
+
+    track_title_map: dict[str, str] = {}
+    try:
+        from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
+        for track in CURRICULUM_TRACKS:
+            skey = str(track.get("series_key") or "").strip()
+            if skey:
+                track_title_map[skey] = str(track.get("series_title") or track.get("title") or skey)
+    except Exception:
+        pass
+
+    series_rows = (
+        await db.execute(
+            select(
+                HotTopic.series_key,
+                func.max(HotTopic.series_title),
+                func.count(HotTopic.id),
+            )
+            .where(HotTopic.series_key.is_not(None), HotTopic.series_key != "")
+            .group_by(HotTopic.series_key)
+            .order_by(func.count(HotTopic.id).desc(), HotTopic.series_key.asc())
+        )
+    ).all()
+    series = [
+        HotTopicSeriesCount(
+            slug=str(slug),
+            title=track_title_map.get(str(slug)) or (str(title).strip() if title else str(slug)),
+            count=int(cnt or 0),
+        )
+        for slug, title, cnt in series_rows
+        if slug
+    ]
+
+    avg_score = round(float(agg_row[6]), 1) if agg_row[6] is not None else None
+    return HotTopicAdminStatsResponse(
+        total=int(agg_row[0] or 0),
+        published=int(agg_row[1] or 0),
+        draft=int(agg_row[2] or 0),
+        hidden=int(agg_row[3] or 0),
+        today_published=int(agg_row[4] or 0),
+        curriculum_count=int(agg_row[5] or 0),
+        avg_review_score=avg_score,
+        categories=categories,
+        source_domains=source_domains,
+        series=series,
+    )
+
+
+@router.post("/admin/batch", response_model=HotTopicBatchResponse)
+async def batch_hotspots_action(
+    payload: HotTopicBatchRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: Admin = Depends(get_current_admin),
+):
+    """管理员批量治理热点（发布 / 隐藏 / 转草稿 / 删除）"""
+    set_private_no_store(response)
+
+    unique_ids = list(dict.fromkeys(int(i) for i in payload.ids if int(i) > 0))
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+
+    rows = (
+        await db.execute(select(HotTopic).where(HotTopic.id.in_(unique_ids)))
+    ).scalars().all()
+    by_id = {int(t.id): t for t in rows}
+    affected_ids = [i for i in unique_ids if i in by_id]
+    not_found_ids = [i for i in unique_ids if i not in by_id]
+
+    if affected_ids:
+        now = datetime.now()
+        if payload.action == "publish":
+            for tid in affected_ids:
+                topic = by_id[tid]
+                topic.status = "published"
+                if topic.published_at is None:
+                    topic.published_at = now
+        elif payload.action == "hide":
+            for tid in affected_ids:
+                by_id[tid].status = "hidden"
+        elif payload.action == "draft":
+            for tid in affected_ids:
+                by_id[tid].status = "draft"
+        elif payload.action == "delete":
+            await db.execute(
+                delete(Comment).where(
+                    Comment.target_type == "hotspot",
+                    Comment.target_id.in_(affected_ids),
+                )
+            )
+            await db.execute(delete(HotTopicBody).where(HotTopicBody.topic_id.in_(affected_ids)))
+            for tid in affected_ids:
+                await db.delete(by_id[tid])
+
+        await db.commit()
+        await _invalidate_hotspot_caches()
+
+        if payload.action != "delete" and len(affected_ids) <= 10:
+            for tid in affected_ids:
+                await _best_effort_materialize_hotspot(db, tid)
+        await _best_effort_materialize_hotspot(db, None)
+        schedule_purge(purge_hotspot())
+
+    action_labels = {
+        "publish": "发布",
+        "hide": "隐藏",
+        "draft": "转为草稿",
+        "delete": "删除",
+    }
+    label = action_labels.get(payload.action, payload.action)
+    return HotTopicBatchResponse(
+        action=payload.action,
+        affected=len(affected_ids),
+        affected_ids=affected_ids,
+        not_found_ids=not_found_ids,
+        message=f"已批量{label} {len(affected_ids)} 条热点",
+    )
+
 
 
 @router.get("/featured", response_model=list[HotTopicListItem])

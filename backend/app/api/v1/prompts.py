@@ -6,7 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
@@ -24,8 +24,16 @@ from ...models.admin import Admin
 from ...models.prompt import Prompt
 from ...models.user import User
 from ...schemas.prompt import (
-    PromptCreate, PromptUserSubmit, PromptUpdate,
-    PromptResponse, PromptListResponse
+    AdminPromptResponse,
+    PromptAdminStatsResponse,
+    PromptBatchRequest,
+    PromptBatchResponse,
+    PromptCategoryFacet,
+    PromptCreate,
+    PromptListResponse,
+    PromptResponse,
+    PromptUpdate,
+    PromptUserSubmit,
 )
 from ...schemas.common import PaginatedResponse
 from ...services.cache_purge import purge_prompts, schedule_purge
@@ -39,6 +47,30 @@ async def _invalidate_prompt_caches(prompt_id: Optional[int] = None) -> None:
     await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
     if prompt_id is not None:
         await cache_delete(CacheKeys.prompt_detail(prompt_id))
+
+
+def _infer_prompt_source(prompt: Prompt) -> str:
+    sub = (prompt.submitted_by or "").lower()
+    desc = (prompt.description or "").lower()
+    if "coze" in sub or "扣子" in sub or "coze" in desc or "扣子" in desc:
+        return "coze"
+    author = getattr(prompt, "author", None)
+    if author is not None and getattr(author, "role", None) in ("admin", "super_admin"):
+        return "admin"
+    if prompt.author_id is None and prompt.submitted_by:
+        return "import"
+    if prompt.author_id is not None or prompt.submitted_by:
+        return "user"
+    return "admin"
+
+
+def _to_admin_prompt_response(prompt: Prompt) -> AdminPromptResponse:
+    base = PromptResponse.model_validate(prompt).model_dump()
+    return AdminPromptResponse(
+        **base,
+        source=_infer_prompt_source(prompt),
+        usage_count=int(prompt.use_count or 0),
+    )
 
 
 @router.get("", response_model=PaginatedResponse[PromptListResponse])
@@ -81,6 +113,202 @@ async def get_prompts(
     )
     raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
     return build_public_json_response(request, raw_bytes, etag)
+
+
+@router.get("/admin/list", response_model=PaginatedResponse[AdminPromptResponse])
+async def get_admin_prompts_list(
+    response: Response,
+    status_filter: Optional[str] = Query("all", alias="status", description="all/approved/pending/rejected"),
+    category: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    sort: str = Query("latest", description="latest/popular/likes"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    admin: Admin = Depends(get_current_admin),
+):
+    """管理员专用 Prompt 列表（无缓存，支持全状态/分类/搜索/排序）"""
+    set_private_no_store(response)
+
+    conditions = []
+    norm_status = (status_filter or "all").strip().lower()
+    if norm_status in ("approved", "pending", "rejected"):
+        conditions.append(Prompt.status == norm_status)
+
+    norm_cat = (category or "").strip()
+    if norm_cat and norm_cat.lower() != "all":
+        conditions.append(Prompt.category == norm_cat)
+
+    norm_search = (search or "").strip()
+    if norm_search:
+        like = f"%{norm_search}%"
+        conditions.append(
+            or_(
+                Prompt.title.ilike(like),
+                Prompt.description.ilike(like),
+                Prompt.content.ilike(like),
+                Prompt.submitted_by.ilike(like),
+            )
+        )
+
+    total = (
+        await db.execute(select(func.count(Prompt.id)).where(*conditions))
+    ).scalar() or 0
+
+    norm_sort = (sort or "latest").strip().lower()
+    if norm_sort == "popular":
+        order_cols = (Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+    elif norm_sort == "likes":
+        order_cols = (Prompt.like_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+    else:
+        order_cols = (Prompt.created_at.desc(), Prompt.id.desc())
+
+    offset = (page - 1) * page_size
+    rows = (
+        await db.execute(
+            select(Prompt)
+            .options(selectinload(Prompt.author))
+            .where(*conditions)
+            .order_by(*order_cols)
+            .offset(offset)
+            .limit(page_size)
+        )
+    ).scalars().all()
+
+    return PaginatedResponse(
+        data=[_to_admin_prompt_response(p) for p in rows],
+        total=int(total),
+        page=page,
+        page_size=page_size,
+        total_pages=(int(total) + page_size - 1) // page_size,
+    )
+
+
+@router.get("/admin/stats", response_model=PromptAdminStatsResponse)
+async def get_admin_prompts_stats(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: Admin = Depends(get_current_admin),
+):
+    """管理员 Prompt 统计摘要（无缓存）"""
+    set_private_no_store(response)
+
+    is_coze = or_(
+        func.lower(func.coalesce(Prompt.submitted_by, "")).like("%coze%"),
+        func.coalesce(Prompt.submitted_by, "").like("%扣子%"),
+        func.lower(func.coalesce(Prompt.description, "")).like("%coze%"),
+        func.coalesce(Prompt.description, "").like("%扣子%"),
+    )
+
+    agg = (
+        await db.execute(
+            select(
+                func.count(Prompt.id),
+                func.sum(case((Prompt.status == "approved", 1), else_=0)),
+                func.sum(case((Prompt.status == "pending", 1), else_=0)),
+                func.sum(case((Prompt.status == "rejected", 1), else_=0)),
+                func.sum(case((is_coze, 1), else_=0)),
+                func.coalesce(func.sum(Prompt.use_count), 0),
+                func.coalesce(func.sum(Prompt.like_count), 0),
+            )
+        )
+    ).one()
+
+    cat_rows = (
+        await db.execute(
+            select(Prompt.category, func.count(Prompt.id))
+            .group_by(Prompt.category)
+            .order_by(func.count(Prompt.id).desc(), Prompt.category.asc())
+        )
+    ).all()
+
+    return PromptAdminStatsResponse(
+        total=int(agg[0] or 0),
+        approved=int(agg[1] or 0),
+        pending=int(agg[2] or 0),
+        rejected=int(agg[3] or 0),
+        coze_synced=int(agg[4] or 0),
+        total_usage=int(agg[5] or 0),
+        total_likes=int(agg[6] or 0),
+        categories=[
+            PromptCategoryFacet(name=str(name), count=int(cnt or 0))
+            for name, cnt in cat_rows
+            if name
+        ],
+    )
+
+
+@router.post("/admin/batch", response_model=PromptBatchResponse)
+async def batch_prompts_action(
+    payload: PromptBatchRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: Admin = Depends(get_current_admin),
+):
+    """管理员批量处理 Prompt（通过 / 驳回 / 删除）"""
+    set_private_no_store(response)
+
+    unique_ids = list(dict.fromkeys(int(i) for i in payload.ids if int(i) > 0))
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+
+    rows = (
+        await db.execute(select(Prompt).where(Prompt.id.in_(unique_ids)))
+    ).scalars().all()
+    by_id = {int(p.id): p for p in rows}
+    affected_ids = [i for i in unique_ids if i in by_id]
+    not_found_ids = [i for i in unique_ids if i not in by_id]
+
+    if affected_ids:
+        if payload.action == "approve":
+            for pid in affected_ids:
+                p = by_id[pid]
+                p.status = "approved"
+                if p.author_id:
+                    await create_notification(
+                        db,
+                        user_id=p.author_id,
+                        type="prompt_review",
+                        title=f"你提交的提示词「{p.title}」已审核通过",
+                        snippet=p.description or (p.content[:120] if p.content else None),
+                        link=f"/prompts/{p.id}",
+                        actor=admin,
+                        target_type="prompt",
+                        target_id=p.id,
+                    )
+        elif payload.action == "reject":
+            for pid in affected_ids:
+                p = by_id[pid]
+                p.status = "rejected"
+                if p.author_id:
+                    await create_notification(
+                        db,
+                        user_id=p.author_id,
+                        type="prompt_review",
+                        title=f"你提交的提示词「{p.title}」未通过审核",
+                        snippet="可在用户中心重新编辑并等待审核或查看说明",
+                        link="/user",
+                        actor=admin,
+                        target_type="prompt",
+                        target_id=p.id,
+                    )
+        elif payload.action == "delete":
+            for pid in affected_ids:
+                await db.delete(by_id[pid])
+
+        await db.commit()
+        for pid in affected_ids:
+            await _invalidate_prompt_caches(pid)
+        schedule_purge(purge_prompts())
+
+    labels = {"approve": "审核通过", "reject": "驳回", "delete": "删除"}
+    return PromptBatchResponse(
+        action=payload.action,
+        affected=len(affected_ids),
+        affected_ids=affected_ids,
+        not_found_ids=not_found_ids,
+        message=f"已批量{labels.get(payload.action, payload.action)} {len(affected_ids)} 条 Prompt",
+    )
 
 
 @router.get("/pending", response_model=PaginatedResponse[PromptResponse])

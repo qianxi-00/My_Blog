@@ -9,11 +9,13 @@
 from typing import List, Optional
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete, select, func, or_, update
+from sqlalchemy.orm import selectinload
 import secrets
 
+from ...core.cache import set_private_no_store
 from ...core.database import get_db
 from ...core.security import get_password_hash, verify_password, utc_now_naive
 from ...core.deps import get_current_admin, get_super_admin
@@ -63,10 +65,12 @@ def _apply_admin_update(user: User, update_data: dict) -> str | None:
 
 @router.get("/users/stats")
 async def users_stats(
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_admin: User = Depends(get_current_admin)
 ):
     """用户管理卡片统计（admin+）"""
+    set_private_no_store(response)
     total = (await db.execute(select(func.count()).select_from(User))).scalar() or 0
     regular = (await db.execute(
         select(func.count()).select_from(User).where(User.role == "user")
@@ -95,9 +99,11 @@ async def users_stats(
 
 @router.get("/users", response_model=PaginatedResponse[AdminUserListItem])
 async def get_users(
+    response: Response,
     search: Optional[str] = Query(None, description="按用户名/昵称/邮箱搜索"),
-    status_filter: Optional[str] = Query(None, alias="status", description="active/banned，缺省全部"),
-    role_filter: Optional[str] = Query(None, alias="role", description="user/admin/super_admin，缺省全部"),
+    status_filter: Optional[str] = Query(None, alias="status", description="all/active/banned，缺省全部"),
+    role_filter: Optional[str] = Query(None, alias="role", description="all/user/admin/super_admin，缺省全部"),
+    email_verified: Optional[str] = Query(None, description="all/verified/unverified，缺省全部"),
     sort: str = Query("created_at", description="created_at/last_login_at/article_count"),
     order: str = Query("desc", description="asc/desc"),
     page: int = Query(1, ge=1),
@@ -106,17 +112,28 @@ async def get_users(
     current_admin: User = Depends(get_current_admin)
 ):
     """
-    用户列表（admin+；role/status 筛选 + 排序 + 按邮箱搜索 + 带统计）
+    用户列表（admin+；role/status/email_verified 筛选 + 排序 + 按邮箱搜索 + 带统计）
 
     统计用相关子查询，不碰 User.articles / User.comments 关系（那是 selectin 级联加载）。
     """
+    set_private_no_store(response)
     query = select(User)
 
-    if role_filter in ("user", "admin", "super_admin"):
-        query = query.where(User.role == role_filter)
-    if status_filter in ("active", "banned"):
-        query = query.where(User.status == status_filter)
-    if search:
+    norm_role = (role_filter or "").strip().lower()
+    if norm_role in ("user", "admin", "super_admin"):
+        query = query.where(User.role == norm_role)
+
+    norm_status = (status_filter or "").strip().lower()
+    if norm_status in ("active", "banned"):
+        query = query.where(User.status == norm_status)
+
+    norm_verified = (email_verified or "").strip().lower()
+    if norm_verified in ("verified", "true", "1"):
+        query = query.where(User.email_verified == True)
+    elif norm_verified in ("unverified", "false", "0"):
+        query = query.where(User.email_verified == False)
+
+    if search and search.strip():
         keyword = f"%{search.strip()}%"
         query = query.where(or_(
             User.username.ilike(keyword),
@@ -185,12 +202,14 @@ async def get_users(
 @router.get("/users/{user_id}")
 async def user_detail(
     user_id: int,
+    response: Response,
     db: AsyncSession = Depends(get_db),
     current_admin: User = Depends(get_current_admin)
 ):
     """
-    用户详情（admin+）：资料 + 统计 + 最近 20 篇文章 + 最近 20 条评论
+    用户详情（admin+）：资料 + 统计 + 最近文章 / 论坛帖 / 提示词 / 评论
     """
+    set_private_no_store(response)
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
@@ -202,6 +221,12 @@ async def user_detail(
     )).all())
     comment_count = (await db.execute(
         select(func.count()).select_from(Comment).where(Comment.user_id == user_id)
+    )).scalar() or 0
+    threads_count = (await db.execute(
+        select(func.count()).select_from(ForumThread).where(ForumThread.user_id == user_id)
+    )).scalar() or 0
+    prompts_count = (await db.execute(
+        select(func.count()).select_from(Prompt).where(Prompt.author_id == user_id)
     )).scalar() or 0
 
     articles = (await db.execute(
@@ -220,6 +245,29 @@ async def user_detail(
         .limit(20)
     )).all()
 
+    threads = (await db.execute(
+        select(ForumThread)
+        .options(selectinload(ForumThread.category))
+        .where(ForumThread.user_id == user_id)
+        .order_by(ForumThread.created_at.desc(), ForumThread.id.desc())
+        .limit(10)
+    )).scalars().all()
+
+    prompts = (await db.execute(
+        select(
+            Prompt.id,
+            Prompt.title,
+            Prompt.category,
+            Prompt.status,
+            Prompt.use_count,
+            Prompt.like_count,
+            Prompt.created_at,
+        )
+        .where(Prompt.author_id == user_id)
+        .order_by(Prompt.created_at.desc(), Prompt.id.desc())
+        .limit(10)
+    )).all()
+
     return {
         **AdminResponse.model_validate(user).model_dump(),
         "email_verified": user.email_verified,
@@ -230,7 +278,9 @@ async def user_detail(
             "articles_pending": art_by_status.get("pending_review", 0),
             "articles_rejected": art_by_status.get("rejected", 0),
             "articles_draft": art_by_status.get("draft", 0),
-            "comments_total": comment_count,
+            "comments_total": int(comment_count),
+            "threads_total": int(threads_count),
+            "prompts_total": int(prompts_count),
         },
         "recent_articles": [
             {
@@ -245,6 +295,32 @@ async def user_detail(
                 "status": c.status, "target_type": c.target_type, "target_id": c.target_id,
                 "created_at": c.created_at,
             } for c in comments
+        ],
+        "recent_threads": [
+            {
+                "id": t.id,
+                "title": t.title,
+                "category_id": t.category_id,
+                "category_name": t.category.name if t.category else None,
+                "status": t.status,
+                "reply_count": int(t.reply_count or 0),
+                "view_count": int(t.view_count or 0),
+                "like_count": int(t.like_count or 0),
+                "is_solved": bool(t.is_solved),
+                "is_hidden": bool(t.is_hidden),
+                "created_at": t.created_at,
+            } for t in threads
+        ],
+        "recent_prompts": [
+            {
+                "id": p.id,
+                "title": p.title,
+                "category": p.category,
+                "status": p.status,
+                "use_count": int(p.use_count or 0),
+                "like_count": int(p.like_count or 0),
+                "created_at": p.created_at,
+            } for p in prompts
         ],
     }
 

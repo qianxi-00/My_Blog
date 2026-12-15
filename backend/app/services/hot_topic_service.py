@@ -565,11 +565,15 @@ async def list_hot_topics(
     topic_tag: Optional[str] = None,
     series_key: Optional[str] = None,
     sort: Optional[str] = None,
+    sort_by: Optional[str] = None,
+    sort_order: Optional[str] = None,
     admin_mode: bool = False,
 ):
     normalized_page = max(1, page)
     normalized_page_size = max(1, min(page_size or HOTSPOT_PAGE_SIZE_DEFAULT, HOTSPOT_PAGE_SIZE_MAX))
     normalized_sort = _normalize_sort(sort)
+    normalized_sort_by = (sort_by or "").strip().lower() or None
+    is_asc = (sort_order or "desc").strip().lower() == "asc"
     normalized_series_key = (series_key or "").strip() or None
 
     # 仅投影 HotTopic.id 以 100% 命中复合覆盖索引，避免扫主表大行
@@ -578,28 +582,79 @@ async def list_hot_topics(
 
     if not admin_mode:
         base_query = base_query.where(HotTopic.status == "published")
-    elif status_filter:
-        base_query = base_query.where(HotTopic.status == status_filter)
+    elif status_filter and status_filter.strip().lower() != "all":
+        base_query = base_query.where(HotTopic.status == status_filter.strip())
 
     if search:
         base_query = base_query.where(build_hotspot_search_clause(search))
 
     if tag:
+        cleaned_tag = tag.strip()
         requires_dedup = True
-        base_query = base_query.join(HotTopic.tags).where(Tag.name == tag.strip())
+        base_query = base_query.outerjoin(HotTopic.tags).where(
+            or_(Tag.name == cleaned_tag, HotTopic.topic_tag == cleaned_tag)
+        )
 
     if source_domain:
         normalized_source = source_domain.strip().lower()
+        if normalized_source.startswith("www."):
+            normalized_source = normalized_source[4:]
         if normalized_source == HOTSPOT_SOURCE_TYPE_MANUAL_BLOCK:
             base_query = base_query.where(HotTopic.id == -1)
         else:
             requires_dedup = True
-            base_query = base_query.join(HotTopic.sources).where(
-                or_(
-                    HotTopicSource.source_domain == normalized_source,
-                    HotTopicSource.source_type == normalized_source,
+            dom_col = func.lower(func.coalesce(HotTopicSource.source_domain, ""))
+            url_col = func.lower(func.coalesce(HotTopicSource.source_url, ""))
+            type_col = func.lower(func.coalesce(HotTopicSource.source_type, ""))
+            if normalized_source == "arxiv":
+                src_cond = or_(
+                    type_col == "arxiv",
+                    dom_col.like("%arxiv.org%"),
+                    url_col.like("%arxiv.org%"),
                 )
-            )
+            elif normalized_source == "github":
+                src_cond = or_(
+                    type_col == "github",
+                    dom_col.like("%github.com%"),
+                    dom_col.like("%githubusercontent.com%"),
+                    url_col.like("%github.com%"),
+                    url_col.like("%githubusercontent.com%"),
+                )
+            elif normalized_source == "huggingface":
+                src_cond = or_(
+                    type_col == "huggingface",
+                    dom_col.like("%huggingface.co%"),
+                    dom_col.like("%hf.co%"),
+                    url_col.like("%huggingface.co%"),
+                    url_col.like("%hf.co%"),
+                )
+            elif normalized_source == "web":
+                src_cond = or_(
+                    type_col == "web",
+                    and_(
+                        type_col == "manual",
+                        or_(dom_col != "", url_col != ""),
+                        ~dom_col.like("%arxiv.org%"),
+                        ~dom_col.like("%github.com%"),
+                        ~dom_col.like("%githubusercontent.com%"),
+                        ~dom_col.like("%huggingface.co%"),
+                        ~dom_col.like("%hf.co%"),
+                        ~url_col.like("%arxiv.org%"),
+                        ~url_col.like("%github.com%"),
+                        ~url_col.like("%githubusercontent.com%"),
+                        ~url_col.like("%huggingface.co%"),
+                        ~url_col.like("%hf.co%"),
+                    ),
+                )
+            else:
+                src_cond = or_(
+                    dom_col == normalized_source,
+                    dom_col == f"www.{normalized_source}",
+                    type_col == normalized_source,
+                    url_col.like(f"%://{normalized_source}/%"),
+                    url_col.like(f"%://www.{normalized_source}/%"),
+                )
+            base_query = base_query.join(HotTopic.sources).where(src_cond)
 
     if topic_date:
         base_query = base_query.where(HotTopic.topic_date == topic_date)
@@ -617,7 +672,37 @@ async def list_hot_topics(
     if requires_dedup:
         base_query = base_query.group_by(HotTopic.id)
 
-    if normalized_sort == "hottest":
+    if normalized_sort_by == "published_at":
+        pub_expr = func.coalesce(HotTopic.published_at, HotTopic.created_at)
+        ordered_ids_query = base_query.order_by(
+            pub_expr.asc() if is_asc else pub_expr.desc(),
+            HotTopic.id.asc() if is_asc else HotTopic.id.desc(),
+        )
+    elif normalized_sort_by == "heat_score":
+        ordered_ids_query = base_query.order_by(
+            HotTopic.heat_score.asc() if is_asc else HotTopic.heat_score.desc(),
+            HotTopic.published_at.desc(),
+            HotTopic.id.desc(),
+        )
+    elif normalized_sort_by == "review_score":
+        ordered_ids_query = base_query.order_by(
+            HotTopic.review_score.is_(None).asc(),
+            HotTopic.review_score.asc() if is_asc else HotTopic.review_score.desc(),
+            HotTopic.id.desc(),
+        )
+    elif normalized_sort_by == "created_at":
+        ordered_ids_query = base_query.order_by(
+            HotTopic.created_at.asc() if is_asc else HotTopic.created_at.desc(),
+            HotTopic.id.asc() if is_asc else HotTopic.id.desc(),
+        )
+    elif normalized_sort_by == "lesson_order":
+        ordered_ids_query = base_query.order_by(
+            func.coalesce(HotTopic.lesson_order, 999999).asc()
+            if is_asc
+            else func.coalesce(HotTopic.lesson_order, -1).desc(),
+            HotTopic.id.asc(),
+        )
+    elif normalized_sort == "hottest":
         # 严格对齐复合覆盖索引 ix_hot_topics_status_heat_pub_id，消除 TEMP B-TREE
         ordered_ids_query = base_query.order_by(
             HotTopic.heat_score.desc(),

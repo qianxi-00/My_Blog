@@ -60,7 +60,7 @@ export interface Article {
     cover_image?: string;
     category?: string;
     author?: Author;
-    status: 'draft' | 'published' | 'scheduled';
+    status: 'draft' | 'published' | 'scheduled' | 'pending_review' | 'rejected' | 'archived';
     is_pinned: boolean;
     is_published?: boolean;
     scheduled_at?: string;
@@ -86,7 +86,7 @@ export interface ArticleListItem {
     cover_image?: string;
     category?: string;
     author?: Author;
-    status: 'draft' | 'published' | 'scheduled';
+    status: 'draft' | 'published' | 'scheduled' | 'pending_review' | 'rejected' | 'archived';
     is_pinned: boolean;
     published_at?: string;
     read_time_minutes?: number;
@@ -341,3 +341,56 @@ export const generateSummary = async (contentMd: string): Promise<{ summary: str
     const response = await api.post('/articles/generate-summary', { content_md: contentMd });
     return response.data;
 };
+
+export interface ArticleAdminCategoryCount {
+    name: string;
+    count: number;
+}
+
+export interface ArticleAdminStats {
+    total: number;
+    published: number;
+    draft: number;
+    pending: number;
+    archived: number;
+    rejected?: number;
+    scheduled?: number;
+    total_views: number;
+    total_likes: number;
+    categories: ArticleAdminCategoryCount[];
+}
+
+export type ArticleBatchAction = 'publish' | 'draft' | 'archive' | 'delete';
+
+export interface ArticleBatchResponse {
+    action: string;
+    affected: number;
+    affected_ids: number[];
+    not_found_ids: number[];
+    message: string;
+}
+
+// 获取后台文章统计（无缓存）
+export const getArticleAdminStats = async (): Promise<ArticleAdminStats> => {
+    const response = await api.get<ArticleAdminStats>('/articles/admin/stats');
+    return response.data;
+};
+
+// 后台批量操作文章
+export const batchArticles = async (
+    ids: number[],
+    action: ArticleBatchAction,
+): Promise<ArticleBatchResponse> => {
+    const response = await api.post<ArticleBatchResponse>('/articles/admin/batch', {
+        ids,
+        action,
+    });
+    invalidateCache('articles:');
+    invalidateCache('article:slug:');
+    invalidateCache('site:home-bootstrap');
+    for (const id of ids) {
+        invalidateCache(articleDetailCacheKey(id));
+    }
+    return response.data;
+};
+

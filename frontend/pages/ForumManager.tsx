@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
@@ -21,7 +19,6 @@ import {
   ThumbsUp,
   Trash2,
   Unlock,
-  X,
 } from 'lucide-react';
 import { TH, TD } from '../constants';
 import {
@@ -44,6 +41,16 @@ import {
   notifyAdminPendingUpdated,
   updateForumCategory,
 } from '../api/adminOps';
+import {
+  AdminBadge,
+  AdminCard,
+  AdminEmptyState,
+  AdminModal,
+  AdminPageHeader,
+  AdminPagination,
+  AdminTabs,
+  AdminToolbar,
+} from '../components/admin/AdminPrimitives';
 import { useToast } from '../components/Toast';
 import { useConfirm } from '../components/ConfirmDialog';
 import { Skeleton } from '../components/Skeleton';
@@ -123,7 +130,6 @@ const ForumManager: React.FC = () => {
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [threadsPage, setThreadsPage] = useState(1);
   const [threadsTotal, setThreadsTotal] = useState(0);
-  const [threadsTotalPages, setThreadsTotalPages] = useState(1);
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -183,7 +189,6 @@ const ForumManager: React.FC = () => {
       const res = await getAdminForumThreads(params);
       setThreads(Array.isArray(res.data) ? res.data : []);
       setThreadsTotal(res.total || 0);
-      setThreadsTotalPages(Math.max(1, res.total_pages || 1));
     } catch (err) {
       showToast(extractApiError(err, '加载论坛主题失败'), 'error');
     } finally {
@@ -422,88 +427,69 @@ const ForumManager: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            论坛治理
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            社区举报核查队列、全量主题状态治理与论坛版块配置
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {activeTab === 'categories' && (
+      <AdminPageHeader
+        title="论坛治理"
+        subtitle="社区举报核查队列、全量主题状态治理与论坛版块配置"
+        badge={
+          reports.length > 0 ? (
+            <AdminBadge tone="amber" dot>
+              {reports.length} 条待核查举报
+            </AdminBadge>
+          ) : (
+            <AdminBadge tone="emerald" dot>
+              举报队列已清零
+            </AdminBadge>
+          )
+        }
+        actions={
+          <>
+            {activeTab === 'categories' && (
+              <button
+                type="button"
+                onClick={openCreateCategory}
+                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新建版块
+              </button>
+            )}
             <button
               type="button"
-              onClick={openCreateCategory}
-              className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-sky-500 hover:bg-sky-600 text-white text-xs font-medium transition-colors"
+              onClick={handleRefreshCurrent}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
             >
-              <Plus className="w-3.5 h-3.5" />
-              新建版块
+              <RefreshCw className="w-3.5 h-3.5" />
+              刷新
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleRefreshCurrent}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            刷新
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* 3-Tab Segmented Navigation */}
-      <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 gap-1">
-        <button
-          type="button"
-          onClick={() => switchTab('reports')}
-          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-            activeTab === 'reports'
-              ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <ShieldAlert className="w-3.5 h-3.5" />
-          举报审核队列
-          {reports.length > 0 && (
-            <span className="px-1.5 py-0.2 rounded-full bg-amber-500 text-white text-[10px] font-semibold tabular-nums">
-              {reports.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => switchTab('threads')}
-          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-            activeTab === 'threads'
-              ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <MessageSquare className="w-3.5 h-3.5" />
-          全部主题治理
-        </button>
-
-        <button
-          type="button"
-          onClick={() => switchTab('categories')}
-          className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
-            activeTab === 'categories'
-              ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
-              : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-          }`}
-        >
-          <FolderKanban className="w-3.5 h-3.5" />
-          版块分类管理
-          <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-            {categories.length}
-          </span>
-        </button>
-      </div>
+      <AdminTabs
+        activeId={activeTab}
+        onChange={(id) => switchTab(id as GovernanceTab)}
+        items={[
+          {
+            id: 'reports',
+            label: '举报审核队列',
+            count: reports.length,
+            icon: <ShieldAlert className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'threads',
+            label: '全部主题治理',
+            count: threadsTotal > 0 ? threadsTotal : undefined,
+            icon: <MessageSquare className="w-3.5 h-3.5" />,
+          },
+          {
+            id: 'categories',
+            label: '版块分类管理',
+            count: categories.length,
+            icon: <FolderKanban className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
 
       {/* TAB 1: 举报审核队列 */}
       {activeTab === 'reports' && (
@@ -515,17 +501,13 @@ const ForumManager: React.FC = () => {
               ))}
             </div>
           ) : reports.length === 0 ? (
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 py-14 px-6 text-center">
-              <div className="w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto mb-3">
-                <CheckCircle2 className="w-5 h-5" />
-              </div>
-              <p className="text-sm font-medium text-slate-800 dark:text-slate-100">
-                举报队列已清空
-              </p>
-              <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-                当前没有待处理的社区主题或楼层举报
-              </p>
-            </div>
+            <AdminCard padding="none">
+              <AdminEmptyState
+                icon={<CheckCircle2 className="w-5 h-5 text-emerald-500" />}
+                title="举报队列已清空"
+                description="当前没有待处理的社区主题或楼层举报"
+              />
+            </AdminCard>
           ) : (
             <div className="space-y-3">
               {reports.map((item) => {
@@ -654,85 +636,90 @@ const ForumManager: React.FC = () => {
       {/* TAB 2: 全部主题治理 */}
       {activeTab === 'threads' && (
         <div className="space-y-4">
-          {/* Filter Toolbar */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 flex flex-wrap items-center gap-2.5">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                setThreadsPage(1);
-                setAppliedSearch(searchInput);
-              }}
-              className="flex items-center gap-1.5 flex-1 min-w-[200px]"
-            >
-              <div className="relative flex-1">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="搜索主题标题关键字…"
-                  className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
-                />
-              </div>
-              <button
-                type="submit"
-                className="h-8 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-medium transition-colors"
+          <AdminToolbar
+            search={
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setThreadsPage(1);
+                  setAppliedSearch(searchInput);
+                }}
+                className="flex items-center gap-1.5"
               >
-                搜索
-              </button>
-            </form>
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={searchInput}
+                    onChange={(e) => setSearchInput(e.target.value)}
+                    placeholder="搜索主题标题关键字…"
+                    className="w-full h-9 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="h-9 px-3 rounded-lg bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white text-xs font-medium transition-colors shrink-0"
+                >
+                  搜索
+                </button>
+              </form>
+            }
+            filters={
+              <>
+                <select
+                  value={categoryFilter}
+                  onChange={(e) => {
+                    setCategoryFilter(e.target.value);
+                    setThreadsPage(1);
+                  }}
+                  aria-label="按版块筛选"
+                  className="h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+                >
+                  <option value="all">全部版块</option>
+                  {categories.map((cat) => (
+                    <option key={cat.id} value={String(cat.id)}>
+                      {cat.name}
+                    </option>
+                  ))}
+                </select>
 
-            <select
-              value={categoryFilter}
-              onChange={(e) => {
-                setCategoryFilter(e.target.value);
-                setThreadsPage(1);
-              }}
-              aria-label="按版块筛选"
-              className="h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
-            >
-              <option value="all">全部版块</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={String(cat.id)}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
+                <select
+                  value={hiddenFilter}
+                  onChange={(e) => {
+                    setHiddenFilter(e.target.value as 'all' | 'visible' | 'hidden');
+                    setThreadsPage(1);
+                  }}
+                  aria-label="按隐藏状态筛选"
+                  className="h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+                >
+                  <option value="all">全部可见性</option>
+                  <option value="visible">正常显示</option>
+                  <option value="hidden">已隐藏</option>
+                </select>
 
-            <select
-              value={hiddenFilter}
-              onChange={(e) => {
-                setHiddenFilter(e.target.value as 'all' | 'visible' | 'hidden');
-                setThreadsPage(1);
-              }}
-              aria-label="按隐藏状态筛选"
-              className="h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
-            >
-              <option value="all">全部可见性</option>
-              <option value="visible">正常显示</option>
-              <option value="hidden">已隐藏</option>
-            </select>
-
-            <select
-              value={reportedFilter}
-              onChange={(e) => {
-                setReportedFilter(e.target.value as 'all' | 'reported');
-                setThreadsPage(1);
-              }}
-              aria-label="按举报状态筛选"
-              className="h-8 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
-            >
-              <option value="all">全部状态</option>
-              <option value="reported">仅被举报</option>
-            </select>
-
-            <span className="text-xs text-slate-400 dark:text-slate-500 ml-auto tabular-nums">
-              共 {threadsTotal} 条主题
-            </span>
-          </div>
+                <select
+                  value={reportedFilter}
+                  onChange={(e) => {
+                    setReportedFilter(e.target.value as 'all' | 'reported');
+                    setThreadsPage(1);
+                  }}
+                  aria-label="按举报状态筛选"
+                  className="h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500"
+                >
+                  <option value="all">全部状态</option>
+                  <option value="reported">仅被举报</option>
+                </select>
+              </>
+            }
+            actions={
+              <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
+                共 {threadsTotal} 条主题
+              </span>
+            }
+          />
 
           {/* Threads Table */}
-          <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
+          <AdminCard padding="none" className="overflow-hidden">
             {threadsLoading ? (
               <div className="p-5 space-y-3" aria-busy="true">
                 {Array.from({ length: 5 }).map((_, idx) => (
@@ -740,9 +727,11 @@ const ForumManager: React.FC = () => {
                 ))}
               </div>
             ) : threads.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
-                当前筛选条件下没有论坛主题
-              </div>
+              <AdminEmptyState
+                icon={<MessageSquare className="w-5 h-5" />}
+                title="当前筛选条件下没有论坛主题"
+                description="尝试清空搜索关键词或切换其他版块与状态筛选"
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -780,29 +769,29 @@ const ForumManager: React.FC = () => {
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 mt-1">
                               {thread.is_pinned && (
-                                <span className="px-1.5 py-0.2 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium">
+                                <AdminBadge tone="sky" size="xs">
                                   置顶
-                                </span>
+                                </AdminBadge>
                               )}
                               {thread.is_featured && (
-                                <span className="px-1.5 py-0.2 rounded bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-medium">
+                                <AdminBadge tone="amber" size="xs">
                                   精华
-                                </span>
+                                </AdminBadge>
                               )}
                               {thread.is_locked && (
-                                <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-medium">
+                                <AdminBadge tone="slate" size="xs">
                                   已锁定
-                                </span>
+                                </AdminBadge>
                               )}
                               {thread.is_solved && (
-                                <span className="px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-medium">
+                                <AdminBadge tone="emerald" size="xs">
                                   已解决
-                                </span>
+                                </AdminBadge>
                               )}
                               {thread.is_hidden && (
-                                <span className="px-1.5 py-0.2 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-medium">
+                                <AdminBadge tone="rose" size="xs">
                                   已隐藏
-                                </span>
+                                </AdminBadge>
                               )}
                             </div>
                           </td>
@@ -918,35 +907,13 @@ const ForumManager: React.FC = () => {
               </div>
             )}
 
-            {/* Pagination */}
-            {threadsTotalPages > 1 && (
-              <div className="px-4 py-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span className="tabular-nums">
-                  第 {threadsPage} / {threadsTotalPages} 页（共 {threadsTotal} 条）
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={threadsPage <= 1}
-                    onClick={() => setThreadsPage((p) => Math.max(1, p - 1))}
-                    className="h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                    上一页
-                  </button>
-                  <button
-                    type="button"
-                    disabled={threadsPage >= threadsTotalPages}
-                    onClick={() => setThreadsPage((p) => Math.min(threadsTotalPages, p + 1))}
-                    className="h-7 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
-                  >
-                    下一页
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+            <AdminPagination
+              page={threadsPage}
+              pageSize={20}
+              total={threadsTotal}
+              onPageChange={setThreadsPage}
+            />
+          </AdminCard>
         </div>
       )}
 
@@ -1004,9 +971,9 @@ const ForumManager: React.FC = () => {
                             {cat.name}
                           </span>
                           {cat.is_default && (
-                            <span className="px-1.5 py-0.2 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-medium">
+                            <AdminBadge tone="sky" size="xs">
                               默认
-                            </span>
+                            </AdminBadge>
                           )}
                         </div>
                         {cat.slug && (
@@ -1065,192 +1032,178 @@ const ForumManager: React.FC = () => {
         </div>
       )}
 
-      {/* 版块创建 / 编辑弹窗 */}
-      {categoryModalOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setCategoryModalOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={editingCategory ? '编辑版块' : '新建版块'}
+      {/* 版块创建 / 编辑弹窗 (Portal-backed AdminModal) */}
+      <AdminModal
+        open={categoryModalOpen}
+        onClose={() => setCategoryModalOpen(false)}
+        title={editingCategory ? `编辑版块：${editingCategory.name}` : '新建论坛版块'}
+        subtitle="配置版块名称、URL 标识、展示图标与颜色主题"
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setCategoryModalOpen(false)}
+              className="h-8 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium transition-colors"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="forum-category-form"
+              disabled={savingCategory}
+              className="h-8 px-4 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+            >
+              {savingCategory ? '保存中…' : editingCategory ? '保存修改' : '创建版块'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="forum-category-form"
+          onSubmit={(e) => void handleSaveCategory(e)}
+          className="space-y-4 text-xs"
         >
-          <div
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                {editingCategory ? `编辑版块：${editingCategory.name}` : '新建论坛版块'}
-              </h3>
-              <button
-                type="button"
-                onClick={() => setCategoryModalOpen(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                版块名称 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={50}
+                value={categoryForm.name}
+                onChange={(e) => setCategoryForm((f) => ({ ...f, name: e.target.value }))}
+                placeholder="如：AI 工程实战"
+                className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+              />
             </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                URL 标识 (slug)
+              </label>
+              <input
+                type="text"
+                maxLength={50}
+                value={categoryForm.slug}
+                onChange={(e) => setCategoryForm((f) => ({ ...f, slug: e.target.value }))}
+                placeholder="留空自动生成"
+                className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          </div>
 
-            <form onSubmit={(e) => void handleSaveCategory(e)} className="p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    版块名称 <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={50}
-                    value={categoryForm.name}
-                    onChange={(e) => setCategoryForm((f) => ({ ...f, name: e.target.value }))}
-                    placeholder="如：AI 工程实战"
-                    className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    URL 标识 (slug)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={50}
-                    value={categoryForm.slug}
-                    onChange={(e) => setCategoryForm((f) => ({ ...f, slug: e.target.value }))}
-                    placeholder="留空自动生成"
-                    className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-              </div>
+          <div>
+            <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+              版块简介
+            </label>
+            <textarea
+              rows={2}
+              maxLength={500}
+              value={categoryForm.description}
+              onChange={(e) => setCategoryForm((f) => ({ ...f, description: e.target.value }))}
+              placeholder="简要说明该版块的讨论范围…"
+              className="w-full p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500 resize-none"
+            />
+          </div>
 
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  版块简介
-                </label>
-                <textarea
-                  rows={2}
-                  maxLength={500}
-                  value={categoryForm.description}
-                  onChange={(e) => setCategoryForm((f) => ({ ...f, description: e.target.value }))}
-                  placeholder="简要说明该版块的讨论范围…"
-                  className="w-full p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-sky-500 resize-none"
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                图标名称
+              </label>
+              <input
+                type="text"
+                maxLength={50}
+                value={categoryForm.icon}
+                onChange={(e) => setCategoryForm((f) => ({ ...f, icon: e.target.value }))}
+                placeholder="如：Cpu / Code"
+                className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                色标
+              </label>
+              <div className="flex items-center gap-2">
+                <span
+                  className="w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
+                  style={{ backgroundColor: categoryForm.color || '#0ea5e9' }}
+                />
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={categoryForm.color}
+                  onChange={(e) => setCategoryForm((f) => ({ ...f, color: e.target.value }))}
+                  placeholder="#0ea5e9"
+                  className="w-full h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
                 />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    图标名称
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={50}
-                    value={categoryForm.icon}
-                    onChange={(e) => setCategoryForm((f) => ({ ...f, icon: e.target.value }))}
-                    placeholder="如：Cpu / Code"
-                    className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    色标
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-5 h-5 rounded-md border border-slate-200 dark:border-slate-700 shrink-0"
-                      style={{ backgroundColor: categoryForm.color || '#0ea5e9' }}
-                    />
-                    <input
-                      type="text"
-                      maxLength={30}
-                      value={categoryForm.color}
-                      onChange={(e) => setCategoryForm((f) => ({ ...f, color: e.target.value }))}
-                      placeholder="#0ea5e9"
-                      className="w-full h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono focus:outline-none focus:border-sky-500"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    排序权重
-                  </label>
-                  <input
-                    type="number"
-                    value={categoryForm.sort_order}
-                    onChange={(e) =>
-                      setCategoryForm((f) => ({ ...f, sort_order: Number(e.target.value) || 0 }))
-                    }
-                    className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
-                  />
-                </div>
-              </div>
-
-              {/* 快捷色板 */}
-              <div className="flex items-center gap-1.5">
-                <span className="text-[11px] text-slate-400 mr-1">快捷色板:</span>
-                {COLOR_PRESETS.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    onClick={() => setCategoryForm((f) => ({ ...f, color: hex }))}
-                    className={`w-5 h-5 rounded-full border-2 transition-transform ${
-                      categoryForm.color === hex
-                        ? 'border-slate-900 dark:border-white scale-110'
-                        : 'border-transparent'
-                    }`}
-                    style={{ backgroundColor: hex }}
-                    aria-label={`选择颜色 ${hex}`}
-                  />
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-5 pt-1">
-                <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                  <input
-                    type="checkbox"
-                    checked={categoryForm.is_default}
-                    onChange={(e) =>
-                      setCategoryForm((f) => ({ ...f, is_default: e.target.checked }))
-                    }
-                    className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
-                  />
-                  设为发帖默认版块
-                </label>
-
-                {editingCategory && (
-                  <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={categoryForm.is_active}
-                      onChange={(e) =>
-                        setCategoryForm((f) => ({ ...f, is_active: e.target.checked }))
-                      }
-                      className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
-                    />
-                    启用该版块（前台可见）
-                  </label>
-                )}
-              </div>
-
-              <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setCategoryModalOpen(false)}
-                  className="h-8 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingCategory}
-                  className="h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-600 text-white font-medium disabled:opacity-50"
-                >
-                  {savingCategory ? '保存中…' : editingCategory ? '保存修改' : '创建版块'}
-                </button>
-              </div>
-            </form>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                排序权重
+              </label>
+              <input
+                type="number"
+                value={categoryForm.sort_order}
+                onChange={(e) =>
+                  setCategoryForm((f) => ({ ...f, sort_order: Number(e.target.value) || 0 }))
+                }
+                className="w-full h-9 px-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 tabular-nums focus:outline-none focus:border-sky-500"
+              />
+            </div>
           </div>
-        </div>
-      )}
+
+          {/* 快捷色板 */}
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-slate-400 mr-1">快捷色板:</span>
+            {COLOR_PRESETS.map((hex) => (
+              <button
+                key={hex}
+                type="button"
+                onClick={() => setCategoryForm((f) => ({ ...f, color: hex }))}
+                className={`w-5 h-5 rounded-full border-2 transition-transform ${
+                  categoryForm.color === hex
+                    ? 'border-slate-900 dark:border-white scale-110'
+                    : 'border-transparent'
+                }`}
+                style={{ backgroundColor: hex }}
+                aria-label={`选择颜色 ${hex}`}
+              />
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-5 pt-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={categoryForm.is_default}
+                onChange={(e) =>
+                  setCategoryForm((f) => ({ ...f, is_default: e.target.checked }))
+                }
+                className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
+              />
+              设为发帖默认版块
+            </label>
+
+            {editingCategory && (
+              <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={categoryForm.is_active}
+                  onChange={(e) =>
+                    setCategoryForm((f) => ({ ...f, is_active: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 text-sky-500 focus:ring-sky-500"
+                />
+                启用该版块（前台可见）
+              </label>
+            )}
+          </div>
+        </form>
+      </AdminModal>
 
       {confirmDialog}
     </div>

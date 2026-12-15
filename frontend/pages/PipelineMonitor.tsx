@@ -47,6 +47,14 @@ import {
 } from '../api/adminOps';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../components/Toast';
+import {
+  AdminBadge,
+  AdminEmptyState,
+  AdminPageHeader,
+  AdminPagination,
+  AdminStatCard,
+  AdminTabs,
+} from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
 
 type StatusFilter = 'all' | 'running' | 'polishing' | 'pending' | 'done' | 'failed';
@@ -169,7 +177,6 @@ const PipelineMonitor: React.FC = () => {
   const [auditFilter, setAuditFilter] = useState<QualityAuditFilter>('all');
   const [auditSearch, setAuditSearch] = useState('');
   const [auditPage, setAuditPage] = useState(1);
-  const [auditTotalPages, setAuditTotalPages] = useState(1);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditItems, setAuditItems] = useState<QualityAuditItem[]>([]);
   const [auditSummary, setAuditSummary] = useState<QualityAuditSummary | null>(null);
@@ -213,7 +220,6 @@ const PipelineMonitor: React.FC = () => {
         });
         setAuditItems(res.data || []);
         setAuditTotal(res.total || 0);
-        setAuditTotalPages(Math.max(1, res.total_pages || 1));
         setAuditSummary(res.summary || null);
       } catch (err) {
         showToast(extractApiError(err, '加载历史质量体检失败'), 'error');
@@ -404,61 +410,57 @@ const PipelineMonitor: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-              高产热点流水线监控
-            </h2>
-            <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium tabular-nums">
+      <AdminPageHeader
+        title="高产热点流水线监控"
+        subtitle="全天 24h 排期监控、一期教学专栏进度、精修/旧文翻新队列与历史低质文章体检工作台"
+        badge={
+          <div className="flex flex-wrap items-center gap-1.5">
+            <AdminBadge tone="sky" size="xs">
               CST {data?.today_cst || '—'}
-            </span>
-            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-medium tabular-nums">
+            </AdminBadge>
+            <AdminBadge tone="slate" size="xs">
               {scheduleWindow} · {dailyQuota} 篇/日
-            </span>
+            </AdminBadge>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            全天 24h 排期监控、一期教学专栏进度、精修/旧文翻新队列与历史低质文章体检工作台
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2.5 shrink-0">
-          {lastUpdated && (
-            <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-              更新于 {lastUpdated.toLocaleTimeString('zh-CN')}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setAutoRefresh((v) => !v)}
-            className={`inline-flex items-center gap-2 h-8 px-3 rounded-lg border text-xs font-medium transition-colors ${
-              autoRefresh
-                ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                : 'bg-white dark:bg-slate-900 border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <span
-              className={`w-1.5 h-1.5 rounded-full ${
+        }
+        actions={
+          <>
+            {lastUpdated && (
+              <span className="hidden md:inline text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                更新于 {lastUpdated.toLocaleTimeString('zh-CN')}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setAutoRefresh((v) => !v)}
+              className={`inline-flex items-center gap-2 h-9 px-3 rounded-lg border text-xs font-medium transition-colors ${
                 autoRefresh
-                  ? 'bg-emerald-500 animate-pulse motion-reduce:animate-none'
-                  : 'bg-slate-400'
+                  ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-200/80 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-white dark:bg-slate-900 border-slate-200/85 dark:border-slate-800 text-slate-500 dark:text-slate-400'
               }`}
-            />
-            自动刷新 30s
-          </button>
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  autoRefresh
+                    ? 'bg-emerald-500 animate-pulse motion-reduce:animate-none'
+                    : 'bg-slate-400'
+                }`}
+              />
+              自动刷新 30s
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void fetchOverview(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            刷新
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              onClick={() => void fetchOverview(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              刷新
+            </button>
+          </>
+        }
+      />
 
       {loading ? (
         <div className="space-y-5" aria-busy="true" aria-label="加载流水线数据">
@@ -613,88 +615,56 @@ const PipelineMonitor: React.FC = () => {
           )}
 
           {/* 4 Status KPI Cards + Rework Summary */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>待执行 (Pending)</span>
-                <Clock className="w-4 h-4 text-slate-400" />
-              </div>
-              <div className="mt-2.5 text-2xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                {todayCounts.pending}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                队列总计 {allCounts.pending}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>生成中 (Running)</span>
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <AdminStatCard
+              label="待执行 (Pending)"
+              value={todayCounts.pending.toLocaleString()}
+              subtext={`队列总计 ${allCounts.pending}`}
+              icon={<Clock className="w-4 h-4" />}
+              tone="default"
+            />
+            <AdminStatCard
+              label="生成中 (Running)"
+              value={todayCounts.running.toLocaleString()}
+              subtext={`全池运行中 ${allCounts.running}`}
+              icon={
                 <Loader2
-                  className={`w-4 h-4 text-sky-500 ${
+                  className={`w-4 h-4 ${
                     todayCounts.running > 0 ? 'animate-spin motion-reduce:animate-none' : ''
                   }`}
                 />
-              </div>
-              <div className="mt-2.5 text-2xl font-bold text-sky-600 dark:text-sky-400 tabular-nums">
-                {todayCounts.running}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                全池运行中 {allCounts.running}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>已完成 (Done)</span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-              </div>
-              <div className="mt-2.5 text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {todayCounts.done}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                历史累计 {allCounts.done.toLocaleString()}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>失败 (Failed)</span>
-                <AlertCircle
-                  className={`w-4 h-4 ${
-                    allCounts.failed > 0 ? 'text-rose-500' : 'text-slate-400'
-                  }`}
-                />
-              </div>
-              <div
-                className={`mt-2.5 text-2xl font-bold tabular-nums ${
-                  todayCounts.failed > 0
-                    ? 'text-rose-600 dark:text-rose-400'
-                    : 'text-slate-900 dark:text-slate-100'
-                }`}
-              >
-                {todayCounts.failed}
-              </div>
-              <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                历史失败 {allCounts.failed}（支持批量重入）
-              </div>
-            </div>
-
-            <div className="col-span-2 lg:col-span-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4">
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-                <span>旧文翻新 / 精修</span>
-                <Wrench className="w-4 h-4 text-amber-500" />
-              </div>
-              <div className="mt-2.5 text-2xl font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                {reworkCounts.legacy_auto_today}
-                <span className="text-sm font-medium text-slate-400 dark:text-slate-500">
-                  {' '}/ {reworkCounts.legacy_auto_cap}
-                </span>
-              </div>
-              <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                精修待跑 {reworkCounts.pending} · 运行 {reworkCounts.running}
-              </div>
-            </div>
+              }
+              tone="sky"
+            />
+            <AdminStatCard
+              label="已完成 (Done)"
+              value={todayCounts.done.toLocaleString()}
+              subtext={`历史累计 ${allCounts.done.toLocaleString()}`}
+              icon={<CheckCircle2 className="w-4 h-4" />}
+              tone="emerald"
+            />
+            <AdminStatCard
+              label="失败 (Failed)"
+              value={todayCounts.failed.toLocaleString()}
+              subtext={`历史失败 ${allCounts.failed}（支持批量重入）`}
+              icon={<AlertCircle className="w-4 h-4" />}
+              tone={todayCounts.failed > 0 || allCounts.failed > 0 ? 'rose' : 'default'}
+            />
+            <AdminStatCard
+              label="旧文翻新 / 精修"
+              value={
+                <>
+                  {reworkCounts.legacy_auto_today}
+                  <span className="text-sm font-medium text-slate-400 dark:text-slate-500">
+                    {' '}/ {reworkCounts.legacy_auto_cap}
+                  </span>
+                </>
+              }
+              subtext={`精修待跑 ${reworkCounts.pending} · 运行 ${reworkCounts.running}`}
+              icon={<Wrench className="w-4 h-4" />}
+              tone="amber"
+              className="col-span-2 lg:col-span-1"
+            />
           </div>
 
           {/* 7-Day Trend + Topic Bank Inventory */}
@@ -773,9 +743,9 @@ const PipelineMonitor: React.FC = () => {
                       选题池库存（hotspot_topic_bank）
                     </h3>
                   </div>
-                  <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                  <AdminBadge tone="slate" size="xs">
                     约 {runwayDays} 天余量
-                  </span>
+                  </AdminBadge>
                 </div>
 
                 <div className="mt-4">
@@ -835,54 +805,30 @@ const PipelineMonitor: React.FC = () => {
           </div>
 
           {/* Section Switcher Tabs */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2">
-            {(
-              [
-                { key: 'jobs', label: '生产排期队列', icon: Activity, badge: recentJobs.length },
-                {
-                  key: 'rework',
-                  label: '精修与旧文翻新队列',
-                  icon: Wrench,
-                  badge: reworkCounts.pending + reworkCounts.running,
-                },
-                {
-                  key: 'audit',
-                  label: '历史低质旧文体检',
-                  icon: ShieldAlert,
-                  badge: auditSummary ? auditSummary.low_score_count : undefined,
-                },
-              ] as Array<{ key: MonitorTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }>
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setActiveTab(tab.key)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
-                    active
-                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                  {typeof tab.badge === 'number' && (
-                    <span
-                      className={`ml-0.5 rounded-full px-1.5 py-px text-[10px] tabular-nums ${
-                        active
-                          ? 'bg-white/20 dark:bg-slate-900/15'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <AdminTabs
+            activeId={activeTab}
+            onChange={(id) => setActiveTab(id as MonitorTab)}
+            items={[
+              {
+                id: 'jobs',
+                label: '生产排期队列',
+                icon: <Activity className="w-3.5 h-3.5" />,
+                count: recentJobs.length,
+              },
+              {
+                id: 'rework',
+                label: '精修与旧文翻新队列',
+                icon: <Wrench className="w-3.5 h-3.5" />,
+                count: reworkCounts.pending + reworkCounts.running,
+              },
+              {
+                id: 'audit',
+                label: '历史低质旧文体检',
+                icon: <ShieldAlert className="w-3.5 h-3.5" />,
+                count: auditSummary ? auditSummary.low_score_count : undefined,
+              },
+            ]}
+          />
 
           {/* Tab 1: Scheduled Generation Jobs */}
           {activeTab === 'jobs' && (
@@ -942,9 +888,11 @@ const PipelineMonitor: React.FC = () => {
               </div>
 
               {filteredJobs.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
-                  当前筛选条件下暂无任务记录
-                </div>
+                <AdminEmptyState
+                  icon={<Activity className="w-5 h-5" />}
+                  title="当前筛选条件下暂无任务记录"
+                  description="可以切换上方状态筛选或清空搜索词查看其他排期任务"
+                />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
@@ -1374,29 +1322,12 @@ const PipelineMonitor: React.FC = () => {
                     </table>
                   </div>
 
-                  {auditTotalPages > 1 && (
-                    <div className="p-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-center gap-2 text-xs">
-                      <button
-                        type="button"
-                        disabled={auditPage <= 1}
-                        onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 disabled:opacity-40"
-                      >
-                        上一页
-                      </button>
-                      <span className="text-slate-500 tabular-nums">
-                        第 {auditPage} / {auditTotalPages} 页
-                      </span>
-                      <button
-                        type="button"
-                        disabled={auditPage >= auditTotalPages}
-                        onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
-                        className="px-3 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 disabled:opacity-40"
-                      >
-                        下一页
-                      </button>
-                    </div>
-                  )}
+                  <AdminPagination
+                    page={auditPage}
+                    pageSize={20}
+                    total={auditTotal}
+                    onPageChange={setAuditPage}
+                  />
                 </>
               )}
             </section>

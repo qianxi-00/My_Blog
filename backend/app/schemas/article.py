@@ -215,3 +215,35 @@ class SummaryGenerateRequest(BaseModel):
 class SummaryGenerateResponse(BaseModel):
     """摘要生成响应模型"""
     summary: str = Field(..., description="生成的摘要")
+
+
+class ArticleCategoryFacet(BaseModel):
+    name: str
+    count: int
+
+
+class ArticleAdminStatsResponse(BaseModel):
+    total: int = 0
+    published: int = 0
+    draft: int = 0
+    pending: int = 0
+    archived: int = 0
+    rejected: int = 0
+    scheduled: int = 0
+    total_views: int = 0
+    total_likes: int = 0
+    categories: List[ArticleCategoryFacet] = Field(default_factory=list)
+
+
+class ArticleBatchRequest(BaseModel):
+    ids: List[int] = Field(..., min_length=1, max_length=200)
+    action: str = Field(..., pattern="^(publish|draft|archive|delete)$")
+
+
+class ArticleBatchResponse(BaseModel):
+    action: str
+    affected: int
+    affected_ids: List[int] = Field(default_factory=list)
+    not_found_ids: List[int] = Field(default_factory=list)
+    message: str
+

@@ -958,6 +958,37 @@ async def _get_article_neighbors(
     return prev_obj, next_obj
 
 
+def _trigger_sag2_incremental_sync(db: AsyncSession, doc_type: str, doc_id: int) -> None:
+    """Fail-safe non-blocking hook to incrementally sync a published/updated/deleted item into SAG2."""
+    if os.environ.get("SAG2_DISABLE_AUTO_SYNC", "").strip() == "1":
+        return
+    try:
+        from .sag2.sag2_indexer import sync_sag2_item_background
+        from .sag2.sag2_retriever import get_sag2_data_dir
+
+        # Resolve SQLite source path from active SQLAlchemy bind if available (skip :memory:).
+        source_db_path: Optional[Path] = None
+        try:
+            bind = db.get_bind()
+            url = getattr(bind, "url", None)
+            db_file = getattr(url, "database", None) if url is not None else None
+            if db_file and db_file != ":memory:":
+                candidate = Path(str(db_file))
+                if candidate.is_file():
+                    source_db_path = candidate
+        except Exception:
+            source_db_path = None
+
+        sag2_dir = get_sag2_data_dir()
+        # Only sync if SAG2 data dir already exists or its parent is writable (keeps read-only CI silent)
+        if not sag2_dir.exists() and not (sag2_dir.parent.exists() and os.access(sag2_dir.parent, os.W_OK)):
+            return
+
+        sync_sag2_item_background(doc_type, int(doc_id), source_db_path=source_db_path)
+    except Exception as exc:
+        logger.debug("Incremental SAG2 sync skipped for %s:%s: %s", doc_type, doc_id, exc)
+
+
 async def materialize_hotspot(
     db: AsyncSession,
     topic_id: int,
@@ -987,6 +1018,7 @@ async def materialize_hotspot(
         remove_materialized_file(seo_path)
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
+        _trigger_sag2_incremental_sync(db, "hotspot", topic_id)
         return
 
     normalized_md = normalize_markdown_payload(topic.analysis_md)
@@ -1002,6 +1034,7 @@ async def materialize_hotspot(
         remove_materialized_file(seo_path)
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
+        _trigger_sag2_incremental_sync(db, "hotspot", topic.id)
         return
 
     comment_count = (
@@ -1103,6 +1136,7 @@ async def materialize_hotspot(
 
     if refresh_globals:
         await materialize_global_snapshots(db, materialize_dir=base_dir)
+    _trigger_sag2_incremental_sync(db, "hotspot", topic.id)
 
 
 async def materialize_article(
@@ -1133,6 +1167,7 @@ async def materialize_article(
         remove_materialized_file(seo_path)
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
+        _trigger_sag2_incremental_sync(db, "article", article_id)
         return
 
     normalized_md = normalize_markdown_payload(article.content_md)
@@ -1150,6 +1185,7 @@ async def materialize_article(
             remove_materialized_file(base_dir / "content" / "articles" / "slug" / f"{article.slug}.json")
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
+        _trigger_sag2_incremental_sync(db, "article", article.id)
         return
 
     prev_item, next_item = await _get_article_neighbors(
@@ -1234,6 +1270,7 @@ async def materialize_article(
 
     if refresh_globals:
         await materialize_global_snapshots(db, materialize_dir=base_dir)
+    _trigger_sag2_incremental_sync(db, "article", article.id)
 
 
 async def materialize_global_snapshots(

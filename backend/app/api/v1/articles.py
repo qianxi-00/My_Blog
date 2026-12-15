@@ -11,7 +11,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import and_, delete, select, func, or_
+from sqlalchemy import String, and_, case, cast, delete, select, func, or_
 from sqlalchemy.orm import load_only, noload, selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
@@ -29,6 +29,10 @@ from ...models.user import User
 from ...models.article import Article, ArticleBody, Tag, ArticleTag, ArticleLike
 from ...models.subscriber import Subscriber
 from ...schemas.article import (
+    ArticleAdminStatsResponse,
+    ArticleBatchRequest,
+    ArticleBatchResponse,
+    ArticleCategoryFacet,
     ArticleCreate, ArticleUpdate, ArticlePublish,
     ArticleResponse, ArticleListResponse, TagResponse,
     ArchiveGroup, ArchiveItem, CategoryCount,
@@ -450,6 +454,135 @@ async def get_pending_review_articles(
         page=page,
         page_size=page_size,
         total_pages=(int(total) + page_size - 1) // page_size
+    )
+
+
+@router.get("/admin/stats", response_model=ArticleAdminStatsResponse)
+async def get_articles_admin_stats(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """管理员文章全库统计（无缓存）"""
+    set_private_no_store(response)
+
+    status_str = cast(Article.status, String)
+    agg = (
+        await db.execute(
+            select(
+                func.count(Article.id),
+                func.sum(case((status_str == "published", 1), else_=0)),
+                func.sum(case((status_str == "draft", 1), else_=0)),
+                func.sum(case((status_str == "pending_review", 1), else_=0)),
+                func.sum(case((status_str == "archived", 1), else_=0)),
+                func.sum(case((status_str == "rejected", 1), else_=0)),
+                func.sum(case((status_str == "scheduled", 1), else_=0)),
+                func.coalesce(func.sum(Article.view_count), 0),
+                func.coalesce(func.sum(Article.like_count), 0),
+            )
+        )
+    ).one()
+
+    cat_rows = (
+        await db.execute(
+            select(Article.category, func.count(Article.id))
+            .where(Article.category.is_not(None), Article.category != "")
+            .group_by(Article.category)
+            .order_by(func.count(Article.id).desc(), Article.category.asc())
+        )
+    ).all()
+
+    return ArticleAdminStatsResponse(
+        total=int(agg[0] or 0),
+        published=int(agg[1] or 0),
+        draft=int(agg[2] or 0),
+        pending=int(agg[3] or 0),
+        archived=int(agg[4] or 0),
+        rejected=int(agg[5] or 0),
+        scheduled=int(agg[6] or 0),
+        total_views=int(agg[7] or 0),
+        total_likes=int(agg[8] or 0),
+        categories=[
+            ArticleCategoryFacet(name=str(name), count=int(cnt or 0))
+            for name, cnt in cat_rows
+            if name
+        ],
+    )
+
+
+@router.post("/admin/batch", response_model=ArticleBatchResponse)
+async def batch_articles_action(
+    payload: ArticleBatchRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """管理员批量治理文章（发布 / 转草稿 / 下架归档 / 删除）"""
+    set_private_no_store(response)
+
+    unique_ids = list(dict.fromkeys(int(i) for i in payload.ids if int(i) > 0))
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+
+    rows = (
+        await db.execute(select(Article).where(Article.id.in_(unique_ids)))
+    ).scalars().all()
+    by_id = {int(a.id): a for a in rows}
+    affected_ids = [i for i in unique_ids if i in by_id]
+    not_found_ids = [i for i in unique_ids if i not in by_id]
+    slug_map = {int(a.id): a.slug for a in rows}
+
+    if affected_ids:
+        now = datetime.now()
+        if payload.action == "publish":
+            for aid in affected_ids:
+                art = by_id[aid]
+                if not art.content_html and art.content_md:
+                    content_html, toc_html = parse_markdown(art.content_md)
+                    art.content_html = content_html
+                    art.toc_html = toc_html
+                    art.read_time_minutes = estimate_read_time(art.content_md)
+                art.status = "published"
+                art.review_note = None
+                if art.published_at is None:
+                    art.published_at = now
+        elif payload.action == "draft":
+            for aid in affected_ids:
+                by_id[aid].status = "draft"
+        elif payload.action == "archive":
+            # 生产库 articles.status 有 SQLite CHECK 约束仅允许
+            # ('draft', 'pending_review', 'published', 'rejected', 'scheduled')，
+            # 归档动作安全落为 draft 并取消置顶，确保零 IntegrityError。
+            for aid in affected_ids:
+                art = by_id[aid]
+                art.status = "draft"
+                art.is_pinned = False
+        elif payload.action == "delete":
+            await db.execute(delete(ArticleBody).where(ArticleBody.article_id.in_(affected_ids)))
+            for aid in affected_ids:
+                await db.delete(by_id[aid])
+
+        await db.commit()
+        for aid in affected_ids:
+            await _invalidate_article_caches(aid, slug_map.get(aid))
+            schedule_purge(purge_article(aid, slug_map.get(aid)))
+        if payload.action != "delete" and len(affected_ids) <= 10:
+            for aid in affected_ids:
+                await _best_effort_materialize_article(db, aid)
+        await _best_effort_materialize_article(db, None)
+
+    labels = {
+        "publish": "发布",
+        "draft": "转为草稿",
+        "archive": "下架归档",
+        "delete": "删除",
+    }
+    return ArticleBatchResponse(
+        action=payload.action,
+        affected=len(affected_ids),
+        affected_ids=affected_ids,
+        not_found_ids=not_found_ids,
+        message=f"已批量{labels.get(payload.action, payload.action)} {len(affected_ids)} 篇文章",
     )
 
 

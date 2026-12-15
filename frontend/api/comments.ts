@@ -162,3 +162,39 @@ export const adminReply = async (id: number, data: AdminReply): Promise<Comment>
     const response = await api.post(`/comments/${id}/reply`, data);
     return response.data;
 };
+
+export interface CommentAdminStats {
+    total: number;
+    approved: number;
+    pending: number;
+    reported: number;
+}
+
+export type CommentBatchAction = 'approve' | 'delete' | 'dismiss_reports';
+
+export interface CommentBatchResponse {
+    action: string;
+    affected: number;
+    affected_ids: number[];
+    not_found_ids: number[];
+    message: string;
+}
+
+// 获取后台评论统计（无缓存）
+export const getCommentAdminStats = async (): Promise<CommentAdminStats> => {
+    const response = await api.get<CommentAdminStats>('/comments/admin/stats');
+    return response.data;
+};
+
+// 后台批量操作评论
+export const batchComments = async (
+    ids: number[],
+    action: CommentBatchAction,
+): Promise<CommentBatchResponse> => {
+    const response = await api.post<CommentBatchResponse>('/comments/admin/batch', {
+        ids,
+        action,
+    });
+    return response.data;
+};
+

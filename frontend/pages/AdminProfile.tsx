@@ -1,205 +1,558 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Camera,
+  CheckCircle2,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Mail,
+  Save,
+  Shield,
+  Tv,
+  User as UserIcon,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { AdminInfo, updateProfile, updatePassword } from '../api/auth';
-import { uploadImage } from '../api/upload';
+import { AdminInfo, updatePassword, updateProfile } from '../api/auth';
+import { uploadAvatar } from '../api/users';
 import { getFileUrl } from '../api/config';
 import { errorText } from '../utils/errors';
+import { Icons } from '../components/Icons';
+import PasswordInput from '../components/PasswordInput';
+import { useToast } from '../components/Toast';
+import {
+  AdminBadge,
+  AdminCard,
+  AdminPageHeader,
+} from '../components/admin/AdminPrimitives';
+
+const inputClass =
+  'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-60 transition-colors';
 
 const AdminProfile: React.FC = () => {
-    const { admin, refreshAdmin } = useAuth();
-    const [profileData, setProfileData] = useState<Partial<AdminInfo>>({});
-    const [passwordData, setPasswordData] = useState({ oldPassword: '', newPassword: '', confirmPassword: '' });
-    const [loading, setLoading] = useState(false);
-    const [msg, setMsg] = useState({ type: '', text: '' });
+  const { admin, refreshAdmin } = useAuth();
+  const { showToast } = useToast();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-    useEffect(() => {
-        if (admin) {
-            setProfileData({
-                display_name: admin.display_name,
-                email: admin.email,
-                avatar_url: admin.avatar_url,
-                bio: admin.bio,
-                qq: admin.qq,
-                wechat: admin.wechat,
-                github: admin.github,
-                bilibili: admin.bilibili
-            });
+  const [profileData, setProfileData] = useState<Partial<AdminInfo>>({});
+  const [passwordData, setPasswordData] = useState({
+    oldPassword: '',
+    newPassword: '',
+    confirmPassword: '',
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  useEffect(() => {
+    if (admin) {
+      setProfileData({
+        display_name: admin.display_name || '',
+        email: admin.email || '',
+        avatar_url: admin.avatar_url || '',
+        bio: admin.bio || '',
+        website: admin.website || '',
+        qq: admin.qq || '',
+        wechat: admin.wechat || '',
+        github: admin.github || '',
+        bilibili: admin.bilibili || '',
+      });
+    }
+  }, [admin]);
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setUploadingAvatar(true);
+    try {
+      const uploaded = await uploadAvatar(file);
+      setProfileData((prev) => ({ ...prev, avatar_url: uploaded.url }));
+      await updateProfile({ avatar_url: uploaded.url });
+      await refreshAdmin();
+      showToast('头像已上传并同步更新', 'success');
+    } catch (error: any) {
+      showToast(`头像上传失败：${errorText(error, '请检查图片格式与大小')}`, 'error');
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
+
+  const handleProfileUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingProfile(true);
+    try {
+      const payload: Partial<AdminInfo> = {
+        display_name: profileData.display_name?.trim() || undefined,
+        email: profileData.email?.trim() || undefined,
+        avatar_url: profileData.avatar_url?.trim() || undefined,
+        bio: profileData.bio ?? '',
+        website: profileData.website?.trim() || undefined,
+        qq: profileData.qq?.trim() || undefined,
+        wechat: profileData.wechat?.trim() || undefined,
+        github: profileData.github?.trim() || undefined,
+        bilibili: profileData.bilibili?.trim() || undefined,
+      };
+      await updateProfile(payload);
+      await refreshAdmin();
+      showToast('个人资料已保存', 'success');
+    } catch (error: any) {
+      showToast(errorText(error, '保存资料失败'), 'error');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handlePasswordUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (passwordData.newPassword.length < 8) {
+      showToast('新密码长度至少需要 8 位字符', 'error');
+      return;
+    }
+    if (passwordData.newPassword !== passwordData.confirmPassword) {
+      showToast('两次输入的新密码不一致', 'error');
+      return;
+    }
+    setSavingPassword(true);
+    try {
+      await updatePassword({
+        old_password: passwordData.oldPassword,
+        new_password: passwordData.newPassword,
+      });
+      showToast('密码已更新，请牢记新密码', 'success');
+      setPasswordData({ oldPassword: '', newPassword: '', confirmPassword: '' });
+    } catch (error: any) {
+      showToast(errorText(error, '密码修改失败'), 'error');
+    } finally {
+      setSavingPassword(false);
+    }
+  };
+
+  const displayName = (profileData.display_name || admin?.display_name || admin?.username || 'Admin').trim();
+  const initial = (displayName[0] || 'A').toUpperCase();
+  const isSuperAdmin = admin?.role === 'super_admin';
+
+  const socialItems = [
+    {
+      key: 'github',
+      label: 'GitHub',
+      value: profileData.github?.trim(),
+      icon: <Icons.Github className="w-4 h-4" />,
+    },
+    {
+      key: 'bilibili',
+      label: 'Bilibili',
+      value: profileData.bilibili?.trim(),
+      icon: <Tv className="w-4 h-4" />,
+    },
+    {
+      key: 'website',
+      label: '个人主页',
+      value: profileData.website?.trim(),
+      icon: <Globe className="w-4 h-4" />,
+    },
+    {
+      key: 'email',
+      label: '联系邮箱',
+      value: profileData.email?.trim(),
+      icon: <Mail className="w-4 h-4" />,
+    },
+    {
+      key: 'qq',
+      label: 'QQ',
+      value: profileData.qq?.trim(),
+      icon: <Icons.QQ className="w-4 h-4" />,
+    },
+    {
+      key: 'wechat',
+      label: '微信',
+      value: profileData.wechat?.trim(),
+      icon: <Icons.WeChat className="w-4 h-4" />,
+    },
+  ];
+
+  return (
+    <div className="space-y-6 max-w-6xl mx-auto pb-10">
+      <AdminPageHeader
+        eyebrow="ACCOUNT & PROFILE"
+        title="站长个人设置"
+        subtitle="实时维护前台公开作者名片、社交矩阵与管理员账号安全"
+        badge={
+          <AdminBadge tone={isSuperAdmin ? 'indigo' : 'sky'} dot>
+            {isSuperAdmin ? '超级管理员' : '管理员'}
+          </AdminBadge>
         }
-    }, [admin]);
-
-    const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (!file) return;
-
-        setLoading(true);
-        try {
-            const result = await uploadImage(file);
-            setProfileData(prev => ({ ...prev, avatar_url: result.url }));
-            setMsg({ type: 'success', text: '头像上传成功，请点击下方保存按钮' });
-        } catch (error: any) {
-            setMsg({ type: 'error', text: '上传失败: ' + (errorText(error, '未知错误')) });
-        } finally {
-            setLoading(false);
+        actions={
+          admin?.username ? (
+            <Link
+              to={`/user/${encodeURIComponent(admin.username)}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-sky-400 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+            >
+              <span>查看公开主页</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </Link>
+          ) : null
         }
-    };
+      />
 
-    const handleProfileUpdate = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setLoading(true);
-        setMsg({ type: '', text: '' });
-        try {
-            await updateProfile(profileData);
-            await refreshAdmin();
-            setMsg({ type: 'success', text: '个人资料已更新' });
-        } catch (error: any) {
-            setMsg({ type: 'error', text: errorText(error, '更新失败') });
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handlePasswordUpdate = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setMsg({ type: '', text: '' });
-        if (passwordData.newPassword !== passwordData.confirmPassword) {
-            setMsg({ type: 'error', text: '两次输入的密码不一致' });
-            return;
-        }
-        setLoading(true);
-        try {
-            await updatePassword({
-                old_password: passwordData.oldPassword,
-                new_password: passwordData.newPassword
-            });
-            setMsg({ type: 'success', text: '密码已修改' });
-            setPasswordData({ oldPassword: '', newPassword: '', confirmPassword: '' });
-        } catch (error: any) {
-            setMsg({ type: 'error', text: errorText(error, '修改失败') });
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    return (
-        <div className="space-y-6 max-w-5xl mx-auto pb-10">
-            <h1 className="text-2xl font-bold text-slate-800">个人设置</h1>
-
-            {msg.text && (
-                <div className={`p-4 rounded-lg flex items-center justify-between ${msg.type === 'success' ? 'bg-green-50 text-green-700 border border-green-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
-                    <span>{msg.text}</span>
-                    <button onClick={() => setMsg({ type: '', text: '' })} className="hover:opacity-75">✕</button>
-                </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* Basic Info */}
-                <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-6">
-                    <h2 className="text-lg font-semibold text-slate-800 border-b border-slate-100 pb-4">基本信息</h2>
-                    <form onSubmit={handleProfileUpdate} className="space-y-4">
-
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-2">头像</label>
-                            <div className="flex gap-4 items-start sm:items-center flex-col sm:flex-row">
-                                <div className="w-20 h-20 rounded-full bg-slate-100 flex-shrink-0 overflow-hidden border border-slate-200 shadow-inner group relative">
-                                    {profileData.avatar_url ? (
-                                        <img src={getFileUrl(profileData.avatar_url)} alt="Avatar" className="w-full h-full object-cover" />
-                                    ) : (
-                                        <div className="w-full h-full flex items-center justify-center text-slate-400 text-3xl font-bold bg-slate-50">
-                                            {admin?.username?.[0]?.toUpperCase()}
-                                        </div>
-                                    )}
-                                </div>
-                                <div className="flex-1 w-full">
-                                    <div className="flex gap-2">
-                                        <input
-                                            type="text"
-                                            value={profileData.avatar_url || ''}
-                                            readOnly
-                                            className="flex-1 px-4 py-2 bg-slate-100 border border-slate-200 rounded-lg text-slate-500 focus:outline-none text-sm"
-                                            placeholder="头像地址"
-                                        />
-                                        <label className="cursor-pointer px-4 py-2 bg-cyan-50 text-cyan-600 border border-cyan-100 rounded-lg hover:bg-cyan-100 transition-colors font-medium text-sm flex items-center whitespace-nowrap">
-                                            上传图片
-                                            <input type="file" className="hidden" accept="image/*" onChange={handleAvatarUpload} />
-                                        </label>
-                                    </div>
-                                    <p className="mt-1 text-xs text-slate-400">支持上传本地图片 (JPG, PNG, WebP)</p>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">显示名称</label>
-                                <input type="text" value={profileData.display_name || ''} onChange={(e) => setProfileData({ ...profileData, display_name: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none transition-all" placeholder="例如: Admin" />
-                            </div>
-                            <div>
-                                <label className="block text-sm font-medium text-slate-700 mb-1">邮箱</label>
-                                <input type="email" value={profileData.email || ''} onChange={(e) => setProfileData({ ...profileData, email: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none transition-all" placeholder="example@email.com" />
-                            </div>
-                        </div>
-
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">个人简介</label>
-                            <textarea rows={4} value={profileData.bio || ''} onChange={(e) => setProfileData({ ...profileData, bio: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 focus:border-transparent outline-none transition-all resize-none" placeholder="写一句简短的自我介绍..." />
-                        </div>
-
-                        <div className="pt-4 border-t border-slate-100">
-                            <h3 className="text-sm font-medium text-slate-700 mb-4">社交账号</h3>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div>
-                                    <label className="text-xs text-slate-500 mb-1 block">QQ</label>
-                                    <input type="text" value={profileData.qq || ''} onChange={(e) => setProfileData({ ...profileData, qq: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none transition-all" placeholder="QQ 号码" />
-                                </div>
-                                <div>
-                                    <label className="text-xs text-slate-500 mb-1 block">微信</label>
-                                    <input type="text" value={profileData.wechat || ''} onChange={(e) => setProfileData({ ...profileData, wechat: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none transition-all" placeholder="微信号" />
-                                </div>
-                                <div>
-                                    <label className="text-xs text-slate-500 mb-1 block">GitHub</label>
-                                    <input type="text" value={profileData.github || ''} onChange={(e) => setProfileData({ ...profileData, github: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none transition-all" placeholder="GitHub 用户名或链接" />
-                                </div>
-                                <div>
-                                    <label className="text-xs text-slate-500 mb-1 block">Bilibili</label>
-                                    <input type="text" value={profileData.bilibili || ''} onChange={(e) => setProfileData({ ...profileData, bilibili: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none transition-all" placeholder="B站链接或 UID" />
-                                </div>
-                            </div>
-                        </div>
-
-                        <div className="flex justify-end pt-4">
-                            <button type="submit" disabled={loading} className="px-6 py-2.5 bg-gradient-to-r from-cyan-500 to-purple-600 text-white rounded-lg hover:shadow-lg hover:opacity-90 transition-all shadow-sm disabled:opacity-50 font-medium">
-                                保存所有修改
-                            </button>
-                        </div>
-                    </form>
-                </div>
-
-                {/* Security */}
-                <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-6 h-fit">
-                    <h2 className="text-lg font-semibold text-slate-800 border-b border-slate-100 pb-4">安全设置</h2>
-                    <form onSubmit={handlePasswordUpdate} className="space-y-4">
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">当前密码</label>
-                            <input type="password" required value={passwordData.oldPassword} onChange={(e) => setPasswordData({ ...passwordData, oldPassword: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none" placeholder="验证当前密码" />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">新密码</label>
-                            <input type="password" required minLength={8} value={passwordData.newPassword} onChange={(e) => setPasswordData({ ...passwordData, newPassword: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none" placeholder="至少 8 位字符" />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-slate-700 mb-1">确认新密码</label>
-                            <input type="password" required minLength={8} value={passwordData.confirmPassword} onChange={(e) => setPasswordData({ ...passwordData, confirmPassword: e.target.value })} className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-lg focus:ring-2 focus:ring-cyan-500 outline-none" placeholder="再次输入新密码" />
-                        </div>
-                        <div className="flex justify-end pt-4">
-                            <button type="submit" disabled={loading} className="w-full px-6 py-2.5 bg-slate-800 text-white rounded-lg hover:bg-slate-700 transition-colors disabled:opacity-50 font-medium">
-                                修改密码
-                            </button>
-                        </div>
-                    </form>
-                </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* 左侧：实时公开作者名片预览 */}
+        <div className="lg:col-span-4 lg:sticky lg:top-20 space-y-4">
+          <AdminCard padding="none" className="overflow-hidden">
+            {/* 极简工程顶部横条 */}
+            <div className="h-20 bg-slate-100 dark:bg-slate-800/70 border-b border-slate-200/80 dark:border-slate-800 relative">
+              <div className="absolute right-3 top-3">
+                <span className="inline-flex items-center gap-1 rounded-full border border-slate-200/90 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                  公开名片实时预览
+                </span>
+              </div>
             </div>
+
+            <div className="px-5 pb-5">
+              {/* 可点击直传头像 */}
+              <div className="-mt-10 mb-3 flex items-end justify-between">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAvatar}
+                  title="点击上传并更换头像"
+                  className="group relative w-20 h-20 rounded-2xl overflow-hidden border-4 border-white dark:border-slate-900 bg-slate-100 dark:bg-slate-800 shadow-sm focus:outline-none focus:ring-2 focus:ring-sky-500"
+                >
+                  {profileData.avatar_url ? (
+                    <img
+                      src={getFileUrl(profileData.avatar_url)}
+                      alt={displayName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center bg-slate-900 dark:bg-slate-700 text-white text-2xl font-semibold">
+                      {initial}
+                    </div>
+                  )}
+                  <div
+                    className={`absolute inset-0 bg-slate-950/55 flex flex-col items-center justify-center text-white text-[11px] font-medium transition-opacity ${
+                      uploadingAvatar ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    <Camera className="w-4 h-4 mb-0.5" />
+                    <span>{uploadingAvatar ? '上传中…' : '更换头像'}</span>
+                  </div>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  onChange={handleAvatarUpload}
+                  className="hidden"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAvatar}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 disabled:opacity-50 transition-colors"
+                >
+                  {uploadingAvatar ? '上传中…' : '上传头像'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-50 truncate">
+                    {displayName}
+                  </h2>
+                  {admin?.email_verified && (
+                    <span
+                      title="邮箱已验证"
+                      className="inline-flex items-center gap-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      已验证
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  @{admin?.username || 'admin'}
+                </p>
+                <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 pt-1 min-h-[2.5rem] whitespace-pre-wrap break-words">
+                  {profileData.bio?.trim() || '还没有填写个人简介，在右侧输入后将在此实时预览。'}
+                </p>
+              </div>
+
+              {/* 社交图标矩阵 */}
+              <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500 mb-2.5">
+                  社交名片矩阵
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {socialItems.map((item) => {
+                    const configured = Boolean(item.value);
+                    return (
+                      <div
+                        key={item.key}
+                        title={configured ? `${item.label}: ${item.value}` : `${item.label}（未填写）`}
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 text-center transition-colors ${
+                          configured
+                            ? 'border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100'
+                            : 'border-dashed border-slate-200/70 dark:border-slate-800 text-slate-400 dark:text-slate-600'
+                        }`}
+                      >
+                        {item.icon}
+                        <span className="text-[10.5px] font-medium truncate max-w-full">
+                          {item.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {admin?.username && (
+                <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                  <Link
+                    to={`/user/${encodeURIComponent(admin.username)}`}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                  >
+                    <span>打开前台公开作者页</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              )}
+            </div>
+          </AdminCard>
+
+          <AdminCard padding="sm" className="text-xs text-slate-500 dark:text-slate-400 space-y-1.5">
+            <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+              <Shield className="w-3.5 h-3.5 text-emerald-500" />
+              隐私展示说明
+            </div>
+            <p className="leading-relaxed">
+              头像支持 JPG / PNG / WebP / GIF（≤ 5MB），点击头像即可上传并保存。前台公开作者页仅展示昵称、简介、GitHub、B站与个人主页，不会泄露私密联系方式。
+            </p>
+          </AdminCard>
         </div>
-    );
+
+        {/* 右侧：资料表单 + 安全改密表单 */}
+        <div className="lg:col-span-8 space-y-6">
+          {/* 基本信息与社交表单 */}
+          <AdminCard padding="md">
+            <div className="flex items-center gap-2 pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
+              <UserIcon className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                  基本资料与社交账号
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  修改后会同步刷新站长公开信息缓存
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleProfileUpdate} className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    显示名称
+                  </label>
+                  <input
+                    type="text"
+                    value={profileData.display_name || ''}
+                    onChange={(e) => setProfileData({ ...profileData, display_name: e.target.value })}
+                    className={inputClass}
+                    placeholder="例如：千禧"
+                    maxLength={100}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    联系邮箱
+                  </label>
+                  <input
+                    type="email"
+                    value={profileData.email || ''}
+                    onChange={(e) => setProfileData({ ...profileData, email: e.target.value })}
+                    className={inputClass}
+                    placeholder="admin@example.com"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  个人网站 / 主页链接
+                </label>
+                <input
+                  type="url"
+                  value={profileData.website || ''}
+                  onChange={(e) => setProfileData({ ...profileData, website: e.target.value })}
+                  className={inputClass}
+                  placeholder="https://blog.qianxi7988.me"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  个人简介
+                </label>
+                <textarea
+                  rows={4}
+                  value={profileData.bio || ''}
+                  onChange={(e) => setProfileData({ ...profileData, bio: e.target.value })}
+                  className={`${inputClass} resize-none`}
+                  placeholder="写一句简短的技术方向与个人介绍…"
+                />
+              </div>
+
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  社交账号链接
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                      GitHub
+                    </label>
+                    <input
+                      type="text"
+                      value={profileData.github || ''}
+                      onChange={(e) => setProfileData({ ...profileData, github: e.target.value })}
+                      className={inputClass}
+                      placeholder="GitHub 用户名或链接"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                      Bilibili
+                    </label>
+                    <input
+                      type="text"
+                      value={profileData.bilibili || ''}
+                      onChange={(e) => setProfileData({ ...profileData, bilibili: e.target.value })}
+                      className={inputClass}
+                      placeholder="B站主页链接或 UID"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                      QQ
+                    </label>
+                    <input
+                      type="text"
+                      value={profileData.qq || ''}
+                      onChange={(e) => setProfileData({ ...profileData, qq: e.target.value })}
+                      className={inputClass}
+                      placeholder="QQ 号码"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                      微信
+                    </label>
+                    <input
+                      type="text"
+                      value={profileData.wechat || ''}
+                      onChange={(e) => setProfileData({ ...profileData, wechat: e.target.value })}
+                      className={inputClass}
+                      placeholder="微信号"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="submit"
+                  disabled={savingProfile}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingProfile ? '保存中…' : '保存个人资料'}
+                </button>
+              </div>
+            </form>
+          </AdminCard>
+
+          {/* 安全与密码设置 */}
+          <AdminCard padding="md">
+            <div className="flex items-center gap-2 pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
+              <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                  账号安全与修改密码
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  建议使用 8 位以上包含大小写字母、数字与特殊符号的强密码
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handlePasswordUpdate} className="space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  当前密码
+                </label>
+                <PasswordInput
+                  required
+                  value={passwordData.oldPassword}
+                  onChange={(e) =>
+                    setPasswordData({ ...passwordData, oldPassword: e.target.value })
+                  }
+                  placeholder="请输入当前登录密码"
+                  autoComplete="current-password"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    新密码
+                  </label>
+                  <PasswordInput
+                    required
+                    minLength={8}
+                    showStrength
+                    value={passwordData.newPassword}
+                    onChange={(e) =>
+                      setPasswordData({ ...passwordData, newPassword: e.target.value })
+                    }
+                    placeholder="至少 8 位字符"
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    确认新密码
+                  </label>
+                  <PasswordInput
+                    required
+                    minLength={8}
+                    value={passwordData.confirmPassword}
+                    onChange={(e) =>
+                      setPasswordData({ ...passwordData, confirmPassword: e.target.value })
+                    }
+                    placeholder="再次输入新密码"
+                    autoComplete="new-password"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-2">
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {savingPassword ? '更新中…' : '更新登录密码'}
+                </button>
+              </div>
+            </form>
+          </AdminCard>
+        </div>
+      </div>
+    </div>
+  );
 };
 
 export default AdminProfile;

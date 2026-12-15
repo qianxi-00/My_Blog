@@ -16,12 +16,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
+import time as time_mod
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
@@ -1000,3 +1003,137 @@ async def refresh_site_cache(
         "refreshed_at": _now_cst().isoformat(),
         "snapshots_refreshed": snapshots_refreshed,
     }
+
+
+async def _ping_sandbox_health() -> tuple[bool, str]:
+    sandbox_url = (
+        os.getenv("AGENT_SANDBOX_URL")
+        or getattr(settings, "AGENT_SANDBOX_URL", None)
+        or "http://qianxi-agent-sandbox:7865"
+    ).strip().rstrip("/")
+    if not sandbox_url:
+        return False, "AGENT_SANDBOX_URL 未配置"
+
+    headers: Dict[str, str] = {}
+    token = (
+        os.getenv("SANDBOX_INTERNAL_TOKEN")
+        or getattr(settings, "SANDBOX_INTERNAL_TOKEN", None)
+        or ""
+    ).strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        headers["X-Sandbox-Token"] = token
+
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(f"{sandbox_url}/health", headers=headers)
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                if isinstance(data, dict):
+                    ok = bool(data.get("ok", data.get("status") in (None, "ok", "healthy")))
+                    detail = str(
+                        data.get("detail")
+                        or data.get("status")
+                        or ("ok" if ok else "unhealthy")
+                    )
+                    return ok, detail
+            except Exception:
+                pass
+            return True, "ok"
+        return False, f"HTTP {resp.status_code}"
+    except Exception as exc:
+        return False, f"{type(exc).__name__}: {str(exc)[:120]}"
+
+
+async def _collect_sag2_status() -> Dict[str, Any]:
+    def _read_status() -> Dict[str, Any]:
+        try:
+            from ...services.sag2.sag2_retriever import get_sag2_status
+
+            return dict(get_sag2_status() or {})
+        except Exception as exc:
+            logger.warning("get_sag2_status 降级返回空状态: %s", exc)
+            return {
+                "ready": False,
+                "total_passages": 0,
+                "doc_counts": {},
+                "vocab_size": 0,
+                "db_size_bytes": 0,
+                "built_at": None,
+                "updated_at": None,
+                "jev_configured": bool((os.getenv("JEV_API_KEY") or "").strip()),
+                "jev_model": "jev-1.13-free",
+            }
+
+    st, (sandbox_healthy, sandbox_detail) = await asyncio.gather(
+        asyncio.to_thread(_read_status),
+        _ping_sandbox_health(),
+    )
+
+    db_size_bytes = float(st.get("db_size_bytes", 0) or 0)
+    return {
+        "corpus_ready": bool(st.get("ready", False)),
+        "passage_count": int(st.get("total_passages", 0) or 0),
+        "doc_counts": dict(st.get("doc_counts") or {}),
+        "term_count": int(st.get("vocab_size", 0) or 0),
+        "db_size_mb": round(db_size_bytes / (1024 * 1024), 2),
+        "last_rebuilt_at": st.get("updated_at") or st.get("built_at"),
+        "jev_configured": bool(
+            st.get("jev_configured", bool((os.getenv("JEV_API_KEY") or "").strip()))
+        ),
+        "jev_model": str(st.get("jev_model") or "jev-1.13-free"),
+        "sandbox_healthy": sandbox_healthy,
+        "sandbox_detail": sandbox_detail,
+    }
+
+
+@router.get("/sag2-status")
+async def get_sag2_ops_status(
+    response: Response,
+    admin: User = Depends(get_current_admin),
+):
+    """查看 SAG2 零向量语料库状态与只读沙箱容器健康度（管理员，无缓存）"""
+    set_private_no_store(response)
+    return await _collect_sag2_status()
+
+
+@router.post("/sag2-rebuild")
+async def trigger_sag2_rebuild(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """触发 SAG2 知识库原子全量重建并返回最新状态（管理员，无缓存）"""
+    set_private_no_store(response)
+
+    source_db_path = _resolve_sqlite_file_path(db)
+    t0 = time_mod.perf_counter()
+    try:
+        from ...services.sag2.sag2_indexer import rebuild_sag2_corpus
+
+        await asyncio.to_thread(rebuild_sag2_corpus, source_db_path=source_db_path)
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"SAG2 索引模块不可用: {exc}",
+        ) from exc
+    except Exception as exc:
+        logger.exception("SAG2 全量重建失败")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"SAG2 知识库重建失败: {str(exc)[:200]}",
+        ) from exc
+
+    elapsed_ms = int((time_mod.perf_counter() - t0) * 1000)
+    updated = await _collect_sag2_status()
+    return {
+        **updated,
+        "rebuilt": True,
+        "elapsed_ms": elapsed_ms,
+        "message": (
+            f"SAG2 知识库原子重建完成：{updated['passage_count']} 个证据块，"
+            f"{updated['term_count']} 词项（耗时 {elapsed_ms}ms）"
+        ),
+    }
+

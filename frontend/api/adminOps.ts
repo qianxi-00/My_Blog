@@ -281,6 +281,39 @@ export const getPublicOverviewCounts = async (): Promise<PublicOverviewCounts> =
 };
 
 // ====================================
+// 1.5 SAG2 Zero-Vector Corpus & Sandbox Health
+// ====================================
+
+export interface Sag2StatusResponse {
+  corpus_ready: boolean;
+  passage_count: number;
+  doc_counts: Record<string, number>;
+  term_count: number;
+  db_size_mb: number;
+  last_rebuilt_at?: string | null;
+  jev_configured: boolean;
+  jev_model?: string | null;
+  sandbox_healthy: boolean;
+  sandbox_detail?: string | null;
+}
+
+export interface Sag2RebuildResponse extends Sag2StatusResponse {
+  message?: string;
+  rebuilt?: boolean;
+  elapsed_ms?: number;
+}
+
+export const getSag2Status = async (): Promise<Sag2StatusResponse> => {
+  const res = await api.get<Sag2StatusResponse>('/admin/ops/sag2-status');
+  return res.data;
+};
+
+export const rebuildSag2 = async (): Promise<Sag2RebuildResponse> => {
+  const res = await api.post<Sag2RebuildResponse>('/admin/ops/sag2-rebuild');
+  return res.data;
+};
+
+// ====================================
 // 2. SMTP Email Diagnostics
 // ====================================
 

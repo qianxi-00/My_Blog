@@ -132,5 +132,32 @@ class ReportedCommentResponse(BaseModel):
     reports: List[CommentReportResponse]
 
 
+class CommentAdminStatsResponse(BaseModel):
+    """管理员评论统计响应"""
+
+    total: int = 0
+    approved: int = 0
+    pending: int = 0
+    reported: int = 0
+
+
+class CommentBatchRequest(BaseModel):
+    """批量评论治理请求"""
+
+    ids: List[int] = Field(..., min_length=1, max_length=200)
+    action: str = Field(..., pattern="^(approve|delete|dismiss_reports)$")
+
+
+class CommentBatchResponse(BaseModel):
+    """批量评论治理响应"""
+
+    action: str
+    affected: int
+    affected_ids: List[int] = Field(default_factory=list)
+    not_found_ids: List[int] = Field(default_factory=list)
+    message: str
+
+
 # 解决循环引用
 CommentResponse.model_rebuild()
+

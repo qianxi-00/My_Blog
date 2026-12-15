@@ -1,75 +1,182 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { Icons } from '../components/Icons';
+import {
+  ArrowUpDown,
+  BookOpen,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Flame,
+  Globe,
+  Layers,
+  MoreHorizontal,
+  Pencil,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Trash2,
+  TrendingUp,
+  Upload,
+  X,
+} from 'lucide-react';
 import { Button } from '../components/Shared';
-import { deleteHotspot, getHotspots, hideHotspot, HotTopicListItem, publishHotspot, updateHotspot } from '../api/hotspots';
-import { extractApiError, reworkHotspot, ReworkMode } from '../api/adminOps';
+import {
+  AdminBadge,
+  AdminBatchBar,
+  AdminCard,
+  AdminEmptyState,
+  AdminModal,
+  AdminPageHeader,
+  AdminPagination,
+  AdminSlideOver,
+  AdminStatCard,
+  AdminTabs,
+  AdminToolbar,
+} from '../components/admin/AdminPrimitives';
+import {
+  batchHotspots,
+  deleteHotspot,
+  getHotspotAdminStats,
+  getHotspotDetail,
+  getHotspots,
+  hideHotspot,
+  HotspotAdminStats,
+  HotspotBatchAction,
+  HotspotSortBy,
+  HotspotSortOrder,
+  HotTopicDetail,
+  HotTopicListItem,
+  publishHotspot,
+  updateHotspot,
+} from '../api/hotspots';
+import {
+  batchReworkHotspots,
+  extractApiError,
+  reworkHotspot,
+  ReworkMode,
+} from '../api/adminOps';
 import { errorText } from '../utils/errors';
 import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import { TH, TD } from '../constants';
 
 type StatusFilter = 'all' | 'published' | 'draft' | 'hidden';
-type SortField = 'published_at' | 'heat_score';
-type SortDirection = 'asc' | 'desc';
 
-const STATUS_OPTIONS: Array<{ label: string; value: StatusFilter }> = [
-  { label: '全部', value: 'all' },
-  { label: '已发布', value: 'published' },
-  { label: '草稿', value: 'draft' },
-  { label: '已隐藏', value: 'hidden' },
-];
+const PAGE_SIZE = 15;
+const DEFAULT_CATEGORIES = ['AI模型', 'AI基础设施', 'AI应用', 'AI安全', 'AI产品'];
 
-const getStatusBadge = (status: HotTopicListItem['status']) => {
-  const styles = {
-    published: 'bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800',
-    draft: 'bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800',
-    hidden: 'bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600',
-  } as const;
-
-  const labels = {
-    published: '已发布',
-    draft: '草稿',
-    hidden: '已隐藏',
-  } as const;
-
-  return (
-    <span className={`inline-flex whitespace-nowrap px-2.5 py-1 text-xs rounded-full border ${styles[status]}`}>
-      {labels[status]}
-    </span>
-  );
+const STATUS_META: Record<
+  HotTopicListItem['status'],
+  { label: string; tone: 'emerald' | 'amber' | 'slate' }
+> = {
+  published: { label: '已发布', tone: 'emerald' },
+  draft: { label: '草稿', tone: 'amber' },
+  hidden: { label: '已隐藏', tone: 'slate' },
 };
+
+const SELECT_CLS =
+  'h-9 px-2.5 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs sm:text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:border-sky-500 dark:focus:border-sky-400 focus:ring-2 focus:ring-sky-500/20 transition-colors';
+
+function formatShortDateTime(value?: string | null) {
+  if (!value) return '—';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return value;
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
+}
+
+function reviewScoreTone(score?: number | null): 'emerald' | 'sky' | 'amber' | 'slate' {
+  if (typeof score !== 'number') return 'slate';
+  if (score >= 85) return 'emerald';
+  if (score >= 80) return 'sky';
+  return 'amber';
+}
+
+function resolveDisplayTags(item: HotTopicListItem): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val?: string | null) => {
+    const clean = (val || '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+  if (item.topic_tag) push(item.topic_tag);
+  (item.tags || []).forEach(push);
+  return out;
+}
+
+function resolveSourceSummary(item: HotTopicListItem): { primary: string; extra: number } {
+  const domains = (item.source_domains || []).filter(Boolean);
+  if (domains.length > 0) {
+    return { primary: domains[0], extra: Math.max(0, domains.length - 1) };
+  }
+  const types = (item.source_types || []).filter((t) => t && t.toLowerCase() !== 'manual');
+  if (types.length > 0) {
+    return { primary: types[0], extra: Math.max(0, types.length - 1) };
+  }
+  if (item.source_type && item.source_type.toLowerCase() !== 'manual') {
+    return { primary: item.source_type, extra: 0 };
+  }
+  return { primary: item.source_count > 0 ? 'web' : '—', extra: 0 };
+}
 
 const HotspotManager: React.FC = () => {
   const { confirm, confirmDialog } = useConfirm();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+
   const [items, setItems] = useState<HotTopicListItem[]>([]);
-  const [allItems, setAllItems] = useState<HotTopicListItem[]>([]);
+  const [stats, setStats] = useState<HotspotAdminStats | null>(null);
   const [loading, setLoading] = useState(true);
-  const [batchLoading, setBatchLoading] = useState(false);
-  const [page, setPage] = useState(Number(searchParams.get('page') || 1));
-  const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchLoading, setBatchLoading] = useState(false);
+
+  // Inline quick edits
   const [editingTimeId, setEditingTimeId] = useState<number | null>(null);
   const [editingTimeValue, setEditingTimeValue] = useState('');
   const [savingTime, setSavingTime] = useState(false);
-  const [editingStatsId, setEditingStatsId] = useState<number | null>(null);
-  const [editingHeatScore, setEditingHeatScore] = useState('');
-  const [savingStats, setSavingStats] = useState(false);
+
+  const [editingHeatId, setEditingHeatId] = useState<number | null>(null);
+  const [editingHeatValue, setEditingHeatValue] = useState('');
+  const [savingHeat, setSavingHeat] = useState(false);
+
+  // Row more menu
+  const [openMenuId, setOpenMenuId] = useState<number | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // Quick Preview SlideOver
+  const [previewId, setPreviewId] = useState<number | null>(null);
+  const [previewDetail, setPreviewDetail] = useState<HotTopicDetail | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Rework modal (single or batch)
   const [reworkTarget, setReworkTarget] = useState<HotTopicListItem | null>(null);
+  const [reworkBatchIds, setReworkBatchIds] = useState<number[] | null>(null);
   const [reworkMode, setReworkMode] = useState<ReworkMode>('admin_polish');
   const [reworkInstruction, setReworkInstruction] = useState('');
   const [reworkSubmitting, setReworkSubmitting] = useState(false);
 
+  // URL-driven query state
+  const page = Math.max(1, Number(searchParams.get('page') || 1));
   const selectedStatus = (searchParams.get('status') as StatusFilter) || 'all';
   const search = searchParams.get('search') || '';
   const selectedCategory = searchParams.get('category') || 'all';
-  const selectedSourceType = searchParams.get('source_type') || 'all';
-  const selectedSortField = (searchParams.get('sort_field') as SortField) || 'published_at';
-  const selectedSortDirection = (searchParams.get('sort_direction') as SortDirection) || 'desc';
+  const selectedSeries = searchParams.get('series_slug') || 'all';
+  const selectedDomain = searchParams.get('source_domain') || 'all';
+  const sortBy = (searchParams.get('sort_by') as HotspotSortBy) || 'published_at';
+  const sortOrder = (searchParams.get('sort_order') as HotspotSortOrder) || 'desc';
+
   const [keyword, setKeyword] = useState(search);
 
   useEffect(() => {
@@ -77,93 +184,160 @@ const HotspotManager: React.FC = () => {
   }, [search]);
 
   useEffect(() => {
-    setPage(Number(searchParams.get('page') || 1));
-  }, [searchParams]);
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
 
-  const buildParams = (nextPage: number) => {
-    const params: any = { page: nextPage, page_size: 10, admin: true };
-    if (selectedStatus !== 'all') params.status = selectedStatus;
-    if (search.trim()) params.search = search.trim();
-    if (selectedCategory !== 'all') params.primary_category = selectedCategory;
-    if (selectedSourceType !== 'all') params.source_type = selectedSourceType;
-    return params;
-  };
+  const updateParams = useCallback(
+    (updates: Record<string, string | null>) => {
+      const next = new URLSearchParams(searchParams);
+      Object.entries(updates).forEach(([key, value]) => {
+        if (value === null || value === '' || value === 'all') next.delete(key);
+        else next.set(key, value);
+      });
+      if (!('page' in updates)) next.delete('page');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams],
+  );
 
-  const loadData = async () => {
+  const loadStats = useCallback(async () => {
+    try {
+      const res = await getHotspotAdminStats();
+      setStats(res);
+    } catch (error) {
+      console.error('获取热点统计失败:', error);
+    }
+  }, []);
+
+  const loadList = useCallback(async () => {
     setLoading(true);
     try {
-      const [listRes, statsRes] = await Promise.all([
-        getHotspots(buildParams(page)),
-        getHotspots({ page: 1, page_size: 100, admin: true }),
-      ]);
-      setItems(listRes.data || []);
-      setTotal(listRes.total || 0);
-      setTotalPages(Math.max(1, resTotalPages(listRes.total_pages)));
-      setAllItems(statsRes.data || []);
+      const params: Parameters<typeof getHotspots>[0] = {
+        page,
+        page_size: PAGE_SIZE,
+        admin: true,
+        sort_by: sortBy,
+        sort_order: sortOrder,
+      };
+      if (selectedStatus !== 'all') params.status = selectedStatus;
+      if (search.trim()) params.search = search.trim();
+      if (selectedCategory !== 'all') params.primary_category = selectedCategory;
+      if (selectedSeries !== 'all') params.series_slug = selectedSeries;
+      if (selectedDomain !== 'all') params.source_domain = selectedDomain;
+
+      const res = await getHotspots(params);
+      setItems(res.data || []);
+      setTotal(res.total || 0);
     } catch (error) {
       console.error('获取热点列表失败:', error);
       showToast(errorText(error, '获取热点列表失败'), 'error');
       setItems([]);
-      setAllItems([]);
+      setTotal(0);
     } finally {
       setLoading(false);
     }
-  };
+  }, [
+    page,
+    selectedStatus,
+    search,
+    selectedCategory,
+    selectedSeries,
+    selectedDomain,
+    sortBy,
+    sortOrder,
+    showToast,
+  ]);
+
+  const refreshAll = useCallback(async () => {
+    await Promise.all([loadList(), loadStats()]);
+  }, [loadList, loadStats]);
 
   useEffect(() => {
-    loadData();
+    void loadStats();
+  }, [loadStats]);
+
+  useEffect(() => {
+    void loadList();
     setSelectedIds([]);
-  }, [page, selectedStatus, search, selectedCategory, selectedSourceType]);
+  }, [loadList]);
 
+  // Preview drawer fetch
   useEffect(() => {
-    if (selectedSourceType.toLowerCase() === 'manual') {
-      updateParams({ source_type: null, page: null });
+    if (previewId == null) {
+      setPreviewDetail(null);
+      return;
     }
-  }, [selectedSourceType]);
-
-  const updateParams = (updates: Record<string, string | null>) => {
-    const next = new URLSearchParams(searchParams);
-    Object.entries(updates).forEach(([key, value]) => {
-      if (value === null || value === '') next.delete(key);
-      else next.set(key, value);
-    });
-    if (!updates.page) next.delete('page');
-    setSearchParams(next);
-  };
+    let cancelled = false;
+    setPreviewLoading(true);
+    getHotspotDetail(previewId)
+      .then((res) => {
+        if (!cancelled) setPreviewDetail(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          showToast(errorText(err, '获取热点详情失败'), 'error');
+          setPreviewId(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [previewId, showToast]);
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    setPage(1);
-    updateParams({ search: keyword.trim() || null, page: null });
+    updateParams({ search: keyword.trim() || null });
   };
 
-  const formatDate = (value?: string) => {
-    if (!value) return '-';
-    return new Date(value).toLocaleString('zh-CN');
+  const toggleSort = (field: HotspotSortBy) => {
+    const nextOrder: HotspotSortOrder =
+      sortBy === field && sortOrder === 'desc' ? 'asc' : 'desc';
+    updateParams({ sort_by: field, sort_order: nextOrder });
   };
 
-  const handleDelete = async (id: number, title: string) => {
-    const ok = await confirm({
-      title: '删除热点',
-      message: `确定要删除热点“${title}”吗？此操作会同时删除热点记录及其热点评论，且不可恢复。`,
-      confirmText: '删除',
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await deleteHotspot(id);
-      await loadData();
-      setSelectedIds((prev) => prev.filter((itemId) => itemId !== id));
-      showToast('热点已删除', 'success');
-    } catch (error: any) {
-      showToast(errorText(error, '删除失败'), 'error');
+  const renderSortIcon = (field: HotspotSortBy) => {
+    if (sortBy !== field) {
+      return <ArrowUpDown className="w-3 h-3 text-slate-300 dark:text-slate-600" />;
     }
+    return (
+      <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">
+        {sortOrder === 'desc' ? '↓' : '↑'}
+      </span>
+    );
+  };
+
+  const allCurrentPageSelected =
+    items.length > 0 && items.every((item) => selectedIds.includes(item.id));
+
+  const handleToggleAll = () => {
+    if (allCurrentPageSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !items.some((item) => item.id === id)));
+      return;
+    }
+    setSelectedIds((prev) => Array.from(new Set([...prev, ...items.map((item) => item.id)])));
+  };
+
+  const handleToggleOne = (id: number) => {
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id],
+    );
   };
 
   const handleStartEditTime = (item: HotTopicListItem) => {
     setEditingTimeId(item.id);
     const base = item.published_at ? new Date(item.published_at) : new Date();
-    const localIso = new Date(base.getTime() - base.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const localIso = new Date(base.getTime() - base.getTimezoneOffset() * 60000)
+      .toISOString()
+      .slice(0, 16);
     setEditingTimeValue(localIso);
   };
 
@@ -174,57 +348,161 @@ const HotspotManager: React.FC = () => {
       await updateHotspot(id, { published_at: new Date(editingTimeValue).toISOString() });
       setEditingTimeId(null);
       setEditingTimeValue('');
-      await loadData();
-    } catch (error: any) {
-      alert(errorText(error, '修改发布时间失败'));
+      showToast('发布时间已更新', 'success');
+      await refreshAll();
+    } catch (error) {
+      showToast(errorText(error, '修改发布时间失败'), 'error');
     } finally {
       setSavingTime(false);
     }
   };
 
-  const handleStartEditHeatScore = (item: HotTopicListItem) => {
-    setEditingStatsId(item.id);
-    setEditingHeatScore(String(item.heat_score ?? 0));
+  const handleStartEditHeat = (item: HotTopicListItem) => {
+    setEditingHeatId(item.id);
+    setEditingHeatValue(String(Math.round(item.heat_score ?? 0)));
   };
 
-  const handleSaveHeatScore = async (id: number) => {
-    setSavingStats(true);
+  const handleSaveHeat = async (id: number) => {
+    setSavingHeat(true);
     try {
-      await updateHotspot(id, { heat_score: Number(editingHeatScore) || 0 });
-      setEditingStatsId(null);
-      setEditingHeatScore('');
-      await loadData();
-    } catch (error: any) {
-      alert(errorText(error, '修改热度失败'));
+      await updateHotspot(id, { heat_score: Math.round(Number(editingHeatValue) || 0) });
+      setEditingHeatId(null);
+      setEditingHeatValue('');
+      showToast('热度已更新', 'success');
+      await loadList();
+    } catch (error) {
+      showToast(errorText(error, '修改热度失败'), 'error');
     } finally {
-      setSavingStats(false);
+      setSavingHeat(false);
     }
   };
 
-  const handleOpenReworkModal = (item: HotTopicListItem) => {
+  const handleQuickToggleStatus = async (item: HotTopicListItem, action: 'publish' | 'hide') => {
+    setOpenMenuId(null);
+    try {
+      if (action === 'publish') {
+        await publishHotspot(item.id);
+        showToast(`热点 #${item.id} 已发布`, 'success');
+      } else {
+        await hideHotspot(item.id);
+        showToast(`热点 #${item.id} 已隐藏`, 'success');
+      }
+      await refreshAll();
+      if (previewId === item.id) {
+        const updated = await getHotspotDetail(item.id);
+        setPreviewDetail(updated);
+      }
+    } catch (error) {
+      showToast(errorText(error, '更新状态失败'), 'error');
+    }
+  };
+
+  const handleDelete = async (id: number, title: string) => {
+    setOpenMenuId(null);
+    const ok = await confirm({
+      title: '删除热点',
+      message: `确定要删除热点「${title}」吗？此操作会同时删除其评论记录，且不可恢复。`,
+      confirmText: '确认删除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await deleteHotspot(id);
+      if (previewId === id) setPreviewId(null);
+      setSelectedIds((prev) => prev.filter((itemId) => itemId !== id));
+      showToast('热点已删除', 'success');
+      await refreshAll();
+    } catch (error) {
+      showToast(errorText(error, '删除失败'), 'error');
+    }
+  };
+
+  const handleBatchGovernance = async (action: HotspotBatchAction) => {
+    if (selectedIds.length === 0) return;
+    const labels: Record<HotspotBatchAction, { title: string; verb: string; danger: boolean }> = {
+      publish: { title: '批量发布热点', verb: '发布', danger: false },
+      hide: { title: '批量隐藏热点', verb: '隐藏', danger: true },
+      draft: { title: '批量转为草稿', verb: '转为草稿', danger: false },
+      delete: { title: '批量删除热点', verb: '永久删除', danger: true },
+    };
+    const meta = labels[action];
+    const ok = await confirm({
+      title: meta.title,
+      message: `确定要${meta.verb}已选中的 ${selectedIds.length} 条热点吗？${
+        action === 'delete' ? '删除后不可恢复。' : ''
+      }`,
+      confirmText: `确认${meta.verb}`,
+      danger: meta.danger,
+    });
+    if (!ok) return;
+
+    setBatchLoading(true);
+    try {
+      const res = await batchHotspots(selectedIds, action);
+      showToast(res.message || `已${meta.verb} ${res.affected} 条热点`, 'success');
+      setSelectedIds([]);
+      await refreshAll();
+    } catch (error) {
+      showToast(errorText(error, `批量${meta.verb}失败`), 'error');
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const openSingleRework = (item: HotTopicListItem) => {
+    setOpenMenuId(null);
+    setReworkBatchIds(null);
     setReworkTarget(item);
     setReworkMode('admin_polish');
     setReworkInstruction('');
   };
 
+  const openBatchRework = () => {
+    if (selectedIds.length === 0) return;
+    setReworkTarget(null);
+    setReworkBatchIds([...selectedIds]);
+    setReworkMode('admin_polish');
+    setReworkInstruction('');
+  };
+
+  const closeReworkModal = () => {
+    if (reworkSubmitting) return;
+    setReworkTarget(null);
+    setReworkBatchIds(null);
+    setReworkInstruction('');
+  };
+
   const handleSubmitRework = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!reworkTarget) return;
     setReworkSubmitting(true);
     try {
-      const res = await reworkHotspot(reworkTarget.id, {
-        mode: reworkMode,
-        instruction: reworkInstruction.trim() || undefined,
-      });
-      showToast(
-        res.message ||
-          (res.deduped
-            ? `热点 #${reworkTarget.id} 已在精修队列中`
-            : `热点 #${reworkTarget.id} 已加入高优${reworkMode === 'admin_full_rework' ? '彻底回炉' : '返稿精修'}队列`),
-        'success'
-      );
-      setReworkTarget(null);
-      setReworkInstruction('');
+      if (reworkBatchIds && reworkBatchIds.length > 0) {
+        const res = await batchReworkHotspots({
+          hotspot_ids: reworkBatchIds,
+          mode: reworkMode,
+          instruction: reworkInstruction.trim() || undefined,
+        });
+        showToast(res.message || `已提交 ${res.created_count} 条热点进入精修队列`, 'success');
+        setSelectedIds([]);
+        setReworkBatchIds(null);
+        setReworkInstruction('');
+      } else if (reworkTarget) {
+        const res = await reworkHotspot(reworkTarget.id, {
+          mode: reworkMode,
+          instruction: reworkInstruction.trim() || undefined,
+        });
+        showToast(
+          res.message ||
+            (res.deduped
+              ? `热点 #${reworkTarget.id} 已在精修队列中`
+              : `热点 #${reworkTarget.id} 已加入高优${
+                  reworkMode === 'admin_full_rework' ? '彻底回炉' : '返稿精修'
+                }队列`),
+          'success',
+        );
+        setReworkTarget(null);
+        setReworkInstruction('');
+      }
     } catch (err) {
       showToast(extractApiError(err, '提交返稿精修失败'), 'error');
     } finally {
@@ -232,377 +510,638 @@ const HotspotManager: React.FC = () => {
     }
   };
 
-  const stats = useMemo(() => {
-    return allItems.reduce(
-      (acc, item) => {
-        acc.total += 1;
-        acc[item.status] += 1;
-        return acc;
-      },
-      { total: 0, published: 0, draft: 0, hidden: 0 }
-    );
-  }, [allItems]);
-
   const categoryOptions = useMemo(() => {
-    return Array.from(
-      new Set(allItems.map((item) => item.primary_category).filter(Boolean) as string[])
-    ).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  }, [allItems]);
+    if (stats?.categories?.length) return stats.categories;
+    return DEFAULT_CATEGORIES.map((name) => ({ name, count: 0 }));
+  }, [stats]);
 
-  const sourceTypeOptions = useMemo(() => {
-    const values = allItems.flatMap((item) => {
-      const bucket = new Set<string>();
-      (item.source_types || []).forEach((value) => value && bucket.add(value));
-      if (item.source_type) bucket.add(item.source_type);
-      (item.source_domains || []).forEach((value) => value && bucket.add(value));
-      return Array.from(bucket);
-    });
-    return Array.from(new Set(values.filter(Boolean))).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  }, [allItems]);
+  const seriesOptions = useMemo(() => stats?.series || [], [stats]);
+  const domainOptions = useMemo(() => (stats?.source_domains || []).slice(0, 30), [stats]);
 
-  const sortedItems = useMemo(() => {
-    const next = [...items];
-    next.sort((a, b) => {
-      const factor = selectedSortDirection === 'asc' ? 1 : -1;
-      if (selectedSortField === 'heat_score') {
-        return ((a.heat_score || 0) - (b.heat_score || 0)) * factor;
-      }
-      const timeA = a.published_at ? new Date(a.published_at).getTime() : 0;
-      const timeB = b.published_at ? new Date(b.published_at).getTime() : 0;
-      return (timeA - timeB) * factor;
-    });
-    return next;
-  }, [items, selectedSortField, selectedSortDirection]);
+  const hasActiveFilters = Boolean(
+    search ||
+      selectedCategory !== 'all' ||
+      selectedSeries !== 'all' ||
+      selectedDomain !== 'all' ||
+      selectedStatus !== 'all',
+  );
 
-  const allCurrentPageSelected = sortedItems.length > 0 && sortedItems.every((item) => selectedIds.includes(item.id));
-
-  const toggleSort = (field: SortField) => {
-    const sameField = selectedSortField === field;
-    const nextDirection: SortDirection = sameField && selectedSortDirection === 'desc' ? 'asc' : 'desc';
-    updateParams({ sort_field: field, sort_direction: nextDirection, page: null });
+  const resetAllFilters = () => {
+    setKeyword('');
+    setSearchParams(new URLSearchParams());
   };
 
-  const renderSortIcon = (field: SortField) => {
-    if (selectedSortField !== field) {
-      return <span className="text-slate-300 dark:text-slate-600">↕</span>;
-    }
-    return <span>{selectedSortDirection === 'desc' ? '↓' : '↑'}</span>;
-  };
+  const statusTabs = useMemo(
+    () => [
+      { id: 'all', label: '全部', count: stats?.total },
+      { id: 'published', label: '已发布', count: stats?.published },
+      { id: 'draft', label: '草稿', count: stats?.draft },
+      { id: 'hidden', label: '已隐藏', count: stats?.hidden },
+    ],
+    [stats],
+  );
 
-  const handleToggleAll = () => {
-    if (allCurrentPageSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !sortedItems.some((item) => item.id === id)));
-      return;
-    }
-    setSelectedIds((prev) => Array.from(new Set([...prev, ...sortedItems.map((item) => item.id)])));
-  };
-
-  const handleToggleOne = (id: number) => {
-    setSelectedIds((prev) => (
-      prev.includes(id) ? prev.filter((itemId) => itemId !== id) : [...prev, id]
-    ));
-  };
-
-  const handleBatchAction = async (action: 'publish' | 'hide') => {
-    if (selectedIds.length === 0) {
-      showToast('请先选择要操作的热点', 'error');
-      return;
-    }
-
-    // 批量隐藏会造成前台大面积下线，保留确认；批量发布可逆，但为防误点同样确认一次
-    const ok = await confirm({
-      title: action === 'publish' ? '批量发布' : '批量隐藏',
-      message: `确认批量${action === 'publish' ? '发布' : '隐藏'}已选中的 ${selectedIds.length} 条热点吗？`,
-      confirmText: action === 'publish' ? '批量发布' : '批量隐藏',
-      danger: action === 'hide',
-    });
-    if (!ok) return;
-
-    setBatchLoading(true);
-    let successCount = 0;
-    const failedIds: number[] = [];
-
-    try {
-      for (const id of selectedIds) {
-        try {
-          if (action === 'publish') {
-            await publishHotspot(id);
-          } else {
-            await hideHotspot(id);
-          }
-          successCount += 1;
-        } catch (error) {
-          console.error(`批量${action}失败:`, id, error);
-          failedIds.push(id);
-        }
-      }
-
-      await loadData();
-      setSelectedIds([]);
-      if (failedIds.length > 0) {
-        showToast(`已完成 ${successCount} 条，失败 ${failedIds.length} 条（ID: ${failedIds.join(', ')}）`, 'error');
-      } else {
-        showToast(`已成功${action === 'publish' ? '发布' : '隐藏'} ${successCount} 条热点`, 'success');
-      }
-    } finally {
-      setBatchLoading(false);
-    }
-  };
-
-  const statCards = [
-    { label: '总数', value: stats.total, tone: 'from-slate-500 to-slate-700' },
-    { label: '已发布', value: stats.published, tone: 'from-emerald-500 to-emerald-600' },
-    { label: '草稿', value: stats.draft, tone: 'from-amber-400 to-orange-500' },
-    { label: '隐藏', value: stats.hidden, tone: 'from-slate-400 to-slate-500' },
-  ];
+  const publishRate =
+    stats && stats.total > 0 ? Math.round((stats.published / stats.total) * 100) : 0;
 
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-center flex-wrap gap-3">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-800 dark:text-slate-100">热点管理</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">管理每日热点的标题、摘要、热度与发布状态。</p>
-        </div>
-        <div className="flex gap-3 flex-wrap">
-          <Button onClick={() => navigate('/admin/hotspots/upload')}>
-            上传热点
-          </Button>
-          <Button variant="outline" onClick={() => navigate('/hotspots')}>
-            前台查看
-          </Button>
-        </div>
+    <div className="space-y-5 pb-16">
+      <AdminPageHeader
+        eyebrow="CONTENT / HOTSPOTS"
+        title="热点管理"
+        badge={
+          stats ? (
+            <AdminBadge tone="sky" size="xs">
+              全库 {stats.total.toLocaleString()} 篇
+            </AdminBadge>
+          ) : undefined
+        }
+        subtitle="全量聚合统计、教学路径专栏管理、服务端精准排序与批量质量治理。"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => navigate('/hotspots')}>
+              <ExternalLink className="w-3.5 h-3.5" />
+              前台查看
+            </Button>
+            <Button size="sm" onClick={() => navigate('/admin/hotspots/upload')}>
+              <Upload className="w-3.5 h-3.5" />
+              上传热点
+            </Button>
+          </>
+        }
+      />
+
+      {/* Top 5 real KPI cards */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+        <AdminStatCard
+          label="全库总热点"
+          value={stats ? stats.total.toLocaleString() : '—'}
+          subtext={stats ? `${stats.categories.length} 个标准分类` : '加载统计中…'}
+          icon={<Layers className="w-4 h-4" />}
+          tone="default"
+          active={selectedStatus === 'all' && selectedSeries === 'all'}
+          onClick={() => updateParams({ status: null, series_slug: null })}
+        />
+        <AdminStatCard
+          label="已发布"
+          value={stats ? stats.published.toLocaleString() : '—'}
+          subtext={stats ? `占全库 ${publishRate}%` : '公开可见'}
+          icon={<CheckCircle2 className="w-4 h-4" />}
+          tone="emerald"
+          active={selectedStatus === 'published'}
+          onClick={() => updateParams({ status: selectedStatus === 'published' ? null : 'published' })}
+        />
+        <AdminStatCard
+          label="草稿 / 已隐藏"
+          value={stats ? (stats.draft + stats.hidden).toLocaleString() : '—'}
+          subtext={stats ? `草稿 ${stats.draft} · 隐藏 ${stats.hidden}` : '待处理内容'}
+          icon={<EyeOff className="w-4 h-4" />}
+          tone="amber"
+          active={selectedStatus === 'draft' || selectedStatus === 'hidden'}
+          onClick={() =>
+            updateParams({
+              status: selectedStatus === 'draft' ? 'hidden' : 'draft',
+            })
+          }
+        />
+        <AdminStatCard
+          label="今日已发布"
+          value={stats ? stats.today_published.toLocaleString() : '—'}
+          subtext="点击按最新发布排序"
+          icon={<TrendingUp className="w-4 h-4" />}
+          tone="sky"
+          active={sortBy === 'published_at' && sortOrder === 'desc' && selectedStatus === 'published'}
+          onClick={() =>
+            updateParams({
+              status: 'published',
+              sort_by: 'published_at',
+              sort_order: 'desc',
+            })
+          }
+        />
+        <AdminStatCard
+          label="教学专栏 & 均分"
+          value={stats ? `${stats.curriculum_count} 讲` : '—'}
+          subtext={
+            stats?.avg_review_score != null
+              ? `平均评审分 ${Number(stats.avg_review_score).toFixed(1)}`
+              : '点击按评审分排序'
+          }
+          icon={<BookOpen className="w-4 h-4" />}
+          tone="indigo"
+          active={sortBy === 'review_score'}
+          onClick={() =>
+            updateParams({
+              sort_by: 'review_score',
+              sort_order: 'desc',
+            })
+          }
+        />
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        {statCards.map((card) => (
-          <div key={card.label} className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-5 shadow-sm overflow-hidden relative">
-            <div className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${card.tone}`} />
-            <div className="text-sm text-slate-500 dark:text-slate-400">{card.label}</div>
-            <div className="mt-3 text-3xl font-bold text-slate-800 dark:text-slate-100">{card.value}</div>
-          </div>
-        ))}
-      </div>
-
-      <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm p-4 space-y-4">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-sm text-slate-500 dark:text-slate-400">状态筛选：</span>
-          {STATUS_OPTIONS.map((opt) => (
-            <button
-              key={opt.value}
-              onClick={() => {
-                setPage(1);
-                updateParams({ status: opt.value === 'all' ? null : opt.value, page: null });
-              }}
-              className={`px-4 py-2 rounded-lg text-sm transition-all ${selectedStatus === opt.value
-                ? 'bg-cyan-500 text-white shadow-sm'
-                : 'bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-                }`}
-            >
-              {opt.label}
-            </button>
-          ))}
-        </div>
-
-        <form onSubmit={handleSearch} className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
-          <div className="relative xl:col-span-2">
-            <Icons.Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+      {/* Tabs + Filters Toolbar */}
+      <AdminToolbar
+        search={
+          <form onSubmit={handleSearch} className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
-              placeholder="搜索标题、摘要、标签..."
-              className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-cyan-200"
+              placeholder="搜索标题、摘要、标签…"
+              className="w-full h-9 pl-9 pr-8 rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
             />
-          </div>
-
-          <select
-            value={selectedCategory}
-            onChange={(e) => updateParams({ category: e.target.value === 'all' ? null : e.target.value, page: null })}
-            className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-cyan-200"
-          >
-            <option value="all">全部分类</option>
-            {categoryOptions.map((option) => (
-              <option key={option} value={option}>{option}</option>
-            ))}
-          </select>
-
-          <select
-            value={selectedSourceType}
-            onChange={(e) => updateParams({ source_type: e.target.value === 'all' ? null : e.target.value, page: null })}
-            className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 outline-none focus:ring-2 focus:ring-cyan-200"
-          >
-            <option value="all">全部来源类型</option>
-            {sourceTypeOptions.map((option) => (
-              <option key={option} value={option}>{option}</option>
-            ))}
-          </select>
-
-          <div className="flex gap-3">
-            <Button type="submit" className="flex-1">搜索</Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setKeyword('');
-                setPage(1);
-                setSearchParams(new URLSearchParams());
-              }}
+            {keyword && (
+              <button
+                type="button"
+                onClick={() => {
+                  setKeyword('');
+                  updateParams({ search: null });
+                }}
+                aria-label="清空搜索"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </form>
+        }
+        filters={
+          <>
+            <select
+              aria-label="主分类筛选"
+              value={selectedCategory}
+              onChange={(e) => updateParams({ category: e.target.value })}
+              className={SELECT_CLS}
             >
-              重置
+              <option value="all">全部分类</option>
+              {categoryOptions.map((cat) => (
+                <option key={cat.name} value={cat.name}>
+                  {cat.name}
+                  {cat.count > 0 ? ` (${cat.count})` : ''}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="教学路径专栏筛选"
+              value={selectedSeries}
+              onChange={(e) => updateParams({ series_slug: e.target.value })}
+              className={`${SELECT_CLS} max-w-[200px]`}
+            >
+              <option value="all">全部专栏 / 路径</option>
+              {seriesOptions.map((s) => (
+                <option key={s.slug} value={s.slug}>
+                  {s.title} ({s.count})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="来源域名筛选"
+              value={selectedDomain}
+              onChange={(e) => updateParams({ source_domain: e.target.value })}
+              className={`${SELECT_CLS} max-w-[170px]`}
+            >
+              <option value="all">全部来源域名</option>
+              {domainOptions.map((d) => (
+                <option key={d.domain} value={d.domain}>
+                  {d.domain} ({d.count})
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="排序方式"
+              value={`${sortBy}:${sortOrder}`}
+              onChange={(e) => {
+                const [nextField, nextOrder] = e.target.value.split(':') as [
+                  HotspotSortBy,
+                  HotspotSortOrder,
+                ];
+                updateParams({ sort_by: nextField, sort_order: nextOrder });
+              }}
+              className={SELECT_CLS}
+            >
+              <option value="published_at:desc">最新发布</option>
+              <option value="published_at:asc">最早发布</option>
+              <option value="heat_score:desc">热度最高</option>
+              <option value="review_score:desc">评审分最高</option>
+              <option value="review_score:asc">评审分最低（查漏）</option>
+              <option value="created_at:desc">最新入库</option>
+            </select>
+          </>
+        }
+        actions={
+          <>
+            <Button size="sm" variant="secondary" onClick={handleSearch}>
+              搜索
             </Button>
+            {hasActiveFilters && (
+              <Button size="sm" variant="ghost" onClick={resetAllFilters}>
+                <RotateCcw className="w-3.5 h-3.5" />
+                重置
+              </Button>
+            )}
+          </>
+        }
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
+          <AdminTabs
+            items={statusTabs}
+            activeId={selectedStatus}
+            onChange={(id) => updateParams({ status: id === 'all' ? null : id })}
+          />
+          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            命中 <span className="font-semibold text-slate-800 dark:text-slate-200">{total.toLocaleString()}</span> 篇
+            {selectedIds.length > 0 && (
+              <span className="ml-2 text-sky-600 dark:text-sky-400 font-medium">
+                · 已选 {selectedIds.length} 篇
+              </span>
+            )}
           </div>
-        </form>
-      </div>
-
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 text-sm text-slate-500 dark:text-slate-400">
-        <div className="flex items-center flex-wrap gap-3">
-          <span>共 {total} 条热点</span>
-          <span>第 {page} / {totalPages} 页</span>
-          <span>已选择 {selectedIds.length} 条</span>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
-          <Button size="sm" variant="outline" onClick={() => handleBatchAction('publish')} disabled={batchLoading || selectedIds.length === 0}>
-            {batchLoading ? '处理中...' : '批量发布'}
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => handleBatchAction('hide')} disabled={batchLoading || selectedIds.length === 0}>
-            {batchLoading ? '处理中...' : '批量隐藏'}
-          </Button>
-        </div>
-      </div>
+      </AdminToolbar>
 
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-hidden">
+      {/* Main Table */}
+      <AdminCard padding="none" className="overflow-hidden">
         {loading ? (
-          <div className="p-10 text-center text-slate-500 dark:text-slate-400">加载中...</div>
+          <div className="p-6 space-y-3">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div key={idx} className="h-14 rounded-lg skeleton" />
+            ))}
+          </div>
         ) : items.length === 0 ? (
-          <div className="p-10 text-center text-slate-500 dark:text-slate-400">暂无热点数据</div>
+          <AdminEmptyState
+            icon={<Layers className="w-5 h-5" />}
+            title="没有匹配的热点"
+            description="尝试调整关键词、分类、专栏或来源域名筛选条件。"
+            action={
+              hasActiveFilters ? (
+                <Button size="sm" variant="outline" onClick={resetAllFilters}>
+                  重置全部筛选
+                </Button>
+              ) : undefined
+            }
+          />
         ) : (
-          <div className="overflow-x-auto lg:overflow-visible">
-            <table className="w-full min-w-[1040px] table-fixed">
-              <thead className="bg-slate-50 dark:bg-slate-900/60 border-b border-slate-200 dark:border-slate-700">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[1060px] text-left border-collapse">
+              <thead className="bg-slate-50/90 dark:bg-slate-900/80 border-b border-slate-200/85 dark:border-slate-800">
                 <tr>
-                  <th className={`${TH} w-12`}>
+                  <th className={`${TH} w-11`}>
                     <input
                       type="checkbox"
                       checked={allCurrentPageSelected}
                       onChange={handleToggleAll}
-                      className="h-4 w-4 rounded border-slate-300 text-cyan-500 focus:ring-cyan-400"
+                      aria-label="全选当前页"
+                      className="h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-sky-600 focus:ring-sky-500/30"
                     />
                   </th>
-                  <th className={`${TH} w-[36%]`}>热点</th>
-                  <th className={`${TH} w-[22%]`}>分类 / 来源</th>
-                  <th className={`${TH} w-[8%]`}>
-                    <button type="button" onClick={() => toggleSort('heat_score')} className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200">
-                      热度 {renderSortIcon('heat_score')}
-                    </button>
+                  <th className={`${TH} w-[36%]`}>热点标题与摘要</th>
+                  <th className={`${TH} w-[22%]`}>分类 / 标签 / 来源</th>
+                  <th className={`${TH} w-[13%]`}>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('heat_score')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100"
+                      >
+                        热度 {renderSortIcon('heat_score')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort('review_score')}
+                        className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100"
+                      >
+                        评审 {renderSortIcon('review_score')}
+                      </button>
+                    </div>
                   </th>
-                  <th className={`${TH} w-[8%]`}>状态</th>
-                  <th className={`${TH} w-[14%]`}>
-                    <button type="button" onClick={() => toggleSort('published_at')} className="inline-flex items-center gap-1 hover:text-slate-700 dark:hover:text-slate-200 whitespace-nowrap">
+                  <th className={`${TH} w-[9%]`}>状态</th>
+                  <th className={`${TH} w-[12%]`}>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('published_at')}
+                      className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-slate-100 whitespace-nowrap"
+                    >
                       发布时间 {renderSortIcon('published_at')}
                     </button>
                   </th>
-                  <th className={`${TH} w-[12%] text-right`}>操作</th>
+                  <th className={`${TH} w-[13%] text-right`}>操作</th>
                 </tr>
               </thead>
-              <tbody>
-                {sortedItems.map((item) => {
-                  const sourceText = item.source_types?.length
-                    ? item.source_types.join(' / ')
-                    : item.source_type || '-';
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {items.map((item) => {
+                  const displayTags = resolveDisplayTags(item);
+                  const srcInfo = resolveSourceSummary(item);
+                  const statusMeta = STATUS_META[item.status] || STATUS_META.draft;
+                  const isSelected = selectedIds.includes(item.id);
+                  const heatInt = Math.round(item.heat_score ?? 0);
 
                   return (
-                    <tr key={item.id} className="h-32 border-b border-slate-100 dark:border-slate-700 last:border-0 odd:bg-slate-50/60 dark:odd:bg-slate-900/20 hover:bg-cyan-50/50 dark:hover:bg-cyan-900/10 align-top transition-colors">
+                    <tr
+                      key={item.id}
+                      className={`align-top transition-colors ${
+                        isSelected
+                          ? 'bg-sky-50/50 dark:bg-sky-500/10'
+                          : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
                       <td className={TD}>
                         <input
                           type="checkbox"
-                          checked={selectedIds.includes(item.id)}
+                          checked={isSelected}
                           onChange={() => handleToggleOne(item.id)}
-                          className="mt-1 h-4 w-4 rounded border-slate-300 text-cyan-500 focus:ring-cyan-400"
+                          aria-label={`选择热点 #${item.id}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 dark:border-slate-700 text-sky-600 focus:ring-sky-500/30"
                         />
                       </td>
+
+                      {/* Title & Summary */}
                       <td className={TD}>
-                        <div className="space-y-2 min-h-[104px]">
-                          <div className="font-semibold text-slate-800 dark:text-slate-100 line-clamp-2 leading-6">{item.title}</div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">ID #{item.id} · 选题日期 {item.topic_date || '-'}</div>
-                          <div className="text-sm text-slate-500 dark:text-slate-400 line-clamp-3 leading-6">{item.summary || '暂无摘要'}</div>
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-start gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewId(item.id)}
+                              className="text-left font-medium text-sm text-slate-900 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 line-clamp-2 leading-snug transition-colors"
+                            >
+                              {item.title}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                            <span className="font-mono">#{item.id}</span>
+                            <span>·</span>
+                            <span>{item.topic_date || '—'}</span>
+                            {item.series_title && (
+                              <AdminBadge tone="indigo" size="xs">
+                                <BookOpen className="w-2.5 h-2.5" />
+                                {item.series_title}
+                                {item.lesson_order ? ` · L${item.lesson_order}` : ''}
+                              </AdminBadge>
+                            )}
+                          </div>
+                          {item.summary && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                              {item.summary}
+                            </p>
+                          )}
                         </div>
                       </td>
+
+                      {/* Category / Tags / Source Domain */}
                       <td className={TD}>
-                        <div className="space-y-2 min-h-[104px]">
-                          <div className="text-sm font-medium text-slate-700 dark:text-slate-200 break-words">{item.primary_category || '-'}</div>
-                          <div className="text-xs text-slate-500 dark:text-slate-400 break-words leading-5">来源：{sourceText}</div>
-                          <div className="flex flex-wrap gap-1.5">
-                            {(item.tags || []).length > 0 ? item.tags.slice(0, 4).map((tag) => (
-                              <span key={tag} className="px-2 py-1 rounded-md text-xs bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                #{tag}
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {item.primary_category ? (
+                              <AdminBadge tone="sky" size="xs">
+                                {item.primary_category}
+                              </AdminBadge>
+                            ) : (
+                              <AdminBadge tone="slate" size="xs">
+                                未分类
+                              </AdminBadge>
+                            )}
+                            <span className="inline-flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              <Globe className="w-3 h-3 text-slate-400 shrink-0" />
+                              <span className="truncate max-w-[120px]" title={(item.source_domains || []).join(', ')}>
+                                {srcInfo.primary}
                               </span>
-                            )) : <span className="text-xs text-slate-400">无标签</span>}
+                              {srcInfo.extra > 0 && (
+                                <span className="text-slate-400">+{srcInfo.extra}</span>
+                              )}
+                              {item.source_count > 0 && (
+                                <span className="text-slate-400 dark:text-slate-500 tabular-nums">
+                                  ({item.source_count}源)
+                                </span>
+                              )}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1">
+                            {displayTags.length > 0 ? (
+                              displayTags.slice(0, 4).map((tag) => (
+                                <span
+                                  key={tag}
+                                  className="px-1.5 py-0.5 rounded text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70 whitespace-nowrap"
+                                >
+                                  #{tag}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                —
+                              </span>
+                            )}
+                            {displayTags.length > 4 && (
+                              <span className="text-[11px] text-slate-400">
+                                +{displayTags.length - 4}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </td>
-                      <td className={`${TD} text-sm text-slate-700 dark:text-slate-200`}>
-                        {editingStatsId === item.id ? (
-                          <div className="flex flex-col gap-2 max-w-[96px]">
-                            <input
-                              type="number"
-                              value={editingHeatScore}
-                              onChange={(e) => setEditingHeatScore(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-sm"
-                              min="0"
-                            />
-                            <div className="flex gap-1">
-                              <button type="button" onClick={() => handleSaveHeatScore(item.id)} disabled={savingStats} className="rounded-md bg-cyan-500 px-2 py-1 text-xs text-white hover:bg-cyan-600 disabled:opacity-50">存</button>
-                              <button type="button" onClick={() => { setEditingStatsId(null); setEditingHeatScore(''); }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-600 dark:text-slate-300">取消</button>
+
+                      {/* Heat & Review Score */}
+                      <td className={TD}>
+                        <div className="flex flex-col gap-1.5">
+                          {editingHeatId === item.id ? (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                value={editingHeatValue}
+                                onChange={(e) => setEditingHeatValue(e.target.value)}
+                                min={0}
+                                className="w-16 h-7 px-2 rounded-md border border-sky-400 bg-white dark:bg-slate-950 text-xs tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none"
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void handleSaveHeat(item.id);
+                                  if (e.key === 'Escape') setEditingHeatId(null);
+                                }}
+                                autoFocus
+                              />
+                              <button
+                                type="button"
+                                disabled={savingHeat}
+                                onClick={() => handleSaveHeat(item.id)}
+                                className="p-1 rounded bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-50"
+                                title="保存热度"
+                              >
+                                <Check className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingHeatId(null)}
+                                className="p-1 rounded text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                title="取消"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
                             </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditHeat(item)}
+                              title="点击编辑热度"
+                              className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded-md bg-slate-100/80 dark:bg-slate-800 hover:bg-slate-200/70 dark:hover:bg-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 tabular-nums transition-colors"
+                            >
+                              <Flame className="w-3 h-3 text-amber-500" />
+                              {heatInt}
+                            </button>
+                          )}
+
+                          <div>
+                            {typeof item.review_score === 'number' ? (
+                              <AdminBadge tone={reviewScoreTone(item.review_score)} size="xs">
+                                <span className="tabular-nums">{Math.round(item.review_score)} 分</span>
+                              </AdminBadge>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                                未评分
+                              </span>
+                            )}
                           </div>
-                        ) : (
-                          <button type="button" onClick={() => handleStartEditHeatScore(item)} className="rounded-lg bg-slate-50 px-3 py-1.5 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 whitespace-nowrap">
-                            {item.heat_score}
-                          </button>
-                        )}
+                        </div>
                       </td>
-                      <td className={`${TD} whitespace-nowrap`}>{getStatusBadge(item.status)}</td>
-                      <td className={`${TD} text-sm text-slate-500 dark:text-slate-400`}>
+
+                      {/* Status */}
+                      <td className={`${TD} whitespace-nowrap`}>
+                        <AdminBadge tone={statusMeta.tone} dot size="xs">
+                          {statusMeta.label}
+                        </AdminBadge>
+                      </td>
+
+                      {/* Published At */}
+                      <td className={`${TD} text-xs text-slate-500 dark:text-slate-400`}>
                         {editingTimeId === item.id ? (
-                          <div className="flex flex-col gap-2 min-w-[180px]">
+                          <div className="space-y-1.5 min-w-[164px]">
                             <input
                               type="datetime-local"
                               value={editingTimeValue}
                               onChange={(e) => setEditingTimeValue(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2 py-1 text-sm"
+                              className="w-full h-7 px-2 rounded-md border border-sky-400 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none"
                             />
-                            <div className="flex gap-1">
-                              <button type="button" onClick={() => handleSaveTime(item.id)} disabled={savingTime} className="rounded-md bg-cyan-500 px-2 py-1 text-xs text-white hover:bg-cyan-600 disabled:opacity-50">存</button>
-                              <button type="button" onClick={() => { setEditingTimeId(null); setEditingTimeValue(''); }} className="rounded-md border border-slate-200 px-2 py-1 text-xs text-slate-600 dark:text-slate-300">取消</button>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={savingTime}
+                                onClick={() => handleSaveTime(item.id)}
+                                className="px-2 py-0.5 rounded bg-sky-600 text-white text-[11px] hover:bg-sky-500 disabled:opacity-50"
+                              >
+                                保存
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingTimeId(null)}
+                                className="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[11px] text-slate-500"
+                              >
+                                取消
+                              </button>
                             </div>
                           </div>
                         ) : (
-                          <button type="button" onClick={() => handleStartEditTime(item)} className="text-left leading-5 hover:text-cyan-600 dark:hover:text-cyan-400">
-                            {formatDate(item.published_at)}
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditTime(item)}
+                            title="点击修改发布时间"
+                            className="text-left tabular-nums hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+                          >
+                            {formatShortDateTime(item.published_at)}
                           </button>
                         )}
                       </td>
-                      <td className={TD}>
-                        <div className="flex flex-col items-end gap-2">
+
+                      {/* Single-row crisp action group */}
+                      <td className={`${TD} text-right whitespace-nowrap`}>
+                        <div
+                          className="inline-flex items-center justify-end gap-1 relative"
+                          ref={openMenuId === item.id ? menuContainerRef : undefined}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPreviewId(item.id)}
+                            title="快速预览"
+                            aria-label="快速预览"
+                            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <Eye className="w-4 h-4" />
+                          </button>
                           <Link
                             to={`/admin/hotspots/${item.id}/edit`}
-                            className="w-20 rounded-lg bg-cyan-500 px-3 py-1.5 text-center text-sm text-white hover:bg-cyan-600 transition-colors"
+                            title="编辑正文"
+                            aria-label="编辑正文"
+                            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 transition-colors no-underline"
                           >
-                            编辑
+                            <Pencil className="w-4 h-4" />
                           </Link>
                           <button
                             type="button"
-                            onClick={() => handleOpenReworkModal(item)}
-                            className="w-20 rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 dark:bg-amber-900/20 dark:border-amber-800/60 dark:text-amber-300 dark:hover:bg-amber-900/35 transition-colors"
+                            onClick={() => openSingleRework(item)}
+                            title="返稿精修 / 回炉"
+                            aria-label="返稿精修"
+                            className="p-1.5 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10 transition-colors"
                           >
-                            返稿精修
+                            <Sparkles className="w-4 h-4" />
                           </button>
+
                           <button
                             type="button"
-                            onClick={() => handleDelete(item.id, item.title)}
-                            className="w-20 rounded-lg bg-red-50 border border-red-200 px-3 py-1.5 text-sm text-red-600 hover:bg-red-100 dark:bg-red-900/20 dark:border-red-900/50 dark:text-red-300 dark:hover:bg-red-900/30"
+                            onClick={() =>
+                              setOpenMenuId((cur) => (cur === item.id ? null : item.id))
+                            }
+                            title="更多操作"
+                            aria-label="更多操作"
+                            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                           >
-                            删除
+                            <MoreHorizontal className="w-4 h-4" />
                           </button>
+
+                          {openMenuId === item.id && (
+                            <div
+                              role="menu"
+                              className="absolute right-0 top-full mt-1 w-40 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl py-1 z-30 text-left"
+                            >
+                              {item.status === 'published' && (
+                                <a
+                                  href={`/hotspots/${item.id}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => setOpenMenuId(null)}
+                                  className="w-full px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 no-underline hover:no-underline"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+                                  前台打开
+                                </a>
+                              )}
+                              {item.status !== 'published' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickToggleStatus(item, 'publish')}
+                                  className="w-full px-3 py-1.5 text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 flex items-center gap-2"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  立即发布
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleQuickToggleStatus(item, 'hide')}
+                                  className="w-full px-3 py-1.5 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                                >
+                                  <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                                  隐藏热点
+                                </button>
+                              )}
+                              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(item.id, item.title)}
+                                className="w-full px-3 py-1.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 flex items-center gap-2"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                永久删除
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -612,156 +1151,348 @@ const HotspotManager: React.FC = () => {
             </table>
           </div>
         )}
-      </div>
 
-      {totalPages > 1 && (
-        <div className="flex justify-center gap-2">
-          <button
-            disabled={page <= 1}
-            onClick={() => {
-              const nextPage = Math.max(1, page - 1);
-              setPage(nextPage);
-              updateParams({ page: String(nextPage) });
-            }}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm disabled:opacity-40"
-          >
-            上一页
-          </button>
-          <button
-            disabled={page >= totalPages}
-            onClick={() => {
-              const nextPage = Math.min(totalPages, page + 1);
-              setPage(nextPage);
-              updateParams({ page: String(nextPage) });
-            }}
-            className="px-4 py-2 rounded-lg border border-slate-200 dark:border-slate-700 text-sm disabled:opacity-40"
-          >
-            下一页
-          </button>
-        </div>
-      )}
+        <AdminPagination
+          page={page}
+          pageSize={PAGE_SIZE}
+          total={total}
+          onPageChange={(nextPage) => updateParams({ page: String(nextPage) })}
+        />
+      </AdminCard>
 
-      {reworkTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="rework-modal-title"
-          onClick={() => !reworkSubmitting && setReworkTarget(null)}
+      {/* Floating multi-select batch bar */}
+      <AdminBatchBar
+        selectedCount={selectedIds.length}
+        onClear={() => setSelectedIds([])}
+        label="篇热点已选"
+      >
+        <button
+          type="button"
+          disabled={batchLoading}
+          onClick={() => handleBatchGovernance('publish')}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-medium transition-colors disabled:opacity-50"
         >
-          <div
-            className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6 shadow-xl space-y-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3
-                  id="rework-modal-title"
-                  className="text-base font-semibold text-slate-900 dark:text-slate-100"
+          <CheckCircle2 className="w-3.5 h-3.5" />
+          批量发布
+        </button>
+        <button
+          type="button"
+          disabled={batchLoading}
+          onClick={() => handleBatchGovernance('hide')}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-700/80 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors disabled:opacity-50"
+        >
+          <EyeOff className="w-3.5 h-3.5" />
+          批量隐藏
+        </button>
+        <button
+          type="button"
+          disabled={batchLoading}
+          onClick={openBatchRework}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-xs font-medium transition-colors disabled:opacity-50"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          批量入炉精修
+        </button>
+        <button
+          type="button"
+          disabled={batchLoading}
+          onClick={() => handleBatchGovernance('delete')}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 text-xs font-medium transition-colors disabled:opacity-50"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          批量删除
+        </button>
+      </AdminBatchBar>
+
+      {/* Quick Preview SlideOver (Portal-mounted) */}
+      <AdminSlideOver
+        open={previewId !== null}
+        onClose={() => setPreviewId(null)}
+        size="lg"
+        title={previewDetail?.title || (previewId ? `热点 #${previewId}` : '热点预览')}
+        subtitle={
+          previewDetail
+            ? `#${previewDetail.id} · ${previewDetail.topic_date || '—'} · Slug: ${previewDetail.slug}`
+            : undefined
+        }
+        badge={
+          previewDetail ? (
+            <AdminBadge
+              tone={(STATUS_META[previewDetail.status] || STATUS_META.draft).tone}
+              dot
+              size="xs"
+            >
+              {(STATUS_META[previewDetail.status] || STATUS_META.draft).label}
+            </AdminBadge>
+          ) : undefined
+        }
+        footer={
+          previewDetail && (
+            <>
+              {previewDetail.status === 'published' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    window.open(`/hotspots/${previewDetail.id}`, '_blank', 'noopener,noreferrer')
+                  }
                 >
-                  提交返稿精修 / 彻底回炉
-                </h3>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
-                  #{reworkTarget.id} · {reworkTarget.title}
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={reworkSubmitting}
-                onClick={() => setReworkTarget(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-600 dark:hover:text-slate-200"
-                aria-label="关闭弹窗"
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  前台打开
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const target = previewDetail;
+                  setPreviewId(null);
+                  openSingleRework(target);
+                }}
               >
-                <Icons.X className="w-4 h-4" />
-              </button>
+                <Sparkles className="w-3.5 h-3.5" />
+                返稿精修
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  handleQuickToggleStatus(
+                    previewDetail,
+                    previewDetail.status === 'published' ? 'hide' : 'publish',
+                  )
+                }
+              >
+                {previewDetail.status === 'published' ? '隐藏' : '立即发布'}
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  const targetId = previewDetail.id;
+                  setPreviewId(null);
+                  navigate(`/admin/hotspots/${targetId}/edit`);
+                }}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                进入编辑器
+              </Button>
+            </>
+          )
+        }
+      >
+        {previewLoading || !previewDetail ? (
+          <div className="space-y-3 py-4">
+            <div className="h-6 w-2/3 rounded skeleton" />
+            <div className="h-20 rounded-xl skeleton" />
+            <div className="h-64 rounded-xl skeleton" />
+          </div>
+        ) : (
+          <div className="space-y-5">
+            {/* Meta pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              {previewDetail.primary_category && (
+                <AdminBadge tone="sky">{previewDetail.primary_category}</AdminBadge>
+              )}
+              {previewDetail.series_title && (
+                <AdminBadge tone="indigo">
+                  <BookOpen className="w-3 h-3" />
+                  {previewDetail.series_title}
+                  {previewDetail.lesson_order ? ` · 第${previewDetail.lesson_order}讲` : ''}
+                </AdminBadge>
+              )}
+              <AdminBadge tone="slate">
+                <Flame className="w-3 h-3 text-amber-500" />
+                热度 {Math.round(previewDetail.heat_score ?? 0)}
+              </AdminBadge>
+              {typeof previewDetail.review_score === 'number' && (
+                <AdminBadge tone={reviewScoreTone(previewDetail.review_score)}>
+                  评审 {Math.round(previewDetail.review_score)} 分
+                </AdminBadge>
+              )}
+              <AdminBadge tone="slate">
+                <Calendar className="w-3 h-3" />
+                {formatShortDateTime(previewDetail.published_at)}
+              </AdminBadge>
             </div>
 
-            <form onSubmit={handleSubmitRework} className="space-y-4">
-              <div className="space-y-2">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  处理模式
-                </label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setReworkMode('admin_polish')}
-                    className={`rounded-xl border p-3 text-left transition-colors ${
-                      reworkMode === 'admin_polish'
-                        ? 'border-sky-500 bg-sky-50/80 dark:bg-sky-500/15'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-600'
-                    }`}
+            {/* Tags */}
+            {resolveDisplayTags(previewDetail).length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {resolveDisplayTags(previewDetail).map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded-md text-xs bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/70 dark:border-slate-700/70"
                   >
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      返稿精修（推荐）
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      基于现有正文定向打磨实例推演、补图增表与去八股，保留原 ID 与链接原地替换。
-                    </div>
-                  </button>
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
 
-                  <button
-                    type="button"
-                    onClick={() => setReworkMode('admin_full_rework')}
-                    className={`rounded-xl border p-3 text-left transition-colors ${
-                      reworkMode === 'admin_full_rework'
-                        ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-500/15'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-600'
-                    }`}
-                  >
-                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                      彻底回炉重造
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                      重新联网调研、重写蓝图并生成全新多型 SVG 图表，达 85+ 分后原地替换。
-                    </div>
-                  </button>
+            {/* Summary */}
+            {previewDetail.summary && (
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 p-4">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                  核心摘要
+                </div>
+                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {previewDetail.summary}
+                </p>
+              </div>
+            )}
+
+            {/* Sources */}
+            {(previewDetail.sources?.length || 0) > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  参考来源 ({previewDetail.sources!.length})
+                </div>
+                <div className="space-y-1.5">
+                  {previewDetail.sources!.slice(0, 8).map((src) => (
+                    <a
+                      key={src.id}
+                      href={src.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-300 dark:hover:border-sky-500/40 text-xs transition-colors no-underline hover:no-underline"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          {src.original_title || src.source_name || src.source_url}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {src.source_domain || src.source_type}
+                        </div>
+                      </div>
+                      <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    </a>
+                  ))}
                 </div>
               </div>
+            )}
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="rework-instruction-input"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                >
-                  修改意见 / 重点方向（可选）
-                </label>
-                <textarea
-                  id="rework-instruction-input"
-                  rows={4}
-                  value={reworkInstruction}
-                  onChange={(e) => setReworkInstruction(e.target.value)}
-                  placeholder="例如：补充一个带具体数值的 Worked Example；增加一张架构对比 SVG；去掉结尾套话..."
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                />
+            {/* Markdown preview excerpt */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  正文概览
+                </span>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  {(previewDetail.analysis_md || '').length.toLocaleString()} 字符
+                </span>
               </div>
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={reworkSubmitting}
-                  onClick={() => setReworkTarget(null)}
-                >
-                  取消
-                </Button>
-                <Button type="submit" disabled={reworkSubmitting}>
-                  {reworkSubmitting
-                    ? '提交中...'
-                    : reworkMode === 'admin_full_rework'
-                      ? '确认彻底回炉'
-                      : '确认入队精修'}
-                </Button>
-              </div>
-            </form>
+              <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-slate-700 dark:text-slate-300 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 p-4 max-h-96 overflow-y-auto custom-scrollbar">
+                {(previewDetail.analysis_md || '暂无正文内容').slice(0, 4000)}
+                {(previewDetail.analysis_md || '').length > 4000 ? '\n\n…（进入编辑器查看完整正文）' : ''}
+              </pre>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </AdminSlideOver>
+
+      {/* Rework Modal (Portal-mounted via AdminModal) */}
+      <AdminModal
+        open={Boolean(reworkTarget || (reworkBatchIds && reworkBatchIds.length > 0))}
+        onClose={closeReworkModal}
+        title={reworkBatchIds ? `批量入炉精修（${reworkBatchIds.length} 篇）` : '提交返稿精修 / 彻底回炉'}
+        subtitle={
+          reworkBatchIds
+            ? `已选中 ${reworkBatchIds.length} 篇热点，将按高优先级加入流水线精修队列`
+            : reworkTarget
+              ? `#${reworkTarget.id} · ${reworkTarget.title}`
+              : undefined
+        }
+        size="md"
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={reworkSubmitting}
+              onClick={closeReworkModal}
+            >
+              取消
+            </Button>
+            <Button
+              type="submit"
+              form="hotspot-rework-form"
+              size="sm"
+              disabled={reworkSubmitting}
+            >
+              {reworkSubmitting
+                ? '提交中…'
+                : reworkMode === 'admin_full_rework'
+                  ? '确认彻底回炉'
+                  : '确认入队精修'}
+            </Button>
+          </>
+        }
+      >
+        <form id="hotspot-rework-form" onSubmit={handleSubmitRework} className="space-y-4">
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              处理模式
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setReworkMode('admin_polish')}
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  reworkMode === 'admin_polish'
+                    ? 'border-sky-500 bg-sky-50/80 dark:bg-sky-500/15'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  返稿精修（推荐）
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  基于现有正文定向打磨实例推演、补图增表与去八股，保留原 ID 与链接原地替换。
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setReworkMode('admin_full_rework')}
+                className={`rounded-xl border p-3 text-left transition-colors ${
+                  reworkMode === 'admin_full_rework'
+                    ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-500/15'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  彻底回炉重造
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                  重新联网调研、重写蓝图并生成全新多型 SVG 图表，达 85+ 分后原地替换。
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="rework-instruction-input"
+              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              修改意见 / 重点方向（可选）
+            </label>
+            <textarea
+              id="rework-instruction-input"
+              rows={4}
+              value={reworkInstruction}
+              onChange={(e) => setReworkInstruction(e.target.value)}
+              placeholder="例如：补充一个带具体数值的 Worked Example；增加一张架构对比 SVG；去掉结尾套话…"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
+            />
+          </div>
+        </form>
+      </AdminModal>
 
       {confirmDialog}
     </div>
   );
 };
-
-const resTotalPages = (value?: number) => value || 1;
 
 export default HotspotManager;

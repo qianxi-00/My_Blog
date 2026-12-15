@@ -5,6 +5,7 @@ AI 聊天 API
 import asyncio
 import json
 import logging
+import os
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -32,8 +33,8 @@ from ...core.prompt import SYSTEM_PROMPT_CHAT
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# A-RAG 每路对话是一个完整 agent 循环（多轮 LLM + 工具），768MB 容器设 8 路并发上限
-_ARAG_SEMAPHORE = asyncio.Semaphore(8)
+# 前台 Agentic-SAG2 并发配额（默认 2，避免挤压后台写稿流水线并发池）
+_ARAG_SEMAPHORE = asyncio.Semaphore(max(1, int(os.getenv("ARAG_MAX_CONCURRENCY", "2"))))
 
 # 2026-09-30：chat 全部是直连 LLM 的端点，此前既无认证也无限流 —— 未认证即可无限放大
 # 模型费用（A-RAG 一条消息最多 8 轮 LLM 往返）。加进程内限流兜底。
@@ -84,27 +85,46 @@ def _sse(event_type: str, data: dict) -> str:
     return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _summarize_tool_output(output: Any) -> str:
-    """把工具输出压成给前端芯片用的一行摘要。"""
+def _parse_tool_output(output: Any) -> Any:
     content = getattr(output, "content", None)
     text = content if isinstance(content, str) else (
         output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, default=str)
     )
     try:
-        parsed = json.loads(text)
-        if isinstance(parsed, list):
-            return f"{len(parsed)} 条结果"
-        if isinstance(parsed, dict):
-            if "error" in parsed:
-                return str(parsed["error"])[:80]
-            for key in ("results", "items", "matched_blocks"):
-                value = parsed.get(key)
-                if isinstance(value, list):
-                    return f"{len(value)} 条结果"
-            return "完成"
+        return json.loads(text)
     except Exception:
-        pass
-    return text[:80]
+        return text
+
+
+def _extract_sag2_trace(output: Any) -> Optional[dict]:
+    parsed = _parse_tool_output(output)
+    if isinstance(parsed, dict) and isinstance(parsed.get("sag2_trace"), dict):
+        return parsed["sag2_trace"]
+    return None
+
+
+def _summarize_tool_output(output: Any) -> str:
+    """把工具输出压成给前端芯片用的一行摘要。"""
+    parsed = _parse_tool_output(output)
+    if isinstance(parsed, list):
+        return f"{len(parsed)} 条结果"
+    if isinstance(parsed, dict):
+        if "error" in parsed and parsed["error"]:
+            return str(parsed["error"])[:80]
+        trace = parsed.get("sag2_trace")
+        if isinstance(trace, dict):
+            ev_count = len(parsed.get("evidence") or trace.get("final_evidence") or [])
+            bridges = len(trace.get("activated_bridge_terms") or [])
+            backend = trace.get("scorer_backend") or "sag2"
+            return f"命中 {ev_count} 条证据 · {bridges} 个桥接词 ({backend})"
+        for key in ("evidence", "results", "items", "matched_blocks"):
+            value = parsed.get(key)
+            if isinstance(value, list):
+                return f"{len(value)} 条结果"
+        if "content" in parsed and isinstance(parsed.get("title"), str):
+            return f"已读《{parsed['title'][:36]}》"
+        return "完成"
+    return str(parsed)[:80]
 
 
 import hashlib as _hashlib
@@ -125,9 +145,20 @@ def _question_hash(question: str) -> str:
 
 
 def _has_citation(text: str) -> bool:
-    """回答里是否带了来源引用。完整 URL 或站内裸路径（#/articles/5）都算——
-    十二期 review 修正：原来只认 "http"，模型用裸路径引用会被误判"没来源"。"""
-    return "http" in text or "/articles/" in text
+    """回答里是否带了站内来源引用（支持完整 URL 与 BrowserRouter 路径）。"""
+    if not text:
+        return False
+    return any(
+        token in text
+        for token in (
+            "http://",
+            "https://",
+            "/articles/",
+            "/hotspots/",
+            "/prompts/",
+            "/forum/",
+        )
+    )
 
 
 # QA 缓存有效期：个人博客的文章会更新，旧答案 7 天自愈（过期走 LLM 重答 + 覆盖更新）。
@@ -318,11 +349,16 @@ async def send_message_agentic(
                         async for _ in getattr(call, "output_deltas", []):
                             pass
                         error = getattr(call, "error", None)
-                        await queue.put(("tool_result", {
+                        result_payload: dict[str, Any] = {
                             "name": call.tool_name,
                             "ok": error is None,
                             "summary": _summarize_tool_output(call.output) if error is None else str(error)[:80],
-                        }))
+                        }
+                        if error is None:
+                            sag2_trace = _extract_sag2_trace(call.output)
+                            if sag2_trace is not None:
+                                result_payload["sag2_trace"] = sag2_trace
+                        await queue.put(("tool_result", result_payload))
 
                 tasks = [
                     asyncio.create_task(pump_messages()),
@@ -412,9 +448,7 @@ async def send_message_agentic(
 
 
 # ---- 十二期 review 补丁：QA 缓存管理通道 ----
-# 十一期上缓存时漏了管理面——差答案一旦入缓存永久回放，只能手敲 sqlite 清。
-# 管理员（含 AI 助手 call_api 兜底）现在可以列/清/单删。前端不做管理 UI：
-# 量小，AI 助手对话里说"看看/清空 QA 缓存"即可。
+# 管理员可通过后端管理接口列/清/单删 QA 缓存条目（仅管理员 JWT 鉴权）。
 
 @router.get("/qa-cache", dependencies=[Depends(get_current_admin)])
 async def list_qa_cache(

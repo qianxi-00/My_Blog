@@ -8,12 +8,13 @@ from typing import List, Dict, Tuple
 import hashlib
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy import select, update, func
+from sqlalchemy import case, select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from ...core.cache import set_private_no_store
 from ...core.database import get_db
 from ...core.deps import get_current_admin, resolve_optional_user
 from ...core.ratelimit import rate_limit
@@ -25,6 +26,9 @@ from ...models.comment import Comment, CommentLike, CommentReport
 from ...models.hot_topic import HotTopic
 from ...models.user import User
 from ...schemas.comment import (
+    CommentAdminStatsResponse,
+    CommentBatchRequest,
+    CommentBatchResponse,
     CommentCreate,
     CommentTargetCreate,
     AdminReplyCreate,
@@ -581,6 +585,112 @@ async def report_comment(
 
 
 # ========== 管理员接口 ==========
+
+@router.get("/admin/stats", response_model=CommentAdminStatsResponse)
+async def get_comments_admin_stats(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """管理员评论统计摘要（无缓存）"""
+    set_private_no_store(response)
+
+    agg = (
+        await db.execute(
+            select(
+                func.count(Comment.id),
+                func.sum(case((Comment.status == "approved", 1), else_=0)),
+                func.sum(case((Comment.status == "pending", 1), else_=0)),
+                func.sum(case((Comment.is_reported == True, 1), else_=0)),
+            )
+        )
+    ).one()
+
+    return CommentAdminStatsResponse(
+        total=int(agg[0] or 0),
+        approved=int(agg[1] or 0),
+        pending=int(agg[2] or 0),
+        reported=int(agg[3] or 0),
+    )
+
+
+@router.post("/admin/batch", response_model=CommentBatchResponse)
+async def batch_comments_action(
+    payload: CommentBatchRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """管理员批量治理评论（通过 / 删除 / 驳回举报）"""
+    set_private_no_store(response)
+
+    unique_ids = list(dict.fromkeys(int(i) for i in payload.ids if int(i) > 0))
+    if not unique_ids:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
+
+    query = select(Comment).where(Comment.id.in_(unique_ids))
+    if payload.action == "delete":
+        query = query.options(selectinload(Comment.replies))
+    rows = (await db.execute(query)).scalars().all()
+    by_id = {int(c.id): c for c in rows}
+    affected_ids = [i for i in unique_ids if i in by_id]
+    not_found_ids = [i for i in unique_ids if i not in by_id]
+
+    touched_article_ids: set[int] = set()
+    touched_hotspot = False
+
+    if affected_ids:
+        if payload.action == "approve":
+            for cid in affected_ids:
+                c = by_id[cid]
+                c.status = "approved"
+                if c.target_type == "article" and c.article_id:
+                    touched_article_ids.add(int(c.article_id))
+                elif c.target_type == "hotspot":
+                    touched_hotspot = True
+            await db.commit()
+        elif payload.action == "dismiss_reports":
+            await db.execute(
+                update(CommentReport)
+                .where(CommentReport.comment_id.in_(affected_ids))
+                .values(status="processed")
+            )
+            for cid in affected_ids:
+                c = by_id[cid]
+                c.is_reported = False
+                c.report_count = 0
+            await db.commit()
+        elif payload.action == "delete":
+            for cid in affected_ids:
+                c = by_id[cid]
+                if c.target_type == "article" and c.article_id:
+                    touched_article_ids.add(int(c.article_id))
+                elif c.target_type == "hotspot":
+                    touched_hotspot = True
+                await db.delete(c)
+            await db.commit()
+
+        if touched_article_ids:
+            for aid in sorted(touched_article_ids):
+                await _recount_article_comment_count(db, aid)
+            await db.commit()
+
+        if touched_hotspot:
+            await _invalidate_hotspot_caches_if_needed("hotspot")
+
+    labels = {
+        "approve": "审核通过",
+        "delete": "删除",
+        "dismiss_reports": "驳回举报",
+    }
+    return CommentBatchResponse(
+        action=payload.action,
+        affected=len(affected_ids),
+        affected_ids=affected_ids,
+        not_found_ids=not_found_ids,
+        message=f"已批量{labels.get(payload.action, payload.action)} {len(affected_ids)} 条评论",
+    )
+
 
 @router.get("/pending", response_model=List[CommentPendingResponse])
 async def get_pending_comments(

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Outlet, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -7,6 +8,7 @@ import {
   ChevronRight,
   Command,
   CornerDownLeft,
+  Database,
   ExternalLink,
   FilePlus2,
   FileText,
@@ -42,6 +44,7 @@ import {
   extractApiError,
   getAdminPendingSummary,
   PendingSummary,
+  rebuildSag2,
   refreshSiteCache,
 } from '../api/adminOps';
 
@@ -154,6 +157,7 @@ const AdminLayout: React.FC = () => {
   const [paletteQuery, setPaletteQuery] = useState('');
   const [paletteIndex, setPaletteIndex] = useState(0);
   const [refreshingCache, setRefreshingCache] = useState(false);
+  const [rebuildingSag2, setRebuildingSag2] = useState(false);
 
   const createMenuRef = useRef<HTMLDivElement>(null);
   const avatarMenuRef = useRef<HTMLDivElement>(null);
@@ -273,6 +277,21 @@ const AdminLayout: React.FC = () => {
     }
   }, [refreshingCache, showToast]);
 
+  const handleQuickRebuildSag2 = useCallback(async () => {
+    if (rebuildingSag2) return;
+    setRebuildingSag2(true);
+    showToast('正在原子重建 SAG2 知识库索引…', 'info');
+    try {
+      const res = await rebuildSag2();
+      const passages = typeof res.passage_count === 'number' ? `（${res.passage_count.toLocaleString()} 个证据块）` : '';
+      showToast(res.message || `SAG2 知识库已重建完成${passages}`, 'success');
+    } catch (err) {
+      showToast(extractApiError(err, 'SAG2 知识库重建失败'), 'error');
+    } finally {
+      setRebuildingSag2(false);
+    }
+  }, [rebuildingSag2, showToast]);
+
   const commandItems = useMemo<QuickCommandItem[]>(() => {
     const routeCommands: QuickCommandItem[] = SIDEBAR_GROUPS.flatMap((group) =>
       group.items.map((item) => ({
@@ -307,6 +326,24 @@ const AdminLayout: React.FC = () => {
         action: () => navigate('/admin/hotspots/upload'),
       },
       {
+        id: 'action:sag2-rebuild',
+        label: rebuildingSag2 ? '正在重建 SAG2 知识库…' : '重建 SAG2 只读知识库索引',
+        group: '快捷操作',
+        subtitle: 'POST /admin/ops/sag2-rebuild',
+        icon: Database,
+        keywords: ['sag2', '知识库', '索引', '重建', 'rebuild', 'corpus', 'ai', '检索'],
+        action: handleQuickRebuildSag2,
+      },
+      {
+        id: 'action:admin-profile',
+        label: '个人资料与安全设置',
+        group: '快捷操作',
+        subtitle: '/admin/profile',
+        icon: User,
+        keywords: ['个人资料', '头像', '密码', 'profile', 'account', '名片'],
+        action: () => navigate('/admin/profile'),
+      },
+      {
         id: 'action:refresh-cache',
         label: '刷新全站缓存与首页快照',
         group: '快捷操作',
@@ -336,7 +373,7 @@ const AdminLayout: React.FC = () => {
     ];
 
     return [...actionCommands, ...routeCommands];
-  }, [pending, navigate, handleQuickRefreshCache, theme, toggleTheme]);
+  }, [pending, navigate, handleQuickRefreshCache, handleQuickRebuildSag2, rebuildingSag2, theme, toggleTheme]);
 
   const filteredCommands = useMemo(() => {
     const q = paletteQuery.trim().toLowerCase();
@@ -424,18 +461,18 @@ const AdminLayout: React.FC = () => {
                     isCollapsedDesktop ? 'justify-center h-9 px-0' : 'gap-2.5 h-9 px-2.5'
                   } ${
                     active
-                      ? 'bg-sky-50/90 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
+                      ? 'bg-slate-900/[0.055] dark:bg-sky-500/15 text-slate-900 dark:text-sky-200 ring-1 ring-inset ring-slate-900/[0.06] dark:ring-sky-400/20'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {active && (
                     <span
                       aria-hidden
-                      className="absolute left-0 top-1.5 bottom-1.5 w-[2.5px] rounded-r bg-sky-500 dark:bg-sky-400"
+                      className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-sky-600 dark:bg-sky-400"
                     />
                   )}
                   <Icon
-                    className={`w-[17px] h-[17px] shrink-0 transition-colors motion-reduce:transition-none ${
+                    className={`w-[16px] h-[16px] shrink-0 transition-colors motion-reduce:transition-none ${
                       active
                         ? 'text-sky-600 dark:text-sky-400'
                         : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-600 dark:group-hover:text-slate-300'
@@ -466,7 +503,7 @@ const AdminLayout: React.FC = () => {
                     >
                       {item.label}
                       {badgeCount > 0 && (
-                        <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] tabular-nums">
+                        <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] tabular-nums">
                           {badgeCount}
                         </span>
                       )}
@@ -482,13 +519,23 @@ const AdminLayout: React.FC = () => {
   );
 
   const initials = (admin?.display_name?.[0] || admin?.username?.[0] || 'A').toUpperCase();
+  const pendingTargetPath =
+    pending.pending_comments > 0
+      ? '/admin/comments'
+      : pending.pending_prompts > 0
+        ? '/admin/prompts'
+        : pending.pending_forum_reports > 0
+          ? '/admin/forum'
+          : pending.pending_articles > 0
+            ? '/admin/posts'
+            : '/admin';
 
   return (
     <div className="flex min-h-screen bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
       {/* 移动端遮罩 */}
       {mobileDrawerOpen && (
         <div
-          className="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px] z-40 sm:hidden"
+          className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] z-40 sm:hidden"
           onClick={() => setMobileDrawerOpen(false)}
           aria-hidden
         />
@@ -553,7 +600,7 @@ const AdminLayout: React.FC = () => {
 
       {/* 桌面端可折叠侧栏 */}
       <aside
-        className={`hidden sm:flex fixed inset-y-0 left-0 z-30 flex-col bg-white dark:bg-slate-900 border-r border-slate-200/80 dark:border-slate-800 transition-[width] duration-200 motion-reduce:transition-none ${
+        className={`hidden sm:flex fixed inset-y-0 left-0 z-30 flex-col bg-white/95 dark:bg-slate-950/95 border-r border-slate-200/80 dark:border-slate-800/90 transition-[width] duration-200 motion-reduce:transition-none ${
           collapsed ? 'w-[68px]' : 'w-60'
         }`}
       >
@@ -597,7 +644,7 @@ const AdminLayout: React.FC = () => {
 
         {renderSidebarNav(collapsed)}
 
-        {/* 底部折叠开关 + 待办汇总 */}
+        {/* 底部折叠开关 + 待办汇总胶囊 */}
         <div className="p-2.5 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
           {collapsed ? (
             <button
@@ -610,19 +657,29 @@ const AdminLayout: React.FC = () => {
               <PanelLeftOpen className="w-4 h-4" />
             </button>
           ) : (
-            <div className="flex items-center justify-between px-2 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800/50 border border-slate-200/60 dark:border-slate-800">
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <Link
+              to={pendingTargetPath}
+              title={`评论 ${pending.pending_comments} · 投稿 ${pending.pending_articles} · Prompt ${pending.pending_prompts} · 论坛举报 ${pending.pending_forum_reports}`}
+              className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-slate-50/90 dark:bg-slate-900/90 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 border border-slate-200/80 dark:border-slate-800 transition-colors no-underline hover:no-underline"
+            >
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    pending.total_pending > 0 ? 'bg-amber-500' : 'bg-emerald-500'
+                    pending.total_pending > 0 ? 'bg-amber-500 animate-pulse motion-reduce:animate-none' : 'bg-emerald-500'
                   }`}
                 />
                 <span>待处理队列</span>
               </div>
-              <span className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+              <span
+                className={`px-1.5 py-0.5 rounded-md text-[11px] font-semibold tabular-nums ${
+                  pending.total_pending > 0
+                    ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
                 {pending.total_pending}
               </span>
-            </div>
+            </Link>
           )}
         </div>
       </aside>
@@ -634,7 +691,7 @@ const AdminLayout: React.FC = () => {
         }`}
       >
         {/* Topbar */}
-        <header className="h-14 sticky top-0 z-20 bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-3">
+        <header className="h-14 sticky top-0 z-20 bg-white/80 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/90 px-4 sm:px-6 flex items-center justify-between gap-3">
           {/* 左侧：移动端菜单钮 + 面包屑 */}
           <div className="flex items-center gap-2.5 min-w-0">
             <button
@@ -847,10 +904,10 @@ const AdminLayout: React.FC = () => {
         </main>
       </div>
 
-      {/* Cmd+K 快速跳转与命令面板 */}
-      {paletteOpen && (
+      {/* Cmd+K 快速跳转与命令面板（Portal 挂载，永不被裁剪） */}
+      {paletteOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-start justify-center pt-[12vh] px-4"
+          className="fixed inset-0 z-[110] bg-slate-950/55 dark:bg-black/70 backdrop-blur-[3px] flex items-start justify-center pt-[12vh] px-4"
           onClick={() => setPaletteOpen(false)}
           role="dialog"
           aria-modal="true"
@@ -885,7 +942,7 @@ const AdminLayout: React.FC = () => {
                     executeCommand(filteredCommands[paletteIndex]);
                   }
                 }}
-                placeholder="输入页面名称、路径或快捷操作…"
+                placeholder="输入页面名称、路径或快捷操作（如 SAG2 / 个人资料）…"
                 className="flex-1 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
               />
               <button
@@ -897,7 +954,7 @@ const AdminLayout: React.FC = () => {
               </button>
             </div>
 
-            <div className="max-h-80 overflow-y-auto p-2 space-y-0.5">
+            <div className="max-h-80 overflow-y-auto p-2 space-y-0.5 custom-scrollbar">
               {filteredCommands.length === 0 ? (
                 <div className="py-10 text-center text-xs text-slate-400 dark:text-slate-500">
                   没有匹配的页面或快捷操作
@@ -948,7 +1005,8 @@ const AdminLayout: React.FC = () => {
               <span className="tabular-nums">{SIDEBAR_ITEMS.length} 个管理页面</span>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

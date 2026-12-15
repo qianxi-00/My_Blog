@@ -47,6 +47,11 @@ import {
 } from '../api/adminOps';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import {
+  AdminBadge,
+  AdminPageHeader,
+  AdminTabs,
+} from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
 import { UserArticleReviewPanel } from '../components/UserAdminPanels';
 
@@ -163,7 +168,7 @@ const AdminDashboard: React.FC = () => {
   const contentLibraryTotal = articlesTotal + hotspotsTotal;
 
   const pipelineDone = pipelineOverview?.today_counts?.done ?? 0;
-  const pipelineQuota = pipelineOverview?.daily_quota ?? 42;
+  const pipelineQuota = pipelineOverview?.daily_quota ?? 50;
   const pipelineRunning = pipelineOverview?.today_counts?.running ?? 0;
   const pipelinePending = pipelineOverview?.today_counts?.pending ?? 0;
   const pipelineFailed = pipelineOverview?.today_counts?.failed ?? 0;
@@ -217,9 +222,9 @@ const AdminDashboard: React.FC = () => {
     { label: '新建文章', desc: '进入 Markdown 编辑器', to: '/admin/posts/new', icon: FilePlus2 },
     { label: '上传热点', desc: '手动导入或发布热点', to: '/admin/hotspots/upload', icon: Upload },
     { label: '论坛治理', desc: '举报核查与版块管理', to: '/admin/forum', icon: MessagesSquare },
-    { label: '流水线监控', desc: '42/天 高产任务队列', to: '/admin/pipeline', icon: Activity },
-    { label: '运维诊断', desc: '缓存刷新与 SMTP 测试', to: '/admin/ops', icon: Server },
-    { label: '站点设置', desc: '全局元信息与开关', to: '/admin/settings', icon: Settings },
+    { label: '流水线监控', desc: `${pipelineQuota}/天 高产任务队列`, to: '/admin/pipeline', icon: Activity },
+    { label: '运维诊断', desc: 'SAG2 知识库与 SMTP', to: '/admin/ops', icon: Server },
+    { label: '站点设置', desc: '全局元信息与功能开关', to: '/admin/settings', icon: Settings },
   ];
 
   const formattedDate = new Date().toLocaleDateString('zh-CN', {
@@ -231,66 +236,56 @@ const AdminDashboard: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
-      {/* 顶部控制条 */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-            工作台概览
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+      <AdminPageHeader
+        title="工作台概览"
+        subtitle={
+          <>
             欢迎回来，
             <span className="font-medium text-slate-700 dark:text-slate-200">
               {admin?.display_name || admin?.username || '管理员'}
             </span>
             <span className="mx-2 text-slate-300 dark:text-slate-700">·</span>
             <span>{formattedDate}</span>
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {/* 概览 / 用户文章审核 分段切换 */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+          </>
+        }
+        badge={
+          totalPending > 0 ? (
+            <AdminBadge tone="amber" dot>
+              {totalPending} 项待处理
+            </AdminBadge>
+          ) : (
+            <AdminBadge tone="emerald" dot>
+              全部清零
+            </AdminBadge>
+          )
+        }
+        actions={
+          <>
+            <AdminTabs
+              activeId={activeTab}
+              onChange={(id) => setActiveTab(id as DashboardTab)}
+              items={[
+                { id: 'overview', label: '总览视图' },
+                {
+                  id: 'user-articles',
+                  label: '用户文章审核',
+                  count: pendingArticles > 0 ? pendingArticles : undefined,
+                },
+              ]}
+            />
             <button
               type="button"
-              onClick={() => setActiveTab('overview')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
-                activeTab === 'overview'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
+              onClick={() => void fetchData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+              title="刷新数据"
             >
-              总览视图
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">刷新</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('user-articles')}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
-                activeTab === 'user-articles'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              用户文章审核
-              {pendingArticles > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold tabular-nums">
-                  {pendingArticles}
-                </span>
-              )}
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void fetchData(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
-            title="刷新数据"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">刷新</span>
-          </button>
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {activeTab === 'user-articles' ? (
         <UserArticleReviewPanel />

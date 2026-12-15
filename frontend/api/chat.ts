@@ -1,7 +1,26 @@
 /**
- * AI 聊天相关 API
+ * AI 聊天相关 API（前台小魄罗 Agentic-SAG2 只读检索引擎）
  */
 import api from './config';
+import {
+    extractSag2Trace,
+    normalizeSitePath,
+    type Sag2Trace,
+    type Sag2BridgeTerm,
+    type Sag2FinalEvidence,
+    type Sag2Hop1Seed,
+    type Sag2Hop2Discovery,
+} from './agent';
+
+export {
+    extractSag2Trace,
+    normalizeSitePath,
+    type Sag2Trace,
+    type Sag2BridgeTerm,
+    type Sag2FinalEvidence,
+    type Sag2Hop1Seed,
+    type Sag2Hop2Discovery,
+};
 
 export interface ChatMessage {
     id: number;
@@ -48,22 +67,39 @@ export const createChatSession = async (title?: string): Promise<ChatSession> =>
     return response.data;
 };
 
-// （十一期收敛：旧的 /chat/message 非流式与 /message/stream 伪流式端点已下线，
-//  所有对话统一走 /message/agentic 真 SSE——见 streamAgenticChat。）
-
-// 流式发送消息
-// （sendMessageStream 伪流式已下线，随 /chat/message/stream 端点一并移除。）
-
-// ---------- A-RAG 流式对话（SSE：思考 / 工具调用 / 回答） ----------
+// ---------- Agentic-SAG2 流式对话（SSE：思考 / 工具调用 / SAG2 多跳轨迹 / 回答） ----------
 
 export type AgenticEvent =
     | { type: 'reasoning'; content: string }
     | { type: 'text'; content: string }
     | { type: 'tool_start'; name: string; input?: string }
-    | { type: 'tool_result'; name: string; ok: boolean; summary?: string }
+    | { type: 'tool_result'; name: string; ok: boolean; summary?: string; sag2_trace?: Sag2Trace | null; result?: any }
+    | { type: 'sag2_trace'; trace: Sag2Trace }
     | { type: 'evidence_warning'; message: string }
-    | { type: 'done'; session_id?: string; cached?: boolean }
+    | { type: 'done'; session_id?: string; cached?: boolean; sag2_traces?: Sag2Trace[] }
     | { type: 'error'; message: string };
+
+const parseChatSSEBlock = (block: string): { eventType: string; data: Record<string, any> } | null => {
+    let eventType = '';
+    const dataLines: string[] = [];
+    for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) {
+            eventType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+            dataLines.push(line.slice(5).trim());
+        }
+    }
+    if (!eventType) return null;
+
+    const dataRaw = dataLines.join('\n');
+    let data: Record<string, any> = {};
+    try {
+        data = dataRaw ? JSON.parse(dataRaw) : {};
+    } catch {
+        data = { content: dataRaw };
+    }
+    return { eventType, data };
+};
 
 export const streamAgenticChat = async (
     sessionId: string,
@@ -98,57 +134,92 @@ export const streamAgenticChat = async (
     const decoder = new TextDecoder();
     let buffer = '';
 
+    const emitBlock = (block: string) => {
+        const parsed = parseChatSSEBlock(block);
+        if (!parsed) return;
+        const { eventType, data } = parsed;
+
+        switch (eventType) {
+            case 'reasoning':
+            case 'thinking':
+                onEvent({ type: 'reasoning', content: data.content || '' });
+                break;
+            case 'text':
+                onEvent({ type: 'text', content: data.content || '' });
+                break;
+            case 'tool_start':
+                onEvent({
+                    type: 'tool_start',
+                    name: data.name || 'tool',
+                    input: typeof data.input === 'string' ? data.input : (data.arguments || undefined),
+                });
+                break;
+            case 'tool_result': {
+                const trace = extractSag2Trace(data);
+                onEvent({
+                    type: 'tool_result',
+                    name: data.name || 'tool',
+                    ok: data.ok !== false,
+                    summary: data.summary,
+                    sag2_trace: trace,
+                    result: data.result,
+                });
+                if (trace) {
+                    onEvent({ type: 'sag2_trace', trace });
+                }
+                break;
+            }
+            case 'sag2_trace': {
+                const trace = extractSag2Trace(data);
+                if (trace) {
+                    onEvent({ type: 'sag2_trace', trace });
+                }
+                break;
+            }
+            case 'evidence_warning':
+                onEvent({ type: 'evidence_warning', message: data.message || '' });
+                break;
+            case 'done': {
+                const traces: Sag2Trace[] = [];
+                if (Array.isArray(data.sag2_traces)) {
+                    for (const item of data.sag2_traces) {
+                        const t = extractSag2Trace(item);
+                        if (t) traces.push(t);
+                    }
+                } else {
+                    const single = extractSag2Trace(data);
+                    if (single) traces.push(single);
+                }
+                onEvent({
+                    type: 'done',
+                    session_id: data.session_id,
+                    cached: data.cached,
+                    sag2_traces: traces.length ? traces : undefined,
+                });
+                break;
+            }
+            case 'error':
+                onEvent({ type: 'error', message: data.message || 'Agentic-SAG2 服务暂时不可用' });
+                break;
+        }
+    };
+
     while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
 
-        // SSE 帧以空行分隔：event: <type>\ndata: <json>\n\n
         let sep = buffer.indexOf('\n\n');
         while (sep !== -1) {
             const block = buffer.slice(0, sep);
             buffer = buffer.slice(sep + 2);
             sep = buffer.indexOf('\n\n');
-
-            let eventType = '';
-            let dataRaw = '';
-            for (const line of block.split('\n')) {
-                if (line.startsWith('event: ')) eventType = line.slice(7).trim();
-                else if (line.startsWith('data: ')) dataRaw = line.slice(6);
-            }
-            if (!eventType) continue;
-
-            let data: Record<string, any> = {};
-            try {
-                data = dataRaw ? JSON.parse(dataRaw) : {};
-            } catch {
-                data = {};
-            }
-
-            switch (eventType) {
-                case 'reasoning':
-                    onEvent({ type: 'reasoning', content: data.content || '' });
-                    break;
-                case 'text':
-                    onEvent({ type: 'text', content: data.content || '' });
-                    break;
-                case 'tool_start':
-                    onEvent({ type: 'tool_start', name: data.name || 'tool', input: data.input });
-                    break;
-                case 'tool_result':
-                    onEvent({ type: 'tool_result', name: data.name || 'tool', ok: !!data.ok, summary: data.summary });
-                    break;
-                case 'evidence_warning':
-                    onEvent({ type: 'evidence_warning', message: data.message || '' });
-                    break;
-                case 'done':
-                    onEvent({ type: 'done', session_id: data.session_id });
-                    break;
-                case 'error':
-                    onEvent({ type: 'error', message: data.message || 'A-RAG 服务暂时不可用' });
-                    break;
-            }
+            emitBlock(block);
         }
+    }
+
+    if (buffer.trim()) {
+        emitBlock(buffer);
     }
 };
 

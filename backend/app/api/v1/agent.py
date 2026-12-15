@@ -1,7 +1,9 @@
 """
-管理后台 AI Agent API
+管理后台只读 AI Agentic-SAG2 工作台 API
+所有路由严格强制 Depends(get_current_admin) 管理员鉴权。
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -10,25 +12,25 @@ from typing import AsyncGenerator, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ...core.database import get_db
 from ...core.deps import get_current_admin, security
 from ...models.admin import Admin
-from ...models.agent import AgentSession, AgentMessage
+from ...models.agent import AgentMessage, AgentSession
 from ...schemas.agent import (
     AgentChatRequest,
+    AgentMessageResponse,
     AgentSessionRename,
     AgentSessionResponse,
     AgentSessionWithMessages,
-    AgentMessageResponse,
 )
+from ...services.agent import AgentService
+from ...services.agent.service import check_sandbox_health
 
 logger = logging.getLogger(__name__)
-from ...services.agent import AgentService
-
 router = APIRouter()
 
 
@@ -37,30 +39,50 @@ def _sse_event(event_type: str, data: dict) -> str:
     return f"event: {event_type}\ndata: {payload}\n\n"
 
 
+def _ensure_session_access(session: AgentSession, current_admin: Admin) -> None:
+    """校验管理员对会话的访问权限（超级管理员可看全部，若有 admin_id 归属列则校验归属）。"""
+    owner_id = getattr(session, "admin_id", None)
+    if owner_id is not None and current_admin.role != "super_admin":
+        if int(owner_id) != int(current_admin.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="无权访问该会话",
+            )
+
+
+@router.get("/status")
+async def get_agent_status(
+    current_admin: Admin = Depends(get_current_admin),
+):
+    """获取后台只读 Agent 沙箱与 SAG2 语料状态（仅管理员）。"""
+    _ = current_admin
+    sandbox = await check_sandbox_health()
+    corpus: dict = {}
+    try:
+        from ...services.sag2 import sag2_retriever
+
+        corpus = await asyncio.to_thread(sag2_retriever.get_sag2_status)
+    except Exception as exc:  # noqa: BLE001
+        corpus = {"ready": False, "error": str(exc)}
+
+    return {
+        "read_only": True,
+        "mode": "sandbox" if sandbox.get("reachable") else "fallback",
+        "sandbox": sandbox,
+        "corpus": corpus,
+    }
+
+
 @router.post("/chat")
 async def chat_with_agent(
     request: AgentChatRequest,
     db: AsyncSession = Depends(get_db),
     current_admin: Admin = Depends(get_current_admin),
-    credentials: HTTPAuthorizationCredentials = Depends(security),
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ):
-    """Agent 聊天（SSE）"""
-    _ = current_admin
-
-    if request.session_id:
-        result = await db.execute(
-            select(AgentSession)
-            .options(selectinload(AgentSession.messages))
-            .where(AgentSession.id == request.session_id)
-        )
-        session = result.scalar_one_or_none()
-        if not session:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="会话不存在",
-            )
-    # 会话 id 提前取成局部变量：生成器跑的过程中 session 对象可能因 commit/rollback
-    # 而 expire/close，届时再读 `session.id` 会抛 "not bound to a Session"（2026-09-30 线上实踩）
+    """后台只读 Agentic-SAG2 聊天（SSE）"""
+    # 会话 id 与 admin role 提前取成局部变量：生成器执行期间 commit/rollback
+    # 会 expire ORM 对象，届时访问属性会触发 detached refresh 异常。
     session_id: str
     if request.session_id:
         result = await db.execute(
@@ -74,6 +96,7 @@ async def chat_with_agent(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="会话不存在",
             )
+        _ensure_session_access(session, current_admin)
         session_id = session.id
     else:
         session = AgentSession(title="新对话")
@@ -87,19 +110,14 @@ async def chat_with_agent(
         .where(AgentMessage.session_id == session_id)
         .order_by(AgentMessage.created_at.asc())
     )
-    history_messages = history_result.scalars().all()
+    history_messages = list(history_result.scalars().all())
 
     service = AgentService()
     token = credentials.credentials if credentials else ""
-
-    # 同样地：admin 的 role 也要提前取出。生成器跑起来之后依赖的 db session
-    # 已经 rollback+close 了，那时再读 current_admin.role 会抛
-    # "Instance <User> is not bound to a Session"（与 session.id 同一个坑）
     admin_role = current_admin.role
 
     async def generate() -> AsyncGenerator[str, None]:
         try:
-            yield _sse_event("ready", {"session_id": session_id})
             async for event in service.chat_stream(
                 db=db,
                 session=session,
@@ -110,8 +128,6 @@ async def chat_with_agent(
             ):
                 yield _sse_event(event["type"], event["data"])
         except Exception as exc:
-            # 必须打日志：异常被转成 SSE 事件返回后，日志里什么都没有，
-            # 线上出问题时只能靠前端那行错误文本反推（2026-09-30 实踩）
             logger.exception("agent chat 流式失败 session_id=%s", session_id)
             await db.rollback()
             yield _sse_event("error", {"message": str(exc)})
@@ -134,12 +150,10 @@ async def get_sessions(
     db: AsyncSession = Depends(get_db),
     current_admin: Admin = Depends(get_current_admin),
 ):
-    """获取 Agent 会话列表（2026-09-30 加 keyword 搜索与 message_count）"""
+    """获取 Agent 会话列表"""
     _ = current_admin
     limit = max(1, min(limit, 500))
 
-    # 消息数用标量子查询取，不做 outerjoin + group_by：
-    # 同时 select 整个 ORM 实体又 group_by 主键，SQLAlchemy 2.0 编译不过（500）。
     count_sq = (
         select(func.count(AgentMessage.id))
         .where(AgentMessage.session_id == AgentSession.id)
@@ -172,7 +186,6 @@ async def get_session_detail(
     current_admin: Admin = Depends(get_current_admin),
 ):
     """获取 Agent 会话详情"""
-    _ = current_admin
     result = await db.execute(
         select(AgentSession)
         .options(selectinload(AgentSession.messages))
@@ -185,6 +198,7 @@ async def get_session_detail(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="会话不存在",
         )
+    _ensure_session_access(session, current_admin)
 
     return AgentSessionWithMessages(
         id=session.id,
@@ -202,8 +216,7 @@ async def rename_session(
     db: AsyncSession = Depends(get_db),
     current_admin: Admin = Depends(get_current_admin),
 ):
-    """重命名会话（2026-09-30 补：Cherry Studio 式界面需要能改会话名）"""
-    _ = current_admin
+    """重命名会话"""
     result = await db.execute(select(AgentSession).where(AgentSession.id == session_id))
     session = result.scalar_one_or_none()
 
@@ -212,6 +225,7 @@ async def rename_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="会话不存在",
         )
+    _ensure_session_access(session, current_admin)
 
     session.title = payload.title.strip()[:100]
     session.updated_at = datetime.now()
@@ -227,7 +241,6 @@ async def delete_session(
     current_admin: Admin = Depends(get_current_admin),
 ):
     """删除 Agent 会话"""
-    _ = current_admin
     result = await db.execute(select(AgentSession).where(AgentSession.id == session_id))
     session = result.scalar_one_or_none()
 
@@ -236,6 +249,7 @@ async def delete_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="会话不存在",
         )
+    _ensure_session_access(session, current_admin)
 
     await db.delete(session)
     await db.commit()

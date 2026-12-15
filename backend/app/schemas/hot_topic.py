@@ -238,3 +238,41 @@ class HotFetchJobResponse(BaseModel):
 
 class HotTopicPublishRequest(BaseModel):
     published_at: Optional[datetime] = None
+
+
+class HotTopicDomainCount(BaseModel):
+    domain: str
+    count: int
+
+
+class HotTopicSeriesCount(BaseModel):
+    slug: str
+    title: str
+    count: int
+
+
+class HotTopicAdminStatsResponse(BaseModel):
+    total: int = 0
+    published: int = 0
+    draft: int = 0
+    hidden: int = 0
+    today_published: int = 0
+    curriculum_count: int = 0
+    avg_review_score: Optional[float] = None
+    categories: List[HotTopicFacetCount] = Field(default_factory=list)
+    source_domains: List[HotTopicDomainCount] = Field(default_factory=list)
+    series: List[HotTopicSeriesCount] = Field(default_factory=list)
+
+
+class HotTopicBatchRequest(BaseModel):
+    ids: List[int] = Field(..., min_length=1, max_length=200)
+    action: str = Field(..., pattern="^(publish|hide|draft|delete)$")
+
+
+class HotTopicBatchResponse(BaseModel):
+    action: str
+    affected: int
+    affected_ids: List[int] = Field(default_factory=list)
+    not_found_ids: List[int] = Field(default_factory=list)
+    message: str
+
