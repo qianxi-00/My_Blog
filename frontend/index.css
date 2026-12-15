@@ -705,8 +705,9 @@ html {
 
 /* 预渲染内联 Mermaid SVG 容器 */
 .prerendered-article .mermaid-chart-container {
+  position: relative;
   margin: 1.75rem 0;
-  padding: 1.25rem;
+  padding: 2.75rem 1.25rem 1.25rem;
   border-radius: 1rem;
   background-color: #ffffff;
   border: 1px solid #e2e8f0;
@@ -724,6 +725,95 @@ html {
 .prerendered-article svg.bm-mermaid-svg {
   max-width: 100%;
   height: auto;
+}
+
+/* 文章图片与 Mermaid 流程图放大查看按钮 */
+.media-zoom-wrap {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.prerendered-article figure .media-zoom-wrap,
+.prerendered-article p > .media-zoom-wrap:only-child {
+  display: block;
+}
+
+.media-zoom-diagram {
+  position: relative;
+  cursor: zoom-in;
+}
+
+.media-zoom-btn {
+  position: absolute;
+  top: 0.625rem;
+  right: 0.625rem;
+  z-index: 10;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.3rem 0.65rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background-color: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.18);
+  cursor: zoom-in;
+  opacity: 0.88;
+  transition: opacity 160ms ease, background-color 160ms ease, transform 160ms ease, border-color 160ms ease;
+}
+
+.media-zoom-btn:hover,
+.media-zoom-btn:focus-visible,
+.media-zoom-wrap:hover .media-zoom-btn,
+.media-zoom-diagram:hover .media-zoom-btn {
+  opacity: 1;
+  background-color: rgba(15, 23, 42, 0.92);
+  border-color: rgba(56, 189, 248, 0.65);
+  transform: translateY(-1px);
+}
+
+.media-zoom-btn--diagram {
+  background-color: rgba(248, 250, 252, 0.94);
+  color: #334155;
+  border-color: #cbd5e1;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+.media-zoom-btn--diagram:hover,
+.media-zoom-btn--diagram:focus-visible,
+.media-zoom-diagram:hover .media-zoom-btn--diagram {
+  background-color: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+.dark .media-zoom-btn--diagram {
+  background-color: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  border-color: #475569;
+}
+
+.dark .media-zoom-btn--diagram:hover,
+.dark .media-zoom-btn--diagram:focus-visible,
+.dark .media-zoom-diagram:hover .media-zoom-btn--diagram {
+  background-color: #38bdf8;
+  color: #0f172a;
+  border-color: #38bdf8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .media-zoom-btn {
+    transition: none !important;
+    transform: none !important;
+  }
 }
 
 /* KaTeX 块级公式横向防溢出：内层 .katex-display 保持 visible，消除短公式/编号公式常驻滚动条；超宽矩阵由外层 wrapper 平滑滚动 */

@@ -142,4 +142,66 @@ describe('PreRenderedArticle', () => {
     await act(async () => root.unmount());
     container.remove();
   });
+
+  it('injects visible zoom buttons on images and Mermaid SVGs and opens zoomable MediaLightbox', async () => {
+    const html = `
+      <figure><img src="https://example.com/demo.svg" alt="闭环架构图" /></figure>
+      <div class="mermaid-chart-container"><svg class="bm-mermaid-svg" viewBox="0 0 1200 140"><defs><marker id="bm-d1-arrow"></marker></defs><path marker-end="url(#bm-d1-arrow)" /><text>10Hz 闭环</text></svg></div>
+    `;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    await act(async () => {
+      root.render(React.createElement(PreRenderedArticle, { html }));
+    });
+
+    const imgZoomBtn = container.querySelector<HTMLButtonElement>('[data-media-zoom="img"]');
+    const svgZoomBtn = container.querySelector<HTMLButtonElement>('[data-media-zoom="svg"]');
+    expect(imgZoomBtn).not.toBeNull();
+    expect(svgZoomBtn).not.toBeNull();
+
+    // 点击 Mermaid 图表「放大查看」按钮 -> 弹出灯箱且 SVG id 加上 lb- 前缀防冲突
+    await act(async () => {
+      svgZoomBtn?.click();
+    });
+
+    const svgDialog = document.body.querySelector<HTMLElement>('[data-testid="media-lightbox"]');
+    expect(svgDialog).not.toBeNull();
+    expect(svgDialog?.querySelector('svg #lb-bm-d1-arrow')).not.toBeNull();
+
+    // 测试灯箱放大/缩小按钮
+    const zoomInBtn = svgDialog?.querySelector<HTMLButtonElement>('button[aria-label="放大"]');
+    const resetBtn = svgDialog?.querySelector<HTMLButtonElement>('button[aria-label="重置缩放"]');
+    const beforePct = resetBtn?.textContent;
+    await act(async () => {
+      zoomInBtn?.click();
+    });
+    expect(resetBtn?.textContent).not.toBe(beforePct);
+
+    // 按 ESC 关闭灯箱
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(document.body.querySelector('[data-testid="media-lightbox"]')).toBeNull();
+
+    // 点击图片「放大」按钮 -> 弹出图片灯箱
+    await act(async () => {
+      imgZoomBtn?.click();
+    });
+    const imgDialog = document.body.querySelector<HTMLElement>('[data-testid="media-lightbox"]');
+    expect(imgDialog).not.toBeNull();
+    expect(imgDialog?.querySelector('img')?.getAttribute('src')).toBe('https://example.com/demo.svg');
+
+    // 点击关闭按钮关闭
+    const closeBtn = imgDialog?.querySelector<HTMLButtonElement>('button[aria-label="关闭预览"]');
+    await act(async () => {
+      closeBtn?.click();
+    });
+    expect(document.body.querySelector('[data-testid="media-lightbox"]')).toBeNull();
+
+    await act(async () => root.unmount());
+    container.remove();
+  });
 });

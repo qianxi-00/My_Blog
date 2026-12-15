@@ -1,6 +1,7 @@
 import React, { ReactNode, Suspense, useState } from 'react';
 import XmindViewer from './XmindViewer';
 import { Icons } from './Icons';
+import MediaLightbox from './MediaLightbox';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import {
   buildHeadingIdFromText,
@@ -13,6 +14,52 @@ import {
 // 走 lazyWithRetry：图表 chunk 拉取失败（链路抖动）时重试一次再放弃，
 // 否则一个 mermaid chunk 失败就会把整篇文章页打成「页面出错了」。
 const MermaidChart = lazyWithRetry(() => import('./MermaidChart'));
+
+/** 可放大查看的正文图片（右上角常驻轻量「放大」按钮 + 点击打开缩放/拖拽灯箱） */
+const ZoomableMarkdownImage: React.FC<{ src?: string; alt?: string; imgProps: Record<string, any> }> = ({
+  src,
+  alt,
+  imgProps,
+}) => {
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <figure className="my-8">
+        <div className="media-zoom-wrap block rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 group">
+          <img
+            src={src}
+            alt={alt}
+            loading={imgProps.loading || 'lazy'}
+            onClick={() => src && setOpen(true)}
+            className="w-full h-auto bg-slate-100 dark:bg-slate-800 cursor-zoom-in"
+            {...imgProps}
+          />
+          {src && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(true);
+              }}
+              aria-label="放大查看图片"
+              title="放大查看图片"
+              data-media-zoom="img"
+              className="media-zoom-btn"
+            >
+              <Icons.ZoomIn className="w-3.5 h-3.5" />
+              <span>放大</span>
+            </button>
+          )}
+        </div>
+        {alt && <figcaption className="text-center text-sm text-slate-500 mt-2">{alt}</figcaption>}
+      </figure>
+      {open && src && (
+        <MediaLightbox item={{ type: 'image', src, alt: alt || '' }} onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+};
 
 /** 十三期：代码块复制按钮（带"已复制"反馈，Linear 风格纯 Lucide 图标） */
 const CodeCopyButton = ({ text }: { text: string }) => {
@@ -196,7 +243,7 @@ export const createMarkdownComponents = () => {
       return <>{children}</>;
     },
 
-    // 图片/视频 - 添加圆角和边框，拦截视频格式
+    // 图片/视频 - 添加圆角、边框、右上角放大按钮与灯箱预览，拦截视频格式
     img: ({ src, alt, ...props }: any) => {
       if (isVideoUrl(src)) {
         return (
@@ -215,20 +262,7 @@ export const createMarkdownComponents = () => {
         );
       }
 
-      return (
-        <figure className="my-8">
-          <div className="rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800">
-            <img
-              src={src}
-              alt={alt}
-              loading={props.loading || 'lazy'}
-              className="w-full h-auto bg-slate-100 dark:bg-slate-800"
-              {...props}
-            />
-          </div>
-          {alt && <figcaption className="text-center text-sm text-slate-500 mt-2">{alt}</figcaption>}
-        </figure>
-      );
+      return <ZoomableMarkdownImage src={src} alt={alt} imgProps={props} />;
     },
 
     video: ({ children, className = '', ...props }: any) => {

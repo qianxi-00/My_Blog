@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { copyToClipboard } from '../utils/helpers';
+import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 
 export interface PreRenderedArticleProps {
   /** 发布期经服务端预渲染并严格消毒的静态 HTML（含 KaTeX / 代码高亮 / 内联 Mermaid SVG） */
@@ -19,24 +20,38 @@ const LANGUAGE_BADGES: Record<string, string> = {
   shell: '🖥️',
 };
 
+const ZOOM_ICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="11" y1="8" x2="11" y2="14"/><line x1="8" y1="11" x2="14" y2="11"/></svg>';
+
+const createZoomButton = (kind: 'img' | 'svg', label: string): HTMLButtonElement => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = kind === 'svg' ? 'media-zoom-btn media-zoom-btn--diagram' : 'media-zoom-btn';
+  btn.setAttribute('data-media-zoom', kind);
+  btn.setAttribute('aria-label', label);
+  btn.setAttribute('title', label);
+  btn.innerHTML = `${ZOOM_ICON_SVG}<span>${kind === 'svg' ? '放大查看' : '放大'}</span>`;
+  return btn;
+};
+
 /**
  * 方案 A 零解析器阅读组件：
  * - 零依赖 react-markdown / remark-* / rehype-* / mermaid；
  * - 直接挂载发布期预渲染 HTML/SVG；
- * - 事件委托处理代码块复制与图片灯箱缩放；
+ * - 事件委托处理代码块复制、图片与 Mermaid 矢量图放大灯箱（支持滚轮缩放与拖拽平移）；
  * - 仅当 HTML 中确实存在 `.mermaid-fallback[data-mermaid]` 兜底节点时，
  *   才按需动态 import MermaidChart 渲染该图表。
  */
 const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className = '' }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [lightboxSrc, setLightboxSrc] = useState<{ src: string; alt: string } | null>(null);
+  const [lightboxItem, setLightboxItem] = useState<MediaLightboxItem | null>(null);
 
-  // 增强预渲染 DOM：代码块复制条、图片懒加载属性、仅在存在 fallback 节点时动态水合 Mermaid
+  // 增强预渲染 DOM：图片/Mermaid 放大按钮、代码块复制条、仅在存在 fallback 节点时动态水合 Mermaid
   useEffect(() => {
     const rootEl = containerRef.current;
     if (!rootEl) return;
 
-    // 1) 为所有图片补齐 decoding/loading 与点击放大提示
+    // 1) 为所有正文图片补齐 decoding/loading、点击放大提示与右上角「放大」按钮
     const imgs = rootEl.querySelectorAll<HTMLImageElement>('img');
     imgs.forEach((img, idx) => {
       if (!img.getAttribute('loading')) {
@@ -45,10 +60,39 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       if (!img.getAttribute('decoding')) {
         img.setAttribute('decoding', 'async');
       }
+      if (img.classList.contains('no-lightbox') || img.dataset.zoomEnhanced === '1') return;
+
       img.classList.add('cursor-zoom-in');
+      img.dataset.zoomEnhanced = '1';
+
+      const parent = img.parentElement;
+      if (parent && parent.classList.contains('media-zoom-wrap')) {
+        if (!parent.querySelector('[data-media-zoom="img"]')) {
+          parent.appendChild(createZoomButton('img', '放大查看图片'));
+        }
+        return;
+      }
+
+      const wrap = document.createElement('span');
+      wrap.className = 'media-zoom-wrap';
+      img.parentNode?.insertBefore(wrap, img);
+      wrap.appendChild(img);
+      wrap.appendChild(createZoomButton('img', '放大查看图片'));
     });
 
-    // 2) 为未自带复制按钮的 <pre><code> 注入轻量顶部栏（复制动作走下方事件委托）
+    // 2) 为预渲染的内联 Mermaid SVG 容器注入右上角「放大查看」按钮（点击图表本身或按钮均可缩放查看）
+    const mermaidContainers = rootEl.querySelectorAll<HTMLElement>('.mermaid-chart-container');
+    mermaidContainers.forEach((box) => {
+      if (box.dataset.zoomEnhanced === '1') return;
+      if (!box.querySelector('svg')) return;
+      box.dataset.zoomEnhanced = '1';
+      box.classList.add('media-zoom-diagram');
+      if (!box.querySelector('[data-media-zoom="svg"]')) {
+        box.appendChild(createZoomButton('svg', '放大查看图表'));
+      }
+    });
+
+    // 3) 为未自带复制按钮的 <pre><code> 注入轻量顶部栏（复制动作走下方事件委托）
     const preBlocks = rootEl.querySelectorAll<HTMLPreElement>('pre');
     preBlocks.forEach((pre) => {
       if (pre.dataset.codeEnhanced === '1') return;
@@ -95,7 +139,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       wrapper.append(header, pre);
     });
 
-    // 3) 仅当存在 .mermaid-fallback[data-mermaid] 时才按需动态加载 MermaidChart
+    // 4) 仅当存在 .mermaid-fallback[data-mermaid] 时才按需动态加载 MermaidChart
     const fallbackNodes = Array.from(
       rootEl.querySelectorAll<HTMLElement>('.mermaid-fallback[data-mermaid]'),
     );
@@ -137,18 +181,10 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
     };
   }, [html]);
 
-  // ESC 关闭灯箱
-  useEffect(() => {
-    if (!lightboxSrc) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setLightboxSrc(null);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxSrc]);
+  const renderedHtml = useMemo(() => ({ __html: html }), [html]);
 
-  // 事件委托：代码块复制 + 图片点击灯箱
-  const handleContainerClick = async (event: React.MouseEvent<HTMLDivElement>) => {
+  // 事件委托：代码块复制 + 图片/Mermaid 图表放大灯箱
+  const handleContainerClick = useCallback(async (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (!target) return;
 
@@ -177,11 +213,50 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       return;
     }
 
-    const imgEl = target.closest<HTMLImageElement>('img');
-    if (imgEl && imgEl.src && !imgEl.classList.contains('no-lightbox')) {
-      setLightboxSrc({ src: imgEl.currentSrc || imgEl.src, alt: imgEl.alt || '' });
+    // 显式点击「放大 / 放大查看」按钮
+    const zoomBtn = target.closest<HTMLButtonElement>('[data-media-zoom]');
+    if (zoomBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const kind = zoomBtn.getAttribute('data-media-zoom');
+      if (kind === 'img') {
+        const wrap = zoomBtn.closest('.media-zoom-wrap');
+        const imgEl = wrap?.querySelector<HTMLImageElement>('img');
+        const imgSrc = imgEl?.currentSrc || imgEl?.src || imgEl?.getAttribute('src') || '';
+        if (imgEl && imgSrc) {
+          setLightboxItem({ type: 'image', src: imgSrc, alt: imgEl.alt || '' });
+        }
+        return;
+      }
+      if (kind === 'svg') {
+        const box = zoomBtn.closest<HTMLElement>('.mermaid-chart-container');
+        const svgEl = box?.querySelector<SVGSVGElement>('svg');
+        if (svgEl) {
+          const serialized = serializeSvgForLightbox(svgEl);
+          setLightboxItem({ type: 'svg', title: '流程图 / 架构图预览', ...serialized });
+        }
+        return;
+      }
     }
-  };
+
+    // 直接点击图片也可打开灯箱
+    const imgEl = target.closest<HTMLImageElement>('img');
+    const directImgSrc = imgEl?.currentSrc || imgEl?.src || imgEl?.getAttribute('src') || '';
+    if (imgEl && directImgSrc && !imgEl.classList.contains('no-lightbox')) {
+      setLightboxItem({ type: 'image', src: directImgSrc, alt: imgEl.alt || '' });
+      return;
+    }
+
+    // 直接点击预渲染 Mermaid 容器内的图表也可打开灯箱（fallback 内的由 MermaidChart 自行处理）
+    const mermaidBox = target.closest<HTMLElement>('.mermaid-chart-container');
+    if (mermaidBox && !mermaidBox.closest('.mermaid-fallback')) {
+      const svgEl = mermaidBox.querySelector<SVGSVGElement>('svg');
+      if (svgEl) {
+        const serialized = serializeSvgForLightbox(svgEl);
+        setLightboxItem({ type: 'svg', title: '流程图 / 架构图预览', ...serialized });
+      }
+    }
+  }, []);
 
   return (
     <>
@@ -189,37 +264,10 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
         ref={containerRef}
         onClick={handleContainerClick}
         className={`prerendered-article prose prose-slate dark:prose-invert max-w-none ${className}`.trim()}
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={renderedHtml}
       />
 
-      {lightboxSrc && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={lightboxSrc.alt || '图片预览'}
-          onClick={() => setLightboxSrc(null)}
-          className="fixed inset-0 z-[100] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8 cursor-zoom-out"
-        >
-          <div className="relative max-w-6xl max-h-[90vh] flex flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setLightboxSrc(null)}
-              aria-label="关闭预览"
-              className="self-end px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
-            >
-              关闭 (ESC)
-            </button>
-            <img
-              src={lightboxSrc.src}
-              alt={lightboxSrc.alt}
-              className="max-w-full max-h-[80vh] object-contain rounded-xl shadow-2xl bg-white dark:bg-slate-900"
-            />
-            {lightboxSrc.alt && (
-              <p className="text-xs sm:text-sm text-slate-200 text-center max-w-2xl">{lightboxSrc.alt}</p>
-            )}
-          </div>
-        </div>
-      )}
+      <MediaLightbox item={lightboxItem} onClose={() => setLightboxItem(null)} />
     </>
   );
 };
