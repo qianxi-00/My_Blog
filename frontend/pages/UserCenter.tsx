@@ -8,8 +8,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Bookmark,
+  Bot,
   Camera,
   CheckCircle2,
+  Cloud,
   ExternalLink,
   Eye,
   FileText,
@@ -19,6 +21,8 @@ import {
   Mail,
   MessageSquare,
   PenLine,
+  Play,
+  RefreshCw,
   Save,
   Shield,
   Sparkles,
@@ -33,6 +37,12 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import { useAuth, UserSession } from '../contexts/AuthContext';
 import { normalizeSitePath } from '../api/agent';
+import {
+  MyChatSessionItem,
+  deleteChatSession,
+  getMyChatSessions,
+} from '../api/chat';
+import { formatCompactTokens } from '../components/chat/ChatComposerExtras';
 import {
   BookmarkItem,
   BookmarkTargetType,
@@ -61,7 +71,7 @@ import {
 } from '../api/users';
 import { errorText } from '../utils/errors';
 
-type WorkspaceTab = 'articles' | 'threads' | 'collections' | 'prompts' | 'profile' | 'security';
+type WorkspaceTab = 'articles' | 'threads' | 'collections' | 'prompts' | 'ai-chats' | 'profile' | 'security';
 type ArticleFilterTab = 'all' | UserArticleStatus;
 type BookmarkFilter = 'all' | BookmarkTargetType;
 
@@ -70,6 +80,7 @@ const WORKSPACE_TABS: Array<{ id: WorkspaceTab; label: string; icon: React.React
   { id: 'threads', label: '我的帖子', icon: <MessageSquare className="w-4 h-4" /> },
   { id: 'collections', label: '收藏与点赞', icon: <Bookmark className="w-4 h-4" /> },
   { id: 'prompts', label: '我的 Prompt', icon: <Sparkles className="w-4 h-4" /> },
+  { id: 'ai-chats', label: 'AI 对话', icon: <Bot className="w-4 h-4" /> },
   { id: 'profile', label: '个人资料', icon: <UserIcon className="w-4 h-4" /> },
   { id: 'security', label: '账号与安全', icon: <Shield className="w-4 h-4" /> },
 ];
@@ -353,6 +364,7 @@ const UserCenter: React.FC = () => {
         {activeTab === 'threads' && <ThreadsTab onAuthError={handleAuthError} />}
         {activeTab === 'collections' && <CollectionsTab onAuthError={handleAuthError} />}
         {activeTab === 'prompts' && <PromptsTab onAuthError={handleAuthError} />}
+        {activeTab === 'ai-chats' && <AiChatsTab onAuthError={handleAuthError} />}
         {activeTab === 'profile' && (
           <ProfileTab user={user} onAuthError={handleAuthError} onSaved={refreshAdmin} />
         )}
@@ -1774,6 +1786,193 @@ const SecurityTab: React.FC<{
           </div>
         </form>
       </div>
+    </div>
+  );
+};
+
+/* ============================================================================
+ * Tab 5: 我的 AI 对话（云端永久同步，一键唤醒小魄罗续聊）
+ * ========================================================================== */
+const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthError }) => {
+  const { showToast } = useToast();
+  const { confirm, confirmDialog } = useConfirm();
+  const [sessions, setSessions] = useState<MyChatSessionItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const fetchSessions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await getMyChatSessions();
+      setSessions(Array.isArray(data) ? data : []);
+    } catch (error: any) {
+      if (!onAuthError(error)) {
+        showToast(errorText(error, '加载同步对话失败'), 'error');
+        setSessions([]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [onAuthError, showToast]);
+
+  useEffect(() => {
+    void fetchSessions();
+  }, [fetchSessions]);
+
+  const handleResume = (session: MyChatSessionItem) => {
+    window.dispatchEvent(
+      new CustomEvent('poro-open-session', { detail: { sessionId: session.id } })
+    );
+    showToast(`已在小魄罗中恢复「${session.title || '未命名对话'}」`, 'success');
+  };
+
+  const handleDelete = async (session: MyChatSessionItem) => {
+    const ok = await confirm({
+      title: '删除同步 AI 对话',
+      message: `确定要删除「${session.title || '未命名对话'}」吗？删除后跨设备历史记录将一并移除且无法恢复。`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
+    setDeletingId(session.id);
+    try {
+      await deleteChatSession(session.id);
+      setSessions((prev) => prev.filter((item) => item.id !== session.id));
+      showToast('同步对话已删除', 'success');
+    } catch (error: any) {
+      if (!onAuthError(error)) {
+        showToast(errorText(error, '删除对话失败'), 'error');
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  return (
+    <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              小魄罗 AI 同步对话
+              <span className="ml-2 text-xs font-mono font-normal text-slate-400 tabular-nums">
+                ({sessions.length})
+              </span>
+            </h2>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25">
+              <Cloud className="w-3 h-3" />
+              云端永久同步
+            </span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            登录后与小魄罗的全部对话、附件解析与 SAG2 检索轨迹均自动跨设备同步，点击即可续聊
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => void fetchSessions()}
+          disabled={loading}
+          className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 transition-colors shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          刷新记录
+        </button>
+      </div>
+
+      {loading ? (
+        <ListSkeleton rows={3} />
+      ) : sessions.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 py-14 text-center space-y-2.5">
+          <Bot className="w-8 h-8 mx-auto text-slate-300 dark:text-slate-600" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">暂无同步的 AI 对话</p>
+          <p className="text-xs text-slate-400 dark:text-slate-500">
+            点击页面角落的小魄罗发起提问，对话记录会自动永久同步到这里
+          </p>
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(
+                new CustomEvent('poro-ask', { detail: { question: '介绍一下本站最新 AI 热点与专栏内容' } })
+              )
+            }
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-medium transition-colors"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            立即唤醒小魄罗
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2.5">
+          {sessions.map((item) => {
+            const tokens = item.last_context_tokens || 0;
+            const pct = Math.min(100, Math.round((tokens / 500_000) * 100));
+            return (
+              <div
+                key={item.id}
+                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 p-4 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {item.title || '未命名对话'}
+                      </h3>
+                      {item.enable_thinking && (
+                        <span className="px-1.5 py-0.5 rounded border border-indigo-200/80 dark:border-indigo-500/25 bg-indigo-50 dark:bg-indigo-500/10 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
+                          深度思考
+                        </span>
+                      )}
+                      {item.enable_web_search && (
+                        <span className="px-1.5 py-0.5 rounded border border-sky-200/80 dark:border-sky-500/25 bg-sky-50 dark:bg-sky-500/10 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+                          联网搜索
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 flex-wrap text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>{item.message_count} 条消息</span>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="font-mono text-[11.5px]">
+                        上下文 {formatCompactTokens(tokens)} / 500K ({pct}%)
+                      </span>
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span>
+                        更新于{' '}
+                        {new Date(item.updated_at || item.created_at).toLocaleString('zh-CN', {
+                          month: 'numeric',
+                          day: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleResume(item)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-medium transition-colors"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      继续对话
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === item.id}
+                      onClick={() => void handleDelete(item)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200/80 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-950/60 disabled:opacity-50 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      删除
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {confirmDialog}
     </div>
   );
 };

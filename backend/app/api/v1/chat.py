@@ -1,34 +1,50 @@
 """
-AI 聊天 API
+AI 聊天 API（前台小魄罗：多模态附件 / 硅基流动双 ASR / 深度思考 & 联网双开关 / 500K 上下文仪 / 登录双向同步 & 24h 临时清理）
 """
 
 import asyncio
+import hashlib as _hashlib
 import json
 import logging
 import os
+import re as _re_mod
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import func as sa_func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 
 from ...core.database import get_db
-from ...core.deps import get_optional_user, get_current_admin
+from ...core.deps import get_current_admin, get_optional_user
 from ...core.ratelimit import rate_limit
-from ...models.chat import ChatSession, ChatMessage, ChatQaCache
+from ...models.chat import ChatMessage, ChatQaCache, ChatSession
+from ...models.chat_attachment import ChatAttachment
 from ...models.user import User
 from ...schemas.chat import (
-    ChatMessageCreate, ChatSessionResponse,
-    ChatSessionWithMessages, ChatMessageResponse,
-    PromptLabRequest, PromptLabResponse,
+    ChatAsrResponse,
+    ChatAttachmentResponse,
+    ChatMessageCreate,
+    ChatMessageResponse,
+    ChatSessionResponse,
+    ChatSessionWithMessages,
     MyChatSessionItem,
+    PromptLabRequest,
+    PromptLabResponse,
+)
+from ...services.arag_agent import ARAG_SYSTEM_PROMPT, build_arag_agent
+from ...services.chat_media_service import (
+    build_attachments_context,
+    check_attachment_access,
+    estimate_tokens,
+    save_and_schedule_attachment,
+    serialize_attachment,
+    transcribe_audio_bytes,
 )
 from ...services.openai_service import OpenAIService
-from ...services.arag_agent import build_arag_agent
 from .stats import record_ai_call
-from ...core.prompt import SYSTEM_PROMPT_CHAT
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -36,20 +52,28 @@ logger = logging.getLogger(__name__)
 # 前台 Agentic-SAG2 并发配额（默认 2，避免挤压后台写稿流水线并发池）
 _ARAG_SEMAPHORE = asyncio.Semaphore(max(1, int(os.getenv("ARAG_MAX_CONCURRENCY", "2"))))
 
-# 2026-09-30：chat 全部是直连 LLM 的端点，此前既无认证也无限流 —— 未认证即可无限放大
-# 模型费用（A-RAG 一条消息最多 8 轮 LLM 往返）。加进程内限流兜底。
+_MAX_CONTEXT_TOKENS = 500_000
+_EPHEMERAL_TTL_HOURS = 24
+_MAX_ATTACHMENTS_PER_TURN = 10
+
+# 2026-09-30：chat 全部是直连 LLM 的端点，加进程内限流兜底。
 _CHAT_LIMIT = dict(limit=20, window_seconds=60, key_scope="ip")
 _CHAT_HEAVY_LIMIT = dict(limit=6, window_seconds=60, key_scope="ip")
+_CHAT_UPLOAD_LIMIT = dict(limit=20, window_seconds=60, key_scope="ip")
+_CHAT_ASR_LIMIT = dict(limit=12, window_seconds=60, key_scope="ip")
 _LAB_LIMIT = dict(limit=10, window_seconds=60, key_scope="ip")
 
 
 def _client_ip(request: Request) -> Optional[str]:
-    """取客户端 IP。nginx 已覆写 X-Forwarded-For（2026-09-30 修复），所以它可信。"""
+    """取客户端 IP。nginx 已覆写 X-Forwarded-For，所以它可信。"""
+    cf_ip = request.headers.get("cf-connecting-ip")
+    if cf_ip and cf_ip.strip():
+        return cf_ip.strip()[:64]
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         first = forwarded.split(",")[0].strip()
         if first:
-            return first
+            return first[:64]
     return request.client.host if request.client else None
 
 
@@ -68,38 +92,114 @@ def _owns_session(session: ChatSession, user: Optional[User], ip: Optional[str])
     return False
 
 
+def _is_expired_ephemeral(session: ChatSession) -> bool:
+    return bool(
+        getattr(session, "is_ephemeral", False)
+        and getattr(session, "expires_at", None) is not None
+        and session.expires_at < datetime.utcnow()
+    )
+
+
 async def _load_owned_session(
     session_id: str, db: AsyncSession, user: Optional[User], ip: Optional[str]
 ) -> ChatSession:
-    result = await db.execute(select(ChatSession).where(ChatSession.id == session_id))
+    result = await db.execute(
+        select(ChatSession)
+        .options(selectinload(ChatSession.messages))
+        .where(ChatSession.id == session_id)
+    )
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="会话不存在")
     if not _owns_session(session, user, ip):
-        # 不区分"不存在"与"无权"，避免被用来枚举别人的会话 id
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该会话")
+    if _is_expired_ephemeral(session) and not _is_admin(user):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="临时会话已过期")
     return session
+
+
+def _safe_json_loads(raw: Optional[str], default: Any = None) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+def _serialize_chat_session(session: ChatSession) -> ChatSessionResponse:
+    return ChatSessionResponse(
+        id=session.id,
+        title=session.title,
+        is_ephemeral=bool(getattr(session, "is_ephemeral", False)),
+        expires_at=getattr(session, "expires_at", None),
+        synced_to_admin=bool(getattr(session, "synced_to_admin", False)),
+        last_context_tokens=int(getattr(session, "last_context_tokens", 0) or 0),
+        enable_thinking=bool(getattr(session, "enable_thinking", False)),
+        enable_web_search=bool(getattr(session, "enable_web_search", False)),
+        created_at=session.created_at,
+        updated_at=session.updated_at,
+    )
+
+
+def _serialize_chat_message(msg: ChatMessage) -> ChatMessageResponse:
+    parsed_trace = _safe_json_loads(getattr(msg, "tool_trace_json", None), None)
+    if parsed_trace is not None and not isinstance(parsed_trace, list):
+        parsed_trace = None
+    parsed_attachments = _safe_json_loads(getattr(msg, "attachments_json", None), [])
+    if not isinstance(parsed_attachments, list):
+        parsed_attachments = []
+    parsed_usage = _safe_json_loads(getattr(msg, "token_usage_json", None), None)
+    if parsed_usage is not None and not isinstance(parsed_usage, dict):
+        parsed_usage = None
+
+    return ChatMessageResponse(
+        id=msg.id,
+        session_id=msg.session_id,
+        role=msg.role,
+        content=msg.content,
+        thinking_content=getattr(msg, "thinking_content", None),
+        tool_trace=parsed_trace,
+        attachments=parsed_attachments,
+        token_usage=parsed_usage,
+        created_at=msg.created_at,
+    )
 
 
 def _sse(event_type: str, data: dict) -> str:
     return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _tool_kind(tool_name: str) -> str:
+    if tool_name.startswith("sag2_"):
+        return "sag2"
+    if tool_name in ("web_search_live", "web_fetch_url"):
+        return "web"
+    return "tool"
+
+
 def _parse_tool_output(output: Any) -> Any:
     content = getattr(output, "content", None)
-    text = content if isinstance(content, str) else (
+    text_val = content if isinstance(content, str) else (
         output if isinstance(output, str) else json.dumps(output, ensure_ascii=False, default=str)
     )
     try:
-        return json.loads(text)
+        return json.loads(text_val)
     except Exception:
-        return text
+        return text_val
 
 
 def _extract_sag2_trace(output: Any) -> Optional[dict]:
     parsed = _parse_tool_output(output)
     if isinstance(parsed, dict) and isinstance(parsed.get("sag2_trace"), dict):
         return parsed["sag2_trace"]
+    return None
+
+
+def _extract_web_results(output: Any) -> Optional[list[dict[str, Any]]]:
+    parsed = _parse_tool_output(output)
+    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list) and "engine" in parsed:
+        return [item for item in parsed["results"] if isinstance(item, dict)]
     return None
 
 
@@ -117,6 +217,13 @@ def _summarize_tool_output(output: Any) -> str:
             bridges = len(trace.get("activated_bridge_terms") or [])
             backend = trace.get("scorer_backend") or "sag2"
             return f"命中 {ev_count} 条证据 · {bridges} 个桥接词 ({backend})"
+        if "engine" in parsed and isinstance(parsed.get("results"), list):
+            return f"联网命中 {len(parsed['results'])} 条结果 ({parsed.get('engine') or 'web'})"
+        if "url" in parsed and "content" in parsed:
+            title = str(parsed.get("title") or "").strip()
+            if title:
+                return f"已抓取《{title[:36]}》"
+            return f"已抓取网页 ({len(str(parsed.get('content') or ''))} 字)"
         for key in ("evidence", "results", "items", "matched_blocks"):
             value = parsed.get(key)
             if isinstance(value, list):
@@ -127,29 +234,24 @@ def _summarize_tool_output(output: Any) -> str:
     return str(parsed)[:80]
 
 
-import hashlib as _hashlib
-import re as _re_mod
-
-
 def _normalize_question(question: str) -> str:
-    """QA 缓存的键归一化：小写、压空白、去标点——挡"全角半角/多个空格"这类假性差异。
-    不做分词/同义（那要向量），保持确定性。"""
-    text = (question or "").strip().lower()
-    text = _re_mod.sub(r"\s+", " ", text)
-    text = _re_mod.sub(r"[，。？！、,.?!~～;；:：\s]+$", "", text)
-    return text
+    """QA 缓存的键归一化：小写、压空白、去标点——挡"全角半角/多个空格"这类假性差异。"""
+    cleaned = (question or "").strip().lower()
+    cleaned = _re_mod.sub(r"\s+", " ", cleaned)
+    cleaned = _re_mod.sub(r"[，。？！、,.?!~～;；:：\s]+$", "", cleaned)
+    return cleaned
 
 
 def _question_hash(question: str) -> str:
     return _hashlib.sha256(_normalize_question(question).encode("utf-8")).hexdigest()
 
 
-def _has_citation(text: str) -> bool:
-    """回答里是否带了站内来源引用（支持完整 URL 与 BrowserRouter 路径）。"""
-    if not text:
+def _has_citation(text_val: str) -> bool:
+    """回答里是否带了站内或外部来源引用。"""
+    if not text_val:
         return False
     return any(
-        token in text
+        token in text_val
         for token in (
             "http://",
             "https://",
@@ -161,41 +263,164 @@ def _has_citation(text: str) -> bool:
     )
 
 
-# QA 缓存有效期：个人博客的文章会更新，旧答案 7 天自愈（过期走 LLM 重答 + 覆盖更新）。
-# 不做"文章变更联动失效"——那要解析答案里的文章 id 并挂到文章更新路径上，复杂度
-# 换来的时效收益对低频更新的个人博客不划算，TTL 自愈足够。
 _QA_CACHE_TTL_DAYS = 7
 
 
+# ====================================
+# 多模态附件上传 / 轮询 / 安全下载 / ASR
+# ====================================
 
-@router.post("/session", response_model=ChatSessionResponse,
-             dependencies=[Depends(rate_limit("chat_session", **_CHAT_LIMIT))])
+@router.post(
+    "/attachments/upload",
+    response_model=ChatAttachmentResponse,
+    dependencies=[Depends(rate_limit("chat_attachment_upload", **_CHAT_UPLOAD_LIMIT))],
+)
+async def upload_chat_attachment(
+    request: Request,
+    file: UploadFile = File(...),
+    session_id: Optional[str] = Form(None),
+    scope: str = Form("chat"),
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """上传聊天多模态附件（图片/PDF 异步走 PaddleOCR-VL-1.8，音频走硅基流动双 ASR，文档/代码本地直读）。"""
+    clean_scope = (scope or "chat").strip().lower()
+    if clean_scope not in ("chat", "agent"):
+        clean_scope = "chat"
+    if clean_scope == "agent" and not _is_admin(current_user):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="需要管理员权限上传后台工作台附件")
+
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="上传文件不能为空")
+
+    att = await save_and_schedule_attachment(
+        db,
+        file_bytes=file_bytes,
+        filename=file.filename or "upload.bin",
+        mime_type=file.content_type or "application/octet-stream",
+        user=current_user,
+        owner_ip=_client_ip(request),
+        session_id=(session_id or "").strip() or None,
+        scope=clean_scope,
+    )
+    return ChatAttachmentResponse(**serialize_attachment(att))
+
+
+@router.get("/attachments/{attachment_id}", response_model=ChatAttachmentResponse)
+async def get_chat_attachment_status(
+    attachment_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """查询单个附件最新解析状态与 Token 估算。"""
+    att = (
+        await db.execute(select(ChatAttachment).where(ChatAttachment.id == attachment_id))
+    ).scalar_one_or_none()
+    if not att:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件不存在")
+    if not check_attachment_access(att, current_user, _client_ip(request)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该附件")
+    return ChatAttachmentResponse(**serialize_attachment(att))
+
+
+@router.get("/attachments/{attachment_id}/raw")
+async def download_chat_attachment_raw(
+    attachment_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """鉴权流式返回附件原文件（用于图片预览或原文件下载，强制 X-Content-Type-Options: nosniff）。"""
+    att = (
+        await db.execute(select(ChatAttachment).where(ChatAttachment.id == attachment_id))
+    ).scalar_one_or_none()
+    if not att:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件不存在")
+    if not check_attachment_access(att, current_user, _client_ip(request)):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该附件")
+    if not att.storage_path or not os.path.isfile(att.storage_path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="附件文件已清理或不存在")
+
+    disposition = "inline" if att.kind == "image" else "attachment"
+    return FileResponse(
+        path=att.storage_path,
+        media_type=att.mime_type or "application/octet-stream",
+        filename=att.filename,
+        content_disposition_type=disposition,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@router.post(
+    "/asr",
+    response_model=ChatAsrResponse,
+    dependencies=[Depends(rate_limit("chat_asr", **_CHAT_ASR_LIMIT))],
+)
+async def transcribe_chat_audio(
+    request: Request,
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """麦克风录音或短音频即时转文字（硅基流动免费双 ASR：XingChenGSR-V1.0 主用 + SenseVoiceSmall 自动容灾）。"""
+    audio_bytes = await file.read()
+    if not audio_bytes:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="音频文件不能为空")
+
+    res = await transcribe_audio_bytes(
+        data=audio_bytes,
+        filename=file.filename or "recording.webm",
+        mime_type=file.content_type or "audio/webm",
+        user=current_user,
+        owner_ip=_client_ip(request),
+        db=db,
+    )
+    return ChatAsrResponse(
+        text=str(res.get("text") or ""),
+        model_used=str(res.get("model_used") or ""),
+        duration_ms=int(res.get("duration_ms") or 0),
+    )
+
+
+# ====================================
+# 会话管理与流式对话
+# ====================================
+
+@router.post(
+    "/session",
+    response_model=ChatSessionResponse,
+    dependencies=[Depends(rate_limit("chat_session", **_CHAT_LIMIT))],
+)
 async def create_session(
     request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """
-    创建聊天会话（记录归属：登录用户记 user_id，访客记创建时的 IP）
-    """
+    """创建聊天会话（登录用户永久云端双向同步，未登录访客标 24 小时临时过期）。"""
+    is_guest = current_user is None
     session = ChatSession(
         title="新对话",
         user_id=current_user.id if current_user else None,
         owner_ip=_client_ip(request),
+        is_ephemeral=is_guest,
+        expires_at=(datetime.utcnow() + timedelta(hours=_EPHEMERAL_TTL_HOURS)) if is_guest else None,
+        synced_to_admin=not is_guest,
     )
     db.add(session)
     await db.commit()
     await db.refresh(session)
-    
-    return ChatSessionResponse.model_validate(session)
+    return _serialize_chat_session(session)
 
 
-from fastapi.responses import StreamingResponse
-
-
-
-@router.post("/message/agentic",
-             dependencies=[Depends(rate_limit("chat_message", **_CHAT_HEAVY_LIMIT))])
+@router.post(
+    "/message/agentic",
+    dependencies=[Depends(rate_limit("chat_message", **_CHAT_HEAVY_LIMIT))],
+)
 async def send_message_agentic(
     message_data: ChatMessageCreate,
     request: Request,
@@ -203,16 +428,24 @@ async def send_message_agentic(
     current_user: Optional[User] = Depends(get_optional_user),
 ):
     """
-    A-RAG 流式对话（SSE）
+    A-RAG / Agentic-SAG2 流式对话（SSE）
 
-    事件协议（与管理端 agent 一致的 event/data 帧格式）：
-    - reasoning: 模型思考增量 {"content"}
-    - tool_start: {"name", "input"}
-    - tool_result: {"name", "ok", "summary"}
-    - text: 最终回答增量 {"content"}
-    - done: {"session_id"}
+    事件协议：
+    - ready: {"session_id", "is_ephemeral", "expires_at", "synced", "max_context_tokens", "enable_thinking", "enable_web_search", "attachments"}
+    - reasoning: {"content"}
+    - tool_start: {"tool_call_id", "name", "input", "arguments", "kind"}
+    - tool_result: {"tool_call_id", "name", "ok", "kind", "summary", "sag2_trace"?, "web_results"?}
+    - text: {"content"}
+    - evidence_warning: {"message"}
+    - context_usage: {"prompt_tokens", "completion_tokens", "reasoning_tokens", "total_tokens", "attachment_tokens", "system_tokens", "history_tokens", "tool_tokens", "max_context_tokens", "usage_ratio", "estimated"}
+    - done: {"session_id", "cached"?, "is_ephemeral", "synced"}
     - error: {"message"}
     """
+    client_ip = _client_ip(request)
+    is_guest = current_user is None
+    enable_thinking = bool(message_data.enable_thinking)
+    enable_web_search = bool(message_data.enable_web_search)
+
     if message_data.session_id:
         result = await db.execute(
             select(ChatSession)
@@ -224,71 +457,153 @@ async def send_message_agentic(
             session = ChatSession(
                 title="新对话",
                 user_id=current_user.id if current_user else None,
-                owner_ip=_client_ip(request),
+                owner_ip=client_ip,
+                is_ephemeral=is_guest,
+                expires_at=(datetime.utcnow() + timedelta(hours=_EPHEMERAL_TTL_HOURS)) if is_guest else None,
+                synced_to_admin=not is_guest,
+                enable_thinking=enable_thinking,
+                enable_web_search=enable_web_search,
             )
             db.add(session)
             await db.flush()
-        elif not _owns_session(session, current_user, _client_ip(request)):
+        elif not _owns_session(session, current_user, client_ip):
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权访问该会话")
+        elif _is_expired_ephemeral(session) and not _is_admin(current_user):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="临时会话已过期，请开启新对话")
+        else:
+            session.enable_thinking = enable_thinking
+            session.enable_web_search = enable_web_search
+            session.updated_at = datetime.utcnow()
     else:
         session = ChatSession(
             title="新对话",
             user_id=current_user.id if current_user else None,
-            owner_ip=_client_ip(request),
+            owner_ip=client_ip,
+            is_ephemeral=is_guest,
+            expires_at=(datetime.utcnow() + timedelta(hours=_EPHEMERAL_TTL_HOURS)) if is_guest else None,
+            synced_to_admin=not is_guest,
+            enable_thinking=enable_thinking,
+            enable_web_search=enable_web_search,
         )
         db.add(session)
         await db.flush()
 
-    # 会话 id 与"是不是首次对话"都提前取成局部变量：生成器执行时依赖的 db session
-    # 可能已 rollback+close，此时再访问 session 属性会抛
-    # "Instance <ChatSession> is not bound to a Session"（2026-09-30 在 agent.py 上实踩，
-    # 这里同一模式照抄）
+    # 提前取成局部变量，避免流式生成器内访问 detached ORM 对象
     session_id = session.id
-    is_first_turn = True  # 下面按历史条数修正
+    session_is_ephemeral = bool(session.is_ephemeral)
+    session_expires_at = session.expires_at.isoformat() if session.expires_at else None
+    session_synced = bool(session.synced_to_admin)
+
+    # 校验并绑定本轮附件（不把长篇 OCR 原文塞入用户气泡 content）
+    raw_att_ids = [str(aid).strip() for aid in (message_data.attachment_ids or []) if str(aid).strip()]
+    dedup_att_ids = list(dict.fromkeys(raw_att_ids))[:_MAX_ATTACHMENTS_PER_TURN]
+    att_context_block = ""
+    attachment_tokens = 0
+    attachment_summaries: list[dict[str, Any]] = []
+
+    if dedup_att_ids:
+        att_rows = (
+            await db.execute(select(ChatAttachment).where(ChatAttachment.id.in_(dedup_att_ids)))
+        ).scalars().all()
+        att_by_id = {a.id: a for a in att_rows}
+        ordered_atts: list[ChatAttachment] = []
+        for aid in dedup_att_ids:
+            att = att_by_id.get(aid)
+            if att is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="部分附件不存在或已过期")
+            if not check_attachment_access(att, current_user, client_ip):
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权使用该附件")
+            if att.parse_status != "ready":
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"附件《{att.filename}》尚未解析就绪（当前状态：{att.parse_status}）",
+                )
+            att.session_id = session_id
+            ordered_atts.append(att)
+
+        att_context_block, attachment_tokens, attachment_summaries = build_attachments_context(ordered_atts)
 
     user_message = ChatMessage(
         session_id=session_id,
         role="user",
-        content=message_data.content
+        content=message_data.content,
+        attachments_json=json.dumps(attachment_summaries, ensure_ascii=False) if attachment_summaries else None,
     )
     db.add(user_message)
     await db.flush()
     await db.refresh(user_message)
-    # 同上：用户消息先落库，再进生成器，避免断连丢输入
     await db.commit()
 
     result = await db.execute(
         select(ChatMessage)
         .where(ChatMessage.session_id == session_id)
-        .order_by(ChatMessage.created_at.desc())
+        .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
         .limit(10)
     )
     history = list(reversed(result.scalars().all()))
     is_first_turn = len(history) <= 1
     history_msgs = [{"role": msg.role, "content": msg.content} for msg in history]
 
-    # ---- 十一期「QA 一级缓存」：归一化精确命中 → 免 LLM 免检索，直接回放 ----
-    # 放在 user_message 落库之后：会话历史保持完整，追问历史/上下文不受影响。
-    # 注意 ChatQaCache 的 import 在模块顶部——create_all 只建"已注册进
-    # Base.metadata"的表，函数内 import 会导致启动时表建不出来（实踩）。
-    # 十二期 review 补丁：加 7 天 TTL——文章更新后旧答案最多滞留 7 天自愈；
-    # 过期行不删除，同题重答后走唯一键冲突的覆盖分支（同步刷 created_at 重置 TTL）。
+    # 仅在喂给 LLM 的当轮消息里注入 <attached_file> 上下文块
+    if att_context_block and history_msgs:
+        history_msgs[-1]["content"] = f"{history_msgs[-1]['content']}\n\n{att_context_block}"
+
+    system_tokens_est = estimate_tokens(ARAG_SYSTEM_PROMPT)
+    history_tokens_est = sum(estimate_tokens(m.content) for m in history)
+
+    # ---- QA 一级缓存：开启深度思考 / 联网搜索 / 附带多模态附件时一律绕过缓存 ----
+    bypass_cache = enable_thinking or enable_web_search or bool(attachment_summaries)
     q_hash = _question_hash(message_data.content)
-    qa_ttl_cutoff = datetime.utcnow() - timedelta(days=_QA_CACHE_TTL_DAYS)
-    cached_hit = (
-        await db.execute(
-            select(ChatQaCache).where(
-                ChatQaCache.question_hash == q_hash,
-                ChatQaCache.created_at > qa_ttl_cutoff,
+    cached_hit = None
+    if not bypass_cache:
+        qa_ttl_cutoff = datetime.utcnow() - timedelta(days=_QA_CACHE_TTL_DAYS)
+        cached_hit = (
+            await db.execute(
+                select(ChatQaCache).where(
+                    ChatQaCache.question_hash == q_hash,
+                    ChatQaCache.created_at > qa_ttl_cutoff,
+                )
             )
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
 
     if cached_hit:
+        cached_answer = cached_hit.answer
+        cached_completion_tokens = estimate_tokens(cached_answer)
+        cached_prompt_tokens = system_tokens_est + history_tokens_est
+        cached_total_tokens = cached_prompt_tokens + cached_completion_tokens
+        cached_usage = {
+            "prompt_tokens": cached_prompt_tokens,
+            "completion_tokens": cached_completion_tokens,
+            "reasoning_tokens": 0,
+            "total_tokens": cached_total_tokens,
+            "attachment_tokens": 0,
+            "system_tokens": system_tokens_est,
+            "history_tokens": history_tokens_est,
+            "tool_tokens": 0,
+            "max_context_tokens": _MAX_CONTEXT_TOKENS,
+            "usage_ratio": round(min(1.0, cached_total_tokens / _MAX_CONTEXT_TOKENS), 6),
+            "estimated": True,
+        }
+
         async def replay():
-            # 前端事件形态与正常流程一致；done 带 cached 标记（前端不特判也可）
-            yield _sse("text", {"content": cached_hit.answer})
-            yield _sse("done", {"session_id": session_id, "cached": True})
+            yield _sse("ready", {
+                "session_id": session_id,
+                "is_ephemeral": session_is_ephemeral,
+                "expires_at": session_expires_at,
+                "synced": session_synced,
+                "max_context_tokens": _MAX_CONTEXT_TOKENS,
+                "enable_thinking": enable_thinking,
+                "enable_web_search": enable_web_search,
+                "attachments": attachment_summaries,
+            })
+            yield _sse("text", {"content": cached_answer})
+            yield _sse("context_usage", cached_usage)
+            yield _sse("done", {
+                "session_id": session_id,
+                "cached": True,
+                "is_ephemeral": session_is_ephemeral,
+                "synced": session_synced,
+            })
 
         async def replay_persist():
             cached_hit.hit_count += 1
@@ -297,14 +612,27 @@ async def send_message_agentic(
             assistant_message = ChatMessage(
                 session_id=session_id,
                 role="assistant",
-                content=cached_hit.answer,
+                content=cached_answer,
+                token_usage_json=json.dumps(cached_usage, ensure_ascii=False),
             )
             db.add(assistant_message)
+            now_dt = datetime.utcnow()
             if is_first_turn:
                 title = message_data.content[:20] + "..." if len(message_data.content) > 20 else message_data.content
                 await db.execute(
-                    text("UPDATE chat_sessions SET title = :t WHERE id = :sid"),
-                    {"t": title, "sid": session_id},
+                    text(
+                        "UPDATE chat_sessions SET title = :t, last_context_tokens = :tok, updated_at = :now "
+                        "WHERE id = :sid"
+                    ),
+                    {"t": title, "tok": cached_total_tokens, "now": now_dt, "sid": session_id},
+                )
+            else:
+                await db.execute(
+                    text(
+                        "UPDATE chat_sessions SET last_context_tokens = :tok, updated_at = :now "
+                        "WHERE id = :sid"
+                    ),
+                    {"tok": cached_total_tokens, "now": now_dt, "sid": session_id},
                 )
             await db.commit()
 
@@ -316,17 +644,45 @@ async def send_message_agentic(
         )
 
     async def generate():
+        yield _sse("ready", {
+            "session_id": session_id,
+            "is_ephemeral": session_is_ephemeral,
+            "expires_at": session_expires_at,
+            "synced": session_synced,
+            "max_context_tokens": _MAX_CONTEXT_TOKENS,
+            "enable_thinking": enable_thinking,
+            "enable_web_search": enable_web_search,
+            "attachments": attachment_summaries,
+        })
+
         if _ARAG_SEMAPHORE.locked():
             yield _sse("error", {"message": "小魄罗正在招呼太多客人啦，请稍等片刻再试～"})
             return
+
         async with _ARAG_SEMAPHORE:
             final_text = ""
-            tool_call_count = 0  # QA 缓存写入条件之一：用过检索工具的回答才值得缓存
+            reasoning_chunks: list[str] = []
+            tool_trace_entries: list[dict[str, Any]] = []
+            tool_call_count = 0
+            tool_output_tokens_est = 0
+            last_real_usage: dict[str, int] = {}
+            max_reasoning_tokens_real = 0
+
+            def _capture_usage(usage_dict: dict[str, int]) -> None:
+                nonlocal last_real_usage, max_reasoning_tokens_real
+                if usage_dict.get("total_tokens", 0) > 0 or usage_dict.get("prompt_tokens", 0) > 0:
+                    last_real_usage = dict(usage_dict)
+                rt = int(usage_dict.get("reasoning_tokens") or 0)
+                if rt > max_reasoning_tokens_real:
+                    max_reasoning_tokens_real = rt
+
             try:
                 queue: asyncio.Queue = asyncio.Queue()
-                # langgraph v3 messages 通道不透传 reasoning，改由模型子类回调直接入队
                 agent = build_arag_agent(
                     on_reasoning=lambda delta: queue.put_nowait(("reasoning", {"content": delta})),
+                    enable_thinking=enable_thinking,
+                    enable_web_search=enable_web_search,
+                    on_usage=_capture_usage,
                 )
                 stream = await agent.astream_events({"messages": history_msgs}, version="v3")
 
@@ -338,26 +694,60 @@ async def send_message_agentic(
 
                 async def pump_tools():
                     async for call in stream.tool_calls:
-                        nonlocal tool_call_count
+                        nonlocal tool_call_count, tool_output_tokens_est
                         tool_call_count += 1
+                        call_id = str(getattr(call, "id", "") or f"call_{tool_call_count}")
+                        kind = _tool_kind(call.tool_name)
                         input_text = call.input if isinstance(call.input, str) else json.dumps(
-                            call.input if call.input else {}, ensure_ascii=False, default=str)
+                            call.input if call.input else {}, ensure_ascii=False, default=str
+                        )
                         await queue.put(("tool_start", {
+                            "tool_call_id": call_id,
                             "name": call.tool_name,
-                            "input": input_text[:160],
+                            "input": input_text[:200],
+                            "arguments": input_text[:200],
+                            "kind": kind,
                         }))
                         async for _ in getattr(call, "output_deltas", []):
                             pass
                         error = getattr(call, "error", None)
+                        raw_out_text = (
+                            getattr(call.output, "content", None)
+                            if error is None
+                            else str(error)
+                        )
+                        if not isinstance(raw_out_text, str):
+                            raw_out_text = json.dumps(call.output, ensure_ascii=False, default=str) if error is None else str(error)
+                        tool_output_tokens_est += estimate_tokens(raw_out_text[:24000])
+
+                        summary = _summarize_tool_output(call.output) if error is None else str(error)[:120]
                         result_payload: dict[str, Any] = {
+                            "tool_call_id": call_id,
                             "name": call.tool_name,
                             "ok": error is None,
-                            "summary": _summarize_tool_output(call.output) if error is None else str(error)[:80],
+                            "kind": kind,
+                            "summary": summary,
+                        }
+                        trace_entry: dict[str, Any] = {
+                            "tool_call_id": call_id,
+                            "name": call.tool_name,
+                            "input": input_text[:200],
+                            "arguments": input_text[:200],
+                            "ok": error is None,
+                            "kind": kind,
+                            "summary": summary,
                         }
                         if error is None:
                             sag2_trace = _extract_sag2_trace(call.output)
                             if sag2_trace is not None:
                                 result_payload["sag2_trace"] = sag2_trace
+                                trace_entry["sag2_trace"] = sag2_trace
+                            web_results = _extract_web_results(call.output)
+                            if web_results is not None:
+                                result_payload["web_results"] = web_results
+                                trace_entry["web_results"] = web_results
+
+                        tool_trace_entries.append(trace_entry)
                         await queue.put(("tool_result", result_payload))
 
                 tasks = [
@@ -372,6 +762,8 @@ async def send_message_agentic(
                             continue
                         if kind == "text":
                             final_text += data["content"]
+                        elif kind == "reasoning" and data.get("content"):
+                            reasoning_chunks.append(data["content"])
                         yield _sse(kind, data)
                     failed = next((t for t in tasks if t.done() and t.exception()), None)
                     if failed is not None:
@@ -379,42 +771,91 @@ async def send_message_agentic(
                 finally:
                     for t in tasks:
                         t.cancel()
-                # 十一期「证据评估门」：用了检索工具但回答里一个来源引用都没有 →
-                # 发软警示（零额外 LLM 调用的"诚实信号"）。不打断不拦，只让访客
-                # 知道这条答案没引用来源。
+
+                thinking_content = "".join(reasoning_chunks).strip() or None
+                reasoning_est = estimate_tokens(thinking_content) if thinking_content else 0
+
+                if last_real_usage and (last_real_usage.get("total_tokens", 0) > 0 or last_real_usage.get("prompt_tokens", 0) > 0):
+                    prompt_tokens = int(last_real_usage.get("prompt_tokens") or 0)
+                    completion_tokens = int(last_real_usage.get("completion_tokens") or 0)
+                    reasoning_tokens = max(int(last_real_usage.get("reasoning_tokens") or 0), max_reasoning_tokens_real)
+                    if reasoning_tokens <= 0 and reasoning_est > 0:
+                        reasoning_tokens = reasoning_est
+                    total_tokens = int(last_real_usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+                    estimated_flag = False
+                else:
+                    prompt_tokens = system_tokens_est + history_tokens_est + attachment_tokens + tool_output_tokens_est
+                    reasoning_tokens = reasoning_est
+                    completion_tokens = estimate_tokens(final_text) + reasoning_tokens
+                    total_tokens = prompt_tokens + completion_tokens
+                    estimated_flag = True
+
+                context_usage_payload = {
+                    "prompt_tokens": int(prompt_tokens),
+                    "completion_tokens": int(completion_tokens),
+                    "reasoning_tokens": int(reasoning_tokens),
+                    "total_tokens": int(total_tokens),
+                    "attachment_tokens": int(attachment_tokens),
+                    "system_tokens": int(system_tokens_est),
+                    "history_tokens": int(history_tokens_est),
+                    "tool_tokens": int(tool_output_tokens_est),
+                    "max_context_tokens": _MAX_CONTEXT_TOKENS,
+                    "usage_ratio": round(min(1.0, total_tokens / _MAX_CONTEXT_TOKENS), 6),
+                    "estimated": estimated_flag,
+                }
+
                 if tool_call_count > 0 and final_text and not _has_citation(final_text):
                     yield _sse("evidence_warning", {"message": "这次小魄罗没有引用到文章来源，答案请自行核实～"})
-                yield _sse("done", {"session_id": session_id})
+                yield _sse("context_usage", context_usage_payload)
+                yield _sse("done", {
+                    "session_id": session_id,
+                    "is_ephemeral": session_is_ephemeral,
+                    "synced": session_synced,
+                })
             except Exception as e:
+                thinking_content = "".join(reasoning_chunks).strip() or None
+                context_usage_payload = None
                 error_text = str(e)
                 if "Invalid token" in error_text or "401" in error_text:
                     yield _sse("error", {"message": "模型网关鉴权失败，暂时无法回答，请站长检查后端 AI 配置。"})
                 else:
                     yield _sse("error", {"message": f"A-RAG 服务暂时不可用：{error_text[:200]}"})
 
-            # 持久化本轮回答（与旧接口一致）
+            # 持久化本轮回答 + 思考链 + 工具轨迹 + 上下文用量
             if final_text:
                 assistant_message = ChatMessage(
                     session_id=session_id,
                     role="assistant",
-                    content=final_text
+                    content=final_text,
+                    thinking_content=thinking_content,
+                    tool_trace_json=json.dumps(tool_trace_entries, ensure_ascii=False) if tool_trace_entries else None,
+                    token_usage_json=json.dumps(context_usage_payload, ensure_ascii=False) if context_usage_payload else None,
                 )
                 db.add(assistant_message)
+                last_tok = int((context_usage_payload or {}).get("total_tokens") or 0)
+                now_dt = datetime.utcnow()
                 if is_first_turn:
-                    # 走 UPDATE 而不给 detached 的 session 对象赋值
                     title = message_data.content[:20] + "..." if len(message_data.content) > 20 else message_data.content
                     await db.execute(
-                        text("UPDATE chat_sessions SET title = :t WHERE id = :sid"),
-                        {"t": title, "sid": session_id},
+                        text(
+                            "UPDATE chat_sessions SET title = :t, last_context_tokens = :tok, updated_at = :now "
+                            "WHERE id = :sid"
+                        ),
+                        {"t": title, "tok": last_tok, "now": now_dt, "sid": session_id},
+                    )
+                else:
+                    await db.execute(
+                        text(
+                            "UPDATE chat_sessions SET last_context_tokens = :tok, updated_at = :now "
+                            "WHERE id = :sid"
+                        ),
+                        {"tok": last_tok, "now": now_dt, "sid": session_id},
                     )
                 await record_ai_call(db)
                 await db.commit()
 
-                # 十一期 QA 缓存写入：带证据（URL）且用过工具的回答才缓存——
-                # 排掉闲聊与"没查到"的兜底话术。**独立事务**：缓存写失败绝不回滚
-                # 上面已提交的会话记录（教训：往同一事务里 add 唯一键冲突对象再
-                # rollback，会把 assistant 消息一起滚掉）。
-                if tool_call_count > 0 and _has_citation(final_text):
+                # 仅在未开启深度思考/联网搜索且无附件时写入共享 QA 缓存
+                if (not bypass_cache) and tool_call_count > 0 and _has_citation(final_text):
                     try:
                         db.add(ChatQaCache(
                             question_hash=q_hash,
@@ -431,10 +872,7 @@ async def send_message_agentic(
                                 )
                             ).scalar_one_or_none()
                             if existing is not None:
-                                existing.answer = final_text  # 同题新答 → 覆盖旧缓存
-                                # 同步刷 created_at 重置 TTL——十二期 review 补丁：
-                                # 不刷的话 TTL 过期的行每次重答都走 LLM 再覆盖，
-                                # 永远命不中缓存（旧答案残留 created_at 又立刻过期）。
+                                existing.answer = final_text
                                 existing.created_at = datetime.utcnow()
                                 await db.commit()
                         except Exception:
@@ -447,8 +885,7 @@ async def send_message_agentic(
     )
 
 
-# ---- 十二期 review 补丁：QA 缓存管理通道 ----
-# 管理员可通过后端管理接口列/清/单删 QA 缓存条目（仅管理员 JWT 鉴权）。
+# ---- QA 缓存管理通道（仅管理员） ----
 
 @router.get("/qa-cache", dependencies=[Depends(get_current_admin)])
 async def list_qa_cache(
@@ -509,46 +946,76 @@ async def delete_qa_cache_entry(
     return {"deleted": 1, "id": cache_id}
 
 
-@router.get("/sessions", response_model=list[MyChatSessionItem])
-async def list_my_sessions(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_user: Optional[User] = Depends(get_optional_user),
-):
-    """
-    [十期「我的提问历史」] 登录用户与小魄罗的历史会话列表。
-
-    只认登录用户——游客会话按 IP 归属，同 IP 不等于同人，列出来既不准也有
-    越权风险（对齐 _owns_session 的归属模型）。未登录 401，前端只在登录态
-    展示入口。
-    """
+async def _query_my_sessions(db: AsyncSession, current_user: Optional[User]) -> list[MyChatSessionItem]:
     if not current_user:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录后可查看自己的提问历史")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="登录后可查看自己的同步对话记录")
 
-    from sqlalchemy import func as sa_func
     rows = (
         await db.execute(
             select(
                 ChatSession.id,
                 ChatSession.title,
                 sa_func.count(ChatMessage.id).label("msg_count"),
+                ChatSession.is_ephemeral,
+                ChatSession.expires_at,
+                ChatSession.synced_to_admin,
+                ChatSession.last_context_tokens,
+                ChatSession.enable_thinking,
+                ChatSession.enable_web_search,
                 ChatSession.created_at,
                 ChatSession.updated_at,
             )
             .outerjoin(ChatMessage, ChatMessage.session_id == ChatSession.id)
-            .where(ChatSession.user_id == current_user.id)
+            .where(
+                ChatSession.user_id == current_user.id,
+                ChatSession.is_ephemeral == False,
+            )
             .group_by(ChatSession.id)
-            .order_by(ChatSession.created_at.desc())
-            .limit(20)
+            .order_by(
+                sa_func.coalesce(ChatSession.updated_at, ChatSession.created_at).desc(),
+                ChatSession.created_at.desc(),
+            )
+            .limit(50)
         )
     ).all()
     return [
         MyChatSessionItem(
-            id=r.id, title=r.title, message_count=int(r.msg_count or 0),
-            created_at=r.created_at, updated_at=r.updated_at,
+            id=r.id,
+            title=r.title,
+            message_count=int(r.msg_count or 0),
+            is_ephemeral=bool(r.is_ephemeral),
+            expires_at=r.expires_at,
+            synced_to_admin=bool(r.synced_to_admin),
+            last_context_tokens=int(r.last_context_tokens or 0),
+            enable_thinking=bool(r.enable_thinking),
+            enable_web_search=bool(r.enable_web_search),
+            created_at=r.created_at,
+            updated_at=r.updated_at,
         )
         for r in rows
     ]
+
+
+@router.get("/sessions/mine", response_model=list[MyChatSessionItem])
+async def list_my_synced_sessions(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """登录用户跨设备永久同步的 AI 对话列表（按最近更新时间倒序，未登录返回 401）。"""
+    _ = request
+    return await _query_my_sessions(db, current_user)
+
+
+@router.get("/sessions", response_model=list[MyChatSessionItem])
+async def list_my_sessions(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """兼容别名：同 GET /api/v1/chat/sessions/mine。"""
+    _ = request
+    return await _query_my_sessions(db, current_user)
 
 
 @router.get("/session/{session_id}/history", response_model=ChatSessionWithMessages)
@@ -558,21 +1025,21 @@ async def get_session_history(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """
-    获取会话历史
-
-    2026-09-30：这个函数此前**没有路由装饰器**，是个死函数；而前端
-    api/chat.ts 与 Live2DWaifu / DesktopPet 都在调 GET /chat/session/{id}/history，
-    于是桌宠/看板娘的聊天历史永远加载不出来（异常还被 try/catch 吞掉，静默失败）。
-    补上路由的同时加归属校验，避免变成"读任意人聊天记录"的洞。
-    """
+    """获取会话完整历史（含思考链、工具/SAG2 轨迹、附件元数据与上下文用量）。"""
     session = await _load_owned_session(session_id, db, current_user, _client_ip(request))
+    ordered_messages = sorted(session.messages, key=lambda m: (m.created_at or datetime.min, m.id or 0))
     return ChatSessionWithMessages(
         id=session.id,
         title=session.title,
+        is_ephemeral=bool(getattr(session, "is_ephemeral", False)),
+        expires_at=getattr(session, "expires_at", None),
+        synced_to_admin=bool(getattr(session, "synced_to_admin", False)),
+        last_context_tokens=int(getattr(session, "last_context_tokens", 0) or 0),
+        enable_thinking=bool(getattr(session, "enable_thinking", False)),
+        enable_web_search=bool(getattr(session, "enable_web_search", False)),
         created_at=session.created_at,
         updated_at=session.updated_at,
-        messages=[ChatMessageResponse.model_validate(m) for m in session.messages]
+        messages=[_serialize_chat_message(m) for m in ordered_messages],
     )
 
 
@@ -583,55 +1050,48 @@ async def delete_session(
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """
-    删除会话（2026-09-30 加归属校验：此前无鉴权，任意匿名用户可删任意会话）
-    """
+    """删除会话（严格归属校验）。"""
     session = await _load_owned_session(session_id, db, current_user, _client_ip(request))
-
     await db.delete(session)
     await db.commit()
-    
     return {"message": "删除成功"}
 
 
-@router.post("/prompt-lab", response_model=PromptLabResponse,
-             dependencies=[Depends(rate_limit("prompt_lab", **_LAB_LIMIT))])
+@router.post(
+    "/prompt-lab",
+    response_model=PromptLabResponse,
+    dependencies=[Depends(rate_limit("prompt_lab", **_LAB_LIMIT))],
+)
 async def prompt_lab(
     request: PromptLabRequest,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_optional_user),
 ):
-    """
-    Prompt 实验室 - 测试 Prompt 效果
-    """
+    """Prompt 实验室 - 测试 Prompt 效果"""
+    _ = current_user
     openai_service = OpenAIService()
-    
-    # 构建最终 prompt
+
     full_prompt = request.prompt
     if request.input_text:
         full_prompt = f"{request.prompt}\n\n输入内容：\n{request.input_text}"
-    
+
     try:
         result, usage = await openai_service.complete(
             prompt=full_prompt,
             max_tokens=request.max_tokens,
-            temperature=request.temperature
+            temperature=request.temperature,
         )
-        
-        # 记录 AI 调用
         await record_ai_call(db)
-        
         return PromptLabResponse(
             result=result,
             prompt_tokens=usage.get("prompt_tokens", 0),
             completion_tokens=usage.get("completion_tokens", 0),
-            total_tokens=usage.get("total_tokens", 0)
+            total_tokens=usage.get("total_tokens", 0),
         )
     except Exception as e:
-        # 2026-09-30：不再把 str(e) 回显给调用方（可能带上上游地址/密钥片段/内部路径）。
-        # 详情只进服务端日志，对外给一句可行动的提示。
         logger.exception("prompt-lab 调用失败")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="AI 服务暂时不可用，请稍后再试"
+            detail="AI 服务暂时不可用，请稍后再试",
         ) from e
+

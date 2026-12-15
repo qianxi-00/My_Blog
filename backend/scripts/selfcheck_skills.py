@@ -85,6 +85,7 @@ def _load_sandbox_module():
     spec = importlib.util.spec_from_file_location("sandbox_server_selfcheck", sandbox_file)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     return mod
 
@@ -279,6 +280,8 @@ class TestSandboxReadOnlyGuard(unittest.TestCase):
             ("mcp__sag2__sag2_read_document", {"doc_type": "hotspot", "doc_id": "1"}),
             ("mcp__sag2__sag2_corpus_map", {"category": "AI模型"}),
             ("mcp__sag2__sag2_site_analytics", {}),
+            ("mcp__sag2__web_search_live", {"query": "DeepSeek R2", "count": 5}),
+            ("mcp__sag2__web_fetch_url", {"url": "https://arxiv.org/abs/2501.00001"}),
             ("Read", {"file_path": "/workspace/corpus/docs/articles/1.md"}),
             ("Grep", {"path": "/workspace/corpus/docs", "pattern": "KV-Cache"}),
             ("Glob", {"path": "/workspace/corpus/docs", "pattern": "**/*.md"}),
@@ -291,31 +294,107 @@ class TestSandboxReadOnlyGuard(unittest.TestCase):
                 f"PreToolUse 钩子应放行安全只读调用 {tool_name}({tool_input})",
             )
 
+    def test_sandbox_v4_schema_and_context_limit(self):
+        req = self.sandbox.SandboxQueryRequest(
+            query="测试问题",
+            enable_thinking=True,
+            enable_web_search=True,
+            attachments_context=[{"filename": "note.md", "kind": "document", "extracted_text": "hello"}],
+        )
+        self.assertTrue(req.enable_thinking)
+        self.assertTrue(req.enable_web_search)
+        self.assertEqual(len(req.attachments_context), 1)
+        self.assertEqual(self.sandbox.MAX_CONTEXT_TOKENS, 500_000)
+
 
 # ------------------------------------------------------------------ #
-#  4. 后台 Agent 路由管理员鉴权契约
+#  4. 后台 Agent 路由管理员鉴权与内网代理令牌契约
 # ------------------------------------------------------------------ #
 
 
 class TestAdminAgentRouteAuth(unittest.TestCase):
-    def test_all_agent_routes_require_get_current_admin(self):
+    def test_agent_routes_enforce_admin_or_sandbox_internal_token(self):
+        from fastapi import HTTPException
+        from app.api.v1.agent import verify_sandbox_internal_token
+        from app.services.agent.service import validate_public_http_url
+        import os
+
         agent_routes = [
             r
             for r in app.main.app.routes
             if isinstance(r, APIRoute) and r.path.startswith("/api/v1/agent")
         ]
-        self.assertGreaterEqual(len(agent_routes), 5, "未检测到 /api/v1/agent 路由组")
+        self.assertGreaterEqual(len(agent_routes), 7, "未检测到完整的 /api/v1/agent 路由组")
 
-        missing_auth = []
-        for route in agent_routes:
+        public_routes = [r for r in agent_routes if not r.path.startswith("/api/v1/agent/internal/")]
+        internal_routes = [r for r in agent_routes if r.path.startswith("/api/v1/agent/internal/")]
+
+        self.assertGreaterEqual(len(public_routes), 5, "缺少公开管理后台 Agent 路由")
+        self.assertEqual(
+            {r.path for r in internal_routes},
+            {"/api/v1/agent/internal/web-search", "/api/v1/agent/internal/web-fetch"},
+            "内网代理路由集合必须严格限定为 web-search 与 web-fetch",
+        )
+
+        missing_admin_auth = []
+        for route in public_routes:
             deps = _iter_dependant_calls(route.dependant)
             if get_current_admin not in deps:
-                missing_auth.append(f"{','.join(sorted(route.methods))} {route.path}")
+                missing_admin_auth.append(f"{','.join(sorted(route.methods))} {route.path}")
         self.assertEqual(
-            missing_auth,
+            missing_admin_auth,
             [],
-            f"安全红线违规：以下 /api/v1/agent 路由缺少 get_current_admin 鉴权: {missing_auth}",
+            f"安全红线违规：以下公开 /api/v1/agent 路由缺少 get_current_admin 鉴权: {missing_admin_auth}",
         )
+
+        missing_sandbox_auth = []
+        for route in internal_routes:
+            deps = _iter_dependant_calls(route.dependant)
+            if verify_sandbox_internal_token not in deps:
+                missing_sandbox_auth.append(f"{','.join(sorted(route.methods))} {route.path}")
+        self.assertEqual(
+            missing_sandbox_auth,
+            [],
+            f"安全红线违规：以下内网代理路由缺少 verify_sandbox_internal_token (X-Sandbox-Token) 鉴权: {missing_sandbox_auth}",
+        )
+
+        # 验证 X-Sandbox-Token fail-closed 行为（未配置 503，错误/缺失 401，匹配放行）
+        old_tok = os.environ.get("SANDBOX_INTERNAL_TOKEN")
+        try:
+            os.environ.pop("SANDBOX_INTERNAL_TOKEN", None)
+            with self.assertRaises(HTTPException) as ctx_503:
+                verify_sandbox_internal_token(x_sandbox_token="any", authorization=None)
+            self.assertEqual(ctx_503.exception.status_code, 503)
+
+            os.environ["SANDBOX_INTERNAL_TOKEN"] = "unit-test-secret-token"
+            with self.assertRaises(HTTPException) as ctx_401_missing:
+                verify_sandbox_internal_token(x_sandbox_token=None, authorization=None)
+            self.assertEqual(ctx_401_missing.exception.status_code, 401)
+
+            with self.assertRaises(HTTPException) as ctx_401_wrong:
+                verify_sandbox_internal_token(x_sandbox_token="wrong-token", authorization=None)
+            self.assertEqual(ctx_401_wrong.exception.status_code, 401)
+
+            # 正确令牌放行
+            verify_sandbox_internal_token(x_sandbox_token="unit-test-secret-token", authorization=None)
+        finally:
+            if old_tok is not None:
+                os.environ["SANDBOX_INTERNAL_TOKEN"] = old_tok
+            else:
+                os.environ.pop("SANDBOX_INTERNAL_TOKEN", None)
+
+        # 验证内网 web-fetch SSRF 拦截
+        for bad_url in (
+            "http://127.0.0.1:8000/health",
+            "http://localhost/admin",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://192.168.1.1/",
+            "http://qianxi-blog:7860/health",
+            "file:///etc/passwd",
+        ):
+            with self.assertRaises(ValueError, msg=f"SSRF 校验必须拦截 {bad_url}"):
+                validate_public_http_url(bad_url)
 
 
 # ------------------------------------------------------------------ #

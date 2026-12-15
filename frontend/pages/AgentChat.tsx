@@ -1,25 +1,22 @@
 /**
  * 管理后台 Agentic-SAG2 只读深度知识工作台
  *
- * 架构边界：
- * - 后端经 Claude Code SDK 独立只读沙箱（或进程内只读 SAG2 回退引擎）执行；
- * - 零写库工具、零 SQL 执行、零业务数据变更；
- * - 内联可视化展示 SAG2 五阶段局部超图多跳检索轨迹（Hop 1 → 桥接词激活 → Hop 2 → 站内可点击引用卡）。
+ * 架构边界与升级能力：
+ * - 后端经 Claude Code SDK 独立只读沙箱（或进程内只读 SAG2 回退引擎）执行，零写库工具；
+ * - 统一检索与思考链路总胶囊（ChatReasoningChain）+ 单条消息折叠 + 顶部全部收起/展开；
+ * - 深度思考开关 + 联网搜索开关（默认关闭）+ 实时 500K 上下文占用仪 + 多模态 OCR/ASR 上传 & 语音输入；
+ * - 双页签侧栏：「我的工作台」（含管理员本人「前台同步」会话双向续聊）+「社区用户对话」（只读审计模式）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
 import {
-  BookOpen,
-  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Copy,
-  Database,
-  FileSearch,
-  FolderSearch,
-  GitBranch,
+  Eye,
   History,
   Layers,
   Lock,
@@ -27,13 +24,15 @@ import {
   Network,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
   Sparkles,
   Square,
-  Terminal,
   Trash2,
+  User,
+  Users,
   X,
 } from 'lucide-react';
 import MarkdownContent from '../components/MarkdownContent';
@@ -44,110 +43,51 @@ import {
   AgentMessage,
   AgentSag2Status,
   AgentSession,
+  AgentSessionScope,
   AgentStreamEvent,
-  Sag2BridgeTerm,
+  ChatAttachmentItem,
+  ContextUsage,
   Sag2Trace,
+  ToolTraceRecord,
+  WebSearchResultItem,
   deleteAgentSession,
   extractSag2Trace,
+  extractWebResults,
   getAgentSag2Status,
   getAgentSession,
   getAgentSessions,
-  normalizeSitePath,
+  normalizeContextUsage,
+  parseJsonField,
   renameAgentSession,
   sendAgentMessageStream,
 } from '../api/agent';
-
-interface ToolEvent {
-  id: string;
-  name: string;
-  arguments?: string;
-  result?: any;
-  summary?: string;
-  ok?: boolean;
-  kind?: 'sag2' | 'sandbox_tool' | 'tool' | 'skill';
-  sag2_trace?: Sag2Trace | null;
-}
+import {
+  AttachmentBadgeList,
+  ChatReasoningChain,
+  CollapsibleMessage,
+  ReasoningToolStep,
+} from '../components/chat/ChatReasoningChain';
+import {
+  ChatComposerExtras,
+  formatCompactTokens,
+  useChatAttachments,
+} from '../components/chat/ChatComposerExtras';
 
 interface Turn {
   key: string;
   user: string;
+  attachments?: ChatAttachmentItem[];
   answer: string;
   thinking: string;
-  tools: ToolEvent[];
+  tools: ReasoningToolStep[];
   traces: Sag2Trace[];
+  webResults: WebSearchResultItem[];
   mode?: 'sandbox' | 'fallback';
   streaming: boolean;
   error?: string;
   at: number;
+  elapsedMs?: number;
 }
-
-/** 只读 SAG2 & 沙箱工具可读名称映射（零写库工具） */
-const TOOL_META: Record<string, { label: string; category: string }> = {
-  sag2_search: { label: 'SAG2 多跳超图检索', category: 'SAG2' },
-  sag2_read_document: { label: '读取脱敏文档全文', category: 'SAG2' },
-  sag2_corpus_map: { label: '语料结构地图', category: 'SAG2' },
-  sag2_site_analytics: { label: '脱敏站点统计快照', category: 'SAG2' },
-  Read: { label: '只读文件查阅 (Read)', category: '沙箱只读' },
-  Grep: { label: '全文正则检索 (Grep)', category: '沙箱只读' },
-  Glob: { label: '文档树匹配 (Glob)', category: '沙箱只读' },
-  Bash: { label: '只读验算沙箱 (Bash)', category: '沙箱只读' },
-};
-
-const DOC_TYPE_META: Record<string, { label: string; className: string }> = {
-  hotspot: {
-    label: '热点',
-    className:
-      'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25',
-  },
-  hot_topic: {
-    label: '热点',
-    className:
-      'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25',
-  },
-  article: {
-    label: '文章',
-    className:
-      'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-500/25',
-  },
-  prompt: {
-    label: 'Prompt',
-    className:
-      'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25',
-  },
-  forum: {
-    label: '论坛',
-    className:
-      'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
-  },
-  thread: {
-    label: '论坛',
-    className:
-      'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
-  },
-};
-
-const ARG_LABELS: Record<string, string> = {
-  question: '检索问题',
-  query: '检索词',
-  doc_type: '文档类型',
-  doc_types: '文档范围',
-  doc_id: '文档 ID',
-  category: '分类',
-  series_key: '教学专栏',
-  limit: '条数',
-  offset: '偏移',
-  top_k: '召回上限',
-  sort_by: '排序方式',
-  pattern: '匹配模式',
-  path: '只读路径',
-  file_path: '只读文件',
-};
-
-const humanizeKey = (key: string): string => {
-  if (ARG_LABELS[key]) return ARG_LABELS[key];
-  const spaced = key.replace(/_/g, ' ').trim();
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-};
 
 interface QuickTemplate {
   title: string;
@@ -218,354 +158,6 @@ const PROSE: string = [
   '[&_img]:my-3.5 [&_img]:rounded-lg',
 ].join(' ');
 
-const normalizeBridgeTerm = (item: Sag2BridgeTerm | string): Sag2BridgeTerm => {
-  if (typeof item === 'string') return { term: item };
-  return item;
-};
-
-const formatScorerBadge = (trace: Sag2Trace): { label: string; toneClass: string } => {
-  const backend = (trace.scorer_backend || '').toLowerCase();
-  const ms = typeof trace.latency_ms === 'number' ? ` · ${Math.round(trace.latency_ms)}ms` : '';
-  if (backend.includes('jev')) {
-    return {
-      label: `Jev 1.13 Free${ms}`,
-      toneClass:
-        'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
-    };
-  }
-  if (backend.includes('llm') || backend.includes('rank')) {
-    return {
-      label: `LLM Output-Rank${ms}`,
-      toneClass:
-        'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/10 dark:text-indigo-300 dark:border-indigo-500/25',
-    };
-  }
-  return {
-    label: `BM25 词法评分${ms}`,
-    toneClass:
-      'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25',
-  };
-};
-
-const formatScore = (score?: number): string => {
-  if (typeof score !== 'number' || Number.isNaN(score)) return '-';
-  return score.toFixed(2);
-};
-
-/**
- * SAG2 多跳超图证据轨迹卡片（可折叠 + 桥接词高亮交互 + React Router 站内引用跳转）
- */
-const Sag2TraceCard: React.FC<{ trace: Sag2Trace; index: number; defaultOpen?: boolean }> = ({
-  trace,
-  index,
-  defaultOpen = true,
-}) => {
-  const [open, setOpen] = useState(defaultOpen);
-  const [selectedBridge, setSelectedBridge] = useState<string | null>(null);
-
-  const scorer = formatScorerBadge(trace);
-  const hop1Seeds = trace.hop1_seeds || [];
-  const bridgeTerms = useMemo(
-    () => (trace.activated_bridge_terms || []).map(normalizeBridgeTerm).filter((b) => b.term),
-    [trace.activated_bridge_terms]
-  );
-  const hop2Discoveries = trace.hop2_discoveries || [];
-  const finalEvidence = trace.final_evidence || [];
-
-  // 合并站内引用（按 url 去重，优先保留高分项与 hop 标记）
-  const citations = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        url: string;
-        title: string;
-        doc_type: string;
-        score?: number;
-        hop?: number;
-        bridge_term?: string | null;
-      }
-    >();
-    const pushItem = (item: {
-      url?: string;
-      title?: string;
-      doc_type?: string;
-      score?: number;
-      hop?: number;
-      bridge_term?: string | null;
-    }) => {
-      if (!item.url) return;
-      const path = normalizeSitePath(item.url);
-      const existing = map.get(path);
-      if (!existing || (item.score ?? 0) > (existing.score ?? 0)) {
-        map.set(path, {
-          url: path,
-          title: item.title || path,
-          doc_type: (item.doc_type || 'article').toLowerCase(),
-          score: item.score,
-          hop: item.hop,
-          bridge_term: item.bridge_term,
-        });
-      }
-    };
-    if (finalEvidence.length > 0) {
-      finalEvidence.forEach((e) => pushItem(e));
-    } else {
-      hop1Seeds.forEach((s) => pushItem({ ...s, hop: 1 }));
-      hop2Discoveries.forEach((d) => pushItem({ ...d, hop: 2 }));
-    }
-    return Array.from(map.values()).slice(0, 12);
-  }, [finalEvidence, hop1Seeds, hop2Discoveries]);
-
-  const hop1Count = trace.hop1_count ?? hop1Seeds.length;
-  const hop2Count = trace.hop2_count ?? hop2Discoveries.length;
-
-  return (
-    <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 overflow-hidden">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="w-full flex flex-wrap items-center gap-2 px-3.5 py-2.5 text-left hover:bg-slate-100/80 dark:hover:bg-slate-800/60 transition-colors"
-      >
-        <ChevronRight
-          className={`w-3.5 h-3.5 text-slate-400 transition-transform shrink-0 ${open ? 'rotate-90' : ''}`}
-        />
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
-          <Network className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-          SAG2 多跳证据轨迹{index > 0 ? ` #${index + 1}` : ''}
-        </span>
-        {trace.query && (
-          <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-            「{trace.query}」
-          </span>
-        )}
-        <span
-          title={trace.fallback_reason ? `降级原因: ${trace.fallback_reason}` : undefined}
-          className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums ${scorer.toneClass}`}
-        >
-          {scorer.label}
-        </span>
-        <span className="ml-auto flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-          <span>H1 {hop1Count}→{hop1Seeds.length}</span>
-          <span className="text-slate-300 dark:text-slate-700">·</span>
-          <span>桥接词 {bridgeTerms.length}</span>
-          <span className="text-slate-300 dark:text-slate-700">·</span>
-          <span>H2 +{hop2Discoveries.length || hop2Count}</span>
-        </span>
-      </button>
-
-      {open && (
-        <div className="px-3.5 pb-3.5 pt-2.5 space-y-3 border-t border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/50">
-          {/* Step 1: Hop 1 BM25 候选 -> 证据链种子 */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300">
-                  1
-                </span>
-                Hop 1 词法候选 ({hop1Count}) → 判分种子 ({hop1Seeds.length})
-              </span>
-              {trace.query_terms && trace.query_terms.length > 0 && (
-                <span className="text-[10.5px] text-slate-400 dark:text-slate-500 truncate max-w-[260px]">
-                  查询词: {trace.query_terms.slice(0, 6).join(' / ')}
-                </span>
-              )}
-            </div>
-            {hop1Seeds.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {hop1Seeds.slice(0, 6).map((seed, idx) => {
-                  const typeMeta = DOC_TYPE_META[(seed.doc_type || '').toLowerCase()] || DOC_TYPE_META.article;
-                  return (
-                    <Link
-                      key={`${seed.passage_id}-${idx}`}
-                      to={normalizeSitePath(seed.url)}
-                      className="group flex items-center gap-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 px-2.5 py-1.5 hover:border-sky-300 dark:hover:border-sky-700 hover:bg-sky-50/40 dark:hover:bg-sky-950/30 transition-colors"
-                    >
-                      <span
-                        className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-medium ${typeMeta.className}`}
-                      >
-                        {typeMeta.label}
-                      </span>
-                      <span className="text-xs text-slate-700 dark:text-slate-200 group-hover:text-sky-700 dark:group-hover:text-sky-300 truncate flex-1">
-                        {seed.title}
-                      </span>
-                      <span className="shrink-0 font-mono text-[10.5px] font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
-                        {formatScore(seed.score)}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="text-xs text-slate-400 dark:text-slate-500">无首轮种子命中</div>
-            )}
-          </div>
-
-          {/* Step 2: 局部超图激活桥接词 */}
-          {bridgeTerms.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                  <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-indigo-50 dark:bg-indigo-500/15 text-[10px] font-mono text-indigo-700 dark:text-indigo-300">
-                    2
-                  </span>
-                  激活超图桥接词 ({bridgeTerms.length})
-                </span>
-                {selectedBridge ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedBridge(null)}
-                    className="text-[10.5px] text-sky-600 dark:text-sky-400 hover:underline"
-                  >
-                    取消高亮「{selectedBridge}」
-                  </button>
-                ) : (
-                  <span className="text-[10.5px] text-slate-400 dark:text-slate-500">
-                    点击桥接词可高亮关联二跳召回
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {bridgeTerms.map((bt) => {
-                  const active = selectedBridge === bt.term;
-                  return (
-                    <button
-                      key={bt.term}
-                      type="button"
-                      onClick={() => setSelectedBridge(active ? null : bt.term)}
-                      title={
-                        [
-                          bt.activation !== undefined ? `激活度 ${bt.activation.toFixed(2)}` : null,
-                          bt.idf !== undefined ? `IDF ${bt.idf.toFixed(2)}` : null,
-                          bt.df !== undefined ? `DF ${bt.df}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ') || bt.term
-                      }
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                        active
-                          ? 'border-indigo-500 bg-indigo-600 text-white dark:border-sky-400 dark:bg-sky-500 dark:text-slate-950'
-                          : 'border-indigo-200/80 bg-indigo-50/70 text-indigo-700 hover:border-indigo-300 dark:border-indigo-500/25 dark:bg-indigo-500/10 dark:text-indigo-300 dark:hover:border-indigo-400/50'
-                      }`}
-                    >
-                      <GitBranch className="w-2.5 h-2.5 opacity-75" />
-                      <span>{bt.term}</span>
-                      {typeof bt.idf === 'number' && (
-                        <span className={`font-mono text-[10px] tabular-nums ${active ? 'opacity-90' : 'opacity-65'}`}>
-                          {bt.idf.toFixed(1)}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Step 3: Hop 2 二跳新发现 */}
-          {hop2Discoveries.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-sky-50 dark:bg-sky-500/15 text-[10px] font-mono text-sky-700 dark:text-sky-300">
-                  3
-                </span>
-                Hop 2 跨篇新召回 ({hop2Discoveries.length})
-              </div>
-              <div className="space-y-1">
-                {hop2Discoveries.slice(0, 8).map((item, idx) => {
-                  const matched = !!selectedBridge && item.bridge_term === selectedBridge;
-                  const dimmed = !!selectedBridge && !matched;
-                  const typeMeta = DOC_TYPE_META[(item.doc_type || '').toLowerCase()] || DOC_TYPE_META.article;
-                  return (
-                    <Link
-                      key={`${item.passage_id}-${idx}`}
-                      to={normalizeSitePath(item.url)}
-                      className={`group flex items-center gap-2 rounded-lg border px-2.5 py-1.5 transition-all ${
-                        matched
-                          ? 'border-sky-400 bg-sky-50/90 dark:border-sky-500 dark:bg-sky-500/15 ring-1 ring-sky-400/30'
-                          : dimmed
-                            ? 'border-slate-200/60 dark:border-slate-800/60 opacity-45 hover:opacity-100'
-                            : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/40 hover:border-sky-300 dark:hover:border-sky-700'
-                      }`}
-                    >
-                      <span
-                        className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-medium ${typeMeta.className}`}
-                      >
-                        {typeMeta.label}
-                      </span>
-                      <span className="text-xs text-slate-700 dark:text-slate-200 group-hover:text-sky-700 dark:group-hover:text-sky-300 truncate flex-1">
-                        {item.title}
-                      </span>
-                      {item.bridge_term && (
-                        <span className="shrink-0 rounded bg-indigo-50 dark:bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-                          via {item.bridge_term}
-                        </span>
-                      )}
-                      <span className="shrink-0 font-mono text-[10.5px] font-semibold text-sky-700 dark:text-sky-300 tabular-nums">
-                        +{formatScore(item.score)}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Step 4: 最终站内可点击引用卡 */}
-          {citations.length > 0 && (
-            <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800/80">
-              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                <BookOpen className="w-3.5 h-3.5 text-slate-400" />
-                站内证据引用 ({citations.length})
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {citations.map((cit) => {
-                  const typeMeta = DOC_TYPE_META[cit.doc_type] || DOC_TYPE_META.article;
-                  const matched = !!selectedBridge && cit.bridge_term === selectedBridge;
-                  return (
-                    <Link
-                      key={cit.url}
-                      to={cit.url}
-                      className={`group flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 transition-colors ${
-                        matched
-                          ? 'border-sky-400 bg-sky-50/70 dark:border-sky-500 dark:bg-sky-500/15'
-                          : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-300 dark:hover:border-sky-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 mb-0.5">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${typeMeta.className}`}
-                          >
-                            {typeMeta.label}
-                          </span>
-                          {cit.hop && (
-                            <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                              Hop {cit.hop}
-                            </span>
-                          )}
-                          {typeof cit.score === 'number' && (
-                            <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                              {formatScore(cit.score)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 truncate">
-                          {cit.title}
-                        </div>
-                      </div>
-                      <ChevronRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 group-hover:text-sky-500 shrink-0 transition-transform group-hover:translate-x-0.5" />
-                    </Link>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-};
-
 const groupSessions = (sessions: AgentSession[]) => {
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
@@ -600,13 +192,40 @@ const relTime = (iso?: string) => {
   return new Date(iso).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
 };
 
+const isSessionReadOnly = (session?: AgentSession | null): boolean =>
+  Boolean(
+    session &&
+      (session.is_read_only_audit ||
+        session.read_only ||
+        session.source === 'community_chat' ||
+        session.source === 'community')
+  );
+
+const mergeUniqueWebResults = (
+  prev: WebSearchResultItem[],
+  next: WebSearchResultItem[]
+): WebSearchResultItem[] => {
+  if (!next.length) return prev;
+  const seen = new Set(prev.map((item) => item.url));
+  const merged = [...prev];
+  for (const item of next) {
+    if (!item?.url || seen.has(item.url)) continue;
+    seen.add(item.url);
+    merged.push(item);
+  }
+  return merged;
+};
+
 const AgentChat: React.FC = () => {
   const { showToast } = useToast();
   const { confirm, confirmDialog } = useConfirm();
 
+  const [scope, setScope] = useState<AgentSessionScope>('mine');
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [activeSessionDetail, setActiveSessionDetail] = useState<AgentSession | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
@@ -615,6 +234,17 @@ const AgentChat: React.FC = () => {
   const [sag2Status, setSag2Status] = useState<AgentSag2Status | null>(null);
   const [runtimeMode, setRuntimeMode] = useState<'sandbox' | 'fallback' | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+
+  // 双开关（默认均关闭）+ 实时 500K 上下文
+  const [enableThinking, setEnableThinking] = useState(false);
+  const [enableWebSearch, setEnableWebSearch] = useState(false);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+
+  // 全局「全部收起 / 全部展开」控制
+  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [collapseVersion, setCollapseVersion] = useState(0);
+  const [chainForceExpanded, setChainForceExpanded] = useState<boolean | null>(null);
+  const [msgForceCollapsed, setMsgForceCollapsed] = useState<boolean | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(
     () => localStorage.getItem('agentchat-sidebar') === 'open'
@@ -631,6 +261,26 @@ const AgentChat: React.FC = () => {
   const listRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  const {
+    attachments,
+    isDraggingOver,
+    addFiles,
+    removeAttachment,
+    clearAttachments,
+    handlePaste,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+    readyAttachmentIds,
+    readyAttachmentItems,
+    hasPendingAttachments,
+    pendingAttachmentTokens,
+  } = useChatAttachments({
+    sessionId: activeId,
+    scope: 'agent',
+    onToast: showToast,
+  });
 
   // ESC 关闭移动端会话抽屉 + 锁定滚动
   useEffect(() => {
@@ -651,14 +301,23 @@ const AgentChat: React.FC = () => {
     const kw = keyword.trim().toLowerCase();
     if (!kw) return sessions;
     return sessions.filter(
-      (s) => (s.title || '').toLowerCase().includes(kw) || s.id.toLowerCase().includes(kw)
+      (s) =>
+        (s.title || '').toLowerCase().includes(kw) ||
+        s.id.toLowerCase().includes(kw) ||
+        (s.owner_username || s.username || '').toLowerCase().includes(kw) ||
+        (s.owner_display_name || s.display_name || '').toLowerCase().includes(kw)
     );
   }, [sessions, keyword]);
   const groups = useMemo(() => groupSessions(filtered), [filtered]);
 
   const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeId) || null,
-    [sessions, activeId]
+    () => sessions.find((s) => s.id === activeId) || activeSessionDetail,
+    [sessions, activeId, activeSessionDetail]
+  );
+
+  const readOnlyAuditMode = useMemo(
+    () => scope === 'community' || isSessionReadOnly(activeSession),
+    [scope, activeSession]
   );
 
   const scrollToBottom = useCallback((smooth = true) => {
@@ -674,11 +333,19 @@ const AgentChat: React.FC = () => {
     scrollToBottom(true);
   }, [turns, scrollToBottom]);
 
-  const refreshSessions = useCallback(async () => {
-    const data = await getAgentSessions();
-    setSessions(data);
-    return data;
-  }, []);
+  const refreshSessions = useCallback(
+    async (targetScope: AgentSessionScope = scope) => {
+      setSessionsLoading(true);
+      try {
+        const data = await getAgentSessions({ scope: targetScope });
+        setSessions(Array.isArray(data) ? data : []);
+        return Array.isArray(data) ? data : [];
+      } finally {
+        setSessionsLoading(false);
+      }
+    },
+    [scope]
+  );
 
   const copy = async (text: string, label: string) => {
     try {
@@ -689,118 +356,221 @@ const AgentChat: React.FC = () => {
     }
   };
 
-  /** 把后端保存的历史消息还原成 turns（含持久化 sag2_trace 还原） */
-  const buildTurns = useCallback((messages: AgentMessage[]): Turn[] => {
-    const out: Turn[] = [];
-    const toolResult = new Map<string, { content: string; name: string }>();
-    for (const m of messages) {
-      if (m.role === 'tool' && m.tool_call_id) {
-        toolResult.set(m.tool_call_id, { content: m.content || '', name: m.tool_name || '' });
-      }
-    }
+  /** 把后端保存的历史消息还原成 turns（兼容旧 tool_calls + 新 tool_trace / thinking_content / attachments / token_usage） */
+  const buildTurns = useCallback(
+    (messages: AgentMessage[]): { turns: Turn[]; latestUsage: ContextUsage | null } => {
+      const out: Turn[] = [];
+      let latestUsage: ContextUsage | null = null;
+      const toolResult = new Map<string, { content: string; name: string }>();
 
-    let current: Turn | null = null;
-    for (const m of messages) {
-      if (m.role === 'user') {
-        current = {
-          key: `u-${m.id}`,
-          user: m.content || '',
-          answer: '',
-          thinking: '',
-          tools: [],
-          traces: [],
-          streaming: false,
-          at: new Date(m.created_at).getTime(),
-        };
-        out.push(current);
-        continue;
+      for (const m of messages) {
+        if (m.role === 'tool' && m.tool_call_id) {
+          toolResult.set(m.tool_call_id, { content: m.content || '', name: m.tool_name || '' });
+        }
+        const usage = normalizeContextUsage(m.token_usage ?? m.token_usage_json);
+        if (usage) latestUsage = usage;
       }
-      if (!current) continue;
 
-      if (m.role === 'tool') {
-        // 兼容未挂在 assistant.tool_calls 上的独立 tool 消息
-        const trace = extractSag2Trace(m.sag2_trace || m.content);
-        if (trace && !current.traces.includes(trace)) {
-          const alreadyHas = current.tools.some((t) => t.id && t.id === m.tool_call_id);
-          if (!alreadyHas) {
-            current.traces.push(trace);
+      let current: Turn | null = null;
+      for (const m of messages) {
+        if (m.role === 'user') {
+          const parsedAtts =
+            (Array.isArray(m.attachments) && m.attachments.length > 0
+              ? m.attachments
+              : parseJsonField<ChatAttachmentItem[]>(m.attachments_json)) || [];
+          current = {
+            key: `u-${m.id}`,
+            user: m.content || '',
+            attachments: parsedAtts.length > 0 ? parsedAtts : undefined,
+            answer: '',
+            thinking: '',
+            tools: [],
+            traces: [],
+            webResults: [],
+            streaming: false,
+            at: new Date(m.created_at).getTime(),
+          };
+          out.push(current);
+          continue;
+        }
+        if (!current) continue;
+
+        if (m.role === 'tool') {
+          const trace = extractSag2Trace(m.sag2_trace || m.content);
+          if (trace) {
+            const alreadyHas = current.tools.some((t) => t.id && t.id === m.tool_call_id);
+            if (!alreadyHas) current.traces.push(trace);
           }
-        }
-        continue;
-      }
-
-      if (m.role === 'assistant') {
-        const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
-        const directTrace = extractSag2Trace(m.sag2_trace);
-        if (directTrace) {
-          current.traces.push(directTrace);
+          const webRes = extractWebResults(m.content, m.tool_name || undefined);
+          if (webRes.length > 0) {
+            current.webResults = mergeUniqueWebResults(current.webResults, webRes);
+          }
+          continue;
         }
 
-        if (calls.length > 0) {
-          current.thinking += m.content || '';
-          for (const tc of calls) {
-            const rawName = tc.function?.name || tc.name || '';
-            const name = rawName.replace(/^mcp__sag2__/, '');
-            const id = tc.id || `tc-${current.tools.length}`;
-            const res = toolResult.get(id);
-            let parsed: any;
-            if (res) {
-              try {
-                parsed = JSON.parse(res.content);
-              } catch {
-                parsed = res.content;
+        if (m.role === 'assistant') {
+          if (m.thinking_content) {
+            current.thinking = current.thinking
+              ? `${current.thinking}\n${m.thinking_content}`
+              : m.thinking_content;
+          }
+
+          const directTrace = extractSag2Trace(m.sag2_trace);
+          if (directTrace) current.traces.push(directTrace);
+
+          // 1. 解析统一 tool_trace / tool_trace_json（新版前后台持久化格式）
+          const traceRecords =
+            (Array.isArray(m.tool_trace) && m.tool_trace.length > 0
+              ? m.tool_trace
+              : parseJsonField<ToolTraceRecord[]>(m.tool_trace_json)) || [];
+
+          if (Array.isArray(traceRecords) && traceRecords.length > 0) {
+            for (let idx = 0; idx < traceRecords.length; idx += 1) {
+              const rec = traceRecords[idx];
+              if (!rec || typeof rec !== 'object') continue;
+              const rawName = String(rec.name || 'tool').replace(/^mcp__sag2__/, '');
+              const argVal = rec.arguments ?? rec.input;
+              const argStr =
+                typeof argVal === 'string'
+                  ? argVal
+                  : argVal !== undefined && argVal !== null
+                    ? JSON.stringify(argVal)
+                    : undefined;
+              const tr = extractSag2Trace(rec.sag2_trace ?? rec.result);
+              if (tr) current.traces.push(tr);
+              const wRes =
+                Array.isArray(rec.web_results) && rec.web_results.length > 0
+                  ? rec.web_results
+                  : extractWebResults(rec.result, rawName);
+              if (wRes.length > 0) {
+                current.webResults = mergeUniqueWebResults(current.webResults, wRes);
               }
+              current.tools.push({
+                id: rec.tool_call_id || `tr-${m.id}-${idx}`,
+                name: rawName,
+                arguments: argStr,
+                result: rec.result,
+                summary: rec.summary,
+                ok: rec.ok !== false,
+                status: rec.ok === false ? 'error' : 'ok',
+                kind:
+                  rec.kind ||
+                  (rawName.includes('web_')
+                    ? 'web'
+                    : rawName.startsWith('sag2_')
+                      ? 'sag2'
+                      : ['Read', 'Grep', 'Glob', 'Bash'].includes(rawName)
+                        ? 'sandbox_tool'
+                        : 'tool'),
+                sag2_trace: tr,
+                web_results: wRes.length ? wRes : undefined,
+              });
             }
-            const trace = extractSag2Trace(parsed);
-            if (trace) {
-              current.traces.push(trace);
-            }
-            current.tools.push({
-              id,
-              name,
-              arguments:
-                typeof tc.function?.arguments === 'string'
-                  ? tc.function.arguments
-                  : tc.function?.arguments
-                    ? JSON.stringify(tc.function.arguments)
-                    : undefined,
-              result: parsed,
-              ok: parsed && typeof parsed === 'object' ? parsed.ok !== false : true,
-              kind: name.startsWith('sag2_')
-                ? 'sag2'
-                : ['Read', 'Grep', 'Glob', 'Bash'].includes(name)
-                  ? 'sandbox_tool'
-                  : 'tool',
-              sag2_trace: trace,
-            });
           }
-        } else {
-          current.answer = (current.answer || '') + (m.content || '');
+
+          // 2. 兼容历史 tool_calls 格式
+          const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
+          if (calls.length > 0) {
+            if (!m.thinking_content && m.content) {
+              current.thinking += m.content;
+            }
+            for (const tc of calls) {
+              const rawName = tc.function?.name || tc.name || '';
+              const name = rawName.replace(/^mcp__sag2__/, '');
+              const id = tc.id || `tc-${current.tools.length}`;
+              if (current.tools.some((t) => t.id === id)) continue;
+              const res = toolResult.get(id);
+              let parsed: any;
+              if (res) {
+                try {
+                  parsed = JSON.parse(res.content);
+                } catch {
+                  parsed = res.content;
+                }
+              }
+              const trace = extractSag2Trace(parsed);
+              if (trace) current.traces.push(trace);
+              const wRes = extractWebResults(parsed, name);
+              if (wRes.length > 0) {
+                current.webResults = mergeUniqueWebResults(current.webResults, wRes);
+              }
+              current.tools.push({
+                id,
+                name,
+                arguments:
+                  typeof tc.function?.arguments === 'string'
+                    ? tc.function.arguments
+                    : tc.function?.arguments
+                      ? JSON.stringify(tc.function.arguments)
+                      : undefined,
+                result: parsed,
+                ok: parsed && typeof parsed === 'object' ? parsed.ok !== false : true,
+                status: parsed && typeof parsed === 'object' && parsed.ok === false ? 'error' : 'ok',
+                kind: name.includes('web_')
+                  ? 'web'
+                  : name.startsWith('sag2_')
+                    ? 'sag2'
+                    : ['Read', 'Grep', 'Glob', 'Bash'].includes(name)
+                      ? 'sandbox_tool'
+                      : 'tool',
+                sag2_trace: trace,
+                web_results: wRes.length ? wRes : undefined,
+              });
+            }
+          } else {
+            current.answer = (current.answer || '') + (m.content || '');
+          }
         }
       }
-    }
-    return out;
-  }, []);
+      return { turns: out, latestUsage };
+    },
+    []
+  );
 
   const loadSession = useCallback(
-    async (id: string) => {
+    async (id: string, targetScope: AgentSessionScope = scope) => {
       try {
-        const detail = await getAgentSession(id);
+        const detail = await getAgentSession(id, targetScope);
         setActiveId(detail.id);
-        setTurns(buildTurns(detail.messages));
+        setActiveSessionDetail(detail);
+        const { turns: restoredTurns, latestUsage } = buildTurns(detail.messages || []);
+        setTurns(restoredTurns);
+        setAllCollapsed(false);
+        setChainForceExpanded(null);
+        setMsgForceCollapsed(null);
+        if (latestUsage) {
+          setContextUsage(latestUsage);
+        } else if (detail.last_context_tokens && detail.last_context_tokens > 0) {
+          setContextUsage({
+            prompt_tokens: detail.last_context_tokens,
+            completion_tokens: 0,
+            total_tokens: detail.last_context_tokens,
+            max_context_tokens: 500_000,
+            usage_ratio: Math.min(1, detail.last_context_tokens / 500_000),
+            estimated: true,
+          });
+        } else {
+          setContextUsage(null);
+        }
+        if (typeof detail.enable_thinking === 'boolean') {
+          setEnableThinking(detail.enable_thinking);
+        }
+        if (typeof detail.enable_web_search === 'boolean') {
+          setEnableWebSearch(detail.enable_web_search);
+        }
         setMobileDrawerOpen(false);
         requestAnimationFrame(() => scrollToBottom(false));
       } catch (error) {
         showToast(errorText(error, '加载会话失败'), 'error');
       }
     },
-    [buildTurns, scrollToBottom, showToast]
+    [buildTurns, scope, scrollToBottom, showToast]
   );
 
   useEffect(() => {
     (async () => {
       try {
-        const [data, status] = await Promise.all([refreshSessions(), getAgentSag2Status()]);
+        const [data, status] = await Promise.all([refreshSessions('mine'), getAgentSag2Status()]);
         if (status) {
           setSag2Status(status);
           if (status.mode === 'sandbox' || status.mode === 'fallback') {
@@ -809,7 +579,7 @@ const AgentChat: React.FC = () => {
             setRuntimeMode('sandbox');
           }
         }
-        if (data.length > 0) await loadSession(data[0].id);
+        if (data.length > 0) await loadSession(data[0].id, 'mine');
       } catch (error) {
         showToast(errorText(error, '加载会话列表失败'), 'error');
       }
@@ -817,26 +587,78 @@ const AgentChat: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const handleSwitchScope = async (nextScope: AgentSessionScope) => {
+    if (nextScope === scope) return;
+    abortRef.current?.abort();
+    setScope(nextScope);
+    setKeyword('');
+    setActiveId(null);
+    setActiveSessionDetail(null);
+    setTurns([]);
+    setContextUsage(null);
+    try {
+      const data = await refreshSessions(nextScope);
+      if (data.length > 0) {
+        await loadSession(data[0].id, nextScope);
+      }
+    } catch (error) {
+      showToast(errorText(error, '切换会话列表失败'), 'error');
+    }
+  };
+
   const startNew = () => {
     abortRef.current?.abort();
+    if (scope === 'community') {
+      setScope('mine');
+      void refreshSessions('mine');
+    }
     setActiveId(null);
+    setActiveSessionDetail(null);
     setTurns([]);
     setInput('');
+    setContextUsage(null);
+    setEnableThinking(false);
+    setEnableWebSearch(false);
+    setAllCollapsed(false);
+    setChainForceExpanded(null);
+    setMsgForceCollapsed(null);
+    clearAttachments();
     setMobileDrawerOpen(false);
     requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleToggleAllCollapse = () => {
+    const nextCollapsed = !allCollapsed;
+    setAllCollapsed(nextCollapsed);
+    setChainForceExpanded(!nextCollapsed);
+    setMsgForceCollapsed(nextCollapsed);
+    setCollapseVersion((v) => v + 1);
   };
 
   const updateTurn = (key: string, patch: Partial<Turn>) =>
     setTurns((prev) => prev.map((t) => (t.key === key ? { ...t, ...patch } : t)));
 
   const handleSend = async (promptOverride?: string) => {
-    const content = (promptOverride ?? input).trim();
+    if (readOnlyAuditMode) {
+      showToast('社区用户对话仅支持只读审计，不可代发消息', 'info');
+      return;
+    }
+    if (hasPendingAttachments) {
+      showToast('附件仍在上传或解析中，请稍候片刻再发送', 'info');
+      return;
+    }
+    const rawContent = (promptOverride ?? input).trim();
+    const attachIds = [...readyAttachmentIds];
+    const attachSnapshots = [...readyAttachmentItems];
+    const content = rawContent || (attachIds.length > 0 ? '请结合我上传的附件进行分析与解答。' : '');
     if (!content || sending) return;
 
     const sessionId = activeId;
     const key = `tmp-${Date.now()}`;
+    const startedAt = Date.now();
     setInput('');
     setTemplatesOpen(false);
+    clearAttachments();
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setSending(true);
     setTurns((prev) => [
@@ -844,12 +666,14 @@ const AgentChat: React.FC = () => {
       {
         key,
         user: content,
+        attachments: attachSnapshots.length > 0 ? attachSnapshots : undefined,
         answer: '',
         thinking: '',
         tools: [],
         traces: [],
+        webResults: [],
         streaming: true,
-        at: Date.now(),
+        at: startedAt,
       },
     ]);
     requestAnimationFrame(() => scrollToBottom(true));
@@ -871,8 +695,12 @@ const AgentChat: React.FC = () => {
                 setRuntimeMode(event.data.mode);
                 updateTurn(key, { mode: event.data.mode });
               }
+              if (Array.isArray(event.data?.attachments) && event.data.attachments.length > 0) {
+                updateTurn(key, { attachments: event.data.attachments });
+              }
               break;
             case 'thinking':
+            case 'reasoning':
               setTurns((prev) =>
                 prev.map((t) =>
                   t.key === key ? { ...t, thinking: t.thinking + (event.data?.content || '') } : t
@@ -888,7 +716,7 @@ const AgentChat: React.FC = () => {
               break;
             case 'tool_start': {
               const rawName = String(event.data?.name || 'tool').replace(/^mcp__sag2__/, '');
-              const item: ToolEvent = {
+              const item: ReasoningToolStep = {
                 id: event.data?.tool_call_id || `t-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
                 name: rawName,
                 arguments:
@@ -896,14 +724,19 @@ const AgentChat: React.FC = () => {
                     ? event.data.arguments
                     : event.data?.arguments
                       ? JSON.stringify(event.data.arguments)
-                      : undefined,
+                      : typeof event.data?.input === 'string'
+                        ? event.data.input
+                        : undefined,
+                status: 'running',
                 kind:
                   event.data?.kind ||
-                  (rawName.startsWith('sag2_')
-                    ? 'sag2'
-                    : ['Read', 'Grep', 'Glob', 'Bash'].includes(rawName)
-                      ? 'sandbox_tool'
-                      : 'tool'),
+                  (rawName.includes('web_')
+                    ? 'web'
+                    : rawName.startsWith('sag2_')
+                      ? 'sag2'
+                      : ['Read', 'Grep', 'Glob', 'Bash'].includes(rawName)
+                        ? 'sandbox_tool'
+                        : 'tool'),
               };
               setTurns((prev) =>
                 prev.map((t) => (t.key === key ? { ...t, tools: [...t.tools, item] } : t))
@@ -914,25 +747,35 @@ const AgentChat: React.FC = () => {
               const trace = extractSag2Trace(event.data);
               const callId = event.data?.tool_call_id;
               const rawName = String(event.data?.name || '').replace(/^mcp__sag2__/, '');
+              const webRes = extractWebResults(event.data, rawName);
+              const ok = event.data?.ok !== false;
               setTurns((prev) =>
                 prev.map((t) => {
                   if (t.key !== key) return t;
                   let matched = false;
                   const nextTools = t.tools.map((item) => {
-                    if ((callId && item.id === callId) || (!matched && !callId && item.name === rawName && item.result === undefined)) {
+                    if (
+                      (callId && item.id === callId) ||
+                      (!matched && !callId && item.name === rawName && item.status === 'running')
+                    ) {
                       matched = true;
                       return {
                         ...item,
                         result: event.data?.result ?? event.data,
                         summary: event.data?.summary,
-                        ok: event.data?.ok !== false,
+                        ok,
+                        status: ok ? ('ok' as const) : ('error' as const),
                         sag2_trace: trace || item.sag2_trace,
+                        web_results: webRes.length ? webRes : item.web_results,
                       };
                     }
                     return item;
                   });
                   const nextTraces = trace ? [...t.traces, trace] : t.traces;
-                  return { ...t, tools: nextTools, traces: nextTraces };
+                  const nextWeb = webRes.length
+                    ? mergeUniqueWebResults(t.webResults, webRes)
+                    : t.webResults;
+                  return { ...t, tools: nextTools, traces: nextTraces, webResults: nextWeb };
                 })
               );
               break;
@@ -946,6 +789,24 @@ const AgentChat: React.FC = () => {
               }
               break;
             }
+            case 'web_results': {
+              const webRes = extractWebResults(event.data, 'web_search_live');
+              if (webRes.length > 0) {
+                setTurns((prev) =>
+                  prev.map((t) =>
+                    t.key === key
+                      ? { ...t, webResults: mergeUniqueWebResults(t.webResults, webRes) }
+                      : t
+                  )
+                );
+              }
+              break;
+            }
+            case 'context_usage': {
+              const usage = normalizeContextUsage(event.data);
+              if (usage) setContextUsage(usage);
+              break;
+            }
             case 'error':
               updateTurn(key, { error: event.data?.message || 'Agent 调用失败' });
               break;
@@ -953,12 +814,15 @@ const AgentChat: React.FC = () => {
               if (event.data?.mode === 'sandbox' || event.data?.mode === 'fallback') {
                 setRuntimeMode(event.data.mode);
               }
+              const usage = normalizeContextUsage(event.data?.context_usage);
+              if (usage) setContextUsage(usage);
               updateTurn(key, {
                 streaming: false,
                 mode: event.data?.mode || undefined,
+                elapsedMs: Date.now() - startedAt,
               });
               const sid = event.data?.session_id as string;
-              refreshSessions().then(() => {
+              refreshSessions(scope).then(() => {
                 if (sid) setActiveId(sid);
               });
               break;
@@ -967,19 +831,30 @@ const AgentChat: React.FC = () => {
               break;
           }
         },
-        controller.signal
+        controller.signal,
+        120000,
+        {
+          enable_thinking: enableThinking,
+          enable_web_search: enableWebSearch,
+          attachment_ids: attachIds,
+        }
       );
     } catch (error: any) {
       const aborted = controller.signal.aborted;
       updateTurn(key, {
         streaming: false,
+        elapsedMs: Date.now() - startedAt,
         error: aborted ? '已停止生成' : errorText(error, '发送失败'),
       });
       if (!aborted) showToast(errorText(error, '发送失败'), 'error');
     } finally {
       abortRef.current = null;
       setSending(false);
-      setTurns((prev) => prev.map((t) => (t.key === key ? { ...t, streaming: false } : t)));
+      setTurns((prev) =>
+        prev.map((t) =>
+          t.key === key ? { ...t, streaming: false, elapsedMs: t.elapsedMs ?? Date.now() - startedAt } : t
+        )
+      );
     }
   };
 
@@ -1002,20 +877,41 @@ const AgentChat: React.FC = () => {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   };
 
+  const handleVoiceTranscript = (text: string) => {
+    setInput((prev) => {
+      const next = prev.trim() ? `${prev.trim()} ${text}` : text;
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          autoGrow(textareaRef.current);
+        }
+      });
+      return next;
+    });
+  };
+
   const handleDelete = async (id: string) => {
+    const target = sessions.find((s) => s.id === id);
+    if (isSessionReadOnly(target)) {
+      showToast('社区用户对话为只读审计记录，不可删除', 'info');
+      return;
+    }
     const ok = await confirm({
       title: '删除对话记录',
-      message: '确定删除该只读研读会话记录吗？删除后无法恢复。',
+      message:
+        target?.source === 'frontend_sync'
+          ? '该会话与前台小魄罗双向同步，删除后两边将同时移除。确定删除吗？'
+          : '确定删除该只读研读会话记录吗？删除后无法恢复。',
       confirmText: '删除',
       danger: true,
     });
     if (!ok) return;
     try {
       await deleteAgentSession(id);
-      const data = await refreshSessions();
+      const data = await refreshSessions(scope);
       showToast('会话已删除', 'success');
       if (activeId === id) {
-        if (data.length > 0) await loadSession(data[0].id);
+        if (data.length > 0) await loadSession(data[0].id, scope);
         else startNew();
       }
     } catch (error) {
@@ -1030,233 +926,186 @@ const AgentChat: React.FC = () => {
     try {
       const updated = await renameAgentSession(id, title);
       setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, ...updated } : s)));
+      if (activeSessionDetail?.id === id) {
+        setActiveSessionDetail((prev) => (prev ? { ...prev, ...updated } : prev));
+      }
     } catch (error) {
       showToast(errorText(error, '重命名失败'), 'error');
     }
   };
 
-  const parseArgs = (raw?: string): [Record<string, any>, string] => {
-    if (!raw) return [{}, ''];
-    try {
-      const parsed = JSON.parse(raw);
-      const obj = parsed && typeof parsed === 'object' ? parsed : { value: parsed };
-      const empty = Object.keys(obj).length === 0;
-      return [empty ? {} : obj, empty ? '' : raw];
-    } catch {
-      return [{}, raw];
-    }
-  };
-
-  const renderToolIcon = (name: string) => {
-    if (name === 'sag2_search') return <Network className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />;
-    if (name === 'sag2_read_document' || name === 'Read')
-      return <BookOpen className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />;
-    if (name === 'sag2_corpus_map' || name === 'Glob')
-      return <FolderSearch className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />;
-    if (name === 'sag2_site_analytics')
-      return <Database className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />;
-    if (name === 'Grep') return <FileSearch className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />;
-    return <Terminal className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />;
-  };
-
-  const renderToolCard = (tool: ToolEvent) => {
-    const meta = TOOL_META[tool.name] || {
-      label: tool.name,
-      category: tool.kind === 'sag2' ? 'SAG2' : tool.kind === 'sandbox_tool' ? '沙箱只读' : '工具',
-    };
-    const running = tool.result === undefined;
-    const failed =
-      tool.ok === false || (!!tool.result && typeof tool.result === 'object' && tool.result.ok === false);
-    const [args, rawArgs] = parseArgs(tool.arguments);
-    const argEntries = Object.entries(args);
-
-    const chipClass = failed
-      ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/25'
-      : meta.category === 'SAG2'
-        ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25'
-        : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+  const renderTurn = (turn: Turn) => {
+    const hasChain =
+      turn.thinking.trim().length > 0 ||
+      turn.tools.length > 0 ||
+      turn.traces.length > 0 ||
+      turn.webResults.length > 0;
 
     return (
-      <details
-        key={tool.id}
-        className={`group rounded-lg border ${
-          failed
-            ? 'border-rose-200 dark:border-rose-900/60'
-            : 'border-slate-200/80 dark:border-slate-800'
-        } bg-slate-50/60 dark:bg-slate-900/50 overflow-hidden`}
-      >
-        <summary className="flex items-center gap-2 px-3 py-2 cursor-pointer select-none list-none hover:bg-slate-100/70 dark:hover:bg-slate-800/50 transition-colors">
-          <ChevronRight className="w-3.5 h-3.5 text-slate-400 transition-transform group-open:rotate-90 shrink-0" />
-          {renderToolIcon(tool.name)}
-          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${chipClass}`}>
-            {failed ? '异常' : meta.category}
-          </span>
-          <span className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
-            {meta.label}
-          </span>
-          {tool.summary && !running && (
-            <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500 truncate max-w-[220px]">
-              · {tool.summary}
-            </span>
-          )}
-          <span className="ml-auto shrink-0">
-            {running ? (
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-sky-600 dark:text-sky-400">
-                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse" />
-                检索中
-              </span>
-            ) : failed ? (
-              <span className="text-[11px] text-rose-600 dark:text-rose-400">查看详情</span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400">
-                <Check className="w-3.5 h-3.5" />
-                只读完成
-              </span>
+      <div key={turn.key} className="group/turn space-y-4">
+        {/* 用户消息 */}
+        <div className="flex justify-end">
+          <div className="max-w-[85%] rounded-xl rounded-br-sm bg-slate-900 dark:bg-slate-100 px-4 py-2.5 text-white dark:text-slate-900 shadow-sm">
+            {turn.attachments && turn.attachments.length > 0 && (
+              <AttachmentBadgeList attachments={turn.attachments} inverted />
             )}
-          </span>
-        </summary>
-        <div className="px-3 pb-3 pt-2 space-y-2 border-t border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-950/50">
-          {argEntries.length > 0 && (
-            <div className="flex flex-wrap gap-x-4 gap-y-1">
-              {argEntries.map(([k, v]) => (
-                <div key={k} className="flex items-baseline gap-1.5 text-[11px]">
-                  <span className="text-slate-400 dark:text-slate-500">{humanizeKey(k)}</span>
-                  <span className="font-mono text-slate-700 dark:text-slate-300 break-all">
-                    {typeof v === 'object' ? JSON.stringify(v) : String(v)}
+            <CollapsibleMessage
+              content={turn.user}
+              forceCollapsed={msgForceCollapsed}
+              forceVersion={collapseVersion}
+              inverted
+              metaLabel={
+                turn.attachments?.length ? `含 ${turn.attachments.length} 个附件` : undefined
+              }
+            >
+              <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
+                {turn.user}
+              </div>
+            </CollapsibleMessage>
+          </div>
+        </div>
+
+        {/* 助手回答 */}
+        <div className="flex gap-3">
+          <div className="shrink-0 w-7 h-7 mt-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center border border-slate-800 dark:border-slate-200">
+            <Sparkles className="w-3.5 h-3.5" />
+          </div>
+          <div className="flex-1 min-w-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-4 py-3.5 space-y-3">
+            {/* 统一检索与思考链路总胶囊（执行中展开，正文到达或完成后自动收起为 1 行摘要） */}
+            {hasChain && (
+              <ChatReasoningChain
+                thinking={turn.thinking}
+                toolSteps={turn.tools}
+                sag2Traces={turn.traces}
+                webResults={turn.webResults}
+                isStreaming={turn.streaming}
+                hasAnswerText={turn.answer.trim().length > 0}
+                forceExpanded={chainForceExpanded}
+                forceVersion={collapseVersion}
+                elapsedMs={turn.elapsedMs}
+              />
+            )}
+
+            {/* 最终正文（支持单条消息折叠/展开） */}
+            {turn.answer ? (
+              <CollapsibleMessage
+                content={turn.answer}
+                collapsible={!turn.streaming && (turn.answer.length > 160 || turn.answer.split('\n').length > 3)}
+                forceCollapsed={msgForceCollapsed}
+                forceVersion={collapseVersion}
+                metaLabel={hasChain ? '含检索与思考链路' : undefined}
+              >
+                <div className="relative">
+                  <MarkdownContent allowHtml={false} className={`!max-w-none ${PROSE}`}>
+                    {turn.answer}
+                  </MarkdownContent>
+                  {turn.streaming ? (
+                    <span className="inline-block w-[2px] h-4 bg-sky-500 animate-pulse align-middle ml-0.5" />
+                  ) : (
+                    <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                        {readOnlyAuditMode
+                          ? '社区只读审计快照'
+                          : '只读沙箱输出 · 无数据修改'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void copy(turn.answer, '回答')}
+                        title="复制回答"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                      >
+                        <Copy className="w-3 h-3" />
+                        复制
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </CollapsibleMessage>
+            ) : (
+              turn.streaming && (
+                <div className="flex items-center gap-2 py-1 text-xs text-slate-500 dark:text-slate-400">
+                  <span className="flex gap-1">
+                    <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce" />
+                    <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce [animation-delay:150ms]" />
+                    <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce [animation-delay:300ms]" />
+                  </span>
+                  <span>
+                    {enableWebSearch
+                      ? '正在协同 SAG2 站内超图与实时联网检索…'
+                      : enableThinking
+                        ? '正在深度思考并检索 SAG2 站内语料…'
+                        : '正在调用 SAG2 超图引擎并综合站内证据…'}
                   </span>
                 </div>
-              ))}
-            </div>
-          )}
-          {rawArgs && argEntries.length === 0 && (
-            <pre className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-pre-wrap break-all">
-              {rawArgs}
-            </pre>
-          )}
-          {tool.result !== undefined && (
-            <pre className="max-h-56 overflow-auto rounded-lg border border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-2.5 text-[11px] leading-relaxed font-mono text-slate-600 dark:text-slate-300 whitespace-pre-wrap break-all">
-              {typeof tool.result === 'string'
-                ? tool.result
-                : JSON.stringify(tool.result, null, 2)}
-            </pre>
-          )}
-        </div>
-      </details>
-    );
-  };
+              )
+            )}
 
-  const renderTurn = (turn: Turn) => (
-    <div key={turn.key} className="group/turn space-y-4">
-      {/* 用户消息 */}
-      <div className="flex justify-end">
-        <div className="max-w-[85%] rounded-xl rounded-br-sm bg-slate-900 dark:bg-slate-100 px-4 py-2.5 text-white dark:text-slate-900 shadow-sm">
-          <div className="text-[13.5px] leading-relaxed whitespace-pre-wrap break-words">
-            {turn.user}
+            {turn.error && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                {turn.error}
+              </div>
+            )}
           </div>
         </div>
       </div>
-
-      {/* 助手回答 */}
-      <div className="flex gap-3">
-        <div className="shrink-0 w-7 h-7 mt-1 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center border border-slate-800 dark:border-slate-200">
-          <Sparkles className="w-3.5 h-3.5" />
-        </div>
-        <div className="flex-1 min-w-0 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-4 py-3.5 space-y-3">
-          {/* 工具调用列表 */}
-          {turn.tools.length > 0 && (
-            <div className="space-y-1.5">{turn.tools.map(renderToolCard)}</div>
-          )}
-
-          {/* SAG2 多跳超图证据链可视化卡片 */}
-          {turn.traces.length > 0 && (
-            <div className="space-y-2">
-              {turn.traces.map((trace, idx) => (
-                <Sag2TraceCard
-                  key={`${turn.key}-trace-${idx}`}
-                  trace={trace}
-                  index={idx}
-                  defaultOpen={idx === turn.traces.length - 1}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* 思考过程 */}
-          {turn.thinking && (
-            <details className="group rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
-              <summary className="flex items-center gap-2 px-3 py-2 cursor-pointer select-none list-none text-xs text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors">
-                <ChevronRight className="w-3.5 h-3.5 transition-transform group-open:rotate-90" />
-                <span>推理思考过程</span>
-                <span className="ml-auto text-[11px] text-slate-400 tabular-nums">
-                  {turn.thinking.length} 字
-                </span>
-              </summary>
-              <div className="px-3 pb-2.5 pt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-400 whitespace-pre-wrap border-t border-slate-200/70 dark:border-slate-800">
-                {turn.thinking}
-              </div>
-            </details>
-          )}
-
-          {/* 最终正文 */}
-          {turn.answer ? (
-            <div className="relative">
-              <MarkdownContent allowHtml={false} className={`!max-w-none ${PROSE}`}>
-                {turn.answer}
-              </MarkdownContent>
-              {turn.streaming ? (
-                <span className="inline-block w-[2px] h-4 bg-sky-500 animate-pulse align-middle ml-0.5" />
-              ) : (
-                <div className="mt-3 pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-500">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                    只读沙箱输出 · 无数据修改
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void copy(turn.answer, '回答')}
-                    title="复制回答"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  >
-                    <Copy className="w-3 h-3" />
-                    复制
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            turn.streaming && (
-              <div className="flex items-center gap-2 py-1 text-xs text-slate-500 dark:text-slate-400">
-                <span className="flex gap-1">
-                  <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce" />
-                  <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce [animation-delay:150ms]" />
-                  <span className="w-1.5 h-1.5 bg-sky-500 rounded-full animate-bounce [animation-delay:300ms]" />
-                </span>
-                <span>正在调用 SAG2 超图引擎并综合站内证据…</span>
-              </div>
-            )
-          )}
-
-          {turn.error && (
-            <div className="rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
-              {turn.error}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  );
+    );
+  };
 
   const renderSessionListContent = (isMobile = false) => (
     <>
       <div className="p-3 space-y-2.5 border-b border-slate-200/80 dark:border-slate-800">
-        <div className="flex items-center gap-2">
+        {/* 2 页签切换：我的工作台 / 社区用户对话 */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-slate-950 p-1 border border-slate-200/70 dark:border-slate-800">
           <button
             type="button"
-            onClick={startNew}
-            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-medium transition-colors"
+            onClick={() => void handleSwitchScope('mine')}
+            className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+              scope === 'mine'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
           >
-            <Plus className="w-3.5 h-3.5" />
-            新建研读对话
+            <User className="w-3 h-3 shrink-0" />
+            <span>我的工作台</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleSwitchScope('community')}
+            className={`flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors ${
+              scope === 'community'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-3 h-3 shrink-0" />
+            <span>社区用户对话</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {scope === 'mine' ? (
+            <button
+              type="button"
+              onClick={startNew}
+              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-medium transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建研读对话
+            </button>
+          ) : (
+            <div className="flex-1 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-200/80 dark:border-amber-500/25 bg-amber-50/70 dark:bg-amber-500/10 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">社区同步会话（只读）</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshSessions(scope)}
+            title="刷新会话列表"
+            className="shrink-0 p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${sessionsLoading ? 'animate-spin' : ''}`} />
           </button>
           {isMobile ? (
             <button
@@ -1278,12 +1127,13 @@ const AgentChat: React.FC = () => {
             </button>
           )}
         </div>
+
         <div className="relative">
           <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
           <input
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
-            placeholder="搜索历史会话…"
+            placeholder={scope === 'community' ? '按标题或用户名搜索…' : '搜索历史会话…'}
             className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 transition-colors"
           />
         </div>
@@ -1292,7 +1142,13 @@ const AgentChat: React.FC = () => {
       <div className="flex-1 overflow-y-auto px-2 py-2">
         {groups.length === 0 && (
           <div className="text-center text-xs text-slate-400 dark:text-slate-500 py-10 px-2">
-            {keyword ? '没有匹配的会话' : '暂无历史研读记录'}
+            {sessionsLoading
+              ? '正在加载会话…'
+              : keyword
+                ? '没有匹配的会话'
+                : scope === 'community'
+                  ? '暂无已登录社区用户的同步对话'
+                  : '暂无历史研读记录'}
           </div>
         )}
         {groups.map((group) => (
@@ -1303,6 +1159,14 @@ const AgentChat: React.FC = () => {
             <div className="space-y-0.5">
               {group.items.map((session) => {
                 const isActive = session.id === activeId;
+                const isFrontendSync = session.source === 'frontend_sync';
+                const isReadOnly = isSessionReadOnly(session);
+                const ownerLabel =
+                  session.owner_display_name ||
+                  session.owner_username ||
+                  session.display_name ||
+                  session.username;
+
                 return (
                   <div
                     key={session.id}
@@ -1328,44 +1192,63 @@ const AgentChat: React.FC = () => {
                       <>
                         <button
                           type="button"
-                          onClick={() => void loadSession(session.id)}
+                          onClick={() => void loadSession(session.id, scope)}
                           className="w-full text-left px-2.5 py-2 block"
                         >
-                          <div
-                            className={`text-[12.5px] truncate pr-12 ${
-                              isActive
-                                ? 'font-medium text-slate-900 dark:text-slate-50'
-                                : 'text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {session.title || '新对话'}
+                          <div className="flex items-center gap-1.5 pr-10">
+                            <span
+                              className={`text-[12.5px] truncate ${
+                                isActive
+                                  ? 'font-medium text-slate-900 dark:text-slate-50'
+                                  : 'text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              {session.title || '新对话'}
+                            </span>
                           </div>
-                          <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5 tabular-nums">
-                            {relTime(session.updated_at || session.created_at)}
-                            {session.message_count ? ` · ${session.message_count} 条` : ''}
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                            {isFrontendSync && (
+                              <span className="inline-flex items-center rounded border border-sky-200/80 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-sky-700 dark:text-sky-300">
+                                前台同步
+                              </span>
+                            )}
+                            {isReadOnly && ownerLabel && (
+                              <span className="inline-flex items-center gap-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-0.5 text-[9.5px] font-medium text-slate-600 dark:text-slate-300 max-w-[100px] truncate">
+                                @{ownerLabel}
+                              </span>
+                            )}
+                            <span>{relTime(session.updated_at || session.created_at)}</span>
+                            {session.message_count ? <span>· {session.message_count} 条</span> : null}
+                            {session.last_context_tokens && session.last_context_tokens > 0 ? (
+                              <span className="font-mono">
+                                · {formatCompactTokens(session.last_context_tokens)}
+                              </span>
+                            ) : null}
                           </div>
                         </button>
-                        <div className="absolute right-1.5 top-1.5 hidden group-hover:flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRenamingId(session.id);
-                              setRenamingText(session.title || '');
-                            }}
-                            title="重命名"
-                            className="p-1 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-white dark:hover:bg-slate-900 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(session.id)}
-                            title="删除"
-                            className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-white dark:hover:bg-slate-900 transition-colors"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        </div>
+                        {!isReadOnly && (
+                          <div className="absolute right-1.5 top-1.5 hidden group-hover:flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRenamingId(session.id);
+                                setRenamingText(session.title || '');
+                              }}
+                              title="重命名"
+                              className="p-1 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-white dark:hover:bg-slate-900 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(session.id)}
+                              title="删除"
+                              className="p-1 rounded text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-white dark:hover:bg-slate-900 transition-colors"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                       </>
                     )}
                   </div>
@@ -1389,13 +1272,18 @@ const AgentChat: React.FC = () => {
   }, [sag2Status]);
 
   const passageTotal = sag2Status?.passage_count ?? sag2Status?.total_passages ?? null;
+  const activeOwnerName =
+    activeSession?.owner_display_name ||
+    activeSession?.owner_username ||
+    activeSession?.display_name ||
+    activeSession?.username;
 
   return (
     <div className="h-[calc(100vh-80px)] rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden flex">
       {/* 桌面端会话侧栏 */}
       <aside
         className={`hidden md:flex ${
-          sidebarOpen ? 'w-64' : 'w-14'
+          sidebarOpen ? 'w-68 lg:w-72' : 'w-14'
         } shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 flex-col transition-all duration-200 overflow-hidden`}
       >
         {sidebarOpen ? (
@@ -1422,7 +1310,7 @@ const AgentChat: React.FC = () => {
         )}
       </aside>
 
-      {/* 移动端会话抽屉（Portal 到 document.body，永不被裁剪） */}
+      {/* 移动端会话抽屉（Portal 到 document.body） */}
       {mobileDrawerOpen &&
         createPortal(
           <div className="fixed inset-0 z-[70] flex md:hidden">
@@ -1464,18 +1352,47 @@ const AgentChat: React.FC = () => {
                   <Lock className="w-2.5 h-2.5" />
                   只读隔离
                 </span>
+                {activeSession?.source === 'frontend_sync' && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-50 text-sky-700 border border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25">
+                    前台同步 · 双向续聊
+                  </span>
+                )}
               </div>
               <p className="text-[11.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                Claude Code SDK · 只读沙箱已隔离 · SAG2 零向量超图引擎
+                Claude Code SDK · 只读沙箱已隔离 · SAG2 零向量超图引擎 · 500K 上下文
               </p>
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              {/* 顶部全局「全部收起 / 全部展开」 */}
+              {turns.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllCollapse}
+                  title={allCollapsed ? '展开全部链路与消息' : '收起全部链路与长消息'}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 text-[11px] font-medium text-slate-600 dark:text-slate-300 transition-colors"
+                >
+                  {allCollapsed ? (
+                    <>
+                      <ChevronsUpDown className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                      <span className="hidden sm:inline">全部展开</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronsDownUp className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                      <span className="hidden sm:inline">全部收起</span>
+                    </>
+                  )}
+                </button>
+              )}
+
               {(docTotal !== null || passageTotal !== null) && (
-                <span className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
+                <span className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
                   <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   {docTotal !== null && <span>{docTotal.toLocaleString()} 篇语料</span>}
-                  {docTotal !== null && passageTotal !== null && <span className="text-slate-300 dark:text-slate-700">·</span>}
+                  {docTotal !== null && passageTotal !== null && (
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                  )}
                   {passageTotal !== null && <span>{passageTotal.toLocaleString()} 证据块</span>}
                 </span>
               )}
@@ -1497,7 +1414,7 @@ const AgentChat: React.FC = () => {
                 </span>
               )}
 
-              {activeSession && (
+              {activeSession && !readOnlyAuditMode && (
                 <button
                   type="button"
                   onClick={() => void handleDelete(activeSession.id)}
@@ -1509,56 +1426,88 @@ const AgentChat: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* 社区用户只读审计横幅 */}
+          {readOnlyAuditMode && activeSession && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/90 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              <div className="flex items-center gap-2 min-w-0">
+                <Eye className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span className="font-semibold">只读审计模式 · 不可代发消息</span>
+                {activeOwnerName && (
+                  <span className="text-amber-700/90 dark:text-amber-300/90 truncate">
+                    （所属用户：@{activeOwnerName}）
+                  </span>
+                )}
+              </div>
+              {activeSession.last_context_tokens ? (
+                <span className="font-mono text-[11px] text-amber-700 dark:text-amber-300 tabular-nums">
+                  上下文 {formatCompactTokens(activeSession.last_context_tokens)} / 500K
+                </span>
+              ) : null}
+            </div>
+          )}
         </header>
 
         {/* 对话流区 */}
         <div ref={listRef} className="flex-1 overflow-y-auto">
           {turns.length === 0 ? (
             <div className="min-h-full flex flex-col items-center justify-center px-5 py-10">
-              <div className="max-w-2xl w-full space-y-6">
-                <div className="text-center space-y-2.5">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>物理级只读沙箱 · 零写库权限 · 多跳超图推理</span>
-                  </div>
-                  <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-                    全站知识库深度研读工作台
+              {readOnlyAuditMode ? (
+                <div className="text-center space-y-2 max-w-md">
+                  <Users className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-700" />
+                  <h2 className="text-base font-semibold text-slate-800 dark:text-slate-100">
+                    社区用户同步对话审计
                   </h2>
-                  <p className="text-xs sm:text-[13px] text-slate-500 dark:text-slate-400 max-w-lg mx-auto leading-relaxed">
-                    基于 SAG2 零向量局部超图检索（BM25 → 证据链判分 → 桥接词动态激活 → 跨篇二跳召回），安全查阅全站已发布文章、前沿热点、提示词与社区讨论。
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    在左侧选择任意一位已登录社区用户的同步会话，即可只读查看完整对话、上传附件、SAG2 检索链路与上下文用量。
                   </p>
                 </div>
+              ) : (
+                <div className="max-w-2xl w-full space-y-6">
+                  <div className="text-center space-y-2.5">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs text-slate-600 dark:text-slate-300">
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>物理级只读沙箱 · 多模态 OCR/ASR · 深度思考 / 联网双开关</span>
+                    </div>
+                    <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
+                      全站知识库深度研读工作台
+                    </h2>
+                    <p className="text-xs sm:text-[13px] text-slate-500 dark:text-slate-400 max-w-lg mx-auto leading-relaxed">
+                      基于 SAG2 零向量局部超图检索，支持图片/PDF 版面解析、语音输入、500K 长上下文统计，并与前台小魄罗双向同步。
+                    </p>
+                  </div>
 
-                {/* 只读快捷指令模板 */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {READONLY_TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.title}
-                      type="button"
-                      onClick={() => {
-                        setInput(tpl.prompt);
-                        requestAnimationFrame(() => {
-                          textareaRef.current?.focus();
-                          autoGrow(textareaRef.current);
-                        });
-                      }}
-                      className="group text-left p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-400/80 dark:hover:border-sky-600 hover:shadow-sm transition-all space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
-                          {tpl.title}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                          {tpl.tag}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
-                        {tpl.description}
-                      </p>
-                    </button>
-                  ))}
+                  {/* 只读快捷指令模板 */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {READONLY_TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.title}
+                        type="button"
+                        onClick={() => {
+                          setInput(tpl.prompt);
+                          requestAnimationFrame(() => {
+                            textareaRef.current?.focus();
+                            autoGrow(textareaRef.current);
+                          });
+                        }}
+                        className="group text-left p-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-sky-400/80 dark:hover:border-sky-600 hover:shadow-sm transition-all space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors">
+                            {tpl.title}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                            {tpl.tag}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                          {tpl.description}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
             <div className="px-4 sm:px-6 py-6 space-y-7 max-w-4xl mx-auto">
@@ -1567,52 +1516,62 @@ const AgentChat: React.FC = () => {
           )}
         </div>
 
-        {/* 底部输入栏 */}
-        <div className="border-t border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 py-3.5 shrink-0 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md">
-          <div className="max-w-4xl mx-auto space-y-2">
-            {/* 快捷只读模板条（会话进行中也可一键插入） */}
-            {templatesOpen && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-1">
-                {READONLY_TEMPLATES.map((tpl) => (
-                  <button
-                    key={tpl.title}
-                    type="button"
-                    onClick={() => {
-                      setInput(tpl.prompt);
-                      setTemplatesOpen(false);
-                      requestAnimationFrame(() => {
-                        textareaRef.current?.focus();
-                        autoGrow(textareaRef.current);
-                      });
-                    }}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors"
-                  >
-                    <span className="font-medium truncate">{tpl.title}</span>
-                    <span className="text-[10px] text-slate-400 shrink-0">{tpl.tag}</span>
-                  </button>
-                ))}
-              </div>
-            )}
+        {/* 底部输入栏（社区只读审计模式下隐藏输入框，展示只读提示） */}
+        {readOnlyAuditMode ? (
+          <div className="border-t border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0 bg-slate-50/90 dark:bg-slate-900/90 text-center text-xs text-slate-500 dark:text-slate-400">
+            只读审计模式 · 不可代发消息（如需继续提问，请切回左侧「我的工作台」）
+          </div>
+        ) : (
+          <div
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className="border-t border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 py-3 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md"
+          >
+            <div className="max-w-4xl mx-auto space-y-2">
+              {/* 快捷只读模板条 */}
+              {templatesOpen && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-1">
+                  {READONLY_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.title}
+                      type="button"
+                      onClick={() => {
+                        setInput(tpl.prompt);
+                        setTemplatesOpen(false);
+                        requestAnimationFrame(() => {
+                          textareaRef.current?.focus();
+                          autoGrow(textareaRef.current);
+                        });
+                      }}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      <span className="font-medium truncate">{tpl.title}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">{tpl.tag}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
 
-            <div className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-500/15 transition-all">
-              <textarea
-                ref={textareaRef}
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  autoGrow(e.target);
-                }}
-                onKeyDown={onKeyDown}
-                rows={1}
-                placeholder="输入跨篇技术研读、专栏查漏或站内知识检索问题…（Enter 发送，Shift+Enter 换行）"
-                className="w-full px-3.5 pt-3 pb-1.5 bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none resize-none max-h-[180px]"
-              />
-              <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pl-3.5">
-                <div className="flex items-center gap-2 min-w-0">
+              {/* 双开关 + 附件芯片 + 麦克风语音 + 500K 上下文仪 */}
+              <ChatComposerExtras
+                enableThinking={enableThinking}
+                onToggleThinking={() => setEnableThinking((v) => !v)}
+                enableWebSearch={enableWebSearch}
+                onToggleWebSearch={() => setEnableWebSearch((v) => !v)}
+                attachments={attachments}
+                onAddFiles={addFiles}
+                onRemoveAttachment={removeAttachment}
+                onVoiceTranscript={handleVoiceTranscript}
+                contextUsage={contextUsage}
+                pendingAttachmentTokens={pendingAttachmentTokens}
+                disabled={sending}
+                onToast={showToast}
+                leftSlot={
                   <button
                     type="button"
                     onClick={() => setTemplatesOpen((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 transition-colors shrink-0"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 transition-colors shrink-0"
                   >
                     <MessageSquare className="w-3 h-3 text-sky-600 dark:text-sky-400" />
                     只读模板
@@ -1620,35 +1579,69 @@ const AgentChat: React.FC = () => {
                       className={`w-3 h-3 transition-transform ${templatesOpen ? 'rotate-180' : ''}`}
                     />
                   </button>
-                  <span className="hidden sm:inline text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                    物理只读沙箱 · 所有回答基于脱敏 SAG2 语料，绝不触碰或修改主库
-                  </span>
-                </div>
+                }
+              />
 
-                {sending ? (
-                  <button
-                    type="button"
-                    onClick={stop}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors shrink-0"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    停止
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleSend()}
-                    disabled={!input.trim()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium transition-colors shrink-0"
-                  >
-                    发送
-                    <Send className="w-3.5 h-3.5" />
-                  </button>
-                )}
+              {/* 输入框主体（支持 Ctrl+V 粘贴截图与拖拽文件） */}
+              <div
+                className={`rounded-xl border transition-all ${
+                  isDraggingOver
+                    ? 'border-sky-500 ring-2 ring-sky-500/25 bg-sky-50/40 dark:bg-sky-950/30'
+                    : 'border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 focus-within:border-sky-500 focus-within:ring-2 focus-within:ring-sky-500/15'
+                }`}
+              >
+                <textarea
+                  ref={textareaRef}
+                  value={input}
+                  onChange={(e) => {
+                    setInput(e.target.value);
+                    autoGrow(e.target);
+                  }}
+                  onKeyDown={onKeyDown}
+                  onPaste={handlePaste}
+                  rows={1}
+                  placeholder={
+                    isDraggingOver
+                      ? '松手即可上传图片 / PDF / 文档 / 音频…'
+                      : '输入研读问题，或 Ctrl+V 粘贴截图 / 拖拽文件…（Enter 发送，Shift+Enter 换行）'
+                  }
+                  className="w-full px-3.5 pt-3 pb-1.5 bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none resize-none max-h-[180px]"
+                />
+                <div className="flex items-center justify-between gap-2 px-2.5 pb-2.5 pl-3.5">
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                    {hasPendingAttachments
+                      ? '附件正在解析，就绪后即可发送…'
+                      : '物理只读沙箱 · 支持图片/PDF PaddleOCR、语音转写与 500K 上下文'}
+                  </span>
+
+                  {sending ? (
+                    <button
+                      type="button"
+                      onClick={stop}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors shrink-0"
+                    >
+                      <Square className="w-3 h-3 fill-current" />
+                      停止
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleSend()}
+                      disabled={
+                        hasPendingAttachments ||
+                        (!input.trim() && readyAttachmentIds.length === 0)
+                      }
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium transition-colors shrink-0"
+                    >
+                      发送
+                      <Send className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        )}
       </main>
 
       {confirmDialog}

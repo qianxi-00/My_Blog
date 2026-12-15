@@ -8,12 +8,16 @@ import asyncio
 from collections import Counter
 from datetime import datetime, date, timedelta, timezone
 import hashlib
+import json
 import logging
+import os
+from pathlib import Path
+import random
 import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.cache import build_public_json_response, loads_bytes, set_private_no_store
@@ -367,6 +371,255 @@ async def get_public_overview_stats(
     )
     raw_bytes, etag = await cache_set_bytes(CacheKeys.STATS_PUBLIC_OVERVIEW, resp.model_dump(mode="json"), ttl=60)
     return build_public_json_response(request, raw_bytes, etag)
+
+
+_ARCHIVES_OVERVIEW_CACHE_KEY = "stats:archives_overview"
+
+
+def _to_cst_date(value: Optional[Any]) -> Optional[date]:
+    """将 datetime / date / ISO 日期字符串统一转换为北京时间自然日。"""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return value.astimezone(_CST).date()
+        return (value + timedelta(hours=8)).date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        raw = value.strip()
+        if len(raw) >= 10:
+            try:
+                return date.fromisoformat(raw[:10])
+            except ValueError:
+                return None
+    return None
+
+
+def _get_ai_daily_days_count() -> int:
+    """读取滚动 AI 日报索引天数（优先静态目录，未挂载时回退 30 天窗口）。"""
+    candidates: List[Path] = []
+    env_path = (os.getenv("AI_DAILY_INDEX_PATH") or "").strip()
+    if env_path:
+        candidates.append(Path(env_path))
+    candidates.extend([
+        Path("/var/www/blog/dist/data/ai-daily-index.json"),
+        Path("/data/static-cache/data/ai-daily-index.json"),
+        Path("/data/ai-daily-index.json"),
+        Path(__file__).resolve().parents[4] / "frontend" / "public" / "data" / "ai-daily-index.json",
+    ])
+    for path in candidates:
+        try:
+            if not path.is_file():
+                continue
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                total = data.get("total")
+                if isinstance(total, int) and total >= 0:
+                    return total
+                months = data.get("months")
+                if isinstance(months, list):
+                    return sum(len(m.get("days") or []) for m in months if isinstance(m, dict))
+        except Exception:
+            continue
+    return 30
+
+
+@router.get("/archives-overview")
+async def get_archives_overview(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """知识档案馆全站聚合统计（6 大知识域计数 + 近 365 天 CST 创作热力图 + 年度分布 + 连续活跃天数，缓存 120s + ETag）。"""
+    hit = await cache_get_bytes(_ARCHIVES_OVERVIEW_CACHE_KEY)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1])
+
+    articles_count = int((await db.execute(
+        select(func.count(Article.id)).where(Article.status == "published")
+    )).scalar() or 0)
+    hotspots_count = int((await db.execute(
+        select(func.count(HotTopic.id)).where(HotTopic.status == "published")
+    )).scalar() or 0)
+    curriculum_lessons_count = int((await db.execute(
+        select(func.count(HotTopic.id)).where(
+            HotTopic.status == "published",
+            HotTopic.series_key.is_not(None),
+            HotTopic.series_key != "",
+        )
+    )).scalar() or 0)
+    prompts_count = int((await db.execute(
+        select(func.count(Prompt.id)).where(Prompt.status == "approved")
+    )).scalar() or 0)
+    forum_threads_count = int((await db.execute(
+        select(func.count(ForumThread.id)).where(
+            ForumThread.status == "approved",
+            ForumThread.is_hidden == False,
+        )
+    )).scalar() or 0)
+    ai_daily_days = _get_ai_daily_days_count()
+
+    # 轻量日期聚合：不读正文，只取时间戳/自然日列
+    daily_articles: Counter[str] = Counter()
+    daily_hotspots: Counter[str] = Counter()
+    year_articles: Counter[int] = Counter()
+    year_hotspots: Counter[int] = Counter()
+
+    art_dates = (await db.execute(
+        select(Article.published_at, Article.created_at).where(Article.status == "published")
+    )).all()
+    for row in art_dates:
+        d = _to_cst_date(row.published_at or row.created_at)
+        if d is not None:
+            daily_articles[d.isoformat()] += 1
+            year_articles[d.year] += 1
+
+    hot_date_rows = (await db.execute(
+        select(HotTopic.topic_date, func.count(HotTopic.id))
+        .where(HotTopic.status == "published")
+        .group_by(HotTopic.topic_date)
+    )).all()
+    for raw_date, cnt in hot_date_rows:
+        d = _to_cst_date(raw_date)
+        if d is not None:
+            n = int(cnt or 0)
+            daily_hotspots[d.isoformat()] += n
+            year_hotspots[d.year] += n
+
+    today = _today_cst()
+    start_date = today - timedelta(days=364)
+    heatmap: List[Dict[str, Any]] = []
+    for offset in range(365):
+        day = start_date + timedelta(days=offset)
+        day_str = day.isoformat()
+        a_cnt = int(daily_articles.get(day_str, 0))
+        h_cnt = int(daily_hotspots.get(day_str, 0))
+        heatmap.append({
+            "date": day_str,
+            "count": a_cnt + h_cnt,
+            "articles": a_cnt,
+            "hotspots": h_cnt,
+        })
+
+    active_days_365 = sum(1 for item in heatmap if item["count"] > 0)
+
+    def _day_total(d: date) -> int:
+        ds = d.isoformat()
+        return int(daily_articles.get(ds, 0)) + int(daily_hotspots.get(ds, 0))
+
+    streak_days = 0
+    cursor = today if _day_total(today) > 0 else (today - timedelta(days=1))
+    while _day_total(cursor) > 0:
+        streak_days += 1
+        cursor -= timedelta(days=1)
+
+    all_years = sorted(set(year_articles.keys()) | set(year_hotspots.keys()), reverse=True)
+    years = [
+        {
+            "year": int(y),
+            "total": int(year_articles.get(y, 0)) + int(year_hotspots.get(y, 0)),
+            "articles": int(year_articles.get(y, 0)),
+            "hotspots": int(year_hotspots.get(y, 0)),
+        }
+        for y in all_years
+    ]
+
+    payload = {
+        "counts": {
+            "articles": articles_count,
+            "hotspots": hotspots_count,
+            "curriculum_lessons": curriculum_lessons_count,
+            "prompts": prompts_count,
+            "forum_threads": forum_threads_count,
+            "ai_daily_days": ai_daily_days,
+            "total": articles_count + hotspots_count + prompts_count + forum_threads_count + ai_daily_days,
+        },
+        "heatmap": heatmap,
+        "years": years,
+        "streak_days": streak_days,
+        "active_days_365": active_days_365,
+    }
+    raw_bytes, etag = await cache_set_bytes(_ARCHIVES_OVERVIEW_CACHE_KEY, payload, ttl=120)
+    return build_public_json_response(request, raw_bytes, etag)
+
+
+@router.get("/random-pick")
+async def get_random_pick(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """知识档案馆「手气不错 · 随机漫游」：随机返回一篇已发布原创文章或高分热点精读（严格不缓存）。"""
+    set_private_no_store(response)
+
+    art_rows = (await db.execute(
+        select(
+            Article.id,
+            Article.slug,
+            Article.title,
+            Article.category,
+            Article.summary,
+            Article.published_at,
+            Article.created_at,
+        )
+        .where(Article.status == "published")
+        .order_by(Article.published_at.desc(), Article.id.desc())
+        .limit(200)
+    )).all()
+
+    hot_rows = (await db.execute(
+        select(
+            HotTopic.id,
+            HotTopic.slug,
+            HotTopic.title,
+            HotTopic.primary_category,
+            HotTopic.summary,
+            HotTopic.published_at,
+            HotTopic.topic_date,
+        )
+        .where(HotTopic.status == "published")
+        .order_by(
+            func.coalesce(HotTopic.review_score, 0).desc(),
+            HotTopic.heat_score.desc(),
+            HotTopic.id.desc(),
+        )
+        .limit(200)
+    )).all()
+
+    if not art_rows and not hot_rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="暂无可漫游的公开内容",
+        )
+
+    pick_article = bool(art_rows) and (not hot_rows or random.random() < 0.4)
+    if pick_article:
+        item = random.choice(art_rows)
+        slug = item.slug or str(item.id)
+        pub_dt = item.published_at or item.created_at
+        return {
+            "type": "article",
+            "id": int(item.id),
+            "slug": slug,
+            "title": item.title,
+            "url": f"/articles/{item.slug}" if item.slug else f"/articles/{item.id}",
+            "category": item.category,
+            "summary": (item.summary or "")[:240] or None,
+            "published_at": pub_dt.isoformat() if isinstance(pub_dt, datetime) else (str(pub_dt) if pub_dt else None),
+        }
+
+    item = random.choice(hot_rows)
+    slug = item.slug or str(item.id)
+    pub_val = item.published_at or item.topic_date
+    return {
+        "type": "hotspot",
+        "id": int(item.id),
+        "slug": slug,
+        "title": item.title,
+        "url": f"/hotspots/{item.id}",
+        "category": item.primary_category,
+        "summary": (item.summary or "")[:240] or None,
+        "published_at": pub_val.isoformat() if isinstance(pub_val, (datetime, date)) else (str(pub_val) if pub_val else None),
+    }
 
 
 @router.post("/page-view")

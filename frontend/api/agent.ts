@@ -144,6 +144,191 @@ export const extractSag2Trace = (payload: any): Sag2Trace | null => {
   return null;
 };
 
+export interface ContextUsage {
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens?: number;
+  total_tokens: number;
+  attachment_tokens?: number;
+  system_tokens?: number;
+  history_tokens?: number;
+  tool_tokens?: number;
+  max_context_tokens: number;
+  usage_ratio: number;
+  estimated?: boolean;
+}
+
+export type AttachmentKind = 'image' | 'pdf' | 'document' | 'audio';
+export type AttachmentParseStatus = 'pending' | 'running' | 'ready' | 'failed';
+
+export interface ChatAttachmentItem {
+  id: string;
+  session_id?: string | null;
+  scope?: 'chat' | 'agent' | string;
+  kind: AttachmentKind;
+  filename: string;
+  mime_type?: string | null;
+  size_bytes?: number;
+  public_url?: string | null;
+  raw_url?: string | null;
+  preview_url?: string | null;
+  parse_status: AttachmentParseStatus;
+  parse_engine?: string | null;
+  extracted_text?: string | null;
+  extracted_preview?: string | null;
+  token_estimate?: number;
+  page_count?: number | null;
+  error_msg?: string | null;
+  is_ephemeral?: boolean;
+  expires_at?: string | null;
+  created_at?: string;
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet?: string;
+  source?: string;
+  site_name?: string;
+  published_at?: string;
+  engine?: string;
+}
+
+export interface AsrResponse {
+  text: string;
+  model_used?: string;
+  model?: string;
+  duration_ms?: number;
+}
+
+export const parseJsonField = <T = any>(value: any): T | null => {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'object') return value as T;
+  if (typeof value === 'string') {
+    try {
+      return JSON.parse(value) as T;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+};
+
+export const normalizeContextUsage = (payload: any): ContextUsage | null => {
+  const obj = parseJsonField<Record<string, any>>(payload);
+  if (!obj || typeof obj !== 'object') return null;
+  const maxTokens = Number(obj.max_context_tokens) || 500000;
+  const promptTokens = Number(obj.prompt_tokens) || 0;
+  const completionTokens = Number(obj.completion_tokens) || 0;
+  const reasoningTokens =
+    obj.reasoning_tokens !== undefined ? Number(obj.reasoning_tokens) || 0 : undefined;
+  const attachmentTokens =
+    obj.attachment_tokens !== undefined ? Number(obj.attachment_tokens) || 0 : undefined;
+  const systemTokens =
+    obj.system_tokens !== undefined ? Number(obj.system_tokens) || 0 : undefined;
+  const historyTokens =
+    obj.history_tokens !== undefined ? Number(obj.history_tokens) || 0 : undefined;
+  const toolTokens =
+    obj.tool_tokens !== undefined ? Number(obj.tool_tokens) || 0 : undefined;
+  const totalTokens =
+    Number(obj.total_tokens) || promptTokens + completionTokens;
+  if (totalTokens <= 0 && promptTokens <= 0 && completionTokens <= 0 && !obj.max_context_tokens) {
+    return null;
+  }
+  const usageRatio =
+    typeof obj.usage_ratio === 'number' && Number.isFinite(obj.usage_ratio)
+      ? obj.usage_ratio
+      : Math.min(1, totalTokens / maxTokens);
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    reasoning_tokens: reasoningTokens,
+    total_tokens: totalTokens,
+    attachment_tokens: attachmentTokens,
+    system_tokens: systemTokens,
+    history_tokens: historyTokens,
+    tool_tokens: toolTokens,
+    max_context_tokens: maxTokens,
+    usage_ratio: usageRatio,
+    estimated: Boolean(obj.estimated),
+  };
+};
+
+/**
+ * 从 SSE 事件、工具返回值或历史轨迹 JSON 中提取结构化联网搜索结果列表。
+ */
+export const extractWebResults = (payload: any, toolName?: string): WebSearchResultItem[] => {
+  const obj = parseJsonField<any>(payload);
+  if (!obj) return [];
+
+  const isWebTool =
+    !toolName ||
+    toolName.includes('web_search') ||
+    toolName.includes('web_fetch');
+
+  const rawLists: any[] = [];
+  if (Array.isArray(obj)) {
+    rawLists.push(obj);
+  } else if (typeof obj === 'object') {
+    if (Array.isArray(obj.web_results)) rawLists.push(obj.web_results);
+    if (Array.isArray(obj.results) && isWebTool) rawLists.push(obj.results);
+    if (Array.isArray(obj.items) && isWebTool) rawLists.push(obj.items);
+    if (obj.result && typeof obj.result === 'object') {
+      if (Array.isArray(obj.result.web_results)) rawLists.push(obj.result.web_results);
+      if (Array.isArray(obj.result.results) && isWebTool) rawLists.push(obj.result.results);
+      if (Array.isArray(obj.result.items) && isWebTool) rawLists.push(obj.result.items);
+      if (obj.result.url && obj.result.title && /^https?:\/\//i.test(String(obj.result.url))) {
+        rawLists.push([obj.result]);
+      }
+    }
+    if (obj.url && obj.title && /^https?:\/\//i.test(String(obj.url)) && isWebTool) {
+      rawLists.push([obj]);
+    }
+  }
+
+  const seen = new Set<string>();
+  const out: WebSearchResultItem[] = [];
+  for (const list of rawLists) {
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const url = String(item.url || item.link || item.href || '').trim();
+      const title = String(item.title || item.name || url).trim();
+      if (!url || !/^https?:\/\//i.test(url)) continue;
+      if (seen.has(url)) continue;
+      seen.add(url);
+      let hostname = '';
+      try {
+        hostname = new URL(url).hostname.replace(/^www\./, '');
+      } catch {
+        hostname = '';
+      }
+      out.push({
+        title,
+        url,
+        snippet: item.snippet || item.summary || item.content_preview || item.description || undefined,
+        source: item.source || item.site_name || item.domain || hostname || undefined,
+        site_name: item.site_name || item.source || item.domain || hostname || undefined,
+        published_at: item.published_at || item.date || undefined,
+        engine: item.engine || obj.engine || undefined,
+      });
+    }
+  }
+  return out;
+};
+
+export interface ToolTraceRecord {
+  tool_call_id?: string;
+  name: string;
+  input?: any;
+  arguments?: any;
+  ok?: boolean;
+  kind?: 'sag2' | 'web' | 'sandbox_tool' | 'tool' | 'skill' | string;
+  summary?: string;
+  result?: any;
+  sag2_trace?: Sag2Trace | null;
+  web_results?: WebSearchResultItem[] | null;
+}
+
 export interface AgentMessage {
   id: number;
   session_id: string;
@@ -153,16 +338,40 @@ export interface AgentMessage {
   tool_call_id?: string | null;
   tool_name?: string | null;
   sag2_trace?: Sag2Trace | null;
+  thinking_content?: string | null;
+  tool_trace?: ToolTraceRecord[] | null;
+  tool_trace_json?: string | ToolTraceRecord[] | any | null;
+  attachments?: ChatAttachmentItem[] | null;
+  attachments_json?: string | ChatAttachmentItem[] | null;
+  token_usage?: ContextUsage | null;
+  token_usage_json?: string | ContextUsage | null;
   created_at: string;
 }
+
+export type AgentSessionScope = 'mine' | 'community';
 
 export interface AgentSession {
   id: string;
   title?: string;
   created_at: string;
   updated_at: string;
-  /** 该会话的消息条数（2026-09-30 后端补） */
+  /** 该会话的消息条数 */
   message_count?: number;
+  /** 'admin' | 'frontend_sync' | 'community_chat' */
+  source?: 'admin' | 'frontend_sync' | 'community_chat' | string;
+  is_read_only_audit?: boolean;
+  linked_chat_session_id?: string | null;
+  admin_id?: number | null;
+  owner_user_id?: number | null;
+  owner_username?: string | null;
+  owner_display_name?: string | null;
+  user_id?: number | null;
+  username?: string | null;
+  display_name?: string | null;
+  last_context_tokens?: number;
+  read_only?: boolean;
+  enable_thinking?: boolean;
+  enable_web_search?: boolean;
 }
 
 export interface AgentSessionWithMessages extends AgentSession {
@@ -172,9 +381,13 @@ export interface AgentSessionWithMessages extends AgentSession {
 export type AgentStreamEventType =
   | 'text'
   | 'thinking'
+  | 'reasoning'
   | 'tool_start'
   | 'tool_result'
   | 'sag2_trace'
+  | 'web_results'
+  | 'context_usage'
+  | 'evidence_warning'
   | 'meta'
   | 'status'
   | 'done'
@@ -186,19 +399,40 @@ export interface AgentStreamEvent {
   data: any;
 }
 
-export const getAgentSessions = async (keyword?: string): Promise<AgentSession[]> => {
+export interface AgentSendOptions {
+  enable_thinking?: boolean;
+  enable_web_search?: boolean;
+  attachment_ids?: string[];
+}
+
+export const getAgentSessions = async (
+  keywordOrOptions?: string | { keyword?: string; scope?: AgentSessionScope; limit?: number }
+): Promise<AgentSession[]> => {
+  const opts =
+    typeof keywordOrOptions === 'string'
+      ? { keyword: keywordOrOptions }
+      : keywordOrOptions || {};
+  const params: Record<string, any> = {};
+  if (opts.keyword) params.keyword = opts.keyword;
+  if (opts.scope) params.scope = opts.scope;
+  if (opts.limit) params.limit = opts.limit;
   const response = await api.get('/agent/sessions', {
-    params: keyword ? { keyword } : undefined,
+    params: Object.keys(params).length > 0 ? params : undefined,
   });
   return response.data;
 };
 
-export const getAgentSession = async (sessionId: string): Promise<AgentSessionWithMessages> => {
-  const response = await api.get(`/agent/sessions/${sessionId}`);
+export const getAgentSession = async (
+  sessionId: string,
+  scope?: AgentSessionScope
+): Promise<AgentSessionWithMessages> => {
+  const response = await api.get(`/agent/sessions/${sessionId}`, {
+    params: scope ? { scope } : undefined,
+  });
   return response.data;
 };
 
-/** 重命名会话（2026-09-30 后端新增 PATCH 接口） */
+/** 重命名会话 */
 export const renameAgentSession = async (sessionId: string, title: string): Promise<AgentSession> => {
   const response = await api.patch(`/agent/sessions/${sessionId}`, { title });
   return response.data;
@@ -285,7 +519,8 @@ export const sendAgentMessageStream = async (
   content: string,
   onEvent: (event: AgentStreamEvent) => void,
   signal?: AbortSignal,
-  idleTimeoutMs: number = 90000
+  idleTimeoutMs: number = 90000,
+  options?: AgentSendOptions
 ): Promise<void> => {
   const token = localStorage.getItem('access_token');
   const headers: Record<string, string> = {
@@ -310,6 +545,9 @@ export const sendAgentMessageStream = async (
     body: JSON.stringify({
       session_id: sessionId,
       content,
+      enable_thinking: Boolean(options?.enable_thinking),
+      enable_web_search: Boolean(options?.enable_web_search),
+      attachment_ids: options?.attachment_ids || [],
     }),
     signal: abortController.signal,
   });

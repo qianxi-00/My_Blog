@@ -80,6 +80,12 @@ class AgentSession(Base):
         default=generate_uuid
     )
     title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+
+    # 2026-12-15 前后台双向同步来源标记、关联前台会话 ID、管理员归属与上下文用量
+    source: Mapped[str] = mapped_column(String(24), default="admin", nullable=False)
+    linked_chat_session_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True, index=True)
+    admin_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    last_context_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -132,6 +138,11 @@ class AgentMessage(Base):
     tool_calls: Mapped[Optional[Any]] = mapped_column(LenientJSON, nullable=True)
     tool_call_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     tool_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+
+    # 2026-12-15 持久化深度思考过程、附件列表与上下文 Token 统计
+    thinking_content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    attachments_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    token_usage_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     created_at: Mapped[datetime] = mapped_column(
         DateTime,

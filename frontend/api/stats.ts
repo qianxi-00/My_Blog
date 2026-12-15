@@ -63,6 +63,49 @@ export interface HomeBootstrapData {
     tags: Tag[];
 }
 
+export interface ArchivesHeatmapDay {
+    date: string;
+    count: number;
+    articles: number;
+    hotspots: number;
+}
+
+export interface ArchivesYearBucket {
+    year: number;
+    total: number;
+    articles: number;
+    hotspots: number;
+}
+
+export interface ArchivesDomainCounts {
+    articles: number;
+    hotspots: number;
+    curriculum_lessons: number;
+    prompts: number;
+    forum_threads: number;
+    ai_daily_days: number;
+    total: number;
+}
+
+export interface ArchivesOverviewResponse {
+    counts: ArchivesDomainCounts;
+    heatmap: ArchivesHeatmapDay[];
+    years: ArchivesYearBucket[];
+    streak_days: number;
+    active_days_365: number;
+}
+
+export interface RandomPickResponse {
+    type: 'article' | 'hotspot';
+    id: number;
+    slug?: string | null;
+    title: string;
+    url?: string | null;
+    category?: string | null;
+    summary?: string | null;
+    published_at?: string | null;
+}
+
 /**
  * 首页与 PublicLayout 共享的 1-RTT 启动聚合数据：
  * 优先读静态物化 /data/home-bootstrap.json（CF 边缘命中），失败自动降级到 GET /api/v1/stats/home-bootstrap。
@@ -168,5 +211,29 @@ export const updateSetting = async (key: string, value: string): Promise<SiteSet
 // 批量更新设置
 export const batchUpdateSettings = async (settings: Record<string, string>): Promise<SiteSetting[]> => {
     const response = await api.put('/settings/batch', { settings });
+    return response.data;
+};
+
+/**
+ * 知识档案馆聚合概览：6 大知识域计数 + 365 天创作活跃热力图 + 年度分桶 + 连续活跃天数。
+ */
+export const getArchivesOverview = async (): Promise<ArchivesOverviewResponse> => {
+    return swrFetch<ArchivesOverviewResponse>(
+        'stats:archives-overview',
+        async () => {
+            const response = await api.get<ArchivesOverviewResponse>('/stats/archives-overview');
+            return response.data;
+        },
+        2 * 60 * 1000,
+    );
+};
+
+/**
+ * 手气不错 · 随机漫游：随机抽取一篇已发布文章或高质热点（无客户端缓存，确保每次点击新鲜）。
+ */
+export const getRandomPick = async (): Promise<RandomPickResponse> => {
+    const response = await api.get<RandomPickResponse>('/stats/random-pick', {
+        params: { _t: Date.now() },
+    });
     return response.data;
 };

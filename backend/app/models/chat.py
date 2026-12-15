@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Optional, List
 import uuid
 
-from sqlalchemy import String, Enum, DateTime, Text, Integer, ForeignKey, func
+from sqlalchemy import Boolean, String, Enum, DateTime, Text, Integer, ForeignKey, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ..core.database import Base
@@ -39,6 +39,14 @@ class ChatSession(Base):
         index=True
     )
     owner_ip: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
+
+    # 2026-12-15 多模态、双开关、500K 上下文与双向同步 / 24h 匿名过期清理
+    is_ephemeral: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    synced_to_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    last_context_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    enable_thinking: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    enable_web_search: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime,
@@ -84,6 +92,12 @@ class ChatMessage(Base):
     )
     
     content: Mapped[str] = mapped_column(Text, nullable=False)
+
+    # 2026-12-15 持久化思考链、工具/SAG2 轨迹、附件元数据与上下文 Token 用量
+    thinking_content: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    tool_trace_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    attachments_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    token_usage_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     
     created_at: Mapped[datetime] = mapped_column(
         DateTime,

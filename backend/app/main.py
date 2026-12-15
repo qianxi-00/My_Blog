@@ -21,6 +21,10 @@ from .api.v1.stats import start_view_beacon_flusher, stop_view_beacon_flusher
 from .core.config import settings
 from .core.database import close_db, ensure_schema_columns, init_db
 from .core.redis import close_redis, init_redis
+from .services.chat_media_service import (
+    start_ephemeral_purge_worker,
+    stop_ephemeral_purge_worker,
+)
 from .services.storage_service import ensure_upload_dirs, resolve_upload_root
 
 
@@ -65,13 +69,15 @@ async def lifespan(app: FastAPI):
     print("✅ 应用启动完成")
     print(f"📖 API 文档地址: http://{settings.APP_HOST}:{settings.APP_PORT}/docs")
 
-    # 初始化缓存与异步批量浏览量落盘任务
+    # 初始化缓存、异步批量浏览量落盘任务与匿名 24h 临时对话/附件物理清理任务
     await init_redis()
     start_view_beacon_flusher()
+    start_ephemeral_purge_worker()
 
     yield
 
     print("🔄 正在关闭应用...")
+    await stop_ephemeral_purge_worker()
     await stop_view_beacon_flusher()
     await close_redis()
     await close_db()

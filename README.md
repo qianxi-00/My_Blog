@@ -1,24 +1,25 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/Version-2.0-blue" alt="Version">
+  <img src="https://img.shields.io/badge/Version-3.0-blue" alt="Version">
   <img src="https://img.shields.io/badge/License-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/Status-Active-success" alt="Status">
   <img src="https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-009688" alt="FastAPI + SQLite WAL">
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite%206-646CFF" alt="React 19 + Vite 6">
-  <img src="https://img.shields.io/badge/AI-LangChain%20%2B%20LangGraph-orange" alt="LangChain + LangGraph">
+  <img src="https://img.shields.io/badge/AI-Agentic--SAG2%20%2B%20Claude%20SDK%20Sandbox-orange" alt="Agentic-SAG2 + Claude SDK Sandbox">
 </p>
 
-<h1 align="center">🚀 DevLog / My_Blog — 千禧的个人 AI 技术博客系统</h1>
+<h1 align="center">🚀 DevLog / My_Blog — 千禧的个人 AI 技术博客与知识平台</h1>
 
 <p align="center">
-  <strong>面向 AI 技术内容自动化生产、论文深度解读、AIHOT 资讯聚合与全栈内容运营的个人博客平台。</strong>
+  <strong>集 v2 50 篇/日 Agentic 写稿与教学专栏、100% 物理只读 Agentic-SAG2 多模态问答、知识档案馆、AIHOT 资讯矩阵与 Linear/Vercel 极简管理后台于一体的全栈平台。</strong>
 </p>
 
 <p align="center">
   <a href="#-项目简介">项目简介</a> •
-  <a href="#-核心架构与功能">核心架构与功能</a> •
+  <a href="#-生产架构概览">生产架构</a> •
+  <a href="#-核心架构与功能">核心功能</a> •
   <a href="#-技术栈">技术栈</a> •
   <a href="#-项目结构">项目结构</a> •
-  <a href="#-快速开始">快速开始</a> •
+  <a href="#-快速开始本地开发">快速开始</a> •
   <a href="#-api-路由概览">API 路由</a> •
   <a href="#-部署与-cicd">部署与 CI/CD</a> •
   <a href="https://qianxi-00.github.io/My_Blog/" target="_blank">📚 文档站</a> •
@@ -29,17 +30,22 @@
 
 ## 📌 项目简介
 
-`My_Blog`（DevLog）是一个在线运行的全栈个人 AI 技术博客系统，线上地址：[blog.qianxi7988.me](https://blog.qianxi7988.me)。
+`My_Blog`（DevLog）是一个持续在线运行的个人全栈 AI 技术博客与知识平台，线上地址：[blog.qianxi7988.me](https://blog.qianxi7988.me)。
 
-后端基于 **FastAPI + SQLAlchemy 2.0 (async) + SQLite WAL**，前端基于 **React 19 + TypeScript + Vite 6 + Tailwind CSS 3**。除传统博客文章外，系统已演化为完整的 AI 内容生产与运维平台：
+后端基于 **FastAPI + SQLAlchemy 2.0 (async) + SQLite WAL**，前端基于 **React 19 + TypeScript + Vite 6 + Tailwind CSS 3.4（构建期编译）+ React Router v7（BrowserRouter）**。经过 v3/v4 架构升级，系统围绕四条主线构建了完整的生产闭环：
 
-- **高产档 AI 热点自动生产流水线**：基于 LangGraph + 多并发 Worker，从 arXiv 选题库自动抓取论文、并发撰写深度技术解读、自动配论文原图或自绘 SVG 数据图、经程序结构闸与 LLM 审稿后按槽位自动发布（日配额 42 篇）。
-- **AIHOT 2.0 资讯矩阵**：定时同步 AI 日报、周报/月报、模型排行榜与额度重置信息。
-- **双 AI 能力体系**：公开侧 A-RAG 智能看板娘（LangChain `create_agent` + SSE 推理流）与后台 AI 运维助手（50+ 业务技能 + 26 项 CI 契约自检）。
-- **完整社区与内容管理**：技术文章、Prompt 提示词库、技术论坛、用户注册/邮箱验证/个人工作台、评论治理、邮件订阅与管理后台。
-- **现代化 CI/CD 与运维闭环**：GitHub Actions 自动检查并在 Runner 构建前端、服务器零构建原子替换（保留旧 chunk 防白屏）、后端镜像自检 + 自动回滚、每日 SQLite 热备与自动化运行台账。
+- **v2 50 篇/日 Agentic 编辑流水线 & 5 条系统教学专栏**：基于 `LangGraph StateGraph`、Gate 0 价值复核、反八股多叙事蓝图、双擎零模型费联网检索（AnySearch 双 Key + DeepSeek `/v1/tools/{search,fetch}`）、自绘 SVG 信息图与 4 层参考资料消毒；内置一期 **5 条核心 AI 教学专栏（共 56 讲）** 与满轮 75–84 分自动返稿精修池。
+- **100% 物理只读 Agentic-SAG2 + 独立沙箱双端多模态 AI 助手**：
+  - 彻底废除历史写库工具（`execute_sql` / `call_api` 及全部写业务技能永久删除），全站 AI 严格 **100% 只读**；
+  - 底层搭载无向量多跳超图检索引擎 **Agentic-SAG2**（`arXiv:2610.22588v2` 工程化实现，SQLite FTS5/BM25 + 原生硬锁 `jev-1.13-free` 决策模型 + 共现桥接词多跳扩展，强制 `?mode=ro` + `PRAGMA query_only=ON`）；
+  - 后台 AI 工作台（`/admin/ai-agent`）运行在 4 层物理只读隔离容器 **`qianxi-agent-sandbox`**（`Claude Agent SDK` + `--read-only` + `--cap-drop=ALL` + `:ro` 脱敏语料卷 + `PreToolUse` 钩子）；
+  - 双端统一现代多模态交互：折叠「检索与思考链路总胶囊」+ 单条消息折叠、**深度思考 / 联网搜索双开关**、**实时 500K 上下文占用仪**、**图片/PDF `PaddleOCR-VL-1.8` 版面解析**、**硅基流动双免费 ASR 语音输入**、**登录双向同步**与**未登录 24 小时物理清理**。
+- **前台知识档案馆（`/archives`）与 Linear/Vercel 极简管理后台 v3**：
+  - `/archives` 全面重塑为覆盖 **6 大全站知识域** + **类 GitHub 365 天创作活跃热力图** + 即时检索 +「手气不错」随机漫游的知识档案馆；
+  - 管理后台 15+ 页面与双端个人中心（`/user`、`/admin/profile`）统一为 Linear/Vercel 极简工程风，100% 亮/暗双色对齐；正文图片与 Mermaid 图表配备缩放/拖拽放大灯箱（`MediaLightbox`）。
+- **零构建前端 CI/CD + 3 容器博客生产栈**：GitHub Actions Runner 自动跑安全契约自检与前端构建，生产服务器零 `npm/node` 构建并自动同步静态 SEO HTML 壳资源标签；后端与只读沙箱双镜像自检切换、失败自动回滚。
 
-> 仓库只追踪源码、迁移/运维脚本、CI 配置与文档；构建产物、密钥 `.env`、运行日志、数据库文件与大媒体资源不进入 Git。
+> 仓库只追踪源码、运维/部署脚本、CI 配置与文档；构建产物、密钥 `.env`、运行日志、数据库文件与大媒体资源绝不进入 Git。
 
 ---
 
@@ -47,85 +53,98 @@
 
 ```text
 用户 ──▶ Cloudflare (CDN / 橙云代理) ──▶ 宿主 Nginx (:443, real_ip + HTTP/2 + certbot)
-                                            ├─ /              → /var/www/blog/dist（React 静态产物，SPA fallback）
-                                            ├─ /assets/*      → 长缓存 immutable（部署保留 3 天旧 chunk）
-                                            ├─ /data/*        → AIHOT 静态 JSON（CF 边缘缓存 5 分钟）
+                                            ├─ /              → /var/www/blog/dist（React BrowserRouter SPA + 预渲染 SEO 静态壳）
+                                            ├─ /assets/*      → 长缓存 immutable（部署保留 3 天旧 chunk + .gz）
+                                            ├─ /data/*        → AIHOT 2.0 静态 JSON（CF 边缘缓存 5 分钟）
                                             ├─ /uploads/*     → 静态图片资源（30 天缓存）
                                             └─ /api/v1/*      → 127.0.0.1:8000 → Docker qianxi-blog (:7860)
 
-Docker 容器层（docker network: blog-net）
-├─ qianxi-blog          FastAPI + Uvicorn (--workers 2, --proxy-headers)，挂载 /data/blog/data:/data
-└─ magpie               统一 OpenAI 兼容模型网关（http://magpie:3425/v1）
+Docker 博客容器栈（docker network: blog-net）
+├─ qianxi-blog            FastAPI + Uvicorn (--workers 2, --proxy-headers, 1536MB / 2 vCPU)
+│                         挂载 /data/blog/data:/data、/data/blog/static-cache:/data/static-cache
+├─ qianxi-agent-sandbox   独立只读 Claude Agent SDK 沙箱 (:7865 仅内网可见, 384MB / 0.75 vCPU)
+│                         --read-only --cap-drop=ALL --security-opt=no-new-privileges uid=10001
+│                         仅 :ro 挂载脱敏语料卷 /data/blog/data/sag2:/workspace/corpus:ro（绝不挂载 blog.db）
+├─ qianxi-hotspot-worker  独立低优热点写稿工作池容器（复用 qianxi-blog:current 镜像）
+└─ magpie                 统一模型网关（http://magpie:3425，OpenAI + Anthropic 双协议）
+                          路由组 group/blog-main（13 个 WorkBuddy 账号轮询 DeepSeek-V4.1-1214）
 
-宿主常驻与定时任务（CST / UTC+8）
-├─ systemd: blog-hotspot-worker.service   docker exec 进容器运行 4 并发热点写稿工作池
-└─ cron (/etc/cron.d/)                    选题采集/入队/成品体检/图床推图/AIHOT同步/DB热备/运行台账
+外部免模型费基础设施（按需调用，密钥仅存宿主 /data/blog/runtime.env）
+├─ OpenCode Jev           jev-1.13-free（Agentic-SAG2 多跳决策打分）
+├─ 百度 PaddleOCR-VL-1.8   图片与 PDF 异步高精度版面解析（保留表格与 LaTeX 公式）
+├─ 硅基流动双免费 ASR      XingChenAGI/XingChenGSR-V1.0（主用）→ FunAudioLLM/SenseVoiceSmall（容灾）
+└─ 双擎联网搜索            AnySearch 双 Key（主用）→ DeepSeek /v1/tools/{search,fetch}（备援）
 ```
 
-> ⚠️ **生产红线**：前端构建只在 **GitHub Actions Runner** 执行，**绝不在生产服务器跑 `npm run build`**；容器内时间为 **UTC**、宿主为 **CST（UTC+8）**，所有跨边界时间比较必须显式换算。
+> ⚠️ **生产红线**：前端构建只在 **GitHub Actions Runner** 执行，**绝不在生产服务器跑 `npm run build`**；容器内时间为 **UTC**、宿主为 **CST（UTC+8）**，跨边界时间比较必须显式换算；AI 侧保持 **100% 物理只读**，严禁恢复任何写库工具。
 
 ---
 
 ## ✨ 核心架构与功能
 
-### 🔥 高产档 AI 热点流水线（主力内容引擎）
+### 🔥 v2 50 篇/日 Agentic 热点流水线与 5 条教学专栏
 
-基于 `LangGraph StateGraph` 与 SQLite 任务队列实现无人值守的每日技术长文生产：
+基于 `LangGraph StateGraph` 与 SQLite 选题/任务队列实现高质、反八股的无人值守深度长文生产与系统化教学专栏：
 
 | 环节 | 实现模块 | 说明 |
 |---|---|---|
-| 选题采集 | `scripts/bulk/harvest_topics.py` | 抓取近 6 个月 arXiv 6 大学科列表页与摘要，写入 `hotspot_topic_bank` |
-| 配额排槽 | `scripts/bulk/enqueue_jobs.py` | 按 7 类题材比例生成当日 `hotspot_gen_jobs`，均分 `08:00–23:00`（CST）槽位 |
-| 并发工作池 | `backend/app/workers/hotspot_worker.py` | 4 并发协程原子抢占到点任务，单实例 PID 守卫 + 启动自动回收僵死 `running` |
-| 规划与查重 | `backend/app/services/hotspot_pipeline/bulk.py` | 读取 arXiv 全文产出 6–9 节计划，近 5 天标题 `difflib` 相似度硬拦截（`< 0.75`） |
-| 并发写节与配图 | `writer.py` / `harness.py` / `paper_tools.py` / `charts.py` | 多节并发写作 + 多源补充检索（GitHub/HF）+ 论文原图或统一主题自绘 SVG 图表 |
-| 质量闸与审稿 | `graph.py` | 程序闸（图 ≥ 1 且 图+表 ≥ 3、表 ≥ 2、Mermaid ≥ 2、正文 ≥ 4500 中文字、标题 ≤ 32 字、参考资料 ≥ 4 条）+ LLM 审稿（高产档 ≥ 80 过审 / ≥ 76 兜底） |
-| 图床与体检 | `scripts/bulk/push_figures_watch.sh`、`verify_articles.py` | 宿主定时批量推图至图床仓库，每 30 分钟对当日已发布文章做图表与外链 200 体检 |
+| 选题库 & 教学大纲 | `scripts/bulk/harvest_topics.py`、`curriculum_catalog.py` | arXiv 论文池 + 一期 **5 条结构化教学路径（共 56 讲）** |
+| 配额排槽 | `scripts/bulk/enqueue_jobs.py` | 日配额升级至 **50 篇/日**，均分 CST 时段槽位入 `hotspot_gen_jobs` |
+| 独立工作池 | `backend/app/workers/hotspot_worker.py` | 独立低优容器 `qianxi-hotspot-worker` 多并发抢占，启动自动回收僵死 `running` |
+| 规划、蓝图与查重 | `bulk.py`、`planner.py` | Gate 0 价值复核、按题材选叙事蓝图、近 5 天标题 `difflib < 0.75` 硬拦截 |
+| 并发写节与双擎联网 | `writer.py`、`harness.py`、`web_search.py`、`paper_tools.py` | 多节并发写作 + AnySearch 双 Key & DeepSeek `/v1/tools/{search,fetch}` 零模型费联网检索 + 论文原图抓取 |
+| SVG 信息图 & 4 层消毒 | `charts.py`、`writer.py` | 统一主题自绘多类 SVG 架构/数据信息图；参考资料 4 层消毒（拦截 `curriculum://` 等非 HTTP 合成链接并转义嵌套括号） |
+| 质量闸、审稿与返稿精修 | `graph.py` | `BULK_PROFILE`：`min_score=85`、`max_revision=3`、`research_calls=8`、`BULK_MIN_CHARS=4800`、`BULK_TARGET_CHARS=5800`、`BULK_MAX_MERMAID=4`；满轮 75–84 分自动转入 `polish_pending` 待精修池 |
+| 图床同步与成品体检 | `scripts/bulk/push_figures_watch.sh`、`verify_articles.py` | 宿主定时批量推图至图床仓库，每 30 分钟对当日已发布文章做图表、链接与图片 HTTP 200 体检 |
 
-同时保留常规档单篇流水线（`POST /api/v1/hotspot-pipeline/run` 或 `/cron`，支持 `hot` / `curriculum` / `rework_file` 回炉模式）。
+**一期 5 条结构化 AI 教学专栏（共 56 讲，访问 `/hotspots` 顶部教学路径卡片）**：
 
-### 🤖 双 AI 能力体系
+| 路径标识 | 专栏名称 | 讲数 | 定位 |
+|---|---|---|---|
+| `embodied-zero-to-vla` | 具身智能与机器人从零入门 | 12 讲 | 零机器人基础小白友好，生活类比 + 手算推演 + VLA/LeRobot 实战 |
+| `agent-engineering` | Agent 工程与前沿智能体架构 | 12 讲 | ReAct、工具编排、MCP、长程记忆、Multi-Agent 与评测体系 |
+| `llm-arch-inference` | 现代大模型架构与高效推理系统 | 11 讲 | Transformer/MoE/MLA 架构与 vLLM/PagedAttention/量化推理优化 |
+| `rl-post-training` | 强化学习与大模型后训练决策 | 11 讲 | SFT、DPO、GRPO、PRM/ORM 与推理模型后训练演进 |
+| `multimodal-world-models` | 多模态理解生成与物理世界模型 | 10 讲 | 视觉编码、Diffusion/DiT、视频生成与物理世界建模 |
 
-| 模块 | 实现位置 | 说明 |
+### 🧠 100% 物理只读双端多模态 Agentic-SAG2 体系
+
+| 维度 | 前台小魄罗（`DesktopPet`） | 后台 AI 工作台（`/admin/ai-agent`） |
 |---|---|---|
-| 公开 A-RAG 看板娘 | `backend/app/services/arag_agent.py` | LangChain `create_agent` 工具循环，SSE 实时流式输出 `reasoning`/`tool_start`/`tool_result`/`text`/`done`，支持文章/证据块/热点检索与站内导航 |
-| 后台 AI 运维助手 | `backend/app/services/agent/` | 50+ 业务技能（覆盖文章、热点、评论、论坛、用户、Prompt、订阅、统计、批量操作等）+ 只读安全默认 + `backend/scripts/selfcheck_skills.py` 26 项 CI 契约自检 |
-| 统一模型路由 | `backend/app/services/llm_router.py` | OpenAI 兼容多模型 fallback 链；生产环境统一接入 `magpie` 模型网关 |
+| 运行位置 | `qianxi-blog`（`arag_agent.py` + LangChain `create_agent`） | 独立容器 `qianxi-agent-sandbox`（`Claude Agent SDK` + `sandbox_server.py`） |
+| 检索引擎 | Agentic-SAG2（FTS5/BM25 + 原生 `jev-1.13-free` 多跳超图检索） | 同源 Agentic-SAG2（进程内 MCP `sag2`，读取 `:ro` 脱敏卷 `sag2_corpus.db`） |
+| 工具权限 | 6 个公开只读工具（`sag2_search`/`sag2_read_document`/`sag2_corpus_map` + 3 导航），按需动态启用只读联网 | 4 个只读 SAG2 MCP 工具（含脱敏聚合统计 `sag2_site_analytics`）+ 语料内 `Read/Grep/Glob/LS` + 内网代理只读联网 |
+| 安全边界 | 严格只读 + IP 限流 + `Semaphore(8)`，绝不暴露后台统计 | 4 层物理只读隔离（`--read-only` / `:ro` 卷 / `?mode=ro` / `PreToolUse` 钩子），零写库工具，零业务密钥 |
+| 多模态与交互 | 折叠检索思考总胶囊、单条消息折叠、深度思考/联网双开关、500K 上下文仪、图片/PDF OCR、麦克风语音转文字 | 同款极简组件 + 侧边栏「我的工作台（含前台同步续聊）」与「社区用户对话（只读审计）」双页签 |
+| 会话持久策略 | 登录用户跨设备永久双向同步（联动 `/user` 个人中心）；匿名访客会话与附件满 **24 小时物理清除** | 管理员会话永久保留，与管理员本人在前台小魄罗创建的会话无缝双向同步 |
 
-### 📰 AIHOT 2.0 资讯与站内内容
+### 📚 知识档案馆、内容矩阵与管理后台 v3
 
-| 模块 | 前端路由 | 说明 |
+| 模块 | 前端路由（BrowserRouter） | 说明 |
 |---|---|---|
-| 热点深度解读 | `/#/hotspots`、`/#/hotspots/:id` | 5 大标准分类（AI模型 / AI基础设施 / AI应用 / AI安全 / AI产品）、专题标签、评论、参考来源 |
-| AI 日报 / 周报 / 排行榜 / 额度重置 | `/#/ai-daily`、`/#/ai-weekly`、`/#/leaderboard`、`/#/ai-resets` | 宿主脚本定时抓取外部 AIHOT 数据写入 `dist/data/` 静态 JSON |
-| 技术文章与归档 | `/#/articles`、`/#/articles/:id`、`/#/archives` | Markdown 渲染（GFM / KaTeX / Mermaid / XMind / 代码高亮）、可追问 AI 导读卡、时间轴与主题归档 |
-| Prompt 提示词库 | `/#/prompts`、`/#/prompts/:id` | 多分类提示词展示、后台审核、支持 Coze 定时同步 |
-| 用户系统与论坛 | `/#/login`、`/#/register`、`/#/user`、`/#/write`、`/#/forum` | 邮箱验证码认证、三级权限、个人工作台、作者主页、论坛发帖/回复/采纳/举报治理 |
-| 管理后台 | `/#/admin/*` | 仪表盘统计、文章/热点/评论/Prompt/用户/订阅管理、AI 助手工作台、站点设置 |
-
-### 🎨 前端性能与交互体验
-
-- **构建期 Tailwind 编译**：移除运行时 CDN JIT 与阻塞 Google Fonts 请求，显著压缩首屏传输体积。
-- **路由级按需分包**：`lazyWithRetry` 懒加载 + 部署期保留旧 chunk，避免发版期间老标签页切页报 `Failed to fetch dynamically imported module`。
-- **首屏与加载体验**：内联启动动画（Boot Splash）、防闪白暗色主题引导脚本、全局骨架屏（`Skeleton.tsx`）与 `prefers-reduced-motion` 无障碍支持。
-- **XSS 安全边界**：用户侧可提交内容（评论、论坛、聊天、Prompt）默认禁用原始 HTML 并经 `rehype-sanitize` 消毒。
+| 知识档案馆 | `/archives` | Linear/Vercel 极简风：**6 大全站知识域**（原创文章 / AI 热点精读 / 教学专栏路径 / AI 日报档案 / Prompt 提示词库 / 社区精华讨论）+ **365 天创作活跃热力图** + 全归档即时搜索 +「手气不错」随机漫游 |
+| 热点与教学专栏 | `/hotspots`、`/hotspots/:id` | 5 大标准分类（AI模型 / AI基础设施 / AI应用 / AI安全 / AI产品）、5 条教学专栏路径、来源溯源与评论 |
+| AIHOT 2.0 资讯矩阵 | `/aihot`、`/ai-daily`、`/ai-weekly`、`/leaderboard`、`/ai-resets` | 定时抓取外部 AIHOT 数据写入 `dist/data/` 静态 JSON，CF 边缘缓存 5 分钟 |
+| 原创文章与阅读体验 | `/articles`、`/articles/:id`、`/article/:slug` | GFM / KaTeX / Mermaid / XMind / 代码高亮 + **图片与 Mermaid 图表放大灯箱（`MediaLightbox`）** + 可追问 AI 导读卡 + Scheme A 预渲染 |
+| Prompt 库与社区论坛 | `/prompts`、`/prompts/:id`、`/forum`、`/forum/threads/:id` | 多分类 Prompt 展示与 Coze 同步；社区提问与讨论治理、看板娘答不透一键转帖 |
+| 认证与双端个人中心 | `/login`、`/register`、`/user`、`/user/:username`、`/write` | 邮箱验证码认证、前台个人中心（含同步 AI 对话历史与一键唤醒续聊）、作者主页与投稿工作台 |
+| 管理后台 v3 | `/admin/*`（15+ 页面） | Linear/Vercel 极简风全后台重塑：仪表盘、文章/热点/评论/论坛/Prompt/用户/订阅管理、流水线监控（`/admin/pipeline`）、只读 AI 工作台（`/admin/ai-agent`）、运维监控（`/admin/ops`）、站长个人中心（`/admin/profile`） |
 
 ---
 
 ## 🛠️ 技术栈
 
-### 后端
+### 后端与沙箱
 
 | 技术 | 版本 / 说明 |
 |---|---|
-| Python | `3.11+`（容器基础镜像 `python:3.11-slim`） |
-| FastAPI / Uvicorn | `0.115.6` / `0.34.0`，异步 ASGI，2 workers |
-| SQLAlchemy / aiosqlite | `2.0.36` / `0.20.0`，SQLite WAL 模式 + `AsyncAdaptedQueuePool`（也兼容 MySQL） |
-| LangChain / LangGraph | `langchain==1.4.2`、`langchain-openai==1.6.6`、`langgraph>=1.2,<2` |
-| OpenAI SDK / httpx | `openai==3.19.2`、`httpx==0.28.1` |
-| Pydantic Settings | `2.7.1`，环境变量与 `.env` 配置管理 |
-| 鉴权与安全 | `python-jose[cryptography]`（JWT）、`passlib` + `bcrypt`（线程池异步验密） |
-| Markdown 解析 | `markdown`、`beautifulsoup4`、`pygments`、`pyyaml` |
+| Python | `3.11+`（主镜像与沙箱镜像均基于 `python:3.11-slim`） |
+| FastAPI / Uvicorn | `0.115.6` / `0.34.0`，异步 ASGI，主服务 2 workers，沙箱服务 1 worker |
+| SQLAlchemy / aiosqlite / SQLite FTS5 | `2.0.36` / `0.20.0`，主库 SQLite WAL；脱敏语料库 `sag2_corpus.db` 为 `journal_mode=DELETE` + `?mode=ro` |
+| Agentic-SAG2 | 零 SQLAlchemy/FastAPI 依赖的独立多跳检索引擎（`jieba` + FTS5/BM25 + 原生 `jev-1.13-free`） |
+| Claude Agent SDK / LangChain / LangGraph | 后台沙箱采用 `claude-agent-sdk` + 进程内 MCP；前台与热点流水线采用 `langchain` / `langgraph` |
+| 多模态解析 | 百度 `PaddleOCR-VL-1.8` 异步 OCR + 硅基流动双免费 ASR + 标准库本地直读（代码/MD/DOCX） |
+| 鉴权与安全 | `python-jose[cryptography]`（JWT）、`passlib` + `bcrypt`（线程池异步验密）、`X-Sandbox-Token` 内网令牌 |
 
 ### 前端
 
@@ -133,9 +152,9 @@ Docker 容器层（docker network: blog-net）
 |---|---|
 | React / React DOM | `19.2.4` |
 | TypeScript | `5.8.x` |
-| Vite | `6.2.x` |
-| Tailwind CSS | `3.4.x`（构建期 PostCSS 编译） |
-| React Router | `7.13.x`（`HashRouter`） |
+| Vite | `6.2.x`（预压缩 `.gz` + 路由级代码分割 + `lazyWithRetry`） |
+| Tailwind CSS | `3.4.x`（构建期 PostCSS 编译，亮/暗双色 100% 对齐） |
+| React Router | `7.13.x`（`BrowserRouter` + `HashRedirect` 兼容历史链接） |
 | Markdown 与可视化 | `react-markdown`、`remark-gfm`、`remark-math`、`rehype-katex`、`rehype-highlight`、`rehype-sanitize`、`mermaid`、`recharts`、`xmind-embed-viewer` |
 | 编辑器与图标 | `@uiw/react-md-editor`、`react-easy-crop`、`lucide-react` |
 | 测试 | `vitest` + `jsdom` |
@@ -147,51 +166,50 @@ Docker 容器层（docker network: blog-net）
 ```text
 My_Blog/
 ├── .github/workflows/
-│   ├── ci-cd.yml                       # 自动自检 + Runner 构建前端 + 生产部署与回滚
+│   ├── ci-cd.yml                       # 安全契约自检 + Runner 构建前端 + 后端/沙箱/前端自动部署
 │   └── deploy-docs.yml                 # VitePress 文档站自动部署 GitHub Pages
-├── backend/                            # FastAPI 后端（Docker 镜像构建源）
+├── sandbox/                            # 独立只读 Claude Agent SDK 沙箱镜像源码
+│   ├── Dockerfile                      # 非 root (uid=10001)，仅拷入 sag2_retriever.py 与 sandbox_server.py
+│   ├── requirements.txt
+│   └── sandbox_server.py               # PreToolUse 严格只读钩子 + 进程内 SAG2 MCP + 受控只读联网代理
+├── backend/                            # FastAPI 主后端（Docker 镜像构建源）
 │   ├── Dockerfile
 │   ├── requirements.txt
-│   ├── alembic/                        # 历史迁移脚本（现行表/列补齐由 ensure_schema_columns 负责）
 │   ├── scripts/
-│   │   ├── selfcheck_skills.py         # 后台 Agent 26 项契约自检（CI 必跑）
-│   │   └── seed_db.py                  # 历史种子库拼装脚本
+│   │   └── selfcheck_skills.py         # 12 项 AI 零写库安全红线 & 只读 SAG2 契约自检（CI 必跑）
+│   ├── tests/                          # pytest 单元测试（含 v2 流水线、只读沙箱、多模态/同步/档案馆测试）
 │   └── app/
-│       ├── main.py                     # FastAPI 入口与 lifespan（补表/补列/默认数据）
-│       ├── api/v1/                     # 15 个 REST API 路由模块 + router.py
+│       ├── main.py                     # FastAPI 入口、lifespan（自动建表/补列 + 24h 匿名数据清理协程）
+│       ├── api/v1/                     # 16 个 REST API 路由模块（含 admin_ops / agent / chat / hotspots / stats）
 │       ├── core/                       # config / database / deps / security / ratelimit / prompt
-│       ├── models/                     # 17 个 ORM 模型文件（含 hotspot_bulk.py）
+│       ├── models/                     # ORM 模型（含 hotspot_bulk / chat_attachment 等）
 │       ├── schemas/                    # Pydantic 请求/响应模型
 │       ├── services/
-│       │   ├── arag_agent.py           # 公开 A-RAG 看板娘（LangChain create_agent）
-│       │   ├── agent/                  # 后台 AI 运维助手（registry / service / skills / tools）
-│       │   ├── hotspot_pipeline/       # 热点写稿流水线（graph / harness / bulk / planner / writer / paper_tools / charts / tools / prompts）
-│       │   ├── llm_router.py           # 多模型路由与 fallback
-│       │   └── ...                     # hot_topic / markdown / email / notification / storage / verification
-│       ├── workers/
-│       │   └── hotspot_worker.py       # 高产档 4 并发写稿工作池
-│       └── utils/
-├── frontend/                           # React 19 + Vite 6 前端 SPA
-│   ├── App.tsx                         # 路由表（35+ 懒加载页面）
-│   ├── index.html                      # 启动动画（Boot Splash）+ 主题防闪白脚本
-│   ├── index.css                       # 全局样式、骨架屏、过渡微动效与 reduced-motion 总闸
-│   ├── tailwind.config.js / postcss.config.js / vite.config.ts
-│   ├── api/                            # Axios API 客户端封装
-│   ├── components/                     # MarkdownContent / Skeleton / DesktopPet / AgentProcessStrip 等
-│   ├── contexts/ / layouts/ / utils/
-│   └── pages/                          # 前台内容、AIHOT、社区、用户中心、管理后台页面
+│       │   ├── sag2/                   # Agentic-SAG2 零向量多跳索引与检索（sag2_indexer / sag2_retriever）
+│       │   ├── arag_agent.py           # 前台小魄罗只读 Agentic-SAG2 智能体（双开关 + 动态联网）
+│       │   ├── chat_media_service.py   # 多模态解析（PaddleOCR-VL-1.8 / 硅基流动双 ASR / 本地直读 / 24h 清理）
+│       │   ├── agent/                  # 后台只读 Agent 客户端、会话双向同步与 4 工具白名单注册表
+│       │   ├── hotspot_pipeline/       # v2 50/日写稿流水线（graph / harness / bulk / planner / writer / charts / web_search / curriculum_catalog）
+│       │   ├── prerender_service.py    # Scheme A 服务端 Markdown/KaTeX/Mermaid 预渲染与静态 SEO 壳生成
+│       │   └── llm_router.py           # 多模型路由与 Magpie 透传
+│       └── workers/
+│           └── hotspot_worker.py       # 独立低优容器多并发写稿工作池
+├── frontend/                           # React 19 + Vite 6 前端 SPA（BrowserRouter）
+│   ├── App.tsx                         # 路由表（BrowserRouter + HashRedirect + 35+ 懒加载页面）
+│   ├── index.html / index.css          # 启动动画（Boot Splash）+ 防闪白主题脚本 + 骨架屏与动效
+│   ├── api/                            # Axios + SSE 客户端封装
+│   ├── components/
+│   │   ├── chat/                       # 双端共享 ChatReasoningChain（折叠总胶囊）+ ChatComposerExtras（双开关/500K/OCR/ASR）
+│   │   ├── MediaLightbox.tsx           # 图片与 Mermaid 图表放大/拖拽灯箱
+│   │   └── ...                         # MarkdownContent / DesktopPet / Skeleton / AdminLayout 等
+│   └── pages/                          # 前台内容、知识档案馆、AIHOT、社区、双端个人中心、Linear/Vercel 后台 15+ 页面
 ├── scripts/
-│   ├── bulk/                           # 高产档宿主脚本（harvest_topics / enqueue_jobs / verify_articles / daily_report / push_figures_watch）
+│   ├── bulk/                           # 高产档与教学专栏宿主脚本（harvest_topics / enqueue_jobs / verify_articles / daily_report / push_figures_watch）
 │   ├── ci/                             # 生产部署脚本（deploy_backend.sh / deploy_frontend.sh）
 │   ├── ops/                            # 自动化运行台账脚本（activity_commit.py）
-│   ├── fetch_ai_daily.py / fetch_ai_extras.py / fetch_ai_leaderboard.py
-│   └── wkq_migration/                  # 历史博客迁移脚本留档
-├── ops/
-│   ├── activity/                       # 每日自动化运行台账（YYYY-MM-DD.md）
-│   └── cron/                           # 宿主 cron 配置留档
+│   └── fetch_ai_daily.py / fetch_ai_extras.py / fetch_ai_leaderboard.py
 ├── docs/                               # VitePress 项目文档站源码
 ├── AGENTS.md                           # 站内运维约定、实测现状与完整期次演进记录
-├── DEPLOY.md                           # 部署补充说明（含历史记录）
 └── README.md                           # 项目总览（本文件）
 ```
 
@@ -218,10 +236,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-创建 `backend/.env`（不要提交到 Git）：
+创建 `backend/.env`（不要提交到 Git，以下仅列变量名占位）：
 
 ```ini
-# 数据库（默认 SQLite）
+# 数据库（默认 SQLite WAL）
 DB_TYPE=sqlite
 DB_PATH=./blog.db
 
@@ -231,36 +249,48 @@ SUPER_ADMIN_PASSWORD=change_me_strong_password
 JWT_SECRET_KEY=change_me_to_a_long_random_secret
 JWT_ACCESS_TOKEN_EXPIRE_MINUTES=1440
 
-# OpenAI 兼容模型接口（对话 / A-RAG / 后台 Agent）
-OPENAI_API_KEY=your_api_key
-OPENAI_API_BASE=https://your-gateway/v1
-OPENAI_MODEL=your-model-id
-ZHAIYAO_MODEL=your-model-id
-AGENT_API_KEY=your_api_key
-AGENT_API_BASE=https://your-gateway/v1
-AGENT_MODEL=your-model-id
+# 统一模型网关（OpenAI / Anthropic 兼容）
+OPENAI_API_KEY=your_gateway_key
+OPENAI_API_BASE=http://magpie:3425/v1
+OPENAI_MODEL=group/blog-main
+ZHAIYAO_MODEL=group/blog-main
+AGENT_API_KEY=your_gateway_key
+AGENT_API_BASE=http://magpie:3425/v1
+AGENT_MODEL=group/blog-main
 
-# 热点写稿流水线（可选，需跑流水线时必填，拒绝静默 fallback）
+# Agentic-SAG2 与只读沙箱
+SAG2_DATA_DIR=./sag2
+JEV_API_KEY=your_jev_api_key
+AGENT_SANDBOX_URL=http://127.0.0.1:7865
+SANDBOX_INTERNAL_TOKEN=change_me_random_internal_token
+
+# 多模态解析（可选：图片/PDF OCR 与免费双 ASR 语音转文字）
+PADDLEOCR_API_TOKEN=your_paddleocr_token
+SILICONFLOW_API_KEY=your_siliconflow_key
+
+# 双擎联网检索（可选：AnySearch 双 Key + DeepSeek 纯工具端点）
+ANYSEARCH_API_KEYS=key1,key2
+DEEPSEEK_API_KEY=your_deepseek_tools_key
+
+# 热点写稿流水线（可选，运行流水线时必填）
 PIPELINE_API_KEY=your_pipeline_key
-PIPELINE_API_BASE=https://your-gateway/v1
-PIPELINE_MODEL=your-model-id
+PIPELINE_API_BASE=http://magpie:3425/v1
+PIPELINE_MODEL=group/blog-main
 PIPELINE_CRON_KEY=change_me_cron_secret
 
-# Redis（默认关闭即可）
-REDIS_ENABLED=false
-
 # 应用与站点
+REDIS_ENABLED=false
 DEBUG=true
 SITE_URL=http://localhost:5173
 ```
 
-启动后端与运行自检：
+运行安全契约自检与启动后端：
 
 ```bash
-# 运行 26 项后台 Agent 技能契约自检
-python backend/scripts/selfcheck_skills.py
+# 运行 AI 零写库安全红线 & 只读 Agentic-SAG2 契约自检
+python3 backend/scripts/selfcheck_skills.py
 
-# 启动开发服务（首次启动自动建表并补齐默认配置）
+# 启动开发服务（首次启动自动幂等建表与补列）
 cd backend
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -295,23 +325,24 @@ npm run build      # 生产构建（生产环境需确保 VITE_API_BASE_URL 为�
 
 ## 🔗 API 路由概览
 
-所有后端接口挂载在 `/api/v1` 下（健康检查为 `/health`）：
+所有后端接口挂载在 `/api/v1` 下（健康检查为 `/health`），共 16 个路由模块：
 
 | 模块 | 路径前缀 | 说明 |
 |---|---|---|
 | 认证 | `/api/v1/auth` | 登录、邮箱验证码、注册、Token 刷新、密码重置 |
 | 用户 | `/api/v1/users` | 用户资料、作者主页、收藏、通知、关注、前台投稿 |
-| 管理员 | `/api/v1/admins` | 管理员账号与后台管理接口 |
+| 管理员 | `/api/v1/admins` | 管理员账号与站长个人中心接口 |
 | 文章 | `/api/v1/articles` | 文章 CRUD、归档、点赞、AI 导读卡、Markdown 导入 |
-| 热点 | `/api/v1/hotspots` | AI 热点列表/详情/来源/分类统计/后台管理 |
+| 热点与教学专栏 | `/api/v1/hotspots` | AI 热点列表/详情、5 条教学路径（`/learning-paths`）、分类与来源统计 |
 | 热点流水线 | `/api/v1/hotspot-pipeline` | 手动触发（`/run`）、cron 触发（`/cron`）、运行状态（`/runs`） |
 | 评论 | `/api/v1/comments` | 评论、嵌套回复、点赞、举报、后台审核 |
 | 论坛 | `/api/v1/forum` | 版块、主题帖、回复、采纳解答、治理 |
-| Prompt | `/api/v1/prompts` | Prompt 提示词展示、投稿与审核 |
-| AI 聊天 | `/api/v1/chat` | 公开 A-RAG SSE 对话（`/message/agentic`）、会话历史、Prompt 实验室 |
-| 后台 Agent | `/api/v1/agent` | 管理后台 AI 运维助手流式对话与会话管理 |
+| Prompt | `/api/v1/prompts` | Prompt 提示词展示、投稿、审核与 Coze 同步 |
+| 前台 AI 与多模态 | `/api/v1/chat` | 小魄罗只读 Agentic-SAG2 SSE（`/message/agentic`）、附件上传与 OCR 轮询（`/attachments/*`）、免费双 ASR（`/asr`）、登录同步历史（`/sessions/mine`） |
+| 后台只读 Agent | `/api/v1/agent` | 转发至 `qianxi-agent-sandbox` 的只读 SSE 工作台、双向同步会话（`scope=mine\|community`）、受控内网联网代理（`/internal/web-*`） |
+| 运维监控 | `/api/v1/admin/ops` | 流水线任务队列、返稿精修池、SAG2 语料重建与运维健康指标 |
 | 上传 | `/api/v1/upload` | 图片/头像/论坛附件上传与读取 |
-| 统计 | `/api/v1/stats` | PV/UV 访问统计与后台仪表盘 |
+| 统计与知识档案馆 | `/api/v1/stats` | PV/UV 统计、后台仪表盘、知识档案馆聚合（`/archives-overview`）与随机漫游（`/random-pick`） |
 | 站点设置 | `/api/v1/settings` | 站点基础信息与功能开关 |
 | 订阅 | `/api/v1/subscribe` | 邮件订阅与退订 |
 
@@ -321,14 +352,14 @@ npm run build      # 生产构建（生产环境需确保 VITE_API_BASE_URL 为�
 
 本项目采用 **GitHub Actions 自动发布**：
 
-1. 推送代码到 `master`（仅改动 `backend/` 或 `frontend/` 时触发；纯 `**/*.md` 或 `docs/**` 不会触发生产部署）。
-2. **`backend-checks`**：安装 Python 依赖并执行 `python backend/scripts/selfcheck_skills.py`。
+1. 推送代码到 `master`（仅改动 `backend/`、`sandbox/` 或 `frontend/` 时触发；纯 `**/*.md` 或 `docs/**` 不会触发生产部署）。
+2. **`backend-checks`**：安装 Python 依赖并执行 `python backend/scripts/selfcheck_skills.py`（12 项零写库与只读沙箱安全红线契约）。
 3. **`frontend-checks`**：在 Ubuntu Runner 上执行 `npm ci` → `npx tsc --noEmit` → `npm run build`，上传 `frontend-dist` Artifact。
 4. **`deploy`**（按 `git diff` 判定实际变更范围）：
-   - **后端**：SSH 到服务器执行 `scripts/ci/deploy_backend.sh` → `docker build` → 镜像内校验可导入与技能数 `> 50` → 合并环境变量切换容器 → 90s 健康检查与公网冒烟 → 失败自动回滚到前一容器。
-   - **前端**：下载 Artifact 打包 `scp` 上传 → 服务器执行 `scripts/ci/deploy_frontend.sh` → 三关结构校验 → 保留线上 `uploads/`、`data/`、`.well-known/` 与 3 天内旧 chunk → 原子替换 `/var/www/blog/dist` → 公网验 chunk → 失败自动回滚。
+   - **后端与沙箱**：SSH 到服务器执行 `scripts/ci/deploy_backend.sh` → 构建 `qianxi-blog` 并校验 4 工具只读契约 + `jev-1.13-free` + Scheme A 预渲染 → 构建 `qianxi-agent-sandbox` 并在 `--read-only` 下校验 `strict_readonly_guard` → 切换主容器 + 90s 健康检查 + SAG2 语料初始化 → 拉起物理只读沙箱 + 公网冒烟 + 更新 `qianxi-blog:current` 供 `qianxi-hotspot-worker` 使用 → 失败自动回滚。
+   - **前端**：下载 Artifact 打包 `scp` 上传 → 服务器执行 `scripts/ci/deploy_frontend.sh` → 三关结构校验 → 保留线上 `uploads/`、`data/`、`.well-known/` 与 3 天内旧 chunk → 原子替换 `/var/www/blog/dist` → **同步刷新静态 SEO HTML 壳资源 hash 标签** → 公网验 chunk + 可选 Cloudflare 边缘刷新 → 失败自动回滚。
 
-> 详细运维手册、服务器目录约定、高产档流水线参数与历史排障记录见 [AGENTS.md](./AGENTS.md)。
+> 详细运维手册、服务器目录约定、高产档流水线参数与完整期次演进记录见 [AGENTS.md](./AGENTS.md)。
 
 ---
 
@@ -336,7 +367,7 @@ npm run build      # 生产构建（生产环境需确保 VITE_API_BASE_URL 为�
 
 1. **前端请求打到了 `127.0.0.1:8000`**：生产构建时 `VITE_API_BASE_URL` 必须为空字符串，使请求走同域相对路径 `/api/v1/...`。
 2. **热点 worker 定时任务晚 8 小时才触发**：容器默认 UTC，宿主入队写入的 `scheduled_at` 为北京时间（CST），跨边界比较必须统一用北京时间（见 `backend/app/workers/hotspot_worker.py` 的 `_now_bj()`）。
-3. **写稿高峰推送后端导致任务重跑**：CI 重建 `qianxi-blog` 容器会中断正在进行的 `hotspot_worker` 任务（重启后自动回收重跑），尽量避开 `08:00–23:00`（CST）频繁推后端。
+3. **沙箱无法读取 `sag2_corpus.db`**：`sag2_corpus.db` 必须保持 `PRAGMA journal_mode = DELETE` 且宿主机目录具备 `a+rX` 权限，确保非 root 用户（`uid=10001`）在 `:ro` 挂载下无需创建 `-wal`/`-shm` 即可只读查询。
 4. **公网接口分页 `page_size` 传过大返回空**：接口 `page_size` 上限为 `100`，排查时请注意参数范围。
 
 ---

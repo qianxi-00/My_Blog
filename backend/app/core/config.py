@@ -120,6 +120,22 @@ class Settings(BaseSettings):
     # ====================================
     UPLOAD_DIR: str = "uploads"
     MAX_UPLOAD_SIZE_MB: int = 10
+
+    # ====================================
+    # 多模态解析（PaddleOCR-VL-1.8 / 硅基流动免费双 ASR）与对话附件配置
+    # 所有密钥仅从环境变量 / runtime.env 注入，严禁硬编码
+    # ====================================
+    SILICONFLOW_API_KEY: str = ""
+    SILICONFLOW_API_BASE: str = "https://api.siliconflow.cn/v1"
+    SILICONFLOW_ASR_PRIMARY_MODEL: str = "XingChenAGI/XingChenGSR-V1.0"
+    SILICONFLOW_ASR_FALLBACK_MODEL: str = "FunAudioLLM/SenseVoiceSmall"
+    PADDLEOCR_API_TOKEN: str = ""
+    PADDLEOCR_API_BASE: str = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
+    PADDLEOCR_MODEL: str = "PaddleOCR-VL-1.8"
+    CHAT_UPLOAD_DIR: str = "/data/chat_uploads"
+    CHAT_MAX_CONTEXT_TOKENS: int = 500000
+    CHAT_EPHEMERAL_TTL_HOURS: int = 24
+    CHAT_EPHEMERAL_PURGE_INTERVAL_SECONDS: int = 1800
     
     # ====================================
     # 应用配置

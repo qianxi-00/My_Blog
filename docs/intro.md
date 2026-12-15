@@ -1,74 +1,84 @@
 # 项目介绍
 
-**DevLog / My_Blog** 是一个面向 AI 技术内容创作与运营的现代化全栈博客系统，由 [千禧](https://blog.qianxi7988.me) 开发与维护，线上地址：<https://blog.qianxi7988.me>。
+**DevLog / My_Blog** 是一个面向 AI 技术内容自动化生产、系统化教学与全栈社区运营的现代化博客与知识平台，由 [千禧](https://blog.qianxi7988.me) 开发与维护，线上地址：<https://blog.qianxi7988.me>。
 
-它不只是「写文章的地方」——围绕个人内容运营，逐步长出了 AI 看板娘、后台 AI 运维助手、热点日报、订阅通知、论坛讨论等一整套能力。
+它早已超越「写文章的个人博客」——围绕 AI 时代的技术创作与知识检索，演进出 **v2 50 篇/日 Agentic 写稿流水线与 5 条系统教学专栏**、**100% 物理只读双端多模态 Agentic-SAG2 智能助手**、**6 域知识档案馆**、**AIHOT 2.0 资讯矩阵** 与 **Linear/Vercel 极简管理后台 v3**。
 
 ## 技术栈
 
 | 层 | 选型 | 说明 |
 | --- | --- | --- |
-| 后端 | FastAPI + SQLAlchemy 2.0 (async) | Python 异步 API，145+ 个 REST 端点 |
-| 数据库 | SQLite + WAL | 单文件零运维，`busy_timeout` 与两 worker 压力下表现稳定 |
-| 前端 | React 19 + TypeScript + Vite 6 | 按需分包，路由级懒加载 |
-| 样式 | Tailwind CSS | 运行时 JIT |
-| AI | LangChain / OpenAI 兼容接口 | 看板娘 A-RAG 与后台助手共用模型层 |
-| 部署 | Docker + Nginx | 容器化交付，静态资源由 Nginx 直接供出，gzip 压缩 |
+| 后端主服务 | FastAPI + SQLAlchemy 2.0 (async) | Python 3.11 异步 API，16 个路由模块、150+ REST 端点 |
+| 数据库与语料库 | SQLite WAL + SQLite FTS5 (`?mode=ro`) | 主库 `blog.db` 采用 WAL 模式；脱敏知识库 `sag2_corpus.db` 采用 `DELETE` 日志模式供只读沙箱挂载 |
+| 前端 | React 19 + TypeScript + Vite 6 + React Router v7 | `BrowserRouter` 洁净路由 + `HashRedirect` 历史兼容 + 路由级懒加载 + 预压缩 `.gz` |
+| 样式与设计 | Tailwind CSS 3.4（构建期编译） | Linear/Vercel 极简工程风，100% 亮/暗双色对齐，零运行时 CDN 依赖 |
+| AI 检索与对话 | Agentic-SAG2 (`arXiv:2610.22588v2`) + `jev-1.13-free` + `Claude Agent SDK` + `LangChain` | 前台小魄罗与后台只读沙箱共用脱敏语料与 `magpie` 统一网关（`group/blog-main`） |
+| 多模态与联网 | 百度 `PaddleOCR-VL-1.8` + 硅基流动双免费 ASR + AnySearch/DeepSeek 双擎工具 | 图片/PDF 版面解析、麦克风录音与音频转文字、零模型费实时联网搜索 |
+| 内容自动化 | `LangGraph StateGraph` + 独立低优 `qianxi-hotspot-worker` 容器 | v2 50 篇/日 Agentic 编辑流水线、5 条一期教学专栏（56 讲）与自绘 SVG 信息图 |
+| 部署架构 | 3 容器博客栈 + `magpie` + Nginx + Cloudflare 橙云 | GitHub Actions Runner 零服务器前端构建 + 静态 SEO HTML 壳同步 + 自动回滚 |
 
 ## 项目结构
 
-```
+```text
 My_Blog/
-├── backend/              # FastAPI 应用
-│   ├── app/api/v1/       # 路由层（articles / comments / hotspots / forum / agent …）
-│   ├── app/services/     # 业务层（含 arag_agent 看板娘、agent 后台技能系统）
-│   ├── app/core/         # 配置、数据库、安全、提示词
-│   └── scripts/          # 技能自检等维护脚本
-├── frontend/             # React SPA
-│   ├── pages/            # 文章 / 热点 / 论坛 / 管理后台 / AI 助手工作台
-│   └── components/       # Markdown 渲染器、看板娘 DesktopPet 等
-├── docs/                 # 本文档站（VitePress）
-└── scripts/              # 部署与运维脚本
+├── sandbox/                     # 独立只读 Claude Agent SDK 沙箱镜像源码（uid=10001, --read-only）
+│   ├── Dockerfile
+│   └── sandbox_server.py        # PreToolUse 只读钩子 + 进程内 SAG2 MCP + 内网代理只读联网
+├── backend/                     # FastAPI 主应用
+│   ├── app/api/v1/              # 16 个路由模块（articles / hotspots / chat / agent / stats / admin_ops …）
+│   ├── app/services/
+│   │   ├── sag2/                # Agentic-SAG2 零向量多跳索引与检索（无 ORM 依赖）
+│   │   ├── arag_agent.py        # 前台小魄罗只读 Agentic-SAG2 智能体
+│   │   ├── chat_media_service.py# 多模态解析（PaddleOCR-VL-1.8 / 硅基流动双 ASR / 24h 清理）
+│   │   ├── agent/               # 后台只读 Agent 代理、双向同步与 4 工具白名单注册表
+│   │   ├── hotspot_pipeline/    # v2 50/日写稿流水线、双擎联网、SVG 信息图与 5 条教学专栏目录
+│   │   └── prerender_service.py # Scheme A 预渲染与静态 SEO HTML 壳生成
+│   ├── app/workers/             # 独立低优写稿工作池（hotspot_worker.py）
+│   └── scripts/                 # 12 项 AI 零写库与只读沙箱安全契约自检（selfcheck_skills.py）
+├── frontend/                    # React 19 SPA（BrowserRouter）
+│   ├── pages/                   # 内容页、知识档案馆、AIHOT、社区、双端个人中心、管理后台 15+ 页面
+│   └── components/              # MarkdownContent、MediaLightbox、DesktopPet、components/chat/ 共享组件
+├── scripts/                     # CI 部署脚本（scripts/ci/）、高产档脚本（scripts/bulk/）、台账脚本
+└── docs/                        # 本文档站（VitePress）
 ```
 
-## 内容渲染
+## 内容渲染与阅读体验
 
-文章正文渲染是自研的一套 Markdown 管线，支持：
+文章与热点正文采用自研 Markdown 渲染管线（配合服务端 Scheme A 预渲染与静态 SEO HTML 壳）：
 
 - GFM 表格、删除线、任务列表
-- LaTeX 数学公式（行内 `$` 与块级 `$$`）
-- Mermaid 图表
+- LaTeX 数学公式（行内 `$` 与块级 `$$`，KaTeX 渲染）
+- Mermaid 流程图/架构图 + 自绘统一主题 SVG 信息图
 - 代码语法高亮 + 一键复制 + 语言标签
-- XMind 思维导图嵌入
-- 内嵌视频 / 音频
+- **图片与 Mermaid 图表放大灯箱（`MediaLightbox`）**：右下角独立缩放入口，支持滚轮/按钮缩放与画布拖拽
+- XMind 思维导图与受控富媒体嵌入
 
-安全边界：所有用户可提交内容（评论、论坛、聊天、提示词）渲染时**默认禁用原始 HTML** 并过 `rehype-sanitize` 消毒，只有作者本人写的文章正文才允许受控的富媒体嵌入。
+安全边界：所有用户可提交内容（评论、论坛、聊天、Prompt）渲染时**默认禁用原始 HTML** 并经 `rehype-sanitize` 消毒；参考资料落库前强制执行 **4 层消毒**（拦截 `curriculum://` 等非 HTTP 合成链接并转义嵌套方括号）。
 
 ## 规模速览
 
-线上真实运行的数字（全部实测）：
-
-| 维度 | 数值 |
+| 维度 | 现状 |
 | --- | --- |
-| REST 端点 | 145+（16 个路由模块） |
-| 后台 AI 技能 | 54 个（11 个业务模块 + 2 个兜底工具） |
-| 看板娘工具 | 9 个（检索 5 + 导航 4，全部只读） |
-| 契约自检用例 | 26 个，接进 CI，每次 push 必跑（约 0.05s） |
-| 前端构建产物 | 主包 gzip 后约 100KB，98 个 chunk 按需加载 |
+| REST 路由模块 | 16 个模块，150+ 公开与管理接口 |
+| 内容知识库 | 57 篇原创文章 + 1,040+ 篇 AI 热点深度解读（含 5 条教学专栏共 56 讲）+ 37+ 精选 Prompt + 社区讨论 |
+| AI 权限模型 | **100% 物理只读**：前台 6 工具 + 按需联网；后台沙箱 4 个只读 SAG2 MCP 工具 + 语料内只读浏览 + 内网代理联网；零写库技能 |
+| CI 安全自检 | `selfcheck_skills.py` 12 项硬核安全契约（零写库文件断言 / `?mode=ro` 写拦截 / `PreToolUse` 钩子测试 / 路由鉴权 / 零 Hash 链接） |
+| 生产容器栈 | 3 个博客容器（`qianxi-blog` / `qianxi-agent-sandbox` / `qianxi-hotspot-worker`）+ `magpie` 统一网关 |
 
 ## 设计原则
 
-这些不是口号，是从真实事故里长出来的约束：
+这些原则全部来自真实生产事故与架构复盘：
 
-1. **安全默认**：渲染、AI 工具、SQL 兜底全部默认最严——想放宽必须显式声明（`allowHtml`、`allow_write` 都是这个模式）。
-2. **契约测试挡人肉**：凡是"不报错只是结果不对"的接口类 bug（参数名对不上、路径写错），固化成自检接进 CI，不靠人眼复查。
-3. **失败要能自己回家**：部署有回滚容器、替换有备份目录、CI 失败不影响生产——炸在部署前是设计的一部分。
-4. **给模型的接口要裁剪**：后端接口为前端设计（一次给全），给 AI 用必须在技能层收窄，否则撑爆上下文。
+1. **物理级安全默认**：渲染默认禁 HTML、AI 助手默认且永久 **100% 物理只读**（容器只读 + 卷 `:ro` + SQLite `?mode=ro` + 钩子白名单），绝不把写库权限交给不可控的模型输出。
+2. **零向量多跳优先**：在千篇级中文技术知识库上，SQLite FTS5/BM25 + 轻量决策模型（`jev-1.13-free`）+ 共现桥接词多跳超图比重量级向量库更透明、更低成本、可解释且零运维负担。
+3. **契约测试挡人肉**：凡是安全红线与隐蔽回归，一律固化成 CI 必跑自检脚本，在合并与部署前直接拦下。
+4. **服务器零构建 & 失败自动回家**：前端永远在 GitHub Actions Runner 构建；后端与沙箱双镜像自检切换，健康检查不通过立即自动回滚，绝不伤线上服务。
 
-这三条纪律的来历见 [开发历程](/history)；AI 的完整设计拆解见 [AI 问答架构](/ai-architecture)。
+演进脉络见 [开发历程](/history)；AI 完整技术拆解见 [AI 问答架构](/ai-architecture)。
 
 ## 相关链接
 
 - 线上博客：<https://blog.qianxi7988.me>
+- 知识档案馆：<https://blog.qianxi7988.me/archives>
 - GitHub 仓库：<https://github.com/qianxi-00/My_Blog>
 - [功能特性](/features) · [AI 问答架构](/ai-architecture) · [开发历程](/history) · [部署指南](/deploy)

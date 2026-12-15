@@ -15,3 +15,6 @@ from .forum import (  # noqa: F401
 )
 
 from .hotspot_bulk import HotspotTopicBank, HotspotGenJob  # noqa: F401
+from .chat_attachment import ChatAttachment  # noqa: F401
+from .chat import ChatSession, ChatMessage, ChatQaCache  # noqa: F401
+from .agent import AgentSession, AgentMessage  # noqa: F401

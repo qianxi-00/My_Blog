@@ -78,9 +78,13 @@ async def check():
     r1 = await sandbox_server.strict_readonly_guard({'tool_name': 'Write', 'tool_input': {'file_path': '/tmp/x'}})
     r2 = await sandbox_server.strict_readonly_guard({'tool_name': 'Bash', 'tool_input': {'command': 'rm -rf /tmp/x'}})
     r3 = await sandbox_server.strict_readonly_guard({'tool_name': 'mcp__sag2__sag2_search', 'tool_input': {'question': 'RAG'}})
+    r4 = await sandbox_server.strict_readonly_guard({'tool_name': 'WebFetch', 'tool_input': {'url': 'https://example.com'}})
+    r5 = await sandbox_server.strict_readonly_guard({'tool_name': 'mcp__sag2__web_search_live', 'tool_input': {'query': 'DeepSeek'}})
     assert r1['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert r2['hookSpecificOutput']['permissionDecision'] == 'deny'
     assert r3['hookSpecificOutput']['permissionDecision'] == 'allow'
+    assert r4['hookSpecificOutput']['permissionDecision'] == 'deny'
+    assert r5['hookSpecificOutput']['permissionDecision'] == 'allow'
 asyncio.run(check())
 assert not os.path.exists('/data/blog.db'), '沙箱镜像不应包含 blog.db'
 print('  qianxi-agent-sandbox 只读沙箱自检 OK (uid=%d, sdk=ok)' % os.getuid())
@@ -93,7 +97,9 @@ mkdir -p "$STATIC_CACHE_DIR/content/hotspots" \
          "$STATIC_CACHE_DIR/seo/hotspots" \
          "$STATIC_CACHE_DIR/seo/articles" \
          "$STATIC_CACHE_DIR/_template" \
-         "$SAG2_HOST_DIR/docs"
+         "$SAG2_HOST_DIR/docs" \
+         "/data/blog/data/chat_uploads/ephemeral" \
+         "/data/blog/data/chat_uploads/permanent"
 if [ -f /var/www/blog/dist/index.html ]; then
   cp -f /var/www/blog/dist/index.html "$STATIC_CACHE_DIR/_template/index.html"
 fi
@@ -140,7 +146,7 @@ if ! grep -q '^AGENT_SANDBOX_URL=' "$ENVF"; then
   echo "AGENT_SANDBOX_URL=http://${SANDBOX_LIVE}:7865" >> "$ENVF"
 fi
 
-# 为主后端与沙箱准备严格白名单环境变量文件（绝不传递 JWT_SECRET_KEY / SMTP / DEEPSEEK / ANYSEARCH 等敏感密钥）
+# 为主后端与沙箱准备严格白名单环境变量文件（绝不传递 JWT_SECRET_KEY / SMTP / DEEPSEEK / ANYSEARCH / SILICONFLOW / PADDLEOCR 等敏感密钥）
 SB_ENVF=$(mktemp /tmp/ci_sandbox_env.XXXXXX); chmod 600 "$SB_ENVF"
 _get_env_val() {
   local k="$1"
@@ -171,6 +177,7 @@ SB_MODEL="$(_get_env_val SANDBOX_CLAUDE_MODEL)"
   [ -n "$SB_JEV_KEY" ] && printf 'JEV_API_KEY=%s\n' "$SB_JEV_KEY"
   [ -n "$SB_TOKEN" ] && printf 'SANDBOX_INTERNAL_TOKEN=%s\n' "$SB_TOKEN"
   printf 'SANDBOX_CLAUDE_MODEL=%s\n' "$SB_MODEL"
+  printf 'BLOG_INTERNAL_URL=http://%s:7860\n' "$LIVE"
   printf 'SAG2_DATA_DIR=/workspace/corpus\n'
 } > "$SB_ENVF"
 

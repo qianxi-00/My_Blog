@@ -116,6 +116,27 @@ async def init_db():
     初始化数据库
     创建所有表（开发环境使用，生产环境应使用 Alembic 迁移）
     """
+    # 确保全部 ORM 模型注册到 Base.metadata（含 ChatAttachment 等新增表）
+    from ..models import (  # noqa: F401
+        admin,
+        agent,
+        article,
+        bookmark,
+        chat,
+        chat_attachment,
+        comment,
+        email_code,
+        forum,
+        hot_topic,
+        hotspot_bulk,
+        image,
+        notification,
+        prompt,
+        settings as _settings_model,
+        stats,
+        subscriber,
+        user,
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -127,9 +148,33 @@ async def init_db():
 # 每加一个"给已有表补的列"就往这里加一条，别再写一次性迁移脚本。
 _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     # 2026-09-30：chat_sessions 补归属，修"任何人可删任意会话 / 往他人会话写消息"
+    # 2026-12-15：补 24h 匿名过期、双向同步、500K 上下文与双开关持久化列
     "chat_sessions": [
         ("user_id", "INTEGER"),
         ("owner_ip", "VARCHAR(64)"),
+        ("is_ephemeral", "BOOLEAN DEFAULT 0"),
+        ("expires_at", "DATETIME"),
+        ("synced_to_admin", "BOOLEAN DEFAULT 0"),
+        ("last_context_tokens", "INTEGER DEFAULT 0"),
+        ("enable_thinking", "BOOLEAN DEFAULT 0"),
+        ("enable_web_search", "BOOLEAN DEFAULT 0"),
+    ],
+    "chat_messages": [
+        ("thinking_content", "TEXT"),
+        ("tool_trace_json", "TEXT"),
+        ("attachments_json", "TEXT"),
+        ("token_usage_json", "TEXT"),
+    ],
+    "agent_sessions": [
+        ("source", "VARCHAR(24) DEFAULT 'admin'"),
+        ("linked_chat_session_id", "VARCHAR(36)"),
+        ("admin_id", "INTEGER"),
+        ("last_context_tokens", "INTEGER DEFAULT 0"),
+    ],
+    "agent_messages": [
+        ("thinking_content", "TEXT"),
+        ("attachments_json", "TEXT"),
+        ("token_usage_json", "TEXT"),
     ],
     # 2026-10-08 十期 B3「可追问导读卡」：LLM 生成、站长采纳后才对访客可见。
     # ai_intro 存 JSON 字符串 {summary, questions[], generated_at}；adopted 由
@@ -192,6 +237,9 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
+# 兼容别名（便于测试或运维脚本引用）
+_SCHEMA_COLUMNS = _ADDED_COLUMNS
+
 
 # 复合覆盖索引清单：(索引名, 表名, 列定义)
 _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
@@ -204,6 +252,8 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_hotspot_rework_jobs_status_prio_id", "hotspot_rework_jobs", "status, priority DESC, id ASC"),
     ("ix_articles_status_pub_created", "articles", "status, published_at DESC, created_at DESC"),
     ("ix_comments_target_status_id", "comments", "target_type, status, target_id"),
+    ("ix_chat_attachments_ephemeral_exp", "chat_attachments", "is_ephemeral, expires_at"),
+    ("ix_chat_sessions_ephemeral_exp", "chat_sessions", "is_ephemeral, expires_at"),
 ]
 
 
@@ -274,6 +324,7 @@ async def ensure_schema_columns() -> None:
         article,
         bookmark,
         chat,
+        chat_attachment,
         comment,
         email_code,
         forum,
@@ -310,10 +361,11 @@ async def ensure_schema_columns() -> None:
                 if name in existing:
                     continue
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
-                # 补索引（IF NOT EXISTS 保证幂等）
-                await conn.execute(
-                    text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{name} ON {table} ({name})")
-                )
+                # 补索引（跳过大文本 TEXT 列，避免无意义索引膨胀）
+                if not ddl.strip().upper().startswith("TEXT"):
+                    await conn.execute(
+                        text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{name} ON {table} ({name})")
+                    )
 
         # 复合覆盖索引（幂等）
         for idx_name, table_name, cols in _COMPOSITE_INDEXES:

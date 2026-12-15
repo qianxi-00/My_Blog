@@ -30,6 +30,11 @@ from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+try:
+    import httpx  # type: ignore[import-not-found]
+except ImportError:
+    httpx = None  # type: ignore[assignment]
+
 logger = logging.getLogger("qianxi.sandbox")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 
@@ -112,6 +117,8 @@ except ImportError:
 SAG2_DATA_DIR = os.getenv("SAG2_DATA_DIR", "/workspace/corpus")
 SANDBOX_CLAUDE_MODEL = os.getenv("SANDBOX_CLAUDE_MODEL", "group/blog-main")
 ANTHROPIC_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "http://magpie:3425")
+BLOG_INTERNAL_URL = os.getenv("BLOG_INTERNAL_URL", "").strip().rstrip("/")
+MAX_CONTEXT_TOKENS = 500_000
 SANDBOX_MAX_CONCURRENCY = max(1, int(os.getenv("SANDBOX_MAX_CONCURRENCY", "2")))
 _QUERY_SEMAPHORE = asyncio.Semaphore(SANDBOX_MAX_CONCURRENCY)
 
@@ -136,10 +143,14 @@ ALLOWED_SAG2_TOOLS = frozenset(
         "sag2_read_document",
         "sag2_corpus_map",
         "sag2_site_analytics",
+        "web_search_live",
+        "web_fetch_url",
         "mcp__sag2__sag2_search",
         "mcp__sag2__sag2_read_document",
         "mcp__sag2__sag2_corpus_map",
         "mcp__sag2__sag2_site_analytics",
+        "mcp__sag2__web_search_live",
+        "mcp__sag2__web_fetch_url",
     }
 )
 
@@ -379,6 +390,22 @@ def _normalize_tool_name(raw_name: str) -> str:
     return name
 
 
+def _tool_kind(norm_name: str) -> str:
+    if norm_name.startswith("sag2_"):
+        return "sag2"
+    if norm_name in ("web_search_live", "web_fetch_url"):
+        return "web"
+    return "sandbox_tool"
+
+
+def _estimate_tokens(text: str) -> int:
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff" or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef")
+    other = len(text) - cjk
+    return max(1, int(cjk / 1.5 + other / 4.0))
+
+
 def _summarize_tool_payload(name: str, parsed: Any) -> str:
     if isinstance(parsed, dict):
         if parsed.get("error"):
@@ -389,6 +416,12 @@ def _summarize_tool_payload(name: str, parsed: Any) -> str:
             bridges = len(trace.get("activated_bridge_terms") or [])
             backend = trace.get("scorer_backend") or "sag2"
             return f"命中 {ev_count} 条证据 · {bridges} 个桥接词 ({backend})"
+        if name == "web_search_live" and isinstance(parsed.get("results"), list):
+            engine = parsed.get("engine") or "web"
+            return f"联网检索命中 {len(parsed['results'])} 条结果 ({engine})"
+        if name == "web_fetch_url":
+            title = str(parsed.get("title") or parsed.get("url") or "").strip()
+            return f"已抓取网页《{title[:40]}》" if title else "已完成网页正文抓取"
         if isinstance(parsed.get("items"), list):
             return f"返回 {len(parsed['items'])} 条目录"
         if "content" in parsed and isinstance(parsed.get("title"), str):
@@ -400,8 +433,21 @@ def _summarize_tool_payload(name: str, parsed: Any) -> str:
     return f"{name} 完成"
 
 
-def _build_sag2_mcp_server():
-    """构建进程内只读 SAG2 MCP Server（4 个只读工具）。"""
+def _get_blog_internal_url() -> str:
+    return (os.getenv("BLOG_INTERNAL_URL") or BLOG_INTERNAL_URL or "").strip().rstrip("/")
+
+
+def _internal_proxy_headers() -> Dict[str, str]:
+    headers: Dict[str, str] = {"Content-Type": "application/json"}
+    token = (os.getenv("SANDBOX_INTERNAL_TOKEN") or "").strip()
+    if token:
+        headers["X-Sandbox-Token"] = token
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _build_sag2_mcp_server(enable_web_search: bool = False):
+    """构建进程内只读 SAG2 MCP Server（4 个 SAG2 工具 + 按开关条件挂载 2 个受控内网只读联网工具）。"""
     if not CLAUDE_SDK_AVAILABLE or create_sdk_mcp_server is None or sdk_tool is None:
         return None
 
@@ -410,6 +456,12 @@ def _build_sag2_mcp_server():
         destructiveHint=False,
         idempotentHint=True,
         openWorldHint=False,
+    )
+    web_ro_annotations = ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=True,
     )
 
     @sdk_tool(
@@ -552,15 +604,121 @@ def _build_sag2_mcp_server():
         payload.setdefault("ok", not bool(payload.get("error")))
         return {"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}]}
 
+    tools_list = [
+        _mcp_sag2_search,
+        _mcp_sag2_read_document,
+        _mcp_sag2_corpus_map,
+        _mcp_sag2_site_analytics,
+    ]
+
+    internal_base = _get_blog_internal_url()
+    if enable_web_search and internal_base:
+
+        @sdk_tool(
+            "web_search_live",
+            "【只读·受控内网代理】执行实时联网搜索，返回标题、摘要与公开外链（零外部密钥暴露给沙箱）。",
+            {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "搜索关键词或问题"},
+                    "count": {"type": "integer", "description": "返回结果条数（默认 6，范围 1-10）"},
+                },
+                "required": ["query"],
+            },
+            annotations=web_ro_annotations,
+        )
+        async def _mcp_web_search_live(args: Dict[str, Any]) -> Dict[str, Any]:
+            if httpx is None:
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": "httpx unavailable"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": "query 不能为空"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+            try:
+                count = max(1, min(int(args.get("count") or 6), 10))
+            except (TypeError, ValueError):
+                count = 6
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:
+                    resp = await client.post(
+                        f"{internal_base}/api/v1/agent/internal/web-search",
+                        headers=_internal_proxy_headers(),
+                        json={"query": query, "count": count},
+                    )
+                if resp.status_code != 200:
+                    err_body = resp.text[:200]
+                    return {
+                        "content": [{"type": "text", "text": json.dumps({"ok": False, "error": f"内网搜索代理 HTTP {resp.status_code}: {err_body}"}, ensure_ascii=False)}],
+                        "isError": True,
+                    }
+                data = resp.json()
+                if isinstance(data, dict):
+                    data.setdefault("ok", True)
+                return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": f"联网搜索代理异常: {str(exc)[:180]}"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+
+        @sdk_tool(
+            "web_fetch_url",
+            "【只读·受控内网代理】抓取指定公开 http/https 网页的正文 Markdown（禁止访问内网/回环地址）。",
+            {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "公开网页 URL（必须以 http:// 或 https:// 开头）"},
+                },
+                "required": ["url"],
+            },
+            annotations=web_ro_annotations,
+        )
+        async def _mcp_web_fetch_url(args: Dict[str, Any]) -> Dict[str, Any]:
+            if httpx is None:
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": "httpx unavailable"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+            url = str(args.get("url") or "").strip()
+            if not url:
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": "url 不能为空"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+            try:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0)) as client:
+                    resp = await client.post(
+                        f"{internal_base}/api/v1/agent/internal/web-fetch",
+                        headers=_internal_proxy_headers(),
+                        json={"url": url},
+                    )
+                if resp.status_code != 200:
+                    err_body = resp.text[:200]
+                    return {
+                        "content": [{"type": "text", "text": json.dumps({"ok": False, "error": f"内网网页抓取代理 HTTP {resp.status_code}: {err_body}"}, ensure_ascii=False)}],
+                        "isError": True,
+                    }
+                data = resp.json()
+                if isinstance(data, dict):
+                    data.setdefault("ok", True)
+                return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}
+            except Exception as exc:  # noqa: BLE001
+                return {
+                    "content": [{"type": "text", "text": json.dumps({"ok": False, "error": f"网页抓取代理异常: {str(exc)[:180]}"}, ensure_ascii=False)}],
+                    "isError": True,
+                }
+
+        tools_list.extend([_mcp_web_search_live, _mcp_web_fetch_url])
+
     return create_sdk_mcp_server(
         "sag2",
-        version="1.0.0",
-        tools=[
-            _mcp_sag2_search,
-            _mcp_sag2_read_document,
-            _mcp_sag2_corpus_map,
-            _mcp_sag2_site_analytics,
-        ],
+        version="1.1.0",
+        tools=tools_list,
     )
 
 
@@ -571,7 +729,19 @@ def _make_pretool_matcher():
         return HookMatcher(matcher=None, hooks=[strict_readonly_guard])
 
 
-def _build_claude_options() -> Any:
+def _build_system_prompt(enable_web_search: bool = False) -> str:
+    if enable_web_search and _get_blog_internal_url():
+        return (
+            SANDBOX_SYSTEM_PROMPT
+            + "\n5. 【联网检索已开启】除站内 SAG2 知识库外，你还可以使用只读工具 `web_search_live(query, count)` 与 `web_fetch_url(url)` 获取最新外部资讯；站内问题仍优先查 SAG2，引用外部网页时请附带完整公开 URL 与来源站点。"
+        )
+    return SANDBOX_SYSTEM_PROMPT
+
+
+def _build_claude_options(
+    enable_thinking: bool = False,
+    enable_web_search: bool = False,
+) -> Any:
     corpus_dir = os.getenv("SAG2_DATA_DIR", SAG2_DATA_DIR)
     cwd = corpus_dir if os.path.isdir(corpus_dir) else "/tmp"
     anthropic_base = os.getenv("ANTHROPIC_BASE_URL", ANTHROPIC_BASE_URL)
@@ -581,30 +751,46 @@ def _build_claude_options() -> Any:
         or "magpie-internal"
     )
     model_name = os.getenv("SANDBOX_CLAUDE_MODEL", SANDBOX_CLAUDE_MODEL)
-    sag2_server = _build_sag2_mcp_server()
+    web_enabled = bool(enable_web_search and _get_blog_internal_url())
+    sag2_server = _build_sag2_mcp_server(enable_web_search=web_enabled)
+    allowed = [
+        "Read",
+        "Grep",
+        "Glob",
+        "mcp__sag2__sag2_search",
+        "mcp__sag2__sag2_read_document",
+        "mcp__sag2__sag2_corpus_map",
+        "mcp__sag2__sag2_site_analytics",
+    ]
+    if web_enabled:
+        allowed.extend(
+            [
+                "mcp__sag2__web_search_live",
+                "mcp__sag2__web_fetch_url",
+            ]
+        )
+
+    thinking_cfg: Dict[str, Any] = (
+        {"type": "enabled", "budget_tokens": 4096}
+        if enable_thinking
+        else {"type": "disabled"}
+    )
 
     return ClaudeAgentOptions(
         model=model_name,
         cwd=cwd,
-        system_prompt=SANDBOX_SYSTEM_PROMPT,
+        system_prompt=_build_system_prompt(enable_web_search=web_enabled),
         mcp_servers={"sag2": sag2_server},
         strict_mcp_config=True,
         setting_sources=[],
         tools=["Read", "Grep", "Glob", "Bash"],
-        allowed_tools=[
-            "Read",
-            "Grep",
-            "Glob",
-            "mcp__sag2__sag2_search",
-            "mcp__sag2__sag2_read_document",
-            "mcp__sag2__sag2_corpus_map",
-            "mcp__sag2__sag2_site_analytics",
-        ],
+        allowed_tools=allowed,
         disallowed_tools=list(DISALLOWED_TOOLS),
         permission_mode="default",
         hooks={"PreToolUse": [_make_pretool_matcher()]},
         include_partial_messages=True,
         verbatim_prompts=True,
+        thinking=thinking_cfg,
         max_turns=8,
         env={
             "ANTHROPIC_BASE_URL": anthropic_base,
@@ -632,6 +818,9 @@ class SandboxQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=20000)
     session_id: Optional[str] = None
     history: List[HistoryItem] = Field(default_factory=list)
+    enable_thinking: bool = False
+    enable_web_search: bool = False
+    attachments_context: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 def _verify_internal_token(
@@ -659,19 +848,135 @@ def _sse(event_type: str, data: Dict[str, Any]) -> str:
     return f"event: {event_type}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _compose_prompt(query_text: str, history: List[HistoryItem]) -> str:
+def _format_attachments_block(attachments_context: List[Dict[str, Any]]) -> tuple[str, int]:
+    if not attachments_context:
+        return "", 0
+    blocks: List[str] = []
+    total_tokens = 0
+    for item in attachments_context[:10]:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("filename") or item.get("name") or "attachment").replace('"', "'")[:180]
+        kind = str(item.get("kind") or "document")[:32]
+        engine = str(item.get("parse_engine") or item.get("engine") or "parser")[:64]
+        body = str(item.get("extracted_text") or item.get("content") or "").strip()
+        if len(body) > 40000:
+            body = body[:40000] + "\n...[附件过长，已安全截断]"
+        tok = int(item.get("token_estimate") or 0) or _estimate_tokens(body)
+        total_tokens += tok
+        blocks.append(f'<attached_file name="{name}" kind="{kind}" engine="{engine}">\n{body}\n</attached_file>')
+    return "\n\n".join(blocks), total_tokens
+
+
+def _compose_prompt(
+    query_text: str,
+    history: List[HistoryItem],
+    attachments_context: Optional[List[Dict[str, Any]]] = None,
+) -> tuple[str, int, int]:
     clean_history = [
         h for h in history[-12:] if h.role in ("user", "assistant") and (h.content or "").strip()
     ]
-    if not clean_history:
-        return query_text
-    lines = ["以下是最近的对话上下文（仅供参考，请基于最新问题回答）："]
-    for item in clean_history:
-        label = "管理员" if item.role == "user" else "助手"
-        lines.append(f"[{label}] {item.content.strip()[:1500]}")
-    lines.append("")
-    lines.append(f"[最新问题] {query_text}")
-    return "\n".join(lines)
+    att_block, att_tokens = _format_attachments_block(attachments_context or [])
+    history_tokens = 0
+    lines: List[str] = []
+    if clean_history:
+        lines.append("以下是最近的对话上下文（仅供参考，请基于最新问题回答）：")
+        for item in clean_history:
+            label = "管理员" if item.role == "user" else "助手"
+            snippet = item.content.strip()[:1500]
+            history_tokens += _estimate_tokens(snippet)
+            lines.append(f"[{label}] {snippet}")
+        lines.append("")
+    if att_block:
+        lines.append("以下是本轮用户附加并已解析的文件上下文：")
+        lines.append(att_block)
+        lines.append("")
+    if lines:
+        lines.append(f"[最新问题] {query_text}")
+        return "\n".join(lines), history_tokens, att_tokens
+    return query_text, 0, 0
+
+
+def _extract_usage_dict(usage_obj: Any) -> Dict[str, int]:
+    if usage_obj is None:
+        return {}
+    if isinstance(usage_obj, dict):
+        raw = usage_obj
+    else:
+        raw = {
+            k: getattr(usage_obj, k, None)
+            for k in (
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+                "reasoning_tokens",
+                "thinking_tokens",
+                "prompt_tokens",
+                "completion_tokens",
+                "total_tokens",
+            )
+        }
+    out: Dict[str, int] = {}
+    for k, v in raw.items():
+        if v is not None:
+            try:
+                out[k] = int(v)
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _build_context_usage_payload(
+    *,
+    usage_raw: Dict[str, int],
+    system_tokens: int,
+    history_tokens: int,
+    attachment_tokens: int,
+    query_tokens: int,
+    tool_tokens: int,
+    thinking_text: str,
+    answer_text: str,
+) -> Dict[str, Any]:
+    input_tok = (
+        usage_raw.get("input_tokens", 0)
+        + usage_raw.get("cache_read_input_tokens", 0)
+        + usage_raw.get("cache_creation_input_tokens", 0)
+    )
+    if input_tok <= 0:
+        input_tok = usage_raw.get("prompt_tokens", 0)
+    output_tok = usage_raw.get("output_tokens", 0) or usage_raw.get("completion_tokens", 0)
+    reasoning_tok = (
+        usage_raw.get("reasoning_tokens", 0)
+        or usage_raw.get("thinking_tokens", 0)
+        or (_estimate_tokens(thinking_text) if thinking_text else 0)
+    )
+
+    if input_tok > 0 or output_tok > 0:
+        prompt_tokens = input_tok if input_tok > 0 else (system_tokens + history_tokens + attachment_tokens + query_tokens + tool_tokens)
+        completion_tokens = output_tok if output_tok > 0 else (_estimate_tokens(answer_text) + reasoning_tok)
+        total_tokens = usage_raw.get("total_tokens", 0) or (prompt_tokens + completion_tokens)
+        estimated = False
+    else:
+        prompt_tokens = system_tokens + history_tokens + attachment_tokens + query_tokens + tool_tokens
+        completion_tokens = _estimate_tokens(answer_text) + reasoning_tok
+        total_tokens = prompt_tokens + completion_tokens
+        estimated = True
+
+    ratio = round(min(1.0, total_tokens / float(MAX_CONTEXT_TOKENS)), 6)
+    return {
+        "prompt_tokens": int(prompt_tokens),
+        "completion_tokens": int(completion_tokens),
+        "reasoning_tokens": int(reasoning_tok),
+        "total_tokens": int(total_tokens),
+        "attachment_tokens": int(attachment_tokens),
+        "system_tokens": int(system_tokens),
+        "history_tokens": int(history_tokens),
+        "tool_tokens": int(tool_tokens),
+        "max_context_tokens": MAX_CONTEXT_TOKENS,
+        "usage_ratio": ratio,
+        "estimated": estimated,
+    }
 
 
 def _extract_tool_result_text(content: Any) -> str:
@@ -706,6 +1011,8 @@ async def health():
         "service": "qianxi-agent-sandbox",
         "read_only": True,
         "sdk_available": CLAUDE_SDK_AVAILABLE,
+        "web_proxy_configured": bool(_get_blog_internal_url()),
+        "max_context_tokens": MAX_CONTEXT_TOKENS,
         "model": os.getenv("SANDBOX_CLAUDE_MODEL", SANDBOX_CLAUDE_MODEL),
         "corpus": corpus_status,
     }
@@ -724,26 +1031,49 @@ async def query_stream(
 
     async def generate() -> AsyncGenerator[str, None]:
         async with _QUERY_SEMAPHORE:
-            prompt_text = _compose_prompt(req.query, req.history)
-            options = _build_claude_options()
+            prompt_text, history_tokens, attachment_tokens = _compose_prompt(
+                req.query, req.history, req.attachments_context
+            )
+            web_enabled = bool(req.enable_web_search and _get_blog_internal_url())
+            system_tokens = _estimate_tokens(_build_system_prompt(enable_web_search=web_enabled))
+            query_tokens = _estimate_tokens(req.query)
+            options = _build_claude_options(
+                enable_thinking=req.enable_thinking,
+                enable_web_search=web_enabled,
+            )
             tool_names_by_id: Dict[str, str] = {}
             streamed_text_this_turn = False
             streamed_thinking_this_turn = False
             emitted_any_text = False
+            thinking_parts: List[str] = []
+            text_parts: List[str] = []
+            tool_tokens = 0
+            latest_usage: Dict[str, int] = {}
 
             try:
                 async for msg in claude_query(prompt=prompt_text, options=options):
                     if isinstance(msg, StreamEvent):
                         ev = getattr(msg, "event", None) or {}
-                        if ev.get("type") == "content_block_delta":
+                        ev_type = ev.get("type")
+                        if ev_type == "message_start":
+                            m_usage = _extract_usage_dict((ev.get("message") or {}).get("usage"))
+                            if m_usage:
+                                latest_usage.update(m_usage)
+                        elif ev_type == "message_delta":
+                            d_usage = _extract_usage_dict(ev.get("usage"))
+                            if d_usage:
+                                latest_usage.update(d_usage)
+                        elif ev_type == "content_block_delta":
                             delta = ev.get("delta") or {}
                             dtype = delta.get("type")
                             if dtype == "thinking_delta" and delta.get("thinking"):
                                 streamed_thinking_this_turn = True
+                                thinking_parts.append(str(delta["thinking"]))
                                 yield _sse("thinking", {"content": delta["thinking"]})
                             elif dtype == "text_delta" and delta.get("text"):
                                 streamed_text_this_turn = True
                                 emitted_any_text = True
+                                text_parts.append(str(delta["text"]))
                                 yield _sse("text", {"content": delta["text"]})
                         continue
 
@@ -751,6 +1081,7 @@ async def query_stream(
                         for block in getattr(msg, "content", None) or []:
                             if isinstance(block, ThinkingBlock):
                                 if not streamed_thinking_this_turn and getattr(block, "thinking", ""):
+                                    thinking_parts.append(str(block.thinking))
                                     yield _sse("thinking", {"content": block.thinking})
                             elif isinstance(block, ToolUseBlock):
                                 raw_name = getattr(block, "name", "")
@@ -758,7 +1089,7 @@ async def query_stream(
                                 call_id = getattr(block, "id", "") or f"tool_{len(tool_names_by_id) + 1}"
                                 tool_names_by_id[call_id] = norm_name
                                 raw_input = getattr(block, "input", None) or {}
-                                kind = "sag2" if norm_name.startswith("sag2_") else "sandbox_tool"
+                                kind = _tool_kind(norm_name)
                                 yield _sse(
                                     "tool_start",
                                     {
@@ -771,6 +1102,7 @@ async def query_stream(
                             elif isinstance(block, TextBlock):
                                 if not streamed_text_this_turn and getattr(block, "text", ""):
                                     emitted_any_text = True
+                                    text_parts.append(str(block.text))
                                     yield _sse("text", {"content": block.text})
                         streamed_text_this_turn = False
                         streamed_thinking_this_turn = False
@@ -783,8 +1115,9 @@ async def query_stream(
                                 if isinstance(block, ToolResultBlock):
                                     call_id = getattr(block, "tool_use_id", "") or ""
                                     norm_name = tool_names_by_id.get(call_id, "tool")
-                                    kind = "sag2" if norm_name.startswith("sag2_") else "sandbox_tool"
+                                    kind = _tool_kind(norm_name)
                                     raw_text = _extract_tool_result_text(getattr(block, "content", ""))
+                                    tool_tokens += _estimate_tokens(raw_text)
                                     is_err = bool(getattr(block, "is_error", False))
                                     parsed: Any
                                     try:
@@ -804,16 +1137,34 @@ async def query_stream(
                                     }
                                     if isinstance(parsed, dict) and isinstance(parsed.get("sag2_trace"), dict):
                                         event_data["sag2_trace"] = parsed["sag2_trace"]
+                                    if norm_name == "web_search_live" and isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+                                        event_data["web_results"] = parsed["results"]
                                     yield _sse("tool_result", event_data)
                         continue
 
                     if isinstance(msg, ResultMessage):
+                        res_usage = _extract_usage_dict(getattr(msg, "usage", None))
+                        if res_usage:
+                            latest_usage.update(res_usage)
                         if getattr(msg, "is_error", False) and not emitted_any_text:
                             err_text = getattr(msg, "result", None) or "沙箱执行返回错误"
                             yield _sse("error", {"message": str(err_text)[:400]})
                             return
                         if not emitted_any_text and getattr(msg, "result", None):
-                            yield _sse("text", {"content": str(msg.result)})
+                            res_str = str(msg.result)
+                            text_parts.append(res_str)
+                            yield _sse("text", {"content": res_str})
+                        ctx_payload = _build_context_usage_payload(
+                            usage_raw=latest_usage,
+                            system_tokens=system_tokens,
+                            history_tokens=history_tokens,
+                            attachment_tokens=attachment_tokens,
+                            query_tokens=query_tokens,
+                            tool_tokens=tool_tokens,
+                            thinking_text="".join(thinking_parts),
+                            answer_text="".join(text_parts),
+                        )
+                        yield _sse("context_usage", ctx_payload)
                         yield _sse(
                             "done",
                             {
@@ -824,6 +1175,17 @@ async def query_stream(
                         )
                         return
 
+                ctx_payload = _build_context_usage_payload(
+                    usage_raw=latest_usage,
+                    system_tokens=system_tokens,
+                    history_tokens=history_tokens,
+                    attachment_tokens=attachment_tokens,
+                    query_tokens=query_tokens,
+                    tool_tokens=tool_tokens,
+                    thinking_text="".join(thinking_parts),
+                    answer_text="".join(text_parts),
+                )
+                yield _sse("context_usage", ctx_payload)
                 yield _sse(
                     "done",
                     {

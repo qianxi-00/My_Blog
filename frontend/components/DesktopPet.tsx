@@ -1,24 +1,60 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import {
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Cloud,
+  Clock,
+  LogIn,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { Icons } from './Icons';
 import { ChatMessage } from '../types';
 import MarkdownContent from './MarkdownContent';
-import type { ProcessStep } from './AgentProcessStrip';
 import {
-  createChatSession,
-  streamAgenticChat,
-  getChatHistory,
+  ChatAttachmentItem,
   ChatSession,
-  getMyChatSessions,
+  ChatSessionWithMessages,
+  ContextUsage,
   MyChatSessionItem,
   Sag2Trace,
-  normalizeSitePath,
+  ToolTraceRecord,
+  WebSearchResultItem,
+  createChatSession,
+  deleteChatSession,
+  extractSag2Trace,
+  extractWebResults,
+  getChatHistory,
+  getMyChatSessions,
+  normalizeContextUsage,
+  parseJsonField,
+  streamAgenticChat,
 } from '../api/chat';
 import { createForumThread, getForumCategories } from '../api/forum';
 import { useConfirm } from './ConfirmDialog';
+import { useToast } from './Toast';
+import { useAuth } from '../contexts/AuthContext';
+import {
+  AttachmentBadgeList,
+  ChatReasoningChain,
+  CollapsibleMessage,
+  ReasoningToolStep,
+} from './chat/ChatReasoningChain';
+import {
+  ChatComposerExtras,
+  formatCompactTokens,
+  useChatAttachments,
+} from './chat/ChatComposerExtras';
 
 type PetChatMessage = ChatMessage & {
+  thinking?: string;
+  toolSteps?: ReasoningToolStep[];
   sag2Traces?: Sag2Trace[];
+  webResults?: WebSearchResultItem[];
+  attachments?: ChatAttachmentItem[];
+  streaming?: boolean;
+  elapsedMs?: number;
 };
 
 type PetVariant = {
@@ -354,284 +390,111 @@ const EscalateToQianxi: React.FC<{ messages: ChatMessage[]; theme: PetTheme }> =
     );
 };
 
-const PET_TOOL_META: Record<string, { label: string; runningLabel: string }> = {
-    sag2_search: { label: 'SAG2 多跳超图检索', runningLabel: 'SAG2 多跳超图检索中…' },
-    sag2_read_document: { label: '阅读站内全文', runningLabel: '阅读站内全文中…' },
-    sag2_corpus_map: { label: '知识库结构导航', runningLabel: '查阅知识库地图…' },
-    list_latest_content: { label: '最新文章与热点', runningLabel: '获取最新内容…' },
-    list_popular_content: { label: '高热精选内容', runningLabel: '获取热门精选…' },
-    get_site_facts: { label: '站点公开信息', runningLabel: '读取站点信息…' },
-    search_blog_articles: { label: '检索博客文章', runningLabel: '检索文章中…' },
-    search_blog_hotspots: { label: '检索热点分析', runningLabel: '检索热点中…' },
-    read_blog_article: { label: '读取文章全文', runningLabel: '读取文章中…' },
+const mergePetWebResults = (
+    prev: WebSearchResultItem[],
+    next: WebSearchResultItem[]
+): WebSearchResultItem[] => {
+    if (!next.length) return prev;
+    const seen = new Set(prev.map((item) => item.url));
+    const merged = [...prev];
+    for (const item of next) {
+        if (!item?.url || seen.has(item.url)) continue;
+        seen.add(item.url);
+        merged.push(item);
+    }
+    return merged;
 };
 
-const PET_DOC_TYPE_LABEL: Record<string, { label: string; className: string }> = {
-    hotspot: { label: '热点', className: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30' },
-    hot_topic: { label: '热点', className: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30' },
-    article: { label: '文章', className: 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30' },
-    prompt: { label: 'Prompt', className: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30' },
-    forum: { label: '论坛', className: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30' },
-    thread: { label: '论坛', className: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30' },
-};
+/** 从 /chat/session/{id}/history 还原完整消息（含 thinking_content / tool_trace / sag2Traces / webResults / attachments / context_usage） */
+const hydrateHistoryMessages = (
+    hist: ChatSessionWithMessages
+): { messages: PetChatMessage[]; latestUsage: ContextUsage | null } => {
+    let latestUsage: ContextUsage | null = null;
+    const restored: PetChatMessage[] = (hist.messages || []).map((m, idx) => {
+        const usage = normalizeContextUsage(m.token_usage ?? m.token_usage_json);
+        if (usage) latestUsage = usage;
 
-const formatPetScorer = (trace: Sag2Trace): string => {
-    const b = (trace.scorer_backend || '').toLowerCase();
-    const ms = typeof trace.latency_ms === 'number' ? ` · ${Math.round(trace.latency_ms)}ms` : '';
-    if (b.includes('jev')) return `Jev 1.13 Free${ms}`;
-    if (b.includes('llm') || b.includes('rank')) return `LLM Output-Rank${ms}`;
-    return `BM25${ms}`;
-};
+        const attachments =
+            (Array.isArray(m.attachments) && m.attachments.length > 0
+                ? m.attachments
+                : parseJsonField<ChatAttachmentItem[]>(m.attachments_json)) || undefined;
 
-/** 前台小魄罗升级版工具状态条：展示 SAG2 多跳检索状态 + 激活桥接词芯片 */
-const PetProcessStrip: React.FC<{ steps: ProcessStep[]; traces?: Sag2Trace[] }> = ({ steps, traces }) => {
-    const [showReasoning, setShowReasoning] = useState(false);
-    const [expanded, setExpanded] = useState(false);
+        const traceRecords =
+            (Array.isArray(m.tool_trace) && m.tool_trace.length > 0
+                ? m.tool_trace
+                : parseJsonField<ToolTraceRecord[]>(m.tool_trace_json)) || [];
 
-    const reasoningStep = steps.find((s) => s.kind === 'reasoning' && s.reasoningText);
-    const toolSteps = steps.filter((s) => s.kind === 'tool');
-    const allDone = steps.every((s) => s.status !== 'running');
+        const toolSteps: ReasoningToolStep[] = [];
+        const sag2Traces: Sag2Trace[] = [];
+        let webResults: WebSearchResultItem[] = [];
 
-    const bridgeTerms = useMemo(() => {
-        const set = new Set<string>();
-        for (const t of traces || []) {
-            for (const item of t.activated_bridge_terms || []) {
-                const term = typeof item === 'string' ? item : item?.term;
-                if (term) set.add(term);
-            }
+        if (Array.isArray(traceRecords)) {
+            traceRecords.forEach((rec, rIdx) => {
+                if (!rec || typeof rec !== 'object') return;
+                const rawName = String(rec.name || 'tool').replace(/^mcp__sag2__/, '');
+                const argVal = rec.arguments ?? rec.input;
+                const argStr =
+                    typeof argVal === 'string'
+                        ? argVal
+                        : argVal !== undefined && argVal !== null
+                          ? JSON.stringify(argVal)
+                          : undefined;
+                const tr = extractSag2Trace(rec.sag2_trace ?? rec.result);
+                if (tr) sag2Traces.push(tr);
+                const wRes =
+                    Array.isArray(rec.web_results) && rec.web_results.length > 0
+                        ? rec.web_results
+                        : extractWebResults(rec.result, rawName);
+                if (wRes.length > 0) {
+                    webResults = mergePetWebResults(webResults, wRes);
+                }
+                toolSteps.push({
+                    id: rec.tool_call_id || `h-${m.id ?? idx}-${rIdx}`,
+                    name: rawName,
+                    arguments: argStr,
+                    result: rec.result,
+                    summary: rec.summary,
+                    ok: rec.ok !== false,
+                    status: rec.ok === false ? 'error' : 'ok',
+                    kind:
+                        rec.kind ||
+                        (rawName.includes('web_')
+                            ? 'web'
+                            : rawName.startsWith('sag2_')
+                              ? 'sag2'
+                              : 'tool'),
+                    sag2_trace: tr,
+                    web_results: wRes.length ? wRes : undefined,
+                });
+            });
         }
-        return Array.from(set).slice(0, 6);
-    }, [traces]);
 
-    if (!steps.length) return null;
+        return {
+            id: String(m.id ?? idx),
+            role: m.role as 'user' | 'assistant' | 'system',
+            content: m.content || '',
+            timestamp: new Date(m.created_at),
+            thinking: m.thinking_content || undefined,
+            toolSteps: toolSteps.length ? toolSteps : undefined,
+            sag2Traces: sag2Traces.length ? sag2Traces : undefined,
+            webResults: webResults.length ? webResults : undefined,
+            attachments: attachments && attachments.length ? attachments : undefined,
+            streaming: false,
+        };
+    });
 
-    if (allDone && !expanded) {
-        const hasError = toolSteps.some((s) => s.status === 'error');
-        const hasSag2 = toolSteps.some((s) => (s.name || '').startsWith('sag2_'));
-        const parts: string[] = [];
-        if (toolSteps.length) {
-            parts.push(`${hasSag2 ? 'SAG2 多跳检索' : '站内检索'} ${toolSteps.length} 步 ${hasError ? '✗' : '✓'}`);
-        }
-        if (bridgeTerms.length > 0) {
-            parts.push(`已激活桥接词: ${bridgeTerms.slice(0, 3).join(' / ')}`);
-        } else if (reasoningStep) {
-            parts.push(`思考 ${reasoningStep.reasoningText!.length} 字`);
-        }
-        return (
-            <button
-                type="button"
-                onClick={() => setExpanded(true)}
-                title="点击展开检索过程"
-                className="mb-2 flex items-center justify-between gap-2 w-full rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-left text-[11px] text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-600 transition-colors"
-            >
-                <span className="truncate">{parts.join(' · ')}</span>
-                <Icons.ChevronRight className="w-3 h-3 shrink-0 text-slate-400" />
-            </button>
-        );
+    if (!latestUsage && hist.last_context_tokens && hist.last_context_tokens > 0) {
+        latestUsage = {
+            prompt_tokens: hist.last_context_tokens,
+            completion_tokens: 0,
+            total_tokens: hist.last_context_tokens,
+            max_context_tokens: 500_000,
+            usage_ratio: Math.min(1, hist.last_context_tokens / 500_000),
+            estimated: true,
+        };
     }
 
-    return (
-        <div className="mb-2 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/80 dark:bg-slate-800/60 px-2.5 py-2 text-[11px] space-y-1.5">
-            {reasoningStep && (
-                <div>
-                    <button
-                        type="button"
-                        onClick={() => setShowReasoning((v) => !v)}
-                        className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
-                    >
-                        <Icons.ChevronRight className={`w-3 h-3 transition-transform ${showReasoning ? 'rotate-90' : ''}`} />
-                        <span className="font-medium">{showReasoning ? '收起思考' : '思考过程'}</span>
-                        <span className="opacity-70 tabular-nums">{reasoningStep.reasoningText!.length} 字</span>
-                    </button>
-                    {showReasoning && (
-                        <pre className="mt-1 max-h-36 overflow-y-auto whitespace-pre-wrap text-[11px] leading-relaxed text-slate-500 dark:text-slate-400">
-                            {reasoningStep.reasoningText}
-                        </pre>
-                    )}
-                </div>
-            )}
-
-            <div className="flex flex-wrap gap-1.5">
-                {toolSteps.map((step) => {
-                    const meta = PET_TOOL_META[step.name || ''] || {
-                        label: step.name || '只读工具',
-                        runningLabel: `${step.name || '工具'}执行中…`,
-                    };
-                    const running = step.status === 'running';
-                    return (
-                        <span
-                            key={step.id}
-                            title={step.input ? `${step.name}(${step.input})` : step.name}
-                            className={`inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 transition-colors ${
-                                running
-                                    ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-600/60 dark:bg-sky-900/30 dark:text-sky-300'
-                                    : step.status === 'error'
-                                        ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-700/60 dark:bg-rose-900/30 dark:text-rose-300'
-                                        : 'border-emerald-300/80 bg-emerald-50/80 text-emerald-700 dark:border-emerald-700/60 dark:bg-emerald-900/25 dark:text-emerald-300'
-                            }`}
-                        >
-                            {running && <span className="w-1.5 h-1.5 rounded-full bg-sky-500 animate-pulse shrink-0" />}
-                            <span className="font-medium truncate">
-                                {running ? meta.runningLabel : meta.label}
-                            </span>
-                            {step.status === 'ok' && <span>✓</span>}
-                            {step.status === 'error' && <span>✗</span>}
-                            {step.summary && !running && (
-                                <span className="text-[10px] opacity-75 truncate max-w-[96px]">{step.summary}</span>
-                            )}
-                        </span>
-                    );
-                })}
-            </div>
-
-            {bridgeTerms.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                    <span className="text-[10px] text-slate-400 dark:text-slate-500">已激活桥接词:</span>
-                    {bridgeTerms.map((term) => (
-                        <span
-                            key={term}
-                            className="inline-flex items-center rounded-full border border-indigo-200/80 bg-indigo-50/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
-                        >
-                            {term}
-                        </span>
-                    ))}
-                </div>
-            )}
-
-            {allDone && (
-                <button
-                    type="button"
-                    onClick={() => setExpanded(false)}
-                    className="text-[10px] text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                    收起过程
-                </button>
-            )}
-        </div>
-    );
-};
-
-/** 紧凑可折叠 SAG2 证据与站内引用条（点击通过 BrowserRouter 直达站内内容，绝不使用 /#/） */
-const PetSag2EvidenceStrip: React.FC<{ traces: Sag2Trace[]; onNavigate?: () => void }> = ({
-    traces,
-    onNavigate,
-}) => {
-    const [open, setOpen] = useState(false);
-
-    const { citations, bridgeTerms, latestTrace } = useMemo(() => {
-        const citMap = new Map<
-            string,
-            { url: string; title: string; doc_type: string; hop?: number; score?: number; bridge_term?: string | null }
-        >();
-        const terms = new Set<string>();
-
-        for (const tr of traces) {
-            for (const bt of tr.activated_bridge_terms || []) {
-                const name = typeof bt === 'string' ? bt : bt?.term;
-                if (name) terms.add(name);
-            }
-            const sourceList =
-                tr.final_evidence && tr.final_evidence.length > 0
-                    ? tr.final_evidence
-                    : [
-                          ...(tr.hop1_seeds || []).map((s) => ({ ...s, hop: 1 })),
-                          ...(tr.hop2_discoveries || []).map((d) => ({ ...d, hop: 2 })),
-                      ];
-            for (const item of sourceList) {
-                if (!item.url) continue;
-                const path = normalizeSitePath(item.url);
-                const prev = citMap.get(path);
-                if (!prev || (item.score ?? 0) > (prev.score ?? 0)) {
-                    citMap.set(path, {
-                        url: path,
-                        title: item.title || path,
-                        doc_type: (item.doc_type || 'article').toLowerCase(),
-                        hop: item.hop,
-                        score: item.score,
-                        bridge_term: (item as any).bridge_term,
-                    });
-                }
-            }
-        }
-        return {
-            citations: Array.from(citMap.values()).slice(0, 8),
-            bridgeTerms: Array.from(terms).slice(0, 8),
-            latestTrace: traces[traces.length - 1],
-        };
-    }, [traces]);
-
-    if (!citations.length && !bridgeTerms.length) return null;
-
-    return (
-        <div className="mt-2 rounded-lg border border-slate-200/80 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/60 overflow-hidden text-xs">
-            <button
-                type="button"
-                onClick={() => setOpen((v) => !v)}
-                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-            >
-                <div className="flex items-center gap-1.5 min-w-0">
-                    <Icons.ChevronRight
-                        className={`w-3 h-3 text-slate-400 shrink-0 transition-transform ${open ? 'rotate-90' : ''}`}
-                    />
-                    <span className="font-medium text-slate-700 dark:text-slate-200 truncate">
-                        SAG2 站内引用 ({citations.length})
-                    </span>
-                    {latestTrace && (
-                        <span className="hidden sm:inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                            {formatPetScorer(latestTrace)}
-                        </span>
-                    )}
-                </div>
-                <span className="text-[10px] text-slate-400 shrink-0">{open ? '收起' : '展开'}</span>
-            </button>
-
-            {open && (
-                <div className="px-2.5 pb-2.5 pt-1.5 space-y-2 border-t border-slate-100 dark:border-slate-800">
-                    {bridgeTerms.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-[10px] text-slate-400 dark:text-slate-500">桥接词:</span>
-                            {bridgeTerms.map((term) => (
-                                <span
-                                    key={term}
-                                    className="rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/25 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300"
-                                >
-                                    {term}
-                                </span>
-                            ))}
-                        </div>
-                    )}
-                    <div className="space-y-1">
-                        {citations.map((cit) => {
-                            const typeMeta = PET_DOC_TYPE_LABEL[cit.doc_type] || PET_DOC_TYPE_LABEL.article;
-                            return (
-                                <Link
-                                    key={cit.url}
-                                    to={cit.url}
-                                    onClick={onNavigate}
-                                    className="group flex items-center gap-1.5 rounded-md border border-slate-200/70 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/50 px-2 py-1 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
-                                >
-                                    <span
-                                        className={`shrink-0 rounded border px-1 py-0.5 text-[9.5px] font-medium ${typeMeta.className}`}
-                                    >
-                                        {typeMeta.label}
-                                    </span>
-                                    <span className="flex-1 truncate text-[11.5px] text-slate-700 dark:text-slate-200 group-hover:text-sky-600 dark:group-hover:text-sky-400">
-                                        {cit.title}
-                                    </span>
-                                    {cit.hop && (
-                                        <span className="shrink-0 font-mono text-[9.5px] text-slate-400">
-                                            H{cit.hop}
-                                        </span>
-                                    )}
-                                    <Icons.ChevronRight className="w-3 h-3 shrink-0 text-slate-300 group-hover:text-sky-500" />
-                                </Link>
-                            );
-                        })}
-                    </div>
-                </div>
-            )}
-        </div>
-    );
+    return { messages: restored, latestUsage };
 };
 
 const ChatBubble: React.FC<{
@@ -644,12 +507,36 @@ const ChatBubble: React.FC<{
     messages: PetChatMessage[];
     showEscalate?: boolean;
     onNavigate?: () => void;
-}> = ({ msg, theme, avatarSrc, currentVariantSrc, failedImages, onAvatarError, messages, showEscalate, onNavigate }) => {
+    chainForceExpanded?: boolean | null;
+    msgForceCollapsed?: boolean | null;
+    collapseVersion?: number;
+}> = ({
+    msg,
+    theme,
+    avatarSrc,
+    currentVariantSrc,
+    failedImages,
+    onAvatarError,
+    messages,
+    showEscalate,
+    onNavigate,
+    chainForceExpanded = null,
+    msgForceCollapsed = null,
+    collapseVersion = 0,
+}) => {
     const isUser = msg.role === 'user';
+    const hasChain = Boolean(
+        !isUser &&
+            ((msg.thinking && msg.thinking.trim().length > 0) ||
+                (msg.toolSteps && msg.toolSteps.length > 0) ||
+                (msg.sag2Traces && msg.sag2Traces.length > 0) ||
+                (msg.webResults && msg.webResults.length > 0))
+    );
+
     return (
-        <div className={`flex gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}>
+        <div className={`flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
             {!isUser && (
-                <div className={`w-8 h-8 rounded-full ${theme.messageAssistantBg} ${theme.messageAssistantBorder} flex items-center justify-center flex-shrink-0 shadow-sm overflow-hidden p-1`}>
+                <div className={`w-7 h-7 rounded-full ${theme.messageAssistantBg} ${theme.messageAssistantBorder} flex items-center justify-center flex-shrink-0 shadow-sm overflow-hidden p-1 mt-0.5`}>
                     <img
                         src={avatarSrc}
                         alt="小魄罗"
@@ -663,44 +550,81 @@ const ChatBubble: React.FC<{
                     />
                 </div>
             )}
-            <div className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm break-words ${isUser
+            <div className={`max-w-[87%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-sm break-words ${isUser
                 ? `${theme.messageUserBg} rounded-tr-sm`
                 : `${theme.messageAssistantBg} ${theme.messageAssistantText} rounded-tl-sm ${theme.messageAssistantBorder}`
                 }`}>
+                {/* 用户附件徽章（点击图片走 Portal 原图预览） */}
+                {isUser && msg.attachments && msg.attachments.length > 0 && (
+                    <AttachmentBadgeList attachments={msg.attachments} compact inverted />
+                )}
+
+                {/* 助手统一检索与思考链路总胶囊 */}
+                {hasChain && (
+                    <ChatReasoningChain
+                        thinking={msg.thinking}
+                        toolSteps={msg.toolSteps}
+                        sag2Traces={msg.sag2Traces}
+                        webResults={msg.webResults}
+                        isStreaming={Boolean(msg.streaming)}
+                        hasAnswerText={Boolean(msg.content && msg.content.trim().length > 0)}
+                        forceExpanded={chainForceExpanded}
+                        forceVersion={collapseVersion}
+                        compact
+                        onNavigate={onNavigate}
+                        elapsedMs={msg.elapsedMs}
+                    />
+                )}
+
                 {!isUser && !msg.content && <TypingDots />}
-                {!isUser && msg.process && msg.process.length > 0 && (
-                    <PetProcessStrip steps={msg.process} traces={msg.sag2Traces} />
-                )}
+
                 {isUser ? (
-                    <span className="whitespace-pre-wrap break-words">{msg.content}</span>
+                    <CollapsibleMessage
+                        content={msg.content}
+                        forceCollapsed={msgForceCollapsed}
+                        forceVersion={collapseVersion}
+                        compact
+                        inverted
+                        metaLabel={
+                            msg.attachments?.length ? `含 ${msg.attachments.length} 个附件` : undefined
+                        }
+                    >
+                        <span className="whitespace-pre-wrap break-words">{msg.content}</span>
+                    </CollapsibleMessage>
                 ) : (
-                    (() => {
-                        const { main, refs } = splitReferences(msg.content || '');
-                        return (
-                            <div className="space-y-2">
-                                {/* variant="chat" 走气泡专用的紧凑组件集：
-                                    原来的 [&_code]:text-slate-100 补丁会把行内 code 一起染成
-                                    浅色，白底气泡上基本看不清 */}
-                                <MarkdownContent variant="chat" allowHtml={false}>
-                                    {main}
-                                </MarkdownContent>
-                                {refs && (
-                                    <div className={`rounded-lg ${theme.messageAssistantBorder} bg-white/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs ${theme.messageAssistantText}`}>
-                                        <div className={`font-semibold ${theme.messageAssistantText} mb-0.5 flex items-center gap-1`}>
-                                            <span aria-hidden>📚</span>参考文章
-                                        </div>
+                    msg.content ? (
+                        <CollapsibleMessage
+                            content={msg.content}
+                            collapsible={!msg.streaming && (msg.content.length > 120 || msg.content.split('\n').length > 3)}
+                            forceCollapsed={msgForceCollapsed}
+                            forceVersion={collapseVersion}
+                            compact
+                            metaLabel={hasChain ? '含检索链路' : undefined}
+                        >
+                            {(() => {
+                                const { main, refs } = splitReferences(msg.content || '');
+                                return (
+                                    <div className="space-y-2">
                                         <MarkdownContent variant="chat" allowHtml={false}>
-                                            {refs}
+                                            {main}
                                         </MarkdownContent>
+                                        {refs && (
+                                            <div className={`rounded-lg ${theme.messageAssistantBorder} bg-white/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs ${theme.messageAssistantText}`}>
+                                                <div className={`font-semibold ${theme.messageAssistantText} mb-0.5 flex items-center gap-1`}>
+                                                    <span aria-hidden>📚</span>参考文章
+                                                </div>
+                                                <MarkdownContent variant="chat" allowHtml={false}>
+                                                    {refs}
+                                                </MarkdownContent>
+                                            </div>
+                                        )}
                                     </div>
-                                )}
-                            </div>
-                        );
-                    })()
+                                );
+                            })()}
+                        </CollapsibleMessage>
+                    ) : null
                 )}
-                {!isUser && msg.sag2Traces && msg.sag2Traces.length > 0 && (
-                    <PetSag2EvidenceStrip traces={msg.sag2Traces} onNavigate={onNavigate} />
-                )}
+
                 {/* 十一期证据评估门：答案没引用来源时的软警示 */}
                 {!isUser && msg.evidenceWarning && (
                     <div className="mt-1.5 rounded-md bg-amber-50/80 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800/40 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
@@ -708,7 +632,7 @@ const ChatBubble: React.FC<{
                     </div>
                 )}
                 {/* 只在最后一条助手回复上给入口，历史消息不打扰 */}
-                {!isUser && showEscalate && msg.content && (
+                {!isUser && showEscalate && msg.content && !msg.streaming && (
                     <EscalateToQianxi messages={messages} theme={theme} />
                 )}
             </div>
@@ -717,6 +641,8 @@ const ChatBubble: React.FC<{
 };
 
 const DesktopPet: React.FC = () => {
+  const { isAuthenticated } = useAuth();
+  const { showToast } = useToast();
   const [isOpen, setIsOpen] = useState(false);
   const [session, setSession] = useState<ChatSession | null>(null);
   // 检修补丁：统一确认弹窗（清空聊天用它，替换原生 window.confirm）
@@ -733,6 +659,44 @@ const DesktopPet: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const petInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  // 双开关（默认均关闭）+ 实时 500K 上下文 + 全局折叠控制
+  const [enableThinking, setEnableThinking] = useState(false);
+  const [enableWebSearch, setEnableWebSearch] = useState(false);
+  const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null);
+  const [allCollapsed, setAllCollapsed] = useState(false);
+  const [collapseVersion, setCollapseVersion] = useState(0);
+  const [chainForceExpanded, setChainForceExpanded] = useState<boolean | null>(null);
+  const [msgForceCollapsed, setMsgForceCollapsed] = useState<boolean | null>(null);
+
+  const {
+    attachments,
+    isDraggingOver,
+    addFiles,
+    removeAttachment,
+    clearAttachments,
+    handlePaste,
+    handleDragOver,
+    handleDragLeave,
+    handleDrop,
+    readyAttachmentIds,
+    readyAttachmentItems,
+    hasPendingAttachments,
+    pendingAttachmentTokens,
+  } = useChatAttachments({
+    sessionId: session?.id,
+    scope: 'chat',
+    onToast: showToast,
+  });
+
+  const handleToggleAllCollapse = () => {
+    const nextCollapsed = !allCollapsed;
+    setAllCollapsed(nextCollapsed);
+    setChainForceExpanded(!nextCollapsed);
+    setMsgForceCollapsed(nextCollapsed);
+    setCollapseVersion((v) => v + 1);
+  };
 
   // 发送清空输入后，把多行输入框高度重置回单行（桌面/移动共用一个 ref，互斥渲染）
   useEffect(() => {
@@ -743,15 +707,16 @@ const DesktopPet: React.FC = () => {
     () => [...messages].reverse().find(m => m.role === 'assistant')?.id,
     [messages]
   );
-  // 十期「我的提问历史」：登录用户跨会话恢复（游客后端 401 → 空列表）
+  // 登录用户跨设备双向同步历史（GET /api/v1/chat/sessions/mine）
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyList, setHistoryList] = useState<MyChatSessionItem[] | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const toggleHistory = async () => {
-    if (historyOpen) { setHistoryOpen(false); return; }
-    setHistoryOpen(true);
-    if (historyList !== null) return;  // 已拉过一次，不重复请求
+  const refreshHistoryList = useCallback(async () => {
+    if (!isAuthenticated) {
+      setHistoryList([]);
+      return;
+    }
     setHistoryLoading(true);
     try {
       setHistoryList(await getMyChatSessions());
@@ -760,30 +725,70 @@ const DesktopPet: React.FC = () => {
     } finally {
       setHistoryLoading(false);
     }
+  }, [isAuthenticated]);
+
+  const toggleHistory = async () => {
+    if (historyOpen) { setHistoryOpen(false); return; }
+    setHistoryOpen(true);
+    await refreshHistoryList();
   };
 
-  const resumeSession = async (item: MyChatSessionItem) => {
+  const openSessionById = useCallback(async (sessionId: string) => {
     setHistoryOpen(false);
     setHistoryLoading(true);
     try {
-      const hist = await getChatHistory(item.id);
-      setSession({
-        id: item.id,
-        title: hist.title || item.title || '历史会话',
-        created_at: item.created_at,
-        updated_at: item.updated_at ?? null,
-      });
-      localStorage.setItem(STORAGE_KEYS.chatSession, item.id);
-      const restored = (hist.messages || []).map((m: any, i: number) => ({
-        id: String(m.id ?? i), role: m.role, content: m.content, timestamp: new Date(m.created_at),
-      }));
-      setMessages(restored.length ? restored : [{
-        id: '1', role: 'assistant' as const, content: '（历史会话已恢复，继续问我吧～）', timestamp: new Date(),
-      }]);
+      const hist = await getChatHistory(sessionId);
+      setSession(hist);
+      localStorage.setItem(STORAGE_KEYS.chatSession, hist.id);
+      const { messages: restored, latestUsage } = hydrateHistoryMessages(hist);
+      setMessages(
+        restored.length
+          ? restored
+          : [{ id: '1', role: 'assistant' as const, content: '（历史会话已恢复，继续问我吧～）', timestamp: new Date() }]
+      );
+      setContextUsage(latestUsage);
+      setAllCollapsed(false);
+      setChainForceExpanded(null);
+      setMsgForceCollapsed(null);
+      if (typeof hist.enable_thinking === 'boolean') setEnableThinking(hist.enable_thinking);
+      if (typeof hist.enable_web_search === 'boolean') setEnableWebSearch(hist.enable_web_search);
     } catch {
-      // 恢复失败保持现状，别把当前对话弄丢
+      showToast('加载同步会话失败，请稍后重试', 'error');
     } finally {
       setHistoryLoading(false);
+    }
+  }, [showToast]);
+
+  const resumeSession = async (item: MyChatSessionItem) => {
+    await openSessionById(item.id);
+  };
+
+  const handleDeleteHistoryItem = async (e: React.MouseEvent, item: MyChatSessionItem) => {
+    e.stopPropagation();
+    const ok = await confirm({
+      title: '删除同步对话',
+      message: `确定删除「${item.title || '未命名对话'}」吗？删除后跨设备同步记录也将一并移除。`,
+      confirmText: '删除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await deleteChatSession(item.id);
+      setHistoryList((prev) => (prev ? prev.filter((s) => s.id !== item.id) : prev));
+      if (session?.id === item.id) {
+        setSession(null);
+        setContextUsage(null);
+        localStorage.removeItem(STORAGE_KEYS.chatSession);
+        setMessages([{
+          id: '1',
+          role: 'assistant',
+          content: '嗨！我是咕嘎～ 有什么可以帮你的吗？',
+          timestamp: new Date(),
+        }]);
+      }
+      showToast('对话已删除', 'success');
+    } catch {
+      showToast('删除对话失败', 'error');
     }
   };
 
@@ -1144,14 +1149,13 @@ const DesktopPet: React.FC = () => {
       if (storedSessionId) {
         const history = await getChatHistory(storedSessionId);
         setSession(history);
-        if (history.messages && history.messages.length > 0) {
-          setMessages(history.messages.map(m => ({
-            id: m.id.toString(),
-            role: m.role as 'user' | 'assistant',
-            content: m.content,
-            timestamp: new Date(m.created_at)
-          })));
+        const { messages: restored, latestUsage } = hydrateHistoryMessages(history);
+        if (restored.length > 0) {
+          setMessages(restored);
         }
+        if (latestUsage) setContextUsage(latestUsage);
+        if (typeof history.enable_thinking === 'boolean') setEnableThinking(history.enable_thinking);
+        if (typeof history.enable_web_search === 'boolean') setEnableWebSearch(history.enable_web_search);
       }
     } catch (error) {
       localStorage.removeItem(STORAGE_KEYS.chatSession);
@@ -1160,27 +1164,63 @@ const DesktopPet: React.FC = () => {
 
   useEffect(() => {
     if (isOpen && !session) {
-      initSession();
+      void initSession();
     }
   }, [isOpen]);
+
+  const handleStopStream = () => {
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setLoading(false);
+  };
+
+  const handleVoiceTranscript = (text: string) => {
+    setInput((prev) => {
+      const next = prev.trim() ? `${prev.trim()} ${text}` : text;
+      requestAnimationFrame(() => {
+        if (petInputRef.current) {
+          petInputRef.current.focus();
+          petInputRef.current.style.height = 'auto';
+          petInputRef.current.style.height = `${Math.min(petInputRef.current.scrollHeight, 112)}px`;
+        }
+      });
+      return next;
+    });
+  };
 
   // textOverride：外部唤起（文章页导读卡 poro-ask 事件）直接指定问题，
   // 不依赖 input state 的渲染时序——打开面板和发送可能发生在同一拍
   const handleSend = async (textOverride?: string) => {
-    const text = (textOverride ?? input).trim();
-    if (!text || loading) return;
+    if (loading) return;
+    if (!textOverride && hasPendingAttachments) {
+      showToast('附件仍在解析中，请稍候片刻再发送', 'info');
+      return;
+    }
 
-    const contentToSend = text;
-    const userMessage: ChatMessage = {
+    const rawText = (textOverride ?? input).trim();
+    const attachIds = textOverride ? [] : [...readyAttachmentIds];
+    const attachSnapshots = textOverride ? [] : [...readyAttachmentItems];
+    const contentToSend = rawText || (attachIds.length > 0 ? '请结合我上传的附件进行分析与解答。' : '');
+    if (!contentToSend) return;
+
+    const userMessage: PetChatMessage = {
       id: Date.now().toString(),
       role: 'user',
       content: contentToSend,
+      attachments: attachSnapshots.length > 0 ? attachSnapshots : undefined,
       timestamp: new Date()
     };
 
     setMessages(prev => [...prev, userMessage]);
-    setInput('');
+    if (!textOverride) {
+      setInput('');
+      clearAttachments();
+    }
     setLoading(true);
+
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
 
     try {
       let currentSession = session;
@@ -1196,6 +1236,11 @@ const DesktopPet: React.FC = () => {
         id: aiMessageId,
         role: 'assistant',
         content: '',
+        thinking: '',
+        toolSteps: [],
+        sag2Traces: [],
+        webResults: [],
+        streaming: true,
         timestamp: new Date()
       };
       setMessages(prev => [...prev, aiMessage]);
@@ -1203,136 +1248,201 @@ const DesktopPet: React.FC = () => {
       const patchAi = (patch: Partial<PetChatMessage>) => {
         setMessages(prev => prev.map(msg => (msg.id === aiMessageId ? { ...msg, ...patch } : msg)));
       };
-      const appendProcess = (steps: ProcessStep[]) => {
-        setMessages(prev => prev.map(msg => {
-          if (msg.id !== aiMessageId) return msg;
-          return { ...msg, process: [...(msg.process || []), ...steps] };
-        }));
-      };
-      const appendTrace = (trace: Sag2Trace) => {
-        setMessages(prev => prev.map(msg => {
-          if (msg.id !== aiMessageId) return msg;
-          const existing = msg.sag2Traces || [];
-          return { ...msg, sag2Traces: [...existing, trace] };
-        }));
-      };
 
       let fullContent = '';
       let stepCounter = 0;
-      let lastReasoningId: string | null = null;
 
-      await streamAgenticChat(currentSession.id, contentToSend, (event) => {
-        switch (event.type) {
-          case 'reasoning': {
-            if (lastReasoningId) {
-              setMessages(prev => prev.map(msg => {
-                if (msg.id !== aiMessageId || !msg.process) return msg;
-                return {
-                  ...msg,
-                  process: msg.process.map(step => {
-                    if (step.id !== lastReasoningId) return step;
-                    return { ...step, reasoningText: (step.reasoningText || '') + (event.content || '') };
-                  }),
-                };
-              }));
-            } else {
-              stepCounter += 1;
-              lastReasoningId = `reasoning-${stepCounter}-${Date.now()}`;
-              appendProcess([{ id: lastReasoningId, kind: 'reasoning', reasoningText: event.content || '' }]);
-            }
-            break;
-          }
-          case 'tool_start': {
-            lastReasoningId = null;
-            stepCounter += 1;
-            appendProcess([{
-              id: `tool-${stepCounter}-${Date.now()}`,
-              kind: 'tool',
-              name: event.name,
-              input: event.input,
-              status: 'running',
-            }]);
-            break;
-          }
-          case 'tool_result': {
-            stepCounter += 1;
-            // 关闭最近一个同名 running 工具步骤
-            setMessages(prev => prev.map(msg => {
-              if (msg.id !== aiMessageId || !msg.process) return msg;
-              const runningIdx = [...msg.process].reverse().findIndex(
-                step => step.kind === 'tool' && step.name === event.name && step.status === 'running'
+      await streamAgenticChat(
+        currentSession.id,
+        contentToSend,
+        (event) => {
+          switch (event.type) {
+            case 'ready': {
+              setSession((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      id: event.session_id || prev.id,
+                      is_ephemeral: event.is_ephemeral ?? prev.is_ephemeral,
+                      expires_at: event.expires_at ?? prev.expires_at,
+                      synced_to_admin: event.synced ?? prev.synced_to_admin,
+                    }
+                  : prev
               );
-              if (runningIdx === -1) return msg;
-              const idx = msg.process.length - 1 - runningIdx;
-              const process = msg.process.map((step, i) => (
-                i === idx ? { ...step, status: event.ok ? ('ok' as const) : ('error' as const), summary: event.summary } : step
-              ));
-              return { ...msg, process };
-            }));
-            break;
-          }
-          case 'sag2_trace': {
-            appendTrace(event.trace);
-            break;
-          }
-          case 'text': {
-            fullContent += event.content;
-            patchAi({ content: fullContent });
-            break;
-          }
-          case 'evidence_warning': {
-            // 十一期证据评估门：后端判定"用了检索但答案没引用来源"的软警示
-            patchAi({ evidenceWarning: event.message });
-            break;
-          }
-          case 'error': {
-            fullContent = fullContent || event.message;
-            patchAi({ content: fullContent });
-            break;
-          }
-          case 'done': {
-            if (event.sag2_traces && event.sag2_traces.length > 0) {
+              break;
+            }
+            case 'reasoning': {
               setMessages(prev => prev.map(msg => {
                 if (msg.id !== aiMessageId) return msg;
-                if (msg.sag2Traces && msg.sag2Traces.length > 0) return msg;
-                return { ...msg, sag2Traces: event.sag2_traces };
+                return { ...msg, thinking: (msg.thinking || '') + (event.content || '') };
               }));
+              break;
             }
-            break;
+            case 'tool_start': {
+              stepCounter += 1;
+              const rawName = String(event.name || 'tool').replace(/^mcp__sag2__/, '');
+              const step: ReasoningToolStep = {
+                id: event.tool_call_id || `tool-${stepCounter}-${Date.now()}`,
+                name: rawName,
+                arguments: event.input,
+                status: 'running',
+                kind:
+                  event.kind ||
+                  (rawName.includes('web_')
+                    ? 'web'
+                    : rawName.startsWith('sag2_')
+                      ? 'sag2'
+                      : 'tool'),
+              };
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                return { ...msg, toolSteps: [...(msg.toolSteps || []), step] };
+              }));
+              break;
+            }
+            case 'tool_result': {
+              const rawName = String(event.name || 'tool').replace(/^mcp__sag2__/, '');
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                const steps = msg.toolSteps || [];
+                const targetIdx = event.tool_call_id
+                  ? steps.findIndex((s) => s.id === event.tool_call_id)
+                  : (() => {
+                      const rev = [...steps].reverse().findIndex(
+                        (s) => s.name === rawName && s.status === 'running'
+                      );
+                      return rev === -1 ? -1 : steps.length - 1 - rev;
+                    })();
+                const nextSteps =
+                  targetIdx === -1
+                    ? steps
+                    : steps.map((s, idx) =>
+                        idx === targetIdx
+                          ? {
+                              ...s,
+                              status: event.ok ? ('ok' as const) : ('error' as const),
+                              ok: event.ok,
+                              summary: event.summary,
+                              result: event.result,
+                              sag2_trace: event.sag2_trace || s.sag2_trace,
+                              web_results: event.web_results || s.web_results,
+                            }
+                          : s
+                      );
+                return { ...msg, toolSteps: nextSteps };
+              }));
+              break;
+            }
+            case 'sag2_trace': {
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                return { ...msg, sag2Traces: [...(msg.sag2Traces || []), event.trace] };
+              }));
+              break;
+            }
+            case 'web_results': {
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                return { ...msg, webResults: mergePetWebResults(msg.webResults || [], event.results) };
+              }));
+              break;
+            }
+            case 'context_usage': {
+              setContextUsage(event.usage);
+              break;
+            }
+            case 'text': {
+              fullContent += event.content;
+              patchAi({ content: fullContent });
+              break;
+            }
+            case 'evidence_warning': {
+              patchAi({ evidenceWarning: event.message });
+              break;
+            }
+            case 'error': {
+              fullContent = fullContent || event.message;
+              patchAi({ content: fullContent, streaming: false });
+              break;
+            }
+            case 'done': {
+              if (event.context_usage) {
+                setContextUsage(event.context_usage);
+              }
+              setMessages(prev => prev.map(msg => {
+                if (msg.id !== aiMessageId) return msg;
+                const traces =
+                  msg.sag2Traces && msg.sag2Traces.length > 0
+                    ? msg.sag2Traces
+                    : event.sag2_traces || [];
+                return {
+                  ...msg,
+                  sag2Traces: traces,
+                  streaming: false,
+                  elapsedMs: Date.now() - startedAt,
+                };
+              }));
+              if (isAuthenticated) {
+                void refreshHistoryList();
+              }
+              break;
+            }
           }
+        },
+        {
+          enable_thinking: enableThinking,
+          enable_web_search: enableWebSearch,
+          attachment_ids: attachIds,
+          signal: controller.signal,
         }
-      });
+      );
       recordDebug('chat:stream_done');
-
     } catch (error: any) {
-      console.error(error);
-      const errorMessage = error.message || '抱歉，我遇到了一些问题。请确保后端服务正常运行。';
+      const aborted = controller.signal.aborted;
+      const errorMessage = aborted
+        ? '已停止生成'
+        : error?.message || '抱歉，我遇到了一些问题。请确保后端服务正常运行。';
       setMessages(prev => {
         const lastMsg = prev[prev.length - 1];
-        if (lastMsg.role === 'assistant' && lastMsg.content === '') {
-          return prev.map(msg => msg.id === lastMsg.id ? { ...msg, content: errorMessage } : msg);
+        if (lastMsg && lastMsg.role === 'assistant') {
+          return prev.map(msg =>
+            msg.id === lastMsg.id
+              ? {
+                  ...msg,
+                  content: msg.content || errorMessage,
+                  streaming: false,
+                  elapsedMs: Date.now() - startedAt,
+                }
+              : msg
+          );
         }
         return [...prev, {
           id: (Date.now() + 2).toString(),
           role: 'assistant',
           content: errorMessage,
+          streaming: false,
           timestamp: new Date()
         }];
       });
     } finally {
+      streamAbortRef.current = null;
       setLoading(false);
+      setMessages(prev => prev.map(msg => (msg.streaming ? { ...msg, streaming: false } : msg)));
     }
   };
 
   const handleClearChat = async () => {
     // 检修补丁：原生 window.confirm 换统一 ConfirmDialog（深色模式下白框撕裂）
     const ok = await confirm({
-      title: '清空聊天记录',
-      message: '当前对话将被清空，看板娘会重新开场。确定吗？',
-      confirmText: '清空',
-      danger: true,
+      title: '开启新对话',
+      message: isAuthenticated
+        ? '当前对话已云端同步保存，确定开启一段全新对话吗？'
+        : '当前临时对话将被清空，看板娘会重新开场。确定吗？',
+      confirmText: isAuthenticated ? '新对话' : '清空',
+      danger: !isAuthenticated,
     });
     if (ok) {
+      streamAbortRef.current?.abort();
       setMessages([{
         id: '1',
         role: 'assistant',
@@ -1340,6 +1450,13 @@ const DesktopPet: React.FC = () => {
         timestamp: new Date()
       }]);
       setSession(null);
+      setContextUsage(null);
+      setEnableThinking(false);
+      setEnableWebSearch(false);
+      setAllCollapsed(false);
+      setChainForceExpanded(null);
+      setMsgForceCollapsed(null);
+      clearAttachments();
       localStorage.removeItem(STORAGE_KEYS.chatSession);
       recordDebug('chat:clear');
     }
@@ -1432,15 +1549,28 @@ const DesktopPet: React.FC = () => {
   // 发送问题。用 ref 拿最新的 handleSend（它闭包了 session/loading），effect 只挂一次。
   const handleSendRef = useRef(handleSend);
   handleSendRef.current = handleSend;
+  const openSessionByIdRef = useRef(openSessionById);
+  openSessionByIdRef.current = openSessionById;
+
   useEffect(() => {
     const onPoroAsk = (e: Event) => {
       const question = (e as CustomEvent<{ question?: string }>).detail?.question;
       if (!question) return;
       setIsOpen(true);
-      handleSendRef.current(question);
+      void handleSendRef.current(question);
+    };
+    const onPoroOpenSession = (e: Event) => {
+      const sessionId = (e as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+      if (!sessionId) return;
+      setIsOpen(true);
+      void openSessionByIdRef.current(sessionId);
     };
     window.addEventListener('poro-ask', onPoroAsk);
-    return () => window.removeEventListener('poro-ask', onPoroAsk);
+    window.addEventListener('poro-open-session', onPoroOpenSession);
+    return () => {
+      window.removeEventListener('poro-ask', onPoroAsk);
+      window.removeEventListener('poro-open-session', onPoroOpenSession);
+    };
   }, []);
 
   useEffect(() => {
@@ -1544,6 +1674,212 @@ const DesktopPet: React.FC = () => {
     window.addEventListener('pointerup', handleUp, { once: true });
   };
 
+  const renderSyncStatusStrip = (closeOnNav = false) => (
+    <div className="px-3 py-1.5 border-b border-slate-200/70 dark:border-slate-700/70 bg-slate-50/90 dark:bg-slate-900/80 flex items-center justify-between gap-2 text-[11px] shrink-0">
+      {isAuthenticated ? (
+        <>
+          <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300 font-medium truncate">
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+            <Cloud className="w-3 h-3 shrink-0" />
+            <span className="truncate">已开启云端双向同步</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void toggleHistory()}
+            className="shrink-0 inline-flex items-center gap-1 text-[10.5px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+          >
+            <Clock className="w-3 h-3" />
+            历史会话
+          </button>
+        </>
+      ) : (
+        <>
+          <span className="text-slate-500 dark:text-slate-400 truncate">
+            临时对话 · 24小时后自动清理（含附件）
+          </span>
+          <Link
+            to="/login"
+            onClick={() => {
+              if (closeOnNav) setIsOpen(false);
+            }}
+            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+          >
+            <LogIn className="w-3 h-3" />
+            登录同步
+          </Link>
+        </>
+      )}
+    </div>
+  );
+
+  const renderHistoryPopover = (isMobileSheet = false) => (
+    <div
+      className={
+        isMobileSheet
+          ? `px-3 py-2.5 border-b border-slate-200/80 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 max-h-60 overflow-y-auto`
+          : `absolute top-[86px] right-3 z-30 w-72 max-h-72 overflow-y-auto rounded-xl ${currentTheme.panelBorder} bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl ${currentTheme.panelShadow} p-2`
+      }
+    >
+      <div className="text-xs font-medium text-slate-600 dark:text-slate-300 px-2 py-1 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 mb-1">
+        <span>跨设备同步会话</span>
+        <button
+          type="button"
+          onClick={() => setHistoryOpen(false)}
+          className="text-slate-400 hover:text-slate-700 dark:hover:text-white px-1"
+        >
+          ✕
+        </button>
+      </div>
+      {historyLoading ? (
+        <div className="text-xs text-slate-400 px-2 py-3 animate-pulse">加载中…</div>
+      ) : !isAuthenticated ? (
+        <div className="px-2 py-3 space-y-2 text-xs text-slate-500 dark:text-slate-400">
+          <p>登录后可永久保存并跨设备续聊你的历史对话。</p>
+          <Link
+            to="/login"
+            onClick={() => {
+              setHistoryOpen(false);
+              setIsOpen(false);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-slate-900 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 text-[11px] font-medium"
+          >
+            前往登录
+          </Link>
+        </div>
+      ) : !historyList || historyList.length === 0 ? (
+        <div className="text-xs text-slate-400 px-2 py-3">暂无同步历史对话，发一条消息即自动保存</div>
+      ) : (
+        <div className="space-y-0.5">
+          {historyList.map((item) => {
+            const active = session?.id === item.id;
+            return (
+              <div
+                key={item.id}
+                className={`group flex items-center gap-1 rounded-lg transition-colors ${
+                  active
+                    ? 'bg-sky-50/90 dark:bg-sky-500/15'
+                    : 'hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => void resumeSession(item)}
+                  className="flex-1 min-w-0 text-left px-2 py-1.5 text-xs text-slate-700 dark:text-slate-200"
+                >
+                  <div className="font-medium truncate">{item.title || '未命名对话'}</div>
+                  <div className="text-slate-400 dark:text-slate-500 text-[10px] tabular-nums flex items-center gap-1.5">
+                    <span>{item.message_count} 条</span>
+                    {item.last_context_tokens ? (
+                      <span className="font-mono">· {formatCompactTokens(item.last_context_tokens)}</span>
+                    ) : null}
+                    <span>
+                      ·{' '}
+                      {new Date(item.updated_at || item.created_at).toLocaleString('zh-CN', {
+                        month: 'numeric',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: 'numeric',
+                      })}
+                    </span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => void handleDeleteHistoryItem(e, item)}
+                  title="删除对话"
+                  className="shrink-0 p-1.5 mr-1 rounded text-slate-400 opacity-70 group-hover:opacity-100 hover:text-rose-500 transition-colors"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderPetComposer = () => (
+    <div
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`p-2.5 ${currentTheme.panelBg} border-t border-slate-200/70 dark:border-slate-700/70 transition-colors space-y-2`}
+    >
+      <ChatComposerExtras
+        enableThinking={enableThinking}
+        onToggleThinking={() => setEnableThinking((v) => !v)}
+        enableWebSearch={enableWebSearch}
+        onToggleWebSearch={() => setEnableWebSearch((v) => !v)}
+        attachments={attachments}
+        onAddFiles={addFiles}
+        onRemoveAttachment={removeAttachment}
+        onVoiceTranscript={handleVoiceTranscript}
+        contextUsage={contextUsage}
+        pendingAttachmentTokens={pendingAttachmentTokens}
+        disabled={loading}
+        compact
+        onToast={showToast}
+      />
+
+      <div
+        className={`relative rounded-xl border transition-all ${
+          isDraggingOver
+            ? 'border-sky-500 ring-2 ring-sky-500/25 bg-sky-50/40 dark:bg-sky-950/30'
+            : 'border-slate-200/80 dark:border-slate-700/70 bg-white/80 dark:bg-slate-900/80 focus-within:border-sky-400 dark:focus-within:border-sky-500'
+        }`}
+        style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
+      >
+        <textarea
+          rows={1}
+          ref={petInputRef}
+          value={input}
+          onChange={(e) => {
+            setInput(e.target.value);
+            e.target.style.height = 'auto';
+            e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
+          }}
+          onPaste={handlePaste}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+          placeholder={
+            isDraggingOver
+              ? '松手即可上传图片 / PDF / 音频…'
+              : hasPendingAttachments
+                ? '附件解析中，就绪后即可发送…'
+                : '问点什么…（支持 Ctrl+V 粘贴截图 / Enter 发送）'
+          }
+          disabled={loading}
+          className="w-full pl-3.5 pr-11 py-2 bg-transparent text-sm transition-all disabled:opacity-50 text-slate-800 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 outline-none resize-none overflow-y-auto max-h-28"
+        />
+        {loading ? (
+          <button
+            type="button"
+            onClick={handleStopStream}
+            title="停止生成"
+            className="absolute right-1.5 bottom-1.5 p-1.5 bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-lg hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors"
+          >
+            <Square className="w-3.5 h-3.5 fill-current" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void handleSend()}
+            disabled={hasPendingAttachments || (!input.trim() && readyAttachmentIds.length === 0)}
+            title="发送"
+            className="absolute right-1.5 bottom-1.5 p-1.5 bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 rounded-lg transition-colors disabled:opacity-40"
+          >
+            <Icons.Send className="w-4 h-4" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <div
       className="fixed z-40 flex flex-col items-start gap-3 transition-colors duration-300"
@@ -1565,29 +1901,46 @@ const DesktopPet: React.FC = () => {
             <span className={`absolute bottom-1 ${panelDirection === 'left' ? 'left-1' : 'right-1'} h-2.5 w-2.5 border-b-2 ${panelDirection === 'left' ? 'border-l-2' : 'border-r-2'} border-slate-400 dark:border-slate-300`} />
           </button>
           <div
-            className={`${currentTheme.panelHeaderBg} p-4 flex justify-between items-center text-white cursor-move transition-colors pet-drag-handle`}
+            className={`${currentTheme.panelHeaderBg} px-4 py-3 flex justify-between items-center text-white cursor-move transition-colors pet-drag-handle`}
             onPointerDown={(event) => handlePointerDown(event, false)}
           >
-            <div className="flex items-center gap-2">
-              <img src={avatarSrc} alt="小魄罗" className="w-7 h-7 rounded-full bg-white/80 p-0.5" onError={() => {
+            <div className="flex items-center gap-2 min-w-0">
+              <img src={avatarSrc} alt="小魄罗" className="w-7 h-7 rounded-full bg-white/80 p-0.5 shrink-0" onError={() => {
                 if (!failedImageRef.current.has(currentVariant.src)) {
                   failedImageRef.current.add(currentVariant.src);
                   setImageErrorTick((tick) => tick + 1);
                 }
               }} />
-              <span className="font-bold">小魄罗</span>
-              <span className="text-xs opacity-75">{currentVariant.label}</span>
+              <span className="font-bold truncate">小魄罗</span>
+              <span className="text-xs opacity-75 shrink-0">{currentVariant.label}</span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1 shrink-0">
+              {messages.length > 2 && (
+                <button
+                  type="button"
+                  onClick={handleToggleAllCollapse}
+                  className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                  title={allCollapsed ? '全部展开' : '全部收起'}
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  {allCollapsed ? (
+                    <ChevronsUpDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronsDownUp className="w-4 h-4" />
+                  )}
+                </button>
+              )}
               <button
-                onClick={toggleHistory}
+                type="button"
+                onClick={() => void toggleHistory()}
                 className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                title="我的提问历史（登录后可用）"
+                title="我的同步历史（登录后可用）"
                 onPointerDown={(e) => e.stopPropagation()}
               >
                 <Icons.Clock className="w-4 h-4" />
               </button>
               <button
+                type="button"
                 onClick={() => handleThemeSelect(petThemeId === 'cute' ? 'minimal' : 'cute')}
                 className="hover:bg-white/20 p-1.5 rounded transition-colors"
                 title="切换风格"
@@ -1596,6 +1949,7 @@ const DesktopPet: React.FC = () => {
                 {petThemeId === 'cute' ? <Icons.Moon className="w-4 h-4" /> : <Icons.Sun className="w-4 h-4" />}
               </button>
               <button
+                type="button"
                 onClick={() => toggleSkinMenu('top')}
                 className="hover:bg-white/20 p-1.5 rounded transition-colors"
                 title="变装"
@@ -1604,14 +1958,16 @@ const DesktopPet: React.FC = () => {
                 <Icons.Sparkles className="w-4 h-4" />
               </button>
               <button
-                onClick={handleClearChat}
+                type="button"
+                onClick={() => void handleClearChat()}
                 className="hover:bg-white/20 p-1.5 rounded transition-colors"
-                title="清空聊天"
+                title="开启新对话"
                 onPointerDown={(e) => e.stopPropagation()}
               >
                 <Icons.RefreshCw className="w-4 h-4" />
               </button>
               <button
+                type="button"
                 onClick={() => setIsOpen(false)}
                 className="hover:bg-white/20 p-1.5 rounded transition-colors"
                 onPointerDown={(e) => e.stopPropagation()}
@@ -1621,39 +1977,14 @@ const DesktopPet: React.FC = () => {
             </div>
           </div>
 
-          {historyOpen && (
-            <div
-              className={`absolute top-14 right-3 z-20 w-64 max-h-72 overflow-y-auto rounded-xl ${currentTheme.panelBorder} ${currentTheme.panelBg} ${currentTheme.panelShadow} p-2`}
-            >
-              <div className="text-xs text-slate-500 dark:text-slate-300 px-2 py-1 flex justify-between">
-                <span>我的提问历史</span>
-                <button onClick={() => setHistoryOpen(false)} className="hover:text-slate-800 dark:hover:text-white">✕</button>
-              </div>
-              {historyLoading ? (
-                <div className="text-xs text-slate-400 px-2 py-3 animate-pulse">加载中...</div>
-              ) : !historyList || historyList.length === 0 ? (
-                <div className="text-xs text-slate-400 px-2 py-3">登录后可查看并继续你和小魄罗的历史对话</div>
-              ) : (
-                historyList.map(item => (
-                  <button
-                    key={item.id}
-                    onClick={() => resumeSession(item)}
-                    className={`w-full text-left rounded-lg px-2 py-1.5 text-xs ${currentTheme.messageAssistantText} hover:bg-slate-100 dark:hover:bg-slate-700/60 transition-colors`}
-                  >
-                    <div className="font-medium truncate">{item.title || '未命名对话'}</div>
-                    <div className="opacity-60 text-[10px]">
-                      {item.message_count} 条 · {new Date(item.created_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })}
-                    </div>
-                  </button>
-                ))
-              )}
-            </div>
-          )}
+          {renderSyncStatusStrip(false)}
+
+          {historyOpen && renderHistoryPopover(false)}
 
           {skinMenuSource === 'top' && (
             <div
               ref={skinMenuRef}
-              className={`absolute top-14 right-3 z-20 w-52 rounded-xl ${currentTheme.panelBorder} ${currentTheme.panelBg} ${currentTheme.panelShadow} p-2`}
+              className={`absolute top-[86px] right-3 z-30 w-52 rounded-xl ${currentTheme.panelBorder} ${currentTheme.panelBg} ${currentTheme.panelShadow} p-2`}
             >
               <div className="text-xs text-slate-500 dark:text-slate-300 px-2 py-1">风格与变装</div>
               <div className="grid grid-cols-2 gap-2 mb-2">
@@ -1694,7 +2025,7 @@ const DesktopPet: React.FC = () => {
             </div>
           )}
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70 transition-colors" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70 transition-colors" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
             {messages.map((msg) => (
               <ChatBubble
                 key={msg.id}
@@ -1706,43 +2037,15 @@ const DesktopPet: React.FC = () => {
                 onAvatarError={() => setImageErrorTick((tick) => tick + 1)}
                 messages={messages}
                 showEscalate={msg.id === lastAssistantId}
+                chainForceExpanded={chainForceExpanded}
+                msgForceCollapsed={msgForceCollapsed}
+                collapseVersion={collapseVersion}
               />
             ))}
             <div ref={messagesEndRef} />
           </div>
 
-          <div className={`p-3 ${currentTheme.panelBg} ${currentTheme.panelBorder} transition-colors`}>
-            <div className="relative" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
-              <textarea
-                rows={1}
-                ref={petInputRef}
-                value={input}
-                onChange={(e) => {
-                  setInput(e.target.value);
-                  e.target.style.height = 'auto';
-                  e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
-                }}
-                onKeyDown={(e) => {
-                  // 检修补丁：isComposing 保护——中文输入法按 Enter 选候选词不发送
-                  // （AgentChat 早有同款，两处 textarea 漏抄）
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    handleSend();
-                  }
-                }}
-                placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
-                disabled={loading}
-                className="w-full pl-4 pr-12 py-2.5 bg-white/70 dark:bg-slate-900/70 border-transparent focus:bg-white dark:focus:bg-slate-700 focus:border-rose-300 focus:ring-2 focus:ring-rose-100/60 dark:focus:ring-rose-900/40 rounded-xl text-sm transition-all disabled:opacity-50 dark:text-white resize-none overflow-y-auto max-h-28"
-              />
-              <button
-                onClick={() => handleSend()}
-                disabled={loading}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-gradient-to-r from-rose-400 to-amber-300 dark:from-rose-500 dark:to-amber-400 text-white rounded-lg hover:shadow-lg hover:shadow-rose-200/50 dark:hover:shadow-rose-900/50 transition-all disabled:opacity-50"
-              >
-                <Icons.Send className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
+          {renderPetComposer()}
         </div>
       )}
 
@@ -1775,26 +2078,52 @@ const DesktopPet: React.FC = () => {
                   <span className="font-bold">小魄罗</span>
                   <span className="text-xs opacity-80">{currentVariant.label}</span>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-1">
+                  {messages.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={handleToggleAllCollapse}
+                      className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                      title={allCollapsed ? '全部展开' : '全部收起'}
+                    >
+                      {allCollapsed ? (
+                        <ChevronsUpDown className="w-4 h-4" />
+                      ) : (
+                        <ChevronsDownUp className="w-4 h-4" />
+                      )}
+                    </button>
+                  )}
                   <button
+                    type="button"
+                    onClick={() => void toggleHistory()}
+                    className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                    title="同步历史"
+                  >
+                    <Icons.Clock className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleThemeSelect(petThemeId === 'cute' ? 'minimal' : 'cute')}
                     className="hover:bg-white/20 p-1.5 rounded transition-colors"
                   >
                     {petThemeId === 'cute' ? <Icons.Moon className="w-4 h-4" /> : <Icons.Sun className="w-4 h-4" />}
                   </button>
                   <button
+                    type="button"
                     onClick={() => toggleSkinMenu('top')}
                     className="hover:bg-white/20 p-1.5 rounded transition-colors"
                   >
                     <Icons.Sparkles className="w-4 h-4" />
                   </button>
                   <button
-                    onClick={handleClearChat}
+                    type="button"
+                    onClick={() => void handleClearChat()}
                     className="hover:bg-white/20 p-1.5 rounded transition-colors"
                   >
                     <Icons.RefreshCw className="w-4 h-4" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => setIsOpen(false)}
                     className="hover:bg-white/20 p-1.5 rounded transition-colors"
                   >
@@ -1803,6 +2132,10 @@ const DesktopPet: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {renderSyncStatusStrip(true)}
+
+            {historyOpen && renderHistoryPopover(true)}
 
             {skinMenuSource === 'top' && (
               <div className={`px-4 py-3 ${currentTheme.panelBorder}`}>
@@ -1845,7 +2178,7 @@ const DesktopPet: React.FC = () => {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto px-4 py-3 space-y-4 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
+            <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3.5 bg-gradient-to-b from-slate-50/40 to-white/80 dark:from-slate-900/40 dark:to-slate-800/70" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
               {messages.map((msg) => (
                 <ChatBubble
                   key={msg.id}
@@ -1858,41 +2191,15 @@ const DesktopPet: React.FC = () => {
                   messages={messages}
                   showEscalate={msg.id === lastAssistantId}
                   onNavigate={() => setIsOpen(false)}
+                  chainForceExpanded={chainForceExpanded}
+                  msgForceCollapsed={msgForceCollapsed}
+                  collapseVersion={collapseVersion}
                 />
               ))}
               <div ref={messagesEndRef} />
             </div>
 
-            <div className={`p-3 ${currentTheme.panelBg} ${currentTheme.panelBorder}`}>
-              <div className="relative" style={{ writingMode: 'horizontal-tb', textOrientation: 'mixed' }}>
-                <textarea
-                  rows={1}
-                  ref={petInputRef}
-                  value={input}
-                  onChange={(e) => {
-                    setInput(e.target.value);
-                    e.target.style.height = 'auto';
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 112)}px`;
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      handleSend();
-                    }
-                  }}
-                  placeholder="问点什么…（Enter 发送，Shift+Enter 换行）"
-                  disabled={loading}
-                  className="w-full pl-4 pr-12 py-2.5 bg-white/70 dark:bg-slate-900/70 border-transparent focus:bg-white dark:focus:bg-slate-700 focus:border-rose-300 focus:ring-2 focus:ring-rose-100/60 dark:focus:ring-rose-900/40 rounded-xl text-sm transition-all disabled:opacity-50 dark:text-white resize-none overflow-y-auto max-h-28"
-                />
-                <button
-                  onClick={() => handleSend()}
-                  disabled={loading}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 bg-gradient-to-r from-rose-400 to-amber-300 dark:from-rose-500 dark:to-amber-400 text-white rounded-lg hover:shadow-lg hover:shadow-rose-200/50 dark:hover:shadow-rose-900/50 transition-all disabled:opacity-50"
-                >
-                  <Icons.Send className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
+            {renderPetComposer()}
           </div>
         </div>
       )}
