@@ -111,6 +111,58 @@ if [ -d "$STATIC_CACHE_DIR" ] || mkdir -p "$STATIC_CACHE_DIR/_template" 2>/dev/n
   cp -f "$LIVE/index.html" "$TMP_TPL"
   chmod 0644 "$TMP_TPL"
   mv -f "$TMP_TPL" "$STATIC_CACHE_DIR/_template/index.html"
+
+  # 同步刷新已落盘的 SEO 静态页 (/data/blog/static-cache/seo/{hotspots,articles}/*.html + .gz)
+  # 中的 Vite 入口 JS/CSS/modulepreload 标签，避免直达文章/热点 URL 继续加载旧版前端包
+  if [ -d "$STATIC_CACHE_DIR/seo" ] && command -v python3 >/dev/null 2>&1; then
+    python3 - "$LIVE/index.html" "$STATIC_CACHE_DIR/seo" <<'PY' || echo "  ⚠️ SEO 静态页资源标签刷新失败（不阻断发布）"
+import gzip, os, re, sys
+from pathlib import Path
+
+tpl_html = Path(sys.argv[1]).read_text(encoding="utf-8")
+seo_root = Path(sys.argv[2])
+
+asset_re = re.compile(
+    r'^\s*(?:<script\s+type="module"[^>]*src="/assets/[^"]+"[^>]*></script>'
+    r'|<link\s+rel="(?:modulepreload|stylesheet)"[^>]*href="/assets/[^"]+"[^>]*>)\s*$',
+    re.MULTILINE,
+)
+new_tags = asset_re.findall(tpl_html)
+if not new_tags:
+    sys.exit(0)
+replacement_block = "\n".join(new_tags)
+
+updated = 0
+for sub in ("hotspots", "articles"):
+    d = seo_root / sub
+    if not d.is_dir():
+        continue
+    for p in d.glob("*.html"):
+        raw = p.read_text(encoding="utf-8")
+        old_tags = asset_re.findall(raw)
+        if not old_tags or old_tags == new_tags:
+            continue
+        # Remove old asset lines and insert the fresh block before </head>
+        cleaned = asset_re.sub("", raw)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+        if "</head>" not in cleaned:
+            continue
+        new_html = cleaned.replace("</head>", f"{replacement_block}\n</head>", 1)
+        data = new_html.encode("utf-8")
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, p)
+        gz = p.with_name(f"{p.name}.gz")
+        tmp_gz = p.with_name(f".{p.name}.gz.{os.getpid()}.tmp")
+        tmp_gz.write_bytes(gzip.compress(data, compresslevel=6))
+        os.chmod(tmp_gz, 0o644)
+        os.replace(tmp_gz, gz)
+        updated += 1
+
+print(f"  SEO 静态页资源标签已同步更新: {updated} 篇")
+PY
+  fi
 fi
 
 echo "=== 4/5 验证 & 可选 Cloudflare 边缘刷新 ==="
