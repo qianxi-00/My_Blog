@@ -1260,3 +1260,129 @@ def test_public_paths_prerender_and_admin_rework_apis(tmp_path: Path):
             assert ov["rework_counts"]["legacy_auto_cap"] == 10
 
     asyncio.run(_run())
+
+
+# ===========================================================================
+# 6. Hotfix Regressions (#69 / #70): Prompt .format(), Legacy Lock, Host Seeder
+# ===========================================================================
+
+
+def test_all_formatted_prompts_render_without_keyerror():
+    """Every prompt template used with .format() must escape literal braces (regression for KeyError: 'id')."""
+    from app.services.hotspot_pipeline import prompts
+
+    rendered_research = prompts.RESEARCH_SYSTEM_PROMPT.format(
+        topic="Async Attention 推理加速",
+        direction="分析异步注意力内核与显存带宽瓶颈",
+    )
+    assert "/hotspots/{id}" in rendered_research
+    assert "/articles/{id}" in rendered_research
+    assert "Async Attention 推理加速" in rendered_research
+
+    rendered_pick = prompts.TOPIC_PICK_PROMPT.format(
+        candidates="- Candidate A\n- Candidate B",
+        recent_titles="- Recent 1",
+    )
+    assert "Candidate A" in rendered_pick
+
+    rendered_curr = prompts.TOPIC_PICK_CURRICULUM_PROMPT.format(
+        track_name="具身智能与机器人从零入门",
+        lesson_history="- 第1讲",
+    )
+    assert "具身智能与机器人从零入门" in rendered_curr
+
+    rendered_writer = prompts.WRITER_SYSTEM_PROMPT.format(
+        topic="Test Topic",
+        direction="Deep technical analysis",
+        sources_block="- [Example](https://example.org)",
+        target_chars=5800,
+        topic_date="2026-12-15",
+        queue_slot="pipeline",
+        generated_at="2026-12-15T08:00:00",
+    )
+    assert "Test Topic" in rendered_writer
+
+    rendered_mfix = prompts.MERMAID_FIX_INSTRUCTION.format(mermaid_errors="- broken arrow")
+    assert "broken arrow" in rendered_mfix
+
+    rendered_rev = prompts.REVISION_INSTRUCTION.format(review_notes="- add worked example", draft_md="# Draft")
+    assert "add worked example" in rendered_rev
+
+
+def test_concurrent_legacy_auto_polish_enqueue_has_zero_duplicates(tmp_path: Path, monkeypatch):
+    """8 concurrent idle workers calling enqueue_legacy_auto_polish_if_allowed() must insert strictly 1 job."""
+    db_file = tmp_path / "legacy_race_test.db"
+
+    async def _run():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
+        sm = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(hotspot_worker, "async_session_maker", sm)
+
+        async with sm() as db:
+            db.add_all(
+                [
+                    HotTopic(
+                        topic_date=date(2026, 12, 1),
+                        title="低分旧文 A",
+                        slug="legacy-race-a",
+                        summary="摘要 A",
+                        analysis_md="短正文无图",
+                        status="published",
+                        review_score=70,
+                    ),
+                    HotTopic(
+                        topic_date=date(2026, 12, 2),
+                        title="低分旧文 B",
+                        slug="legacy-race-b",
+                        summary="摘要 B",
+                        analysis_md="短正文无图 B",
+                        status="published",
+                        review_score=72,
+                    ),
+                ]
+            )
+            await db.commit()
+
+        with patch.dict(os.environ, {"LEGACY_AUTO_POLISH_DAILY_CAP": "10"}, clear=False):
+            results = await asyncio.gather(
+                *[hotspot_worker.enqueue_legacy_auto_polish_if_allowed() for _ in range(8)]
+            )
+
+        non_none = [r for r in results if r is not None]
+        assert len(non_none) == 1, f"Expected strictly 1 enqueued legacy job under concurrency, got {results}"
+
+        async with sm() as db:
+            rows = (
+                await db.execute(
+                    text("SELECT id, hotspot_id, mode, status FROM hotspot_rework_jobs WHERE mode='legacy_auto_polish'")
+                )
+            ).all()
+            assert len(rows) == 1
+
+        await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_seed_curriculum_runs_on_bare_host_python_without_langchain(tmp_path: Path):
+    """seed_curriculum.py must load curriculum_catalog.py directly without importing langchain_core."""
+    db_path = tmp_path / "bare_host_seed.db"
+    res = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            str(REPO_ROOT / "scripts/bulk/seed_curriculum.py"),
+            "--db",
+            str(db_path),
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "tracks=5" in res.stdout
+    assert "lessons=56" in res.stdout
+

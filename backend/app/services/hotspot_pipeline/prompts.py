@@ -70,7 +70,7 @@ RESEARCH_SYSTEM_PROMPT = """你是 AI 技术深度稿的资料调研员。目标
 
 工具说明：
 - web_search(query)：全网双擎技术搜索（查官方文档、技术博客、开源框架 Benchmark、工程实测与对比）
-- search_blog_history(query)：检索站内已发布的同领域高分文章，拿到 `/hotspots/{id}` 或 `/articles/{id}` 路径用于站内延伸阅读串联
+- search_blog_history(query)：检索站内已发布的同领域高分文章，拿到 `/hotspots/{{id}}` 或 `/articles/{{id}}` 路径用于站内延伸阅读串联
 - search_github(query)：搜 GitHub 仓库（返回 repo 名/描述/stars/最近更新），找到后用 fetch_url 抓 README 或 releases 页深挖
 - search_arxiv(query)：搜 arXiv 论文（返回标题/摘要/链接）
 - fetch_url(url)：抓任意网页正文（官方博客、README raw、release notes，SPA 页面自动走正文抽取）

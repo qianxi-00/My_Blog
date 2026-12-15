@@ -17,6 +17,7 @@ import re
 import socket
 import time
 import traceback
+import weakref
 from typing import Any
 
 from sqlalchemy import text
@@ -32,6 +33,20 @@ PRECLAIM_LEAD_MINUTES = int(os.environ.get("HOTSPOT_PRECLAIM_MINUTES", "12"))
 HEARTBEAT = "/data/pipeline/worker.heartbeat"
 PID_FILE = "/data/pipeline/worker.pid"
 MAX_ATTEMPTS = 3
+
+_LEGACY_ENQUEUE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_legacy_enqueue_lock() -> asyncio.Lock:
+    """进程内事件循环级互斥锁，防止并发闲置 worker 同时对同一旧文重复入队。"""
+    loop = asyncio.get_running_loop()
+    lock = _LEGACY_ENQUEUE_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LEGACY_ENQUEUE_LOCKS[loop] = lock
+    return lock
 
 
 def get_legacy_auto_polish_daily_cap() -> int:
@@ -350,96 +365,97 @@ async def enqueue_legacy_auto_polish_if_allowed() -> int | None:
     cap = get_legacy_auto_polish_daily_cap()
     if cap <= 0:
         return None
-    start_local, end_local = _today_cst_bounds_local()
-    recent_cut = dt.datetime.now() - dt.timedelta(days=30)
+    async with _get_legacy_enqueue_lock():
+        start_local, end_local = _today_cst_bounds_local()
+        recent_cut = dt.datetime.now() - dt.timedelta(days=30)
 
-    async with async_session_maker() as db:
-        try:
-            today_cnt_row = (
-                await db.execute(
-                    text(
-                        "SELECT COUNT(*) FROM hotspot_rework_jobs "
-                        "WHERE mode='legacy_auto_polish' "
-                        "AND created_at >= :start_dt AND created_at < :end_dt"
-                    ),
-                    {"start_dt": start_local, "end_dt": end_local},
-                )
-            ).first()
-            today_cnt = int(today_cnt_row[0] or 0) if today_cnt_row else 0
-            if today_cnt >= cap:
-                return None
-
-            # 避免并发 worker 同时入队多条：若当前已有 pending/running 的 legacy_auto_polish，直接不重复入队
-            inflight_row = (
-                await db.execute(
-                    text(
-                        "SELECT COUNT(*) FROM hotspot_rework_jobs "
-                        "WHERE mode='legacy_auto_polish' AND status IN ('pending', 'running')"
+        async with async_session_maker() as db:
+            try:
+                today_cnt_row = (
+                    await db.execute(
+                        text(
+                            "SELECT COUNT(*) FROM hotspot_rework_jobs "
+                            "WHERE mode='legacy_auto_polish' "
+                            "AND created_at >= :start_dt AND created_at < :end_dt"
+                        ),
+                        {"start_dt": start_local, "end_dt": end_local},
                     )
-                )
-            ).first()
-            if inflight_row and int(inflight_row[0] or 0) > 0:
+                ).first()
+                today_cnt = int(today_cnt_row[0] or 0) if today_cnt_row else 0
+                if today_cnt >= cap:
+                    return None
+
+                # 避免并发 worker 同时入队多条：若当前已有 pending/running 的 legacy_auto_polish，直接不重复入队
+                inflight_row = (
+                    await db.execute(
+                        text(
+                            "SELECT COUNT(*) FROM hotspot_rework_jobs "
+                            "WHERE mode='legacy_auto_polish' AND status IN ('pending', 'running')"
+                        )
+                    )
+                ).first()
+                if inflight_row and int(inflight_row[0] or 0) > 0:
+                    return None
+
+                rows = (
+                    await db.execute(
+                        text(
+                            "SELECT id, review_score, analysis_md FROM hot_topics "
+                            "WHERE status='published' "
+                            "AND id NOT IN ("
+                            "  SELECT hotspot_id FROM hotspot_rework_jobs "
+                            "  WHERE hotspot_id IS NOT NULL "
+                            "  AND (status IN ('pending', 'running') OR (status='done' AND created_at >= :recent_cut))"
+                            ") "
+                            "ORDER BY COALESCE(review_score, 0) ASC, LENGTH(COALESCE(analysis_md, '')) ASC, id ASC "
+                            "LIMIT 50"
+                        ),
+                        {"recent_cut": recent_cut},
+                    )
+                ).mappings().all()
+            except Exception as exc:  # noqa: BLE001
+                _log(f"扫描历史旧文翻新候选失败: {str(exc)[:100]}")
                 return None
 
-            rows = (
-                await db.execute(
-                    text(
-                        "SELECT id, review_score, analysis_md FROM hot_topics "
-                        "WHERE status='published' "
-                        "AND id NOT IN ("
-                        "  SELECT hotspot_id FROM hotspot_rework_jobs "
-                        "  WHERE hotspot_id IS NOT NULL "
-                        "  AND (status IN ('pending', 'running') OR (status='done' AND created_at >= :recent_cut))"
-                        ") "
-                        "ORDER BY COALESCE(review_score, 0) ASC, LENGTH(COALESCE(analysis_md, '')) ASC, id ASC "
-                        "LIMIT 50"
-                    ),
-                    {"recent_cut": recent_cut},
-                )
-            ).mappings().all()
-        except Exception as exc:  # noqa: BLE001
-            _log(f"扫描历史旧文翻新候选失败: {str(exc)[:100]}")
-            return None
+            picked: tuple[int, int | None, str] | None = None
+            for r in rows:
+                hid = int(r["id"])
+                rscore = r.get("review_score")
+                md = str(r.get("analysis_md") or "")
+                img_n = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", md))
+                cn_chars = len(re.findall(r"[\u4e00-\u9fff]", md))
+                reasons: list[str] = []
+                if rscore is not None and int(rscore) < 85:
+                    reasons.append(f"审稿分 {rscore}<85")
+                if img_n < 2:
+                    reasons.append(f"配图 {img_n}<2")
+                if cn_chars < 4500:
+                    reasons.append(f"正文字数 {cn_chars}<4500")
+                if reasons:
+                    picked = (hid, int(rscore) if rscore is not None else None, "；".join(reasons))
+                    break
 
-        picked: tuple[int, int | None, str] | None = None
-        for r in rows:
-            hid = int(r["id"])
-            rscore = r.get("review_score")
-            md = str(r.get("analysis_md") or "")
-            img_n = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", md))
-            cn_chars = len(re.findall(r"[\u4e00-\u9fff]", md))
-            reasons: list[str] = []
-            if rscore is not None and int(rscore) < 85:
-                reasons.append(f"审稿分 {rscore}<85")
-            if img_n < 2:
-                reasons.append(f"配图 {img_n}<2")
-            if cn_chars < 4500:
-                reasons.append(f"正文字数 {cn_chars}<4500")
-            if reasons:
-                picked = (hid, int(rscore) if rscore is not None else None, "；".join(reasons))
-                break
+            if not picked:
+                return None
 
-        if not picked:
-            return None
-
-        hid, bscore, reason_text = picked
-        res = await db.execute(
-            text(
-                "INSERT INTO hotspot_rework_jobs "
-                "(hotspot_id, topic_id, mode, priority, status, instruction, before_score, attempts, created_at) "
-                "VALUES (:hid, NULL, 'legacy_auto_polish', 1, 'pending', :instr, :bs, 0, :now)"
-            ),
-            {
-                "hid": hid,
-                "instr": f"闲时自动体检触发（{reason_text}）：补齐具体实例推演、升级多型 SVG 信息图、清除 AI 套话并达到 >=85 分标准",
-                "bs": bscore,
-                "now": dt.datetime.now(),
-            },
-        )
-        await db.commit()
-        new_id = int(res.lastrowid or 0)
-        _log(f"P2 自动入队历史旧文翻新 rework#{new_id} -> hot_topic#{hid}（今日 {today_cnt + 1}/{cap}，{reason_text}）")
-        return new_id
+            hid, bscore, reason_text = picked
+            res = await db.execute(
+                text(
+                    "INSERT INTO hotspot_rework_jobs "
+                    "(hotspot_id, topic_id, mode, priority, status, instruction, before_score, attempts, created_at) "
+                    "VALUES (:hid, NULL, 'legacy_auto_polish', 1, 'pending', :instr, :bs, 0, :now)"
+                ),
+                {
+                    "hid": hid,
+                    "instr": f"闲时自动体检触发（{reason_text}）：补齐具体实例推演、升级多型 SVG 信息图、清除 AI 套话并达到 >=85 分标准",
+                    "bs": bscore,
+                    "now": dt.datetime.now(),
+                },
+            )
+            await db.commit()
+            new_id = int(res.lastrowid or 0)
+            _log(f"P2 自动入队历史旧文翻新 rework#{new_id} -> hot_topic#{hid}（今日 {today_cnt + 1}/{cap}，{reason_text}）")
+            return new_id
 
 
 async def _finish_rework_job(

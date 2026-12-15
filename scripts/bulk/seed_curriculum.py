@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import importlib.util
 import json
 import os
 import sqlite3
@@ -24,7 +25,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 
-def _bootstrap_backend_path() -> None:
+def _load_curriculum_catalog():
+    """直接按文件路径加载 curriculum_catalog.py，避免触发 hotspot_pipeline/__init__.py 依赖（如 langchain_core），
+    确保宿主机纯标准库 Python 可直接执行。"""
     candidates: List[Path] = []
     env_backend = os.environ.get("BLOG_BACKEND_PATH", "").strip()
     if env_backend:
@@ -33,23 +36,37 @@ def _bootstrap_backend_path() -> None:
     # 仓库内：scripts/bulk/seed_curriculum.py -> parents[2]/backend
     if len(here.parents) >= 3:
         candidates.append(here.parents[2] / "backend")
-    # 容器内 / 生产宿主部署库兜底
-    candidates.extend([Path("/app"), Path("/data/blog/repo-tmp/backend"), Path("/data/blog/ops-repo/backend")])
-    for path in candidates:
-        if (path / "app" / "services" / "hotspot_pipeline" / "curriculum_catalog.py").is_file():
-            s = str(path)
-            if s not in sys.path:
-                sys.path.insert(0, s)
-            return
+    # 宿主机 / 容器内兜底路径
+    candidates.extend(
+        [
+            Path("/data/blog/repo-tmp/backend"),
+            Path("/data/blog/ops-repo/backend"),
+            Path("/app"),
+        ]
+    )
+
+    rel_path = Path("app") / "services" / "hotspot_pipeline" / "curriculum_catalog.py"
+    searched: List[str] = []
+    for base in candidates:
+        target = base / rel_path
+        searched.append(str(target))
+        if target.is_file():
+            spec = importlib.util.spec_from_file_location("_curriculum_catalog_standalone", target)
+            if spec is None or spec.loader is None:
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+    raise FileNotFoundError(
+        "curriculum_catalog.py not found in any candidate path: " + ", ".join(searched)
+    )
 
 
-_bootstrap_backend_path()
-
-from app.services.hotspot_pipeline.curriculum_catalog import (  # noqa: E402
-    ALL_LESSONS,
-    CURRICULUM_TRACKS,
-    get_track_meta,
-)
+_catalog = _load_curriculum_catalog()
+ALL_LESSONS = _catalog.ALL_LESSONS
+CURRICULUM_TRACKS = _catalog.CURRICULUM_TRACKS
+get_track_meta = _catalog.get_track_meta
 
 DEFAULT_DB = os.environ.get("BLOG_DB_PATH", "/data/blog/data/blog.db")
 
