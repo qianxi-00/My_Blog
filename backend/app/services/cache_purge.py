@@ -115,22 +115,33 @@ async def purge_urls(paths: Iterable[str]) -> bool:
     return ok
 
 
-async def purge_hotspot(topic_id: Optional[int] = None) -> None:
+async def purge_hotspot(
+    topic_id: Optional[int] = None,
+    extra_topic_ids: Optional[Iterable[int]] = None,
+) -> None:
     paths = [
         "/api/v1/hotspots",
         "/api/v1/hotspots/meta",
+        "/api/v1/hotspots/paths",
         "/api/v1/hotspots/featured",
         "/api/v1/stats/home-bootstrap",
         "/api/v1/stats/public-overview",
         "/data/hotspots-meta.json",
         "/data/home-bootstrap.json",
     ]
+    all_ids: list[int] = []
     if topic_id is not None:
+        all_ids.append(int(topic_id))
+    if extra_topic_ids:
+        for eid in extra_topic_ids:
+            if eid is not None and int(eid) not in all_ids:
+                all_ids.append(int(eid))
+    for tid in all_ids:
         paths.extend([
-            f"/api/v1/hotspots/{topic_id}",
-            f"/api/v1/hotspots/{topic_id}/sources",
-            f"/content/hotspots/{topic_id}.json",
-            f"/hotspots/{topic_id}",
+            f"/api/v1/hotspots/{tid}",
+            f"/api/v1/hotspots/{tid}/sources",
+            f"/content/hotspots/{tid}.json",
+            f"/hotspots/{tid}",
         ])
     await purge_urls(paths)
 

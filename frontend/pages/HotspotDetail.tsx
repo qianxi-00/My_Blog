@@ -21,7 +21,9 @@ import {
   AdjacentHotspotItem,
   getCachedHotspotDetail,
   getHotspotDetailFast,
+  getLearningPaths,
   HotTopicDetail,
+  SeriesInfo,
   HotTopicSource,
   prefetchHotspotDetail,
 } from '../api/hotspots';
@@ -125,6 +127,46 @@ const HotspotDetail: React.FC = () => {
       document.title = `${hotspot.title} - AI 热点解读`;
     }
   }, [hotspot?.title]);
+
+  // 连载专栏双保险：当浏览任意一讲时，比对轻量级全局专栏目录 /hotspots/paths，
+  // 若检测到后续新章节已发布但当前静态 JSON 尚未过期，立即原地补全最新目录与上一讲/下一讲
+  useEffect(() => {
+    const skey = hotspot?.series_info?.series_key || hotspot?.series_key;
+    if (!hotspot || !skey) return;
+    let alive = true;
+    getLearningPaths()
+      .then((overview) => {
+        if (!alive || !overview?.tracks) return;
+        const track = overview.tracks.find((t) => t.series_key === skey);
+        if (!track || !Array.isArray(track.lessons) || track.lessons.length === 0) return;
+
+        const curLessons = hotspot.series_info?.lessons || [];
+        const curKey = curLessons.map((l) => l.id).join(',');
+        const nextKey = track.lessons.map((l) => l.id).join(',');
+        if (curKey === nextKey && (hotspot.series_info?.published_count || 0) === track.lessons.length) {
+          return;
+        }
+
+        const idx = track.lessons.findIndex((l) => l.id === hotspot.id);
+        const prevLesson = idx > 0 ? track.lessons[idx - 1] : null;
+        const nextLesson = idx >= 0 && idx + 1 < track.lessons.length ? track.lessons[idx + 1] : null;
+        const mergedSeries: SeriesInfo = {
+          series_key: skey,
+          series_title: track.title || hotspot.series_info?.series_title || hotspot.series_title || skey,
+          total_lessons: Math.max(track.total_lessons || 0, track.lessons.length),
+          published_count: track.lessons.length,
+          current_order: hotspot.lesson_order ?? hotspot.series_info?.current_order ?? null,
+          lessons: track.lessons,
+          prev_lesson: prevLesson,
+          next_lesson: nextLesson,
+        };
+        setHotspot((prev) => (prev && prev.id === hotspot.id ? { ...prev, series_info: mergedSeries } : prev));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [hotspot?.id, hotspot?.series_key, hotspot?.series_info?.series_key]);
 
   const sources: HotTopicSource[] = useMemo(() => hotspot?.sources || [], [hotspot?.sources]);
   const previousItem: AdjacentHotspotItem | null = hotspot?.prev ?? null;

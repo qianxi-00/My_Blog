@@ -402,13 +402,33 @@ const hotspotDetailCacheKey = (id: number) => `hotspot:detail:${id}`;
 export const getCachedHotspotDetail = (id: number): HotTopicDetail | undefined =>
   getCachedValue<HotTopicDetail>(hotspotDetailCacheKey(id));
 
+const reconcileSeriesSiblingCache = (detail: HotTopicDetail) => {
+  const sInfo = detail.series_info;
+  if (!sInfo || !sInfo.series_key || !Array.isArray(sInfo.lessons) || sInfo.lessons.length === 0) {
+    return;
+  }
+  const latestIds = sInfo.lessons.map((l) => l.id).join(',');
+  for (const lesson of sInfo.lessons) {
+    if (lesson.id === detail.id) continue;
+    const cachedSib = getCachedValue<HotTopicDetail>(hotspotDetailCacheKey(lesson.id));
+    if (!cachedSib?.series_info) continue;
+    const sibIds = (cachedSib.series_info.lessons || []).map((l) => l.id).join(',');
+    if (
+      (cachedSib.series_info.published_count || 0) < (sInfo.published_count || 0) ||
+      sibIds !== latestIds
+    ) {
+      invalidateCache(hotspotDetailCacheKey(lesson.id));
+    }
+  }
+};
+
 /**
  * 极速读取公开热点详情：
  * 优先读发布期静态物化 JSON（/content/hotspots/{id}.json，带 rendered_html/toc/sources/prev/next），
  * 缺失或异常时无缝降级到 GET /api/v1/hotspots/{id}，并走 5 分钟客户端 SWR 内存缓存。
  */
 export const getHotspotDetailFast = async (id: number): Promise<HotTopicDetail> => {
-  return swrFetch<HotTopicDetail>(
+  const detail = await swrFetch<HotTopicDetail>(
     hotspotDetailCacheKey(id),
     async () => {
       const staticData = await fetchStaticJson<HotTopicDetail>(`/content/hotspots/${id}.json`);
@@ -419,6 +439,8 @@ export const getHotspotDetailFast = async (id: number): Promise<HotTopicDetail> 
     },
     5 * 60 * 1000,
   );
+  reconcileSeriesSiblingCache(detail);
+  return detail;
 };
 
 /** 悬停/聚焦静默预取热点详情 */

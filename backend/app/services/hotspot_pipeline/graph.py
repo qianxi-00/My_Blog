@@ -1324,11 +1324,16 @@ async def publish(state: PipelineState) -> dict:
                 await db.commit()
                 _log(f"已发布 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
 
-            # 发布/更新即预渲染与静态物化（含全局快照刷新），严格包裹在 try/except 中
+            # 发布/更新即预渲染与静态物化（含同专栏全部前后章节 series_info 同步刷新 + 全局快照）
+            sibling_ids: list[int] = []
             try:
                 from .. import prerender_service
 
                 await prerender_service.materialize_hotspot(db, topic.id, refresh_globals=True)
+                if getattr(topic, "series_key", None):
+                    sibling_ids = await prerender_service.get_series_sibling_ids(
+                        db, topic.series_key, exclude_id=topic.id
+                    )
             except ImportError:
                 pass
             except Exception as mat_exc:  # noqa: BLE001
@@ -1344,8 +1349,15 @@ async def publish(state: PipelineState) -> dict:
                 from .. import cache_purge
 
                 if hasattr(cache_purge, "purge_hotspot"):
-                    await cache_purge.purge_hotspot(topic.id)
+                    await cache_purge.purge_hotspot(topic.id, extra_topic_ids=sibling_ids)
                 elif hasattr(cache_purge, "purge_paths"):
+                    extra_paths: list[str] = []
+                    for sid in sibling_ids:
+                        extra_paths.extend([
+                            f"/api/v1/hotspots/{sid}",
+                            f"/content/hotspots/{sid}.json",
+                            f"/hotspots/{sid}",
+                        ])
                     await cache_purge.purge_paths(
                         [
                             f"/api/v1/hotspots/{topic.id}",
@@ -1355,6 +1367,7 @@ async def publish(state: PipelineState) -> dict:
                             "/api/v1/hotspots/meta",
                             "/data/home-bootstrap.json",
                             "/data/hotspots-meta.json",
+                            *extra_paths,
                         ]
                     )
             except ImportError:

@@ -989,14 +989,154 @@ def _trigger_sag2_incremental_sync(db: AsyncSession, doc_type: str, doc_id: int)
         logger.debug("Incremental SAG2 sync skipped for %s:%s: %s", doc_type, doc_id, exc)
 
 
+async def get_series_sibling_ids(
+    db: AsyncSession,
+    series_key: Optional[str],
+    *,
+    exclude_id: Optional[int] = None,
+) -> list[int]:
+    """查询同一教学专栏下全部已发布章节 ID（可选排除指定 ID）。"""
+    skey = (series_key or "").strip()
+    if not skey:
+        return []
+    from sqlalchemy import select
+    from ..models.hot_topic import HotTopic
+
+    stmt = (
+        select(HotTopic.id)
+        .where(HotTopic.status == "published", HotTopic.series_key == skey)
+        .order_by(HotTopic.id.asc())
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(HotTopic.id != int(exclude_id))
+    rows = (await db.execute(stmt)).scalars().all()
+    return [int(r) for r in rows]
+
+
+async def refresh_series_siblings(
+    db: AsyncSession,
+    series_key: Optional[str],
+    *,
+    exclude_id: Optional[int] = None,
+    materialize_dir: Optional[Path] = None,
+) -> list[int]:
+    """轻量级原地刷新同一教学专栏下全部已发布章节的 `series_info`（目录、进度、上一讲/下一讲）。
+
+    避免重跑 Markdown 渲染：若章节静态 JSON 已存在，仅替换 `series_info` 字段并原子回写 `.json` + `.gz`；
+    若静态 JSON 缺失，则补做一次完整 `materialize_hotspot(..., refresh_globals=False, refresh_siblings=False)`。
+    """
+    skey = (series_key or "").strip()
+    if not skey:
+        return []
+
+    from sqlalchemy import func, select
+    from ..models.hot_topic import HotTopic
+    from .hot_topic_service import build_series_info
+
+    base_dir = materialize_dir or get_materialize_dir()
+    stmt = (
+        select(HotTopic)
+        .where(HotTopic.status == "published", HotTopic.series_key == skey)
+        .order_by(func.coalesce(HotTopic.lesson_order, 999999).asc(), HotTopic.id.asc())
+    )
+    siblings = (await db.execute(stmt)).scalars().all()
+    refreshed_ids: list[int] = []
+
+    for sib in siblings:
+        sid = int(sib.id)
+        if exclude_id is not None and sid == int(exclude_id):
+            continue
+        json_path = base_dir / "content" / "hotspots" / f"{sid}.json"
+        if json_path.is_file():
+            try:
+                raw = json.loads(json_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    raw["series_info"] = await build_series_info(db, sib)
+                    atomic_write_with_gzip(json_path, _dump_json_bytes(raw))
+                    refreshed_ids.append(sid)
+                    continue
+            except Exception as exc:
+                logger.warning("refresh_series_siblings 原地更新 hotspot#%s 失败，回退全量物化: %s", sid, exc)
+        try:
+            await materialize_hotspot(
+                db,
+                sid,
+                refresh_globals=False,
+                refresh_siblings=False,
+                materialize_dir=base_dir,
+            )
+            refreshed_ids.append(sid)
+        except Exception as exc:
+            logger.warning("refresh_series_siblings 全量物化 hotspot#%s 失败: %s", sid, exc)
+
+    return refreshed_ids
+
+
+async def refresh_hotspot_neighbors(
+    db: AsyncSession,
+    topic: Any,
+    *,
+    materialize_dir: Optional[Path] = None,
+) -> list[int]:
+    """原地更新紧邻前/后热点的 `prev`/`next` 静态 JSON 指针（最多触及 2 个文件，毫秒级）。"""
+    if topic is None:
+        return []
+    from sqlalchemy import select
+    from ..models.hot_topic import HotTopic
+
+    base_dir = materialize_dir or get_materialize_dir()
+    prev_item, next_item = await _get_hotspot_neighbors(db, topic.created_at, topic.id)
+    neighbor_ids = [
+        int(item["id"])
+        for item in (prev_item, next_item)
+        if isinstance(item, dict) and item.get("id")
+    ]
+    if not neighbor_ids:
+        return []
+
+    rows = (
+        await db.execute(
+            select(HotTopic.id, HotTopic.created_at)
+            .where(HotTopic.id.in_(neighbor_ids), HotTopic.status == "published")
+        )
+    ).all()
+
+    refreshed: list[int] = []
+    for nid, n_created_at in rows:
+        nid_int = int(nid)
+        json_path = base_dir / "content" / "hotspots" / f"{nid_int}.json"
+        if not json_path.is_file():
+            continue
+        try:
+            raw = json.loads(json_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            n_prev, n_next = await _get_hotspot_neighbors(db, n_created_at, nid_int)
+            if raw.get("prev") != n_prev or raw.get("next") != n_next:
+                raw["prev"] = n_prev
+                raw["next"] = n_next
+                atomic_write_with_gzip(json_path, _dump_json_bytes(raw))
+                refreshed.append(nid_int)
+        except Exception as exc:
+            logger.warning("refresh_hotspot_neighbors 更新 hotspot#%s 失败: %s", nid_int, exc)
+    return refreshed
+
+
 async def materialize_hotspot(
     db: AsyncSession,
     topic_id: int,
     *,
     refresh_globals: bool = True,
+    refresh_siblings: bool = True,
+    series_key_hint: Optional[str] = None,
     materialize_dir: Optional[Path] = None,
 ) -> None:
-    """Pre-render a hotspot, upsert `hot_topic_bodies`, and write static `.json/.html` + `.gz`."""
+    """Pre-render a hotspot, upsert `hot_topic_bodies`, and write static `.json/.html` + `.gz`.
+
+    When `refresh_siblings=True`, also updates `series_info` in all published sibling lessons
+    sharing the same `series_key` (and `prev`/`next` on adjacent hotspots) so earlier chapters
+    immediately display newly published subsequent lessons.
+    """
     from sqlalchemy import func, select
     from sqlalchemy.orm import selectinload
     from ..models.comment import Comment
@@ -1016,6 +1156,10 @@ async def materialize_hotspot(
     if not topic:
         remove_materialized_file(json_path)
         remove_materialized_file(seo_path)
+        if refresh_siblings and series_key_hint:
+            await refresh_series_siblings(
+                db, series_key_hint, exclude_id=topic_id, materialize_dir=base_dir
+            )
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
         _trigger_sag2_incremental_sync(db, "hotspot", topic_id)
@@ -1029,9 +1173,17 @@ async def materialize_hotspot(
 
     await _upsert_hotspot_body(db, topic.id, normalized_md, rendered_html, toc, content_hash)
 
+    effective_series_key = (getattr(topic, "series_key", None) or series_key_hint or "").strip()
+
     if topic.status != "published":
         remove_materialized_file(json_path)
         remove_materialized_file(seo_path)
+        if refresh_siblings:
+            if effective_series_key:
+                await refresh_series_siblings(
+                    db, effective_series_key, exclude_id=topic.id, materialize_dir=base_dir
+                )
+            await refresh_hotspot_neighbors(db, topic, materialize_dir=base_dir)
         if refresh_globals:
             await materialize_global_snapshots(db, materialize_dir=base_dir)
         _trigger_sag2_incremental_sync(db, "hotspot", topic.id)
@@ -1133,6 +1285,13 @@ async def materialize_hotspot(
         category=topic.primary_category,
     )
     atomic_write_with_gzip(seo_path, seo_bytes)
+
+    if refresh_siblings:
+        if effective_series_key:
+            await refresh_series_siblings(
+                db, effective_series_key, exclude_id=topic.id, materialize_dir=base_dir
+            )
+        await refresh_hotspot_neighbors(db, topic, materialize_dir=base_dir)
 
     if refresh_globals:
         await materialize_global_snapshots(db, materialize_dir=base_dir)

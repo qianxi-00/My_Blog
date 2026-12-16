@@ -339,3 +339,100 @@ def test_pipeline_overview_full_today_and_rework_apis_and_contact_defaults(tmp_p
         await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_materialize_hotspot_refreshes_series_siblings_and_neighbors(tmp_path: Path):
+    """Publishing lesson N must refresh lesson 1..N-1 static JSONs so earlier chapters get next_lesson & updated directory."""
+    import gzip
+    import json
+    from app.services import prerender_service
+
+    db_file = tmp_path / "series_sync.db"
+    mat_dir = tmp_path / "static-cache"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", future=True)
+    SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def _run():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        today_cst = datetime.now(CST).date()
+        t0 = datetime.now() - timedelta(hours=2)
+        t1 = datetime.now() - timedelta(hours=1)
+
+        async with SessionLocal() as db:
+            l1 = HotTopic(
+                topic_date=today_cst,
+                title="第1讲：状态机",
+                slug="agent-l1",
+                summary="s1",
+                analysis_md="## 第一讲正文\n内容",
+                status="published",
+                series_key="agent-engineering",
+                series_title="Agent 工程与前沿智能体架构",
+                lesson_order=1,
+                difficulty_level="beginner",
+                created_at=t0,
+                published_at=t0,
+            )
+            db.add(l1)
+            await db.commit()
+            l1_id = l1.id
+
+            # Materialize lesson 1 when only lesson 1 exists
+            await prerender_service.materialize_hotspot(
+                db, l1_id, refresh_globals=False, materialize_dir=mat_dir
+            )
+
+            p1 = mat_dir / "content" / "hotspots" / f"{l1_id}.json"
+            d1_before = json.loads(p1.read_text(encoding="utf-8"))
+            assert d1_before["series_info"]["published_count"] == 1
+            assert d1_before["series_info"]["next_lesson"] is None
+
+            # Now publish lesson 2 and materialize ONLY lesson 2
+            l2 = HotTopic(
+                topic_date=today_cst,
+                title="第2讲：工具调用自愈",
+                slug="agent-l2",
+                summary="s2",
+                analysis_md="## 第二讲正文\n内容",
+                status="published",
+                series_key="agent-engineering",
+                series_title="Agent 工程与前沿智能体架构",
+                lesson_order=2,
+                difficulty_level="beginner",
+                created_at=t1,
+                published_at=t1,
+            )
+            db.add(l2)
+            await db.commit()
+            l2_id = l2.id
+
+            await prerender_service.materialize_hotspot(
+                db, l2_id, refresh_globals=False, materialize_dir=mat_dir
+            )
+
+            # Lesson 1's static JSON + .gz must now automatically have 2/12 & next_lesson == l2!
+            d1_after = json.loads(p1.read_text(encoding="utf-8"))
+            assert d1_after["series_info"]["published_count"] == 2
+            assert [x["id"] for x in d1_after["series_info"]["lessons"]] == [l1_id, l2_id]
+            assert d1_after["series_info"]["next_lesson"]["id"] == l2_id
+            assert d1_after["prev"]["id"] == l2_id
+            assert d1_after["next"] is None
+
+            gz1 = json.loads(gzip.decompress((mat_dir / "content" / "hotspots" / f"{l1_id}.json.gz").read_bytes()).decode("utf-8"))
+            assert gz1["series_info"]["next_lesson"]["id"] == l2_id
+
+            # Now hide lesson 2 -> lesson 1 must automatically revert to published_count=1 & next_lesson=None
+            l2.status = "hidden"
+            await db.commit()
+            await prerender_service.materialize_hotspot(
+                db, l2_id, refresh_globals=False, materialize_dir=mat_dir
+            )
+            d1_reverted = json.loads(p1.read_text(encoding="utf-8"))
+            assert d1_reverted["series_info"]["published_count"] == 1
+            assert d1_reverted["series_info"]["next_lesson"] is None
+
+        await engine.dispose()
+
+    asyncio.run(_run())

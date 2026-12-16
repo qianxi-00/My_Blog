@@ -112,12 +112,28 @@ async def _invalidate_hotspot_caches() -> None:
     await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
 
 
-async def _best_effort_materialize_hotspot(db: AsyncSession, topic_id: Optional[int] = None) -> None:
+async def _best_effort_materialize_hotspot(
+    db: AsyncSession,
+    topic_id: Optional[int] = None,
+    *,
+    series_key_hint: Optional[str] = None,
+) -> list[int]:
+    sibling_ids: list[int] = []
     try:
         from ...services import prerender_service
         if topic_id is not None:
-            await prerender_service.materialize_hotspot(db, topic_id)
+            await prerender_service.materialize_hotspot(
+                db, topic_id, series_key_hint=series_key_hint
+            )
+            if series_key_hint:
+                sibling_ids = await prerender_service.get_series_sibling_ids(
+                    db, series_key_hint, exclude_id=topic_id
+                )
         else:
+            if series_key_hint:
+                sibling_ids = await prerender_service.refresh_series_siblings(
+                    db, series_key_hint
+                )
             await prerender_service.materialize_global_snapshots(db)
     except ImportError:
         pass
@@ -125,6 +141,7 @@ async def _best_effort_materialize_hotspot(db: AsyncSession, topic_id: Optional[
         logger.warning("materialize_hotspot(%s) 失败: %s", topic_id, exc)
     if topic_id is not None:
         schedule_sag2_sync("hotspot", int(topic_id))
+    return sibling_ids
 
 
 def _clean_source_domain(raw_domain: Optional[str], raw_url: Optional[str] = None) -> Optional[str]:
@@ -608,6 +625,11 @@ async def batch_hotspots_action(
     not_found_ids = [i for i in unique_ids if i not in by_id]
 
     if affected_ids:
+        affected_series_keys: set[str] = {
+            str(getattr(by_id[tid], "series_key", None) or "").strip()
+            for tid in affected_ids
+            if getattr(by_id[tid], "series_key", None)
+        }
         now = datetime.now()
         if payload.action == "publish":
             for tid in affected_ids:
@@ -635,13 +657,19 @@ async def batch_hotspots_action(
         await db.commit()
         await _invalidate_hotspot_caches()
 
+        purge_extra_ids: list[int] = list(affected_ids)
         if payload.action != "delete" and len(affected_ids) <= 10:
             for tid in affected_ids:
-                await _best_effort_materialize_hotspot(db, tid)
+                skey = str(getattr(by_id[tid], "series_key", None) or "").strip() or None
+                sibs = await _best_effort_materialize_hotspot(db, tid, series_key_hint=skey)
+                purge_extra_ids.extend(sibs)
+        for skey in affected_series_keys:
+            sibs = await _best_effort_materialize_hotspot(db, None, series_key_hint=skey)
+            purge_extra_ids.extend(sibs)
         for tid in affected_ids:
             schedule_sag2_sync("hotspot", tid)
         await _best_effort_materialize_hotspot(db, None)
-        schedule_purge(purge_hotspot())
+        schedule_purge(purge_hotspot(extra_topic_ids=purge_extra_ids))
 
     action_labels = {
         "publish": "发布",
@@ -1013,8 +1041,9 @@ async def create_hotspot_item(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     await _invalidate_hotspot_caches()
-    await _best_effort_materialize_hotspot(db, topic.id)
-    schedule_purge(purge_hotspot(topic.id))
+    skey = getattr(topic, "series_key", None)
+    sibs = await _best_effort_materialize_hotspot(db, topic.id, series_key_hint=skey)
+    schedule_purge(purge_hotspot(topic.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, topic.id)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
     return _to_detail(topic, comment_count=comment_counts.get(topic.id, 0), body=body)
@@ -1075,6 +1104,7 @@ async def edit_hotspot(
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
+    prev_series_key = getattr(topic, "series_key", None)
     updated = await update_hot_topic(
         db,
         topic,
@@ -1089,8 +1119,9 @@ async def edit_hotspot(
         published_at=payload.published_at,
     )
     await _invalidate_hotspot_caches()
-    await _best_effort_materialize_hotspot(db, updated.id)
-    schedule_purge(purge_hotspot(updated.id))
+    skey = getattr(updated, "series_key", None) or prev_series_key
+    sibs = await _best_effort_materialize_hotspot(db, updated.id, series_key_hint=skey)
+    schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
     return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
@@ -1111,8 +1142,9 @@ async def publish_hotspot_item(
 
     updated = await publish_hot_topic(db, topic, published_at=payload.published_at)
     await _invalidate_hotspot_caches()
-    await _best_effort_materialize_hotspot(db, updated.id)
-    schedule_purge(purge_hotspot(updated.id))
+    skey = getattr(updated, "series_key", None)
+    sibs = await _best_effort_materialize_hotspot(db, updated.id, series_key_hint=skey)
+    schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
     return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
@@ -1130,10 +1162,11 @@ async def hide_hotspot_item(
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
+    skey = getattr(topic, "series_key", None)
     updated = await hide_hot_topic(db, topic)
     await _invalidate_hotspot_caches()
-    await _best_effort_materialize_hotspot(db, updated.id)
-    schedule_purge(purge_hotspot(updated.id))
+    sibs = await _best_effort_materialize_hotspot(db, updated.id, series_key_hint=skey)
+    schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
     return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
@@ -1151,14 +1184,15 @@ async def delete_hotspot_item(
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
+    skey = getattr(topic, "series_key", None)
     await db.execute(delete(Comment).where(Comment.target_type == "hotspot", Comment.target_id == topic_id))
     await db.execute(delete(HotTopicBody).where(HotTopicBody.topic_id == topic_id))
     await db.delete(topic)
     await db.commit()
     await _invalidate_hotspot_caches()
-    await _best_effort_materialize_hotspot(db, None)
+    sibs = await _best_effort_materialize_hotspot(db, topic_id, series_key_hint=skey)
     schedule_sag2_sync("hotspot", topic_id)
-    schedule_purge(purge_hotspot(topic_id))
+    schedule_purge(purge_hotspot(topic_id, extra_topic_ids=sibs))
     return {"message": "删除成功"}
 
 
