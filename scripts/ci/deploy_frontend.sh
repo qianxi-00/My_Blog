@@ -80,7 +80,6 @@ if [ -d "$NEW/assets" ]; then
   CUR_MB=$(( $(du -sk "$NEW/assets" | cut -f1) / 1024 ))
   if [ "$CUR_MB" -gt "$ASSETS_CAP_MB" ]; then
     OVER_KB=$(( (CUR_MB - ASSETS_CAP_MB) * 1024 ))
-    find "$NEW/assets" -maxdepth 1 -type f -printf '%T@\t%s\t%p\n' | sort -n | \
     while IFS=$'\t' read -r _ sz p; do
       if [ "$OVER_KB" -le 0 ]; then break; fi
       b="${p##*/}"
@@ -93,7 +92,7 @@ if [ -d "$NEW/assets" ]; then
         rm -f "${p}.gz"
         OVER_KB=$(( OVER_KB - gz_sz / 1024 ))
       fi
-    done
+    done < <(find "$NEW/assets" -maxdepth 1 -type f -printf '%T@\t%s\t%p\n' | sort -n)
     echo "  assets 超 ${ASSETS_CAP_MB}MB，已裁剪至 $(du -sh "$NEW/assets" | cut -f1)"
   fi
 fi
