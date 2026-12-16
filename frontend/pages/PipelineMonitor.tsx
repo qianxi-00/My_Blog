@@ -1481,7 +1481,7 @@ const PipelineMonitor: React.FC = () => {
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800">
                       <tr>
-                        <th className={`${TH} w-9`}>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 w-8">
                           <input
                             type="checkbox"
                             checked={allFilteredReworksSelected}
@@ -1500,13 +1500,13 @@ const PipelineMonitor: React.FC = () => {
                             className="h-3.5 w-3.5 rounded border-slate-300 text-sky-500 focus:ring-sky-400"
                           />
                         </th>
-                        <th className={TH}>ID / 优先级</th>
-                        <th className={TH}>目标文章 / 修改要求</th>
-                        <th className={TH}>模式</th>
-                        <th className={TH}>评分变化</th>
-                        <th className={TH}>状态</th>
-                        <th className={TH}>时间</th>
-                        <th className={`${TH} text-right`}>操作</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">ID</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">目标文章 / 修改要求</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">模式</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">评分</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">状态</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">时间</th>
+                        <th className="px-2.5 py-2.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 text-right whitespace-nowrap">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
@@ -1519,7 +1519,7 @@ const PipelineMonitor: React.FC = () => {
                         return (
                           <React.Fragment key={job.id}>
                             <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
-                              <td className={TD}>
+                              <td className="px-2.5 py-3 align-top">
                                 {canSelect ? (
                                   <input
                                     type="checkbox"
@@ -1535,13 +1535,13 @@ const PipelineMonitor: React.FC = () => {
                                   />
                                 ) : null}
                               </td>
-                              <td className={`${TD} whitespace-nowrap font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                                 <div>#{job.id}</div>
                                 <div className="text-[10px] text-slate-400">
                                   P{job.priority} · {job.attempts}次
                                 </div>
                               </td>
-                              <td className={`${TD} max-w-md`}>
+                              <td className="px-2.5 py-3 align-top max-w-[280px]">
                                 <div className="font-medium text-slate-800 dark:text-slate-100 line-clamp-2">
                                   {job.title}
                                 </div>
@@ -1570,24 +1570,24 @@ const PipelineMonitor: React.FC = () => {
                                   </div>
                                 )}
                               </td>
-                              <td className={`${TD} whitespace-nowrap`}>
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap">
                                 {renderReworkModeBadge(job.mode)}
                               </td>
-                              <td className={`${TD} whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300`}>
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
                                 {job.before_score ?? '—'} →{' '}
                                 <span className={job.after_score && job.after_score >= 85 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ''}>
                                   {job.after_score ?? '—'}
                                 </span>
                               </td>
-                              <td className={`${TD} whitespace-nowrap`}>
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap">
                                 {renderStatusBadge(job.status)}
                               </td>
-                              <td className={`${TD} whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
-                                <div>建：{formatUtcTimestamp(job.created_at)}</div>
-                                <div>终：{formatUtcTimestamp(job.finished_at)}</div>
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
+                                <div>建：{formatUtcTimestamp(job.created_at).slice(0, 11)}</div>
+                                <div>终：{formatUtcTimestamp(job.finished_at).slice(0, 11)}</div>
                               </td>
-                              <td className={`${TD} whitespace-nowrap text-right`}>
-                                <div className="inline-flex items-center gap-1.5">
+                              <td className="px-2.5 py-3 align-top whitespace-nowrap text-right">
+                                <div className="inline-flex flex-wrap justify-end items-center gap-1">
                                   {job.hotspot_id && (
                                     <Link
                                       to={`/hotspots/${job.hotspot_id}`}
@@ -1595,7 +1595,7 @@ const PipelineMonitor: React.FC = () => {
                                       rel="noreferrer"
                                       className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 no-underline hover:no-underline"
                                     >
-                                      查看 #{job.hotspot_id}
+                                      #{job.hotspot_id}
                                       <ExternalLink className="w-3 h-3" />
                                     </Link>
                                   )}
