@@ -61,6 +61,15 @@ async def init_super_admin():
     如果不存在则创建
     """
     async with async_session_maker() as session:
+        any_super = (
+            await session.execute(
+                select(User).where(User.role == "super_admin").limit(1)
+            )
+        ).scalar_one_or_none()
+        if any_super:
+            print(f"✅ 超级管理员 '{any_super.username}' 已存在，跳过默认账号创建")
+            return
+
         result = await session.execute(
             select(User).where(User.username == settings.SUPER_ADMIN_USERNAME)
         )

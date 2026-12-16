@@ -1312,17 +1312,28 @@ async def materialize_global_snapshots(
             return default
         return str(raw).strip().lower() not in ("false", "0", "no", "off")
 
+    def _pick_contact(setting_key: str, owner_attr: Optional[str] = None) -> Optional[str]:
+        s_val = (settings_dict.get(setting_key) or "").strip()
+        if s_val:
+            return s_val
+        if owner is not None and owner_attr:
+            o_val = (getattr(owner, owner_attr, None) or "").strip()
+            if o_val:
+                return o_val
+        return None
+
     public_settings = {
         "site_title": settings_dict.get("site_title") or "DevLog",
         "site_description": settings_dict.get("site_description") or "",
         "admin_avatar": (owner.avatar_url if owner and owner.avatar_url else settings_dict.get("admin_avatar", "")) or "",
         "admin_bio": (owner.bio if owner and owner.bio else settings_dict.get("admin_bio", "")) or "",
         "contact": {
-            "email": (owner.email if owner and owner.email else settings_dict.get("contact_email")),
-            "wechat": (owner.wechat if owner and owner.wechat else settings_dict.get("contact_wechat")),
-            "github": (owner.github if owner and owner.github else settings_dict.get("contact_github")),
-            "qq": (owner.qq if owner and owner.qq else settings_dict.get("contact_qq")),
-            "bilibili": (owner.bilibili if owner and owner.bilibili else settings_dict.get("contact_bilibili")),
+            "email": _pick_contact("contact_email", "email"),
+            "wechat": _pick_contact("contact_wechat", "wechat"),
+            "github": _pick_contact("contact_github", "github"),
+            "qq": _pick_contact("contact_qq", "qq"),
+            "bilibili": _pick_contact("contact_bilibili", "bilibili"),
+            "douyin": _pick_contact("contact_douyin"),
         },
         "registration_enabled": _as_bool(settings_dict.get("user_registration_enabled"), True),
         "email_verification_required": _as_bool(settings_dict.get("email_verification_required"), True),

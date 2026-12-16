@@ -57,6 +57,8 @@ export interface PipelineJobItem {
   error?: string | null;
   hot_topic_id?: number | null;
   hotspot_id?: number | null;
+  review_score?: number | null;
+  has_active_rework?: boolean;
   attempts?: number;
   worker?: string | null;
 }
@@ -116,6 +118,7 @@ export interface PipelineOverview {
   all_job_counts: PipelineAllJobCounts;
   bank_counts: PipelineBankCounts;
   daily_7d: PipelineDailyStat[];
+  today_jobs?: PipelineJobItem[];
   recent_jobs: PipelineJobItem[];
   curriculum_progress?: CurriculumProgressSummary;
   phase1_completed?: boolean;
@@ -223,10 +226,27 @@ export const getPipelineOverview = async (): Promise<PipelineOverview> => {
   return res.data;
 };
 
+export interface BatchReworkRequeueResponse {
+  requeued_count: number;
+  created_count: number;
+  requeued_job_ids: number[];
+  created_job_ids: number[];
+  skipped_count: number;
+  message: string;
+}
+
 export const requeuePipelineJob = async (
   jobId: number
 ): Promise<PipelineJobItem & { message?: string }> => {
   const res = await api.post(`/admin/ops/pipeline-jobs/${jobId}/requeue`);
+  return res.data;
+};
+
+export const reworkPipelineJob = async (
+  jobId: number,
+  payload: { mode: ReworkMode; instruction?: string }
+): Promise<ReworkHotspotResponse> => {
+  const res = await api.post(`/admin/ops/pipeline-jobs/${jobId}/rework`, payload);
   return res.data;
 };
 
@@ -235,6 +255,24 @@ export const batchRequeuePipelineJobs = async (payload?: {
   since_date?: string;
 }): Promise<BatchRequeueResponse> => {
   const res = await api.post('/admin/ops/pipeline-jobs/batch-requeue', payload || {});
+  return res.data;
+};
+
+export const requeueReworkJob = async (
+  reworkId: number,
+  payload?: { mode?: 'auto_polish_draft' | ReworkMode; instruction?: string }
+): Promise<ReworkHotspotResponse> => {
+  const res = await api.post(`/admin/ops/rework-jobs/${reworkId}/requeue`, payload || {});
+  return res.data;
+};
+
+export const batchRequeueReworkJobs = async (payload?: {
+  rework_ids?: number[];
+  mode?: 'auto_polish_draft' | ReworkMode;
+  instruction?: string;
+  only_failed?: boolean;
+}): Promise<BatchReworkRequeueResponse> => {
+  const res = await api.post('/admin/ops/rework-jobs/batch-requeue', payload || {});
   return res.data;
 };
 

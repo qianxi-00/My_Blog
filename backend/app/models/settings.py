@@ -48,11 +48,12 @@ DEFAULT_SETTINGS = [
     {"key": "site_description", "value": "记录技术与生活的点滴", "type": "string", "description": "站点描述"},
     {"key": "admin_avatar", "value": "", "type": "string", "description": "管理员头像 URL"},
     {"key": "admin_bio", "value": "专注 AI 技术分享与博客系统维护", "type": "string", "description": "管理员简介"},
-    {"key": "contact_email", "value": "", "type": "string", "description": "联系邮箱"},
-    {"key": "contact_wechat", "value": "", "type": "string", "description": "微信号"},
-    {"key": "contact_github", "value": "", "type": "string", "description": "GitHub 链接"},
-    {"key": "contact_qq", "value": "", "type": "string", "description": "QQ 号"},
-    {"key": "contact_bilibili", "value": "", "type": "string", "description": "B站链接"},
+    {"key": "contact_email", "value": "qianxi0725@foxmail.com", "type": "string", "description": "联系邮箱"},
+    {"key": "contact_wechat", "value": "k1964055097", "type": "string", "description": "微信号"},
+    {"key": "contact_github", "value": "https://github.com/qianxi-00", "type": "string", "description": "GitHub 链接"},
+    {"key": "contact_qq", "value": "1964055097", "type": "string", "description": "QQ 号"},
+    {"key": "contact_bilibili", "value": "https://space.bilibili.com/1512128202?spm_id_from=333.1007.0.0", "type": "string", "description": "B站链接"},
+    {"key": "contact_douyin", "value": "ck1964055097", "type": "string", "description": "抖音号"},
     # 2026-09-24 用户系统：注册开关（缺省开启；管理后台通过 PUT /settings/user_registration_enabled 改）
     # type 必须是 Enum 合法值 "boolean"（写 "bool" 会在 SQLAlchemy Enum 校验时 LookupError）
     {"key": "user_registration_enabled", "value": "true", "type": "boolean", "description": "开放用户注册"},

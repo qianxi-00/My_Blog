@@ -45,6 +45,7 @@ export interface ContactInfo {
     bilibili?: string;
     qq?: string;
     wechat?: string;
+    douyin?: string;
     twitter?: string;
 }
 

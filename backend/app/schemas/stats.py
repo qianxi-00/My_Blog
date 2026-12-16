@@ -80,6 +80,7 @@ class ContactInfo(BaseModel):
     github: Optional[str] = None
     qq: Optional[str] = None
     bilibili: Optional[str] = None
+    douyin: Optional[str] = None
 
 
 class PublicSiteSettings(BaseModel):

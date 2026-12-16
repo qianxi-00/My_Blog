@@ -214,6 +214,22 @@ def _llm(temperature: float = 0.0, max_tokens: int = GROK_DEFAULT_MAX_TOKENS) ->
     )
 
 
+def is_retryable_403_error(exc_or_msg: Any) -> bool:
+    """判定是否为上游账号池临时风控/403（如 WorkBuddy HTTP 403 / 11140），重试即可切到健康账号。"""
+    msg = str(exc_or_msg or "")
+    low = msg.lower()
+    return (
+        "error code: 403" in low
+        or "http 403" in low
+        or "status code: 403" in low
+        or "permissiondenied" in low
+        or "permission_error" in low
+        or "11140" in msg
+        or "request illegal" in low
+        or "restricted this account" in low
+    )
+
+
 async def ainvoke_llm_guarded(
     llm: Any,
     messages: Any,
@@ -223,27 +239,38 @@ async def ainvoke_llm_guarded(
 ) -> Any:
     """全流水线统一的全局 LLM 信号量守卫（严格遵守 HOTSPOT_LLM_CONCURRENCY <= 8）。
 
-    429/限流/超时均先释放信号量再退避重试，避免占着槽位空等导致并发死锁。
+    403（账号受限切换重试）/429/限流/超时均先释放信号量再退避重试，避免占着槽位空等导致并发死锁。
     """
     from .writer import get_global_llm_semaphore
 
     sem = get_global_llm_semaphore()
     last_exc: Exception | None = None
-    max_try = max(1, int(attempts))
-    for i in range(max_try):
+    base_try = max(1, int(attempts))
+    max_403_try = max(base_try, 6)
+    i = 0
+    while True:
         try:
             async with sem:
                 return await llm.ainvoke(messages)
         except Exception as exc:  # noqa: BLE001
             last_exc = exc
-            if i >= max_try - 1:
-                raise
             msg = str(exc)
             low = msg.lower()
+            if is_retryable_403_error(msg):
+                if i >= max_403_try - 1:
+                    raise
+                wait = min(20, 2 * (i + 1))
+                _log(f"{label} 遇 403 账号受限/风控（{msg[:70]}）——释放信号量 {wait}s 后自动切号重试({i + 2}/{max_403_try})")
+                await asyncio.sleep(wait)
+                i += 1
+                continue
+            if i >= base_try - 1:
+                raise
             if "429" in msg or "rate_limit" in low or "concurrency" in low or "timeout" in low or "timed out" in low:
                 wait = min(60, 5 * (2 ** i))
-                _log(f"{label} 限流/超时（{msg[:60]}）——释放信号量 {wait}s 后重试({i + 2}/{max_try})")
+                _log(f"{label} 限流/超时（{msg[:60]}）——释放信号量 {wait}s 后重试({i + 2}/{base_try})")
                 await asyncio.sleep(wait)
+                i += 1
                 continue
             raise
     raise last_exc  # type: ignore[misc]

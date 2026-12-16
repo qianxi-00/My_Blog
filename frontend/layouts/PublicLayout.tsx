@@ -757,7 +757,12 @@ const PublicLayoutInner: React.FC = () => {
               >
                 llms.txt
               </a>
-              {(settings?.contact?.github || settings?.contact?.bilibili) && (
+              {(settings?.contact?.github ||
+                settings?.contact?.bilibili ||
+                settings?.contact?.email ||
+                settings?.contact?.wechat ||
+                settings?.contact?.qq ||
+                settings?.contact?.douyin) && (
                 <span className="w-px h-3 bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
               )}
               {settings?.contact?.github && (
@@ -779,6 +784,39 @@ const PublicLayoutInner: React.FC = () => {
                 >
                   Bilibili
                 </a>
+              )}
+              {settings?.contact?.email && (
+                <a
+                  href={`mailto:${settings.contact.email}`}
+                  className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+                  title={settings.contact.email}
+                >
+                  Email
+                </a>
+              )}
+              {settings?.contact?.wechat && (
+                <span
+                  className="text-slate-500 dark:text-slate-400 select-all"
+                  title={`微信号：${settings.contact.wechat}`}
+                >
+                  微信 {settings.contact.wechat}
+                </span>
+              )}
+              {settings?.contact?.qq && (
+                <span
+                  className="text-slate-500 dark:text-slate-400 select-all tabular-nums"
+                  title={`QQ：${settings.contact.qq}`}
+                >
+                  QQ {settings.contact.qq}
+                </span>
+              )}
+              {settings?.contact?.douyin && (
+                <span
+                  className="text-slate-500 dark:text-slate-400 select-all"
+                  title={`抖音号：${settings.contact.douyin}`}
+                >
+                  抖音 {settings.contact.douyin}
+                </span>
               )}
             </div>
           </div>

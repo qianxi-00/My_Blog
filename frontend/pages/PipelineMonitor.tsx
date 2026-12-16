@@ -27,11 +27,13 @@ import {
   ShieldAlert,
   Sparkles,
   Wrench,
+  X,
   XCircle,
 } from 'lucide-react';
 import { TH, TD } from '../constants';
 import {
   batchRequeuePipelineJobs,
+  batchRequeueReworkJobs,
   batchReworkHotspots,
   extractApiError,
   getHotspotQualityAudit,
@@ -42,8 +44,10 @@ import {
   QualityAuditItem,
   QualityAuditSummary,
   requeuePipelineJob,
+  requeueReworkJob,
   ReworkJobItem,
   ReworkMode,
+  reworkPipelineJob,
 } from '../api/adminOps';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../components/Toast';
@@ -58,7 +62,17 @@ import {
 import { Skeleton } from '../components/Skeleton';
 
 type StatusFilter = 'all' | 'running' | 'polishing' | 'pending' | 'done' | 'failed';
+type ReworkStatusFilter = 'all' | 'pending' | 'running' | 'done' | 'failed';
 type MonitorTab = 'jobs' | 'rework' | 'audit';
+
+interface ReworkModalTarget {
+  kind: 'pipeline_job' | 'rework_job' | 'batch_pipeline' | 'batch_rework';
+  id?: number;
+  ids?: number[];
+  title: string;
+  defaultMode: ReworkMode;
+  defaultInstruction?: string;
+}
 
 function formatSlotTime(raw?: string | null): string {
   if (!raw) return '—';
@@ -167,11 +181,27 @@ const PipelineMonitor: React.FC = () => {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   const [activeTab, setActiveTab] = useState<MonitorTab>('jobs');
+  const [jobScope, setJobScope] = useState<'today' | 'recent'>('today');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [jobSearch, setJobSearch] = useState('');
   const [expandedErrorIds, setExpandedErrorIds] = useState<Record<number, boolean>>({});
   const [requeueingId, setRequeueingId] = useState<number | null>(null);
   const [batchRequeueing, setBatchRequeueing] = useState(false);
+  const [selectedJobIds, setSelectedJobIds] = useState<number[]>([]);
+
+  // Rework tab state
+  const [reworkFilter, setReworkFilter] = useState<ReworkStatusFilter>('all');
+  const [reworkSearch, setReworkSearch] = useState('');
+  const [expandedReworkErrorIds, setExpandedReworkErrorIds] = useState<Record<number, boolean>>({});
+  const [requeueingReworkId, setRequeueingReworkId] = useState<number | null>(null);
+  const [batchReworkRetrying, setBatchReworkRetrying] = useState(false);
+  const [selectedReworkIds, setSelectedReworkIds] = useState<number[]>([]);
+
+  // Unified rework modal state
+  const [reworkModal, setReworkModal] = useState<ReworkModalTarget | null>(null);
+  const [modalMode, setModalMode] = useState<ReworkMode>('admin_polish');
+  const [modalInstruction, setModalInstruction] = useState('');
+  const [modalSubmitting, setModalSubmitting] = useState(false);
 
   // Quality audit tab state
   const [auditFilter, setAuditFilter] = useState<QualityAuditFilter>('all');
@@ -261,16 +291,106 @@ const PipelineMonitor: React.FC = () => {
     }
   };
 
-  const handleBatchRequeueRecent = async () => {
+  const handleBatchRequeueRecent = async (jobIds?: number[]) => {
     setBatchRequeueing(true);
     try {
-      const res = await batchRequeuePipelineJobs({});
+      const res = await batchRequeuePipelineJobs(jobIds && jobIds.length > 0 ? { job_ids: jobIds } : {});
       showToast(res.message || `已批量重入 ${res.requeued_count} 条近期失败任务`, 'success');
+      if (jobIds && jobIds.length > 0) {
+        setSelectedJobIds([]);
+      }
       await fetchOverview(true);
     } catch (err) {
       showToast(extractApiError(err, '批量重入失败任务出错'), 'error');
     } finally {
       setBatchRequeueing(false);
+    }
+  };
+
+  const handleQuickRetryRework = async (job: ReworkJobItem) => {
+    setRequeueingReworkId(job.id);
+    try {
+      const res = await requeueReworkJob(job.id);
+      showToast(res.message || `精修任务 #${job.id} 已重置并重新入队`, 'success');
+      await fetchOverview(true);
+    } catch (err) {
+      showToast(extractApiError(err, '重试精修任务失败'), 'error');
+    } finally {
+      setRequeueingReworkId(null);
+    }
+  };
+
+  const handleRetryAllFailedReworks = async () => {
+    setBatchReworkRetrying(true);
+    try {
+      const res = await batchRequeueReworkJobs({ only_failed: true });
+      showToast(res.message || `已重入 ${res.requeued_count} 条失败精修任务`, 'success');
+      await fetchOverview(true);
+    } catch (err) {
+      showToast(extractApiError(err, '批量重试失败精修出错'), 'error');
+    } finally {
+      setBatchReworkRetrying(false);
+    }
+  };
+
+  const openReworkModal = (target: ReworkModalTarget) => {
+    setReworkModal(target);
+    setModalMode(target.defaultMode);
+    setModalInstruction(target.defaultInstruction || '');
+  };
+
+  const handleSubmitReworkModal = async () => {
+    if (!reworkModal) return;
+    setModalSubmitting(true);
+    const trimmedInstruction = modalInstruction.trim() || undefined;
+    try {
+      if (reworkModal.kind === 'pipeline_job' && reworkModal.id) {
+        const res = await reworkPipelineJob(reworkModal.id, {
+          mode: modalMode,
+          instruction: trimmedInstruction,
+        });
+        showToast(res.message || '已送入精修/回炉队列', 'success');
+      } else if (reworkModal.kind === 'rework_job' && reworkModal.id) {
+        const res = await requeueReworkJob(reworkModal.id, {
+          mode: modalMode,
+          instruction: trimmedInstruction,
+        });
+        showToast(res.message || '已重新加入精修/回炉队列', 'success');
+      } else if (reworkModal.kind === 'batch_pipeline' && reworkModal.ids && reworkModal.ids.length > 0) {
+        let okCount = 0;
+        let skipCount = 0;
+        for (const jid of reworkModal.ids) {
+          try {
+            const res = await reworkPipelineJob(jid, {
+              mode: modalMode,
+              instruction: trimmedInstruction,
+            });
+            if (res.deduped) skipCount += 1;
+            else okCount += 1;
+          } catch {
+            skipCount += 1;
+          }
+        }
+        showToast(
+          `批量入炉完成：成功 ${okCount} 篇${skipCount > 0 ? `，跳过 ${skipCount} 篇` : ''}`,
+          okCount > 0 ? 'success' : 'info'
+        );
+        setSelectedJobIds([]);
+      } else if (reworkModal.kind === 'batch_rework' && reworkModal.ids && reworkModal.ids.length > 0) {
+        const res = await batchRequeueReworkJobs({
+          rework_ids: reworkModal.ids,
+          mode: modalMode,
+          instruction: trimmedInstruction,
+        });
+        showToast(res.message || '已批量入炉精修', 'success');
+        setSelectedReworkIds([]);
+      }
+      setReworkModal(null);
+      await fetchOverview(true);
+    } catch (err) {
+      showToast(extractApiError(err, '提交返稿回炉精修失败'), 'error');
+    } finally {
+      setModalSubmitting(false);
     }
   };
 
@@ -325,6 +445,10 @@ const PipelineMonitor: React.FC = () => {
     setExpandedErrorIds((prev) => ({ ...prev, [jobId]: !prev[jobId] }));
   };
 
+  const toggleReworkErrorExpand = (reworkId: number) => {
+    setExpandedReworkErrorIds((prev) => ({ ...prev, [reworkId]: !prev[reworkId] }));
+  };
+
   const isDark = theme === 'dark';
   const chartColors = useMemo(
     () => ({
@@ -337,7 +461,12 @@ const PipelineMonitor: React.FC = () => {
     [isDark]
   );
 
-  const recentJobs = data?.recent_jobs || [];
+  const todayJobsList = data?.today_jobs || [];
+  const allRecentJobsList = data?.recent_jobs || [];
+  const recentJobs = useMemo(
+    () => (jobScope === 'today' && todayJobsList.length > 0 ? todayJobsList : allRecentJobsList),
+    [jobScope, todayJobsList, allRecentJobsList]
+  );
   const recentReworkJobs: ReworkJobItem[] = data?.recent_rework_jobs || [];
   const curriculum = data?.curriculum_progress;
   const phase1Completed = Boolean(data?.phase1_completed ?? curriculum?.phase1_completed);
@@ -349,6 +478,8 @@ const PipelineMonitor: React.FC = () => {
     legacy_auto_today: 0,
     legacy_auto_cap: 10,
   };
+  const reworkTotalCount =
+    reworkCounts.pending + reworkCounts.running + reworkCounts.done + reworkCounts.failed;
 
   const filterCounts = useMemo(() => {
     const counts = { all: recentJobs.length, running: 0, polishing: 0, pending: 0, done: 0, failed: 0 };
@@ -375,6 +506,58 @@ const PipelineMonitor: React.FC = () => {
       );
     });
   }, [recentJobs, statusFilter, jobSearch]);
+
+  const reworkFilterCounts = useMemo(() => {
+    const counts = {
+      all: reworkTotalCount || recentReworkJobs.length,
+      pending: reworkCounts.pending,
+      running: reworkCounts.running,
+      done: reworkCounts.done,
+      failed: reworkCounts.failed,
+    };
+    return counts;
+  }, [reworkCounts, reworkTotalCount, recentReworkJobs.length]);
+
+  const filteredReworkJobs = useMemo(() => {
+    const q = reworkSearch.trim().toLowerCase();
+    return recentReworkJobs.filter((job) => {
+      if (reworkFilter !== 'all' && job.status !== reworkFilter) return false;
+      if (!q) return true;
+      return (
+        String(job.id).includes(q) ||
+        String(job.hotspot_id || '').includes(q) ||
+        String(job.topic_id || '').includes(q) ||
+        (job.title || '').toLowerCase().includes(q) ||
+        (job.instruction || '').toLowerCase().includes(q) ||
+        (job.error || '').toLowerCase().includes(q)
+      );
+    });
+  }, [recentReworkJobs, reworkFilter, reworkSearch]);
+
+  const selectableJobs = useMemo(
+    () => filteredJobs.filter((j) => j.status === 'done' || j.status === 'failed'),
+    [filteredJobs]
+  );
+  const allFilteredJobsSelected =
+    selectableJobs.length > 0 && selectableJobs.every((j) => selectedJobIds.includes(j.id));
+  const selectedFailedJobIds = useMemo(
+    () => recentJobs.filter((j) => selectedJobIds.includes(j.id) && j.status === 'failed').map((j) => j.id),
+    [recentJobs, selectedJobIds]
+  );
+  const selectedReworkableJobIds = useMemo(
+    () =>
+      recentJobs
+        .filter((j) => selectedJobIds.includes(j.id) && (j.status === 'done' || j.status === 'failed'))
+        .map((j) => j.id),
+    [recentJobs, selectedJobIds]
+  );
+
+  const selectableReworks = useMemo(
+    () => filteredReworkJobs.filter((j) => j.status === 'failed' || (j.status === 'done' && Boolean(j.hotspot_id))),
+    [filteredReworkJobs]
+  );
+  const allFilteredReworksSelected =
+    selectableReworks.length > 0 && selectableReworks.every((j) => selectedReworkIds.includes(j.id));
 
   const dailyChartData = useMemo(
     () =>
@@ -660,9 +843,9 @@ const PipelineMonitor: React.FC = () => {
                   </span>
                 </>
               }
-              subtext={`精修待跑 ${reworkCounts.pending} · 运行 ${reworkCounts.running}`}
+              subtext={`待跑 ${reworkCounts.pending} · 运行 ${reworkCounts.running} · 失败 ${reworkCounts.failed}`}
               icon={<Wrench className="w-4 h-4" />}
-              tone="amber"
+              tone={reworkCounts.failed > 0 ? 'rose' : 'amber'}
               className="col-span-2 lg:col-span-1"
             />
           </div>
@@ -817,9 +1000,9 @@ const PipelineMonitor: React.FC = () => {
               },
               {
                 id: 'rework',
-                label: '精修与旧文翻新队列',
+                label: reworkCounts.failed > 0 ? `精修与旧文翻新队列（失败 ${reworkCounts.failed}）` : '精修与旧文翻新队列',
                 icon: <Wrench className="w-3.5 h-3.5" />,
-                count: reworkCounts.pending + reworkCounts.running,
+                count: reworkTotalCount,
               },
               {
                 id: 'audit',
@@ -833,58 +1016,136 @@ const PipelineMonitor: React.FC = () => {
           {/* Tab 1: Scheduled Generation Jobs */}
           {activeTab === 'jobs' && (
             <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-              <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {(
-                    [
-                      { key: 'all', label: '全部' },
-                      { key: 'running', label: '生成中' },
-                      { key: 'polishing', label: '待精修' },
-                      { key: 'pending', label: '待执行' },
-                      { key: 'done', label: '已完成' },
-                      { key: 'failed', label: '失败' },
-                    ] as { key: StatusFilter; label: string }[]
-                  ).map((tab) => (
+              <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { key: 'all', label: '全部' },
+                        { key: 'running', label: '生成中' },
+                        { key: 'polishing', label: '待精修' },
+                        { key: 'pending', label: '待执行' },
+                        { key: 'done', label: '已完成' },
+                        { key: 'failed', label: '失败' },
+                      ] as { key: StatusFilter; label: string }[]
+                    ).map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setStatusFilter(tab.key)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                          statusFilter === tab.key
+                            ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
+                        }`}
+                      >
+                        {tab.label}
+                        <span
+                          className={`text-[11px] tabular-nums ${
+                            tab.key === 'failed' && filterCounts.failed > 0
+                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                              : 'opacity-75'
+                          }`}
+                        >
+                          {filterCounts[tab.key]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setJobScope('today')}
+                        className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                          jobScope === 'today'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        今日排期 ({todayJobsList.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setJobScope('recent')}
+                        className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                          jobScope === 'recent'
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        近期全部 ({allRecentJobsList.length})
+                      </button>
+                    </div>
+
                     <button
-                      key={tab.key}
                       type="button"
-                      onClick={() => setStatusFilter(tab.key)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
-                        statusFilter === tab.key
-                          ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30'
-                          : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
-                      }`}
+                      disabled={batchRequeueing}
+                      onClick={() => void handleBatchRequeueRecent()}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 transition-colors"
                     >
-                      {tab.label}
-                      <span className="text-[11px] opacity-75 tabular-nums">
-                        {filterCounts[tab.key]}
-                      </span>
+                      <RotateCcw className={`w-3.5 h-3.5 ${batchRequeueing ? 'animate-spin' : ''}`} />
+                      {batchRequeueing ? '正在批量重入…' : '批量重入近期失败任务'}
                     </button>
-                  ))}
-                </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={batchRequeueing}
-                    onClick={() => void handleBatchRequeueRecent()}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 transition-colors"
-                  >
-                    <RotateCcw className={`w-3.5 h-3.5 ${batchRequeueing ? 'animate-spin' : ''}`} />
-                    {batchRequeueing ? '正在批量重入…' : '批量重入近期失败任务'}
-                  </button>
-
-                  <div className="relative w-full sm:w-56">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={jobSearch}
-                      onChange={(e) => setJobSearch(e.target.value)}
-                      placeholder="筛选标题、Job ID 或错误…"
-                      className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
-                    />
+                    <div className="relative w-full sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={jobSearch}
+                        onChange={(e) => setJobSearch(e.target.value)}
+                        placeholder="筛选标题、Job ID 或错误…"
+                        className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
                   </div>
                 </div>
+
+                {selectedJobIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800 text-xs">
+                    <span className="text-slate-600 dark:text-slate-300 tabular-nums">
+                      已勾选 <strong className="text-sky-600 dark:text-sky-400">{selectedJobIds.length}</strong> 条任务
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedFailedJobIds.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={batchRequeueing}
+                          onClick={() => void handleBatchRequeueRecent(selectedFailedJobIds)}
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/80 dark:hover:bg-slate-700 font-medium"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          重入选中失败 ({selectedFailedJobIds.length})
+                        </button>
+                      )}
+                      {selectedReworkableJobIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openReworkModal({
+                              kind: 'batch_pipeline',
+                              ids: selectedReworkableJobIds,
+                              title: `批量返稿回炉精修（已选 ${selectedReworkableJobIds.length} 篇）`,
+                              defaultMode: 'admin_polish',
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-amber-500 hover:bg-amber-600 text-white font-medium"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          批量返稿回炉精修 ({selectedReworkableJobIds.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedJobIds([])}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 px-1.5"
+                      >
+                        取消选择
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {filteredJobs.length === 0 ? (
@@ -898,6 +1159,25 @@ const PipelineMonitor: React.FC = () => {
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800">
                       <tr>
+                        <th className={`${TH} w-9`}>
+                          <input
+                            type="checkbox"
+                            checked={allFilteredJobsSelected}
+                            disabled={selectableJobs.length === 0}
+                            onChange={() => {
+                              if (allFilteredJobsSelected) {
+                                const pageSet = new Set(selectableJobs.map((j) => j.id));
+                                setSelectedJobIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                              } else {
+                                setSelectedJobIds((prev) =>
+                                  Array.from(new Set([...prev, ...selectableJobs.map((j) => j.id)]))
+                                );
+                              }
+                            }}
+                            title="全选已完成/失败任务"
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-sky-500 focus:ring-sky-400"
+                          />
+                        </th>
                         <th className={TH}>Job</th>
                         <th className={TH}>选题标题</th>
                         <th className={TH}>计划槽位 (CST)</th>
@@ -911,10 +1191,28 @@ const PipelineMonitor: React.FC = () => {
                         const publishedId = job.hot_topic_id ?? job.hotspot_id ?? null;
                         const isExpanded = Boolean(expandedErrorIds[job.id]);
                         const isRequeueing = requeueingId === job.id;
+                        const canSelect = job.status === 'done' || job.status === 'failed';
 
                         return (
                           <React.Fragment key={job.id}>
                             <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
+                              <td className={TD}>
+                                {canSelect ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedJobIds.includes(job.id)}
+                                    onChange={() =>
+                                      setSelectedJobIds((prev) =>
+                                        prev.includes(job.id)
+                                          ? prev.filter((id) => id !== job.id)
+                                          : [...prev, job.id]
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-sky-500 focus:ring-sky-400"
+                                  />
+                                ) : null}
+                              </td>
+
                               <td className={`${TD} whitespace-nowrap font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
                                 <div>#{job.id}</div>
                                 <div className="text-[10px] text-slate-400">T-{job.topic_id}</div>
@@ -924,20 +1222,38 @@ const PipelineMonitor: React.FC = () => {
                                 <div className="font-medium text-slate-800 dark:text-slate-100 line-clamp-2">
                                   {job.title || `选题 #${job.topic_id}`}
                                 </div>
-                                {job.error && (
-                                  <button
-                                    type="button"
-                                    onClick={() => toggleErrorExpand(job.id)}
-                                    className="mt-1 inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
-                                  >
-                                    {isExpanded ? (
-                                      <ChevronUp className="w-3 h-3" />
-                                    ) : (
-                                      <ChevronDown className="w-3 h-3" />
-                                    )}
-                                    {isExpanded ? '收起错误详情' : '查看错误详情'}
-                                  </button>
-                                )}
+                                <div className="mt-1 flex flex-wrap items-center gap-2">
+                                  {typeof job.review_score === 'number' && (
+                                    <span
+                                      className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                                        job.review_score >= 85
+                                          ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                          : 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      审稿 {job.review_score} 分
+                                    </span>
+                                  )}
+                                  {job.has_active_rework && (
+                                    <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                      精修排队中
+                                    </span>
+                                  )}
+                                  {job.error && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleErrorExpand(job.id)}
+                                      className="inline-flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400 hover:underline"
+                                    >
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-3 h-3" />
+                                      ) : (
+                                        <ChevronDown className="w-3 h-3" />
+                                      )}
+                                      {isExpanded ? '收起错误详情' : '查看错误详情'}
+                                    </button>
+                                  )}
+                                </div>
                               </td>
 
                               <td className={`${TD} whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums`}>
@@ -954,21 +1270,37 @@ const PipelineMonitor: React.FC = () => {
                               </td>
 
                               <td className={`${TD} whitespace-nowrap text-right`}>
-                                <div className="inline-flex items-center gap-2">
+                                <div className="inline-flex items-center gap-1.5">
                                   {job.status === 'done' && publishedId && (
                                     <>
                                       <Link
                                         to={`/hotspots/${publishedId}`}
                                         target="_blank"
                                         rel="noreferrer"
-                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 no-underline hover:no-underline"
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 no-underline hover:no-underline"
                                       >
-                                        查看成稿
+                                        查看
                                         <ExternalLink className="w-3 h-3" />
                                       </Link>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(job.has_active_rework)}
+                                        onClick={() =>
+                                          openReworkModal({
+                                            kind: 'pipeline_job',
+                                            id: job.id,
+                                            title: job.title || `热点 #${publishedId}`,
+                                            defaultMode: 'admin_polish',
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-45 transition-colors"
+                                      >
+                                        <Sparkles className="w-3 h-3" />
+                                        返稿精修
+                                      </button>
                                       <Link
                                         to={`/admin/hotspots/${publishedId}/edit`}
-                                        className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 no-underline hover:no-underline"
+                                        className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 px-1 no-underline hover:no-underline"
                                       >
                                         编辑
                                       </Link>
@@ -976,17 +1308,35 @@ const PipelineMonitor: React.FC = () => {
                                   )}
 
                                   {job.status === 'failed' && (
-                                    <button
-                                      type="button"
-                                      disabled={isRequeueing}
-                                      onClick={() => void handleRequeue(job)}
-                                      className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 transition-colors"
-                                    >
-                                      <RotateCcw
-                                        className={`w-3 h-3 ${isRequeueing ? 'animate-spin' : ''}`}
-                                      />
-                                      {isRequeueing ? '入队中…' : '重入队列'}
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isRequeueing}
+                                        onClick={() => void handleRequeue(job)}
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                      >
+                                        <RotateCcw
+                                          className={`w-3 h-3 ${isRequeueing ? 'animate-spin' : ''}`}
+                                        />
+                                        {isRequeueing ? '入队中…' : '重入队列'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={Boolean(job.has_active_rework)}
+                                        onClick={() =>
+                                          openReworkModal({
+                                            kind: 'pipeline_job',
+                                            id: job.id,
+                                            title: job.title || `任务 #${job.id}`,
+                                            defaultMode: 'admin_full_rework',
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-45 transition-colors"
+                                      >
+                                        <Sparkles className="w-3 h-3" />
+                                        回炉精修
+                                      </button>
+                                    </>
                                   )}
 
                                   {job.status !== 'failed' && !(job.status === 'done' && publishedId) && (
@@ -998,7 +1348,7 @@ const PipelineMonitor: React.FC = () => {
 
                             {job.error && isExpanded && (
                               <tr className="bg-rose-50/40 dark:bg-rose-950/20">
-                                <td colSpan={6} className="px-4 py-3">
+                                <td colSpan={7} className="px-4 py-3">
                                   <div className="rounded-lg bg-white dark:bg-slate-950 border border-rose-200/80 dark:border-rose-500/25 p-3 font-mono text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
                                     {job.error}
                                   </div>
@@ -1018,105 +1368,305 @@ const PipelineMonitor: React.FC = () => {
           {/* Tab 2: Rework / Polish Queue */}
           {activeTab === 'rework' && (
             <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-              <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-0.5">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    独立精修与历史旧文翻新队列（hotspot_rework_jobs）
-                  </h3>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    独立运行不占用每日 {dailyQuota} 篇配额；闲时每日自动翻新上限 {reworkCounts.legacy_auto_cap} 篇（今日已派发 {reworkCounts.legacy_auto_today} / {reworkCounts.legacy_auto_cap}）
-                  </p>
+              <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      独立精修与历史旧文翻新队列（hotspot_rework_jobs）
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      独立运行不占用每日 {dailyQuota} 篇配额；回炉失败默认自动重试 3 次，HTTP 403 默认自动切号重试；闲时每日自动翻新 {reworkCounts.legacy_auto_today} / {reworkCounts.legacy_auto_cap}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {reworkCounts.failed > 0 && (
+                      <button
+                        type="button"
+                        disabled={batchReworkRetrying}
+                        onClick={() => void handleRetryAllFailedReworks()}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200/80 dark:border-rose-500/30 text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-500/25 disabled:opacity-50 transition-colors"
+                      >
+                        <RotateCcw className={`w-3.5 h-3.5 ${batchReworkRetrying ? 'animate-spin' : ''}`} />
+                        {batchReworkRetrying ? '正在重入…' : `一键重试全部失败 (${reworkCounts.failed})`}
+                      </button>
+                    )}
+
+                    <div className="relative w-full sm:w-52">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={reworkSearch}
+                        onChange={(e) => setReworkSearch(e.target.value)}
+                        placeholder="搜索标题、意见或错误…"
+                        className="w-full h-8 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
+                      />
+                    </div>
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-                  <span className="px-2.5 py-1 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                    待跑 {reworkCounts.pending}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-md bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300">
-                    精修中 {reworkCounts.running}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
-                    已完成 {reworkCounts.done}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-md bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300">
-                    失败 {reworkCounts.failed}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { key: 'all', label: '全部' },
+                        { key: 'pending', label: '待跑' },
+                        { key: 'running', label: '精修中' },
+                        { key: 'done', label: '已完成' },
+                        { key: 'failed', label: '失败' },
+                      ] as { key: ReworkStatusFilter; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setReworkFilter(opt.key)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors inline-flex items-center gap-1.5 ${
+                          reworkFilter === opt.key
+                            ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30'
+                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800 border border-transparent'
+                        }`}
+                      >
+                        {opt.label}
+                        <span
+                          className={`text-[11px] tabular-nums ${
+                            opt.key === 'failed' && reworkFilterCounts.failed > 0
+                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                              : 'opacity-75'
+                          }`}
+                        >
+                          {reworkFilterCounts[opt.key]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedReworkIds.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        已选 <strong className="text-sky-600 dark:text-sky-400">{selectedReworkIds.length}</strong> 条
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openReworkModal({
+                            kind: 'batch_rework',
+                            ids: selectedReworkIds,
+                            title: `批量返稿回炉精修（已选 ${selectedReworkIds.length} 条精修记录）`,
+                            defaultMode: 'admin_polish',
+                          })
+                        }
+                        className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md bg-amber-500 hover:bg-amber-600 text-white font-medium"
+                      >
+                        <Sparkles className="w-3 h-3" />
+                        批量返稿 / 回炉精修
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedReworkIds([])}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 px-1"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {recentReworkJobs.length === 0 ? (
+              {filteredReworkJobs.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
-                  暂无精修或旧文翻新记录
+                  当前筛选条件下暂无精修或旧文翻新记录
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
                     <thead className="bg-slate-50/80 dark:bg-slate-800/50 border-b border-slate-200/80 dark:border-slate-800">
                       <tr>
+                        <th className={`${TH} w-9`}>
+                          <input
+                            type="checkbox"
+                            checked={allFilteredReworksSelected}
+                            disabled={selectableReworks.length === 0}
+                            onChange={() => {
+                              if (allFilteredReworksSelected) {
+                                const pageSet = new Set(selectableReworks.map((j) => j.id));
+                                setSelectedReworkIds((prev) => prev.filter((id) => !pageSet.has(id)));
+                              } else {
+                                setSelectedReworkIds((prev) =>
+                                  Array.from(new Set([...prev, ...selectableReworks.map((j) => j.id)]))
+                                );
+                              }
+                            }}
+                            title="全选可重试/返稿精修的任务"
+                            className="h-3.5 w-3.5 rounded border-slate-300 text-sky-500 focus:ring-sky-400"
+                          />
+                        </th>
                         <th className={TH}>ID / 优先级</th>
                         <th className={TH}>目标文章 / 修改要求</th>
                         <th className={TH}>模式</th>
                         <th className={TH}>评分变化</th>
                         <th className={TH}>状态</th>
                         <th className={TH}>时间</th>
-                        <th className={`${TH} text-right`}>链接</th>
+                        <th className={`${TH} text-right`}>操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                      {recentReworkJobs.map((job) => (
-                        <tr key={job.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
-                          <td className={`${TD} whitespace-nowrap font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
-                            <div>#{job.id}</div>
-                            <div className="text-[10px] text-slate-400">P{job.priority}</div>
-                          </td>
-                          <td className={`${TD} max-w-md`}>
-                            <div className="font-medium text-slate-800 dark:text-slate-100 line-clamp-2">
-                              {job.title}
-                            </div>
-                            {job.instruction && (
-                              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
-                                意见：{job.instruction}
-                              </div>
+                      {filteredReworkJobs.map((job) => {
+                        const canSelect =
+                          job.status === 'failed' || (job.status === 'done' && Boolean(job.hotspot_id));
+                        const isErrExpanded = Boolean(expandedReworkErrorIds[job.id]);
+                        const isRetrying = requeueingReworkId === job.id;
+
+                        return (
+                          <React.Fragment key={job.id}>
+                            <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors">
+                              <td className={TD}>
+                                {canSelect ? (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedReworkIds.includes(job.id)}
+                                    onChange={() =>
+                                      setSelectedReworkIds((prev) =>
+                                        prev.includes(job.id)
+                                          ? prev.filter((id) => id !== job.id)
+                                          : [...prev, job.id]
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 rounded border-slate-300 text-sky-500 focus:ring-sky-400"
+                                  />
+                                ) : null}
+                              </td>
+                              <td className={`${TD} whitespace-nowrap font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
+                                <div>#{job.id}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  P{job.priority} · {job.attempts}次
+                                </div>
+                              </td>
+                              <td className={`${TD} max-w-md`}>
+                                <div className="font-medium text-slate-800 dark:text-slate-100 line-clamp-2">
+                                  {job.title}
+                                </div>
+                                {job.instruction && (
+                                  <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                                    意见：{job.instruction}
+                                  </div>
+                                )}
+                                {job.error && (
+                                  <div className="mt-1">
+                                    <div className="text-[11px] text-rose-600 dark:text-rose-400 line-clamp-2 font-mono">
+                                      {job.error}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleReworkErrorExpand(job.id)}
+                                      className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] text-rose-500 hover:underline"
+                                    >
+                                      {isErrExpanded ? (
+                                        <ChevronUp className="w-3 h-3" />
+                                      ) : (
+                                        <ChevronDown className="w-3 h-3" />
+                                      )}
+                                      {isErrExpanded ? '收起完整报错' : '展开完整报错'}
+                                    </button>
+                                  </div>
+                                )}
+                              </td>
+                              <td className={`${TD} whitespace-nowrap`}>
+                                {renderReworkModeBadge(job.mode)}
+                              </td>
+                              <td className={`${TD} whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300`}>
+                                {job.before_score ?? '—'} →{' '}
+                                <span className={job.after_score && job.after_score >= 85 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ''}>
+                                  {job.after_score ?? '—'}
+                                </span>
+                              </td>
+                              <td className={`${TD} whitespace-nowrap`}>
+                                {renderStatusBadge(job.status)}
+                              </td>
+                              <td className={`${TD} whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
+                                <div>建：{formatUtcTimestamp(job.created_at)}</div>
+                                <div>终：{formatUtcTimestamp(job.finished_at)}</div>
+                              </td>
+                              <td className={`${TD} whitespace-nowrap text-right`}>
+                                <div className="inline-flex items-center gap-1.5">
+                                  {job.hotspot_id && (
+                                    <Link
+                                      to={`/hotspots/${job.hotspot_id}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 no-underline hover:no-underline"
+                                    >
+                                      查看 #{job.hotspot_id}
+                                      <ExternalLink className="w-3 h-3" />
+                                    </Link>
+                                  )}
+
+                                  {job.status === 'failed' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={isRetrying}
+                                        onClick={() => void handleQuickRetryRework(job)}
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors"
+                                      >
+                                        <RotateCcw className={`w-3 h-3 ${isRetrying ? 'animate-spin' : ''}`} />
+                                        {isRetrying ? '重试中…' : '重试'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          openReworkModal({
+                                            kind: 'rework_job',
+                                            id: job.id,
+                                            title: job.title,
+                                            defaultMode: 'admin_full_rework',
+                                            defaultInstruction: job.instruction || '',
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 transition-colors"
+                                      >
+                                        <Sparkles className="w-3 h-3" />
+                                        回炉精修
+                                      </button>
+                                    </>
+                                  )}
+
+                                  {job.status === 'done' && job.hotspot_id && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        openReworkModal({
+                                          kind: 'rework_job',
+                                          id: job.id,
+                                          title: job.title,
+                                          defaultMode: 'admin_polish',
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/25 transition-colors"
+                                    >
+                                      <Sparkles className="w-3 h-3" />
+                                      返稿精修
+                                    </button>
+                                  )}
+
+                                  {!job.hotspot_id && job.status !== 'failed' && (
+                                    <span className="text-[11px] text-slate-400">待发布草稿</span>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+
+                            {job.error && isErrExpanded && (
+                              <tr className="bg-rose-50/40 dark:bg-rose-950/20">
+                                <td colSpan={8} className="px-4 py-3">
+                                  <div className="rounded-lg bg-white dark:bg-slate-950 border border-rose-200/80 dark:border-rose-500/25 p-3 font-mono text-[11px] text-rose-700 dark:text-rose-300 whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
+                                    {job.error}
+                                  </div>
+                                </td>
+                              </tr>
                             )}
-                            {job.error && (
-                              <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-400 line-clamp-2 font-mono">
-                                {job.error}
-                              </div>
-                            )}
-                          </td>
-                          <td className={`${TD} whitespace-nowrap`}>
-                            {renderReworkModeBadge(job.mode)}
-                          </td>
-                          <td className={`${TD} whitespace-nowrap font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300`}>
-                            {job.before_score ?? '—'} →{' '}
-                            <span className={job.after_score && job.after_score >= 85 ? 'text-emerald-600 dark:text-emerald-400 font-semibold' : ''}>
-                              {job.after_score ?? '—'}
-                            </span>
-                          </td>
-                          <td className={`${TD} whitespace-nowrap`}>
-                            {renderStatusBadge(job.status)}
-                          </td>
-                          <td className={`${TD} whitespace-nowrap text-[11px] text-slate-500 dark:text-slate-400 tabular-nums`}>
-                            <div>建：{formatUtcTimestamp(job.created_at)}</div>
-                            <div>终：{formatUtcTimestamp(job.finished_at)}</div>
-                          </td>
-                          <td className={`${TD} whitespace-nowrap text-right`}>
-                            {job.hotspot_id ? (
-                              <Link
-                                to={`/hotspots/${job.hotspot_id}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/25 text-[11px] font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 no-underline hover:no-underline"
-                              >
-                                查看 #{job.hotspot_id}
-                                <ExternalLink className="w-3 h-3" />
-                              </Link>
-                            ) : (
-                              <span className="text-[11px] text-slate-400">待发布草稿</span>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                          </React.Fragment>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -1333,6 +1883,122 @@ const PipelineMonitor: React.FC = () => {
             </section>
           )}
         </>
+      )}
+
+      {/* Rework / Polish Modal */}
+      {reworkModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 backdrop-blur-xs p-4"
+          onClick={() => !modalSubmitting && setReworkModal(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                  发起返稿回炉精修
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                  {reworkModal.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={() => setReworkModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  精修策略
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('admin_polish')}
+                    className={`text-left rounded-xl border p-3 transition-colors ${
+                      modalMode === 'admin_polish'
+                        ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-500/10'
+                        : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      返稿精修（保留骨架升级）
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      保留现有结构与草稿，定向补足例题/图表并冲击 ≥85 分
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModalMode('admin_full_rework')}
+                    className={`text-left rounded-xl border p-3 transition-colors ${
+                      modalMode === 'admin_full_rework'
+                        ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-500/10'
+                        : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      彻底回炉（重调研重写）
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      从原始选题重跑完整 Agentic 写作流水线并覆盖/发布
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  定向修改要求（可选）
+                </label>
+                <textarea
+                  rows={3}
+                  value={modalInstruction}
+                  onChange={(e) => setModalInstruction(e.target.value)}
+                  placeholder="例如：补充一个可手算的数值推演样例、消除重复段落、替换掉报错配图…"
+                  className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/90 dark:border-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div className="rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                入队后将以最高优先级（P10）插队执行；若单次未过 85 分将默认自动重试 3 次，遇上游 HTTP 403 将自动切号重试。
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={() => setReworkModal(null)}
+                className="h-8 px-3 rounded-lg border border-slate-200/80 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={modalSubmitting}
+                onClick={() => void handleSubmitReworkModal()}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+              >
+                {modalSubmitting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                {modalSubmitting ? '正在入队…' : '确认送入精修队列'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

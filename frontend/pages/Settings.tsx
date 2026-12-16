@@ -94,31 +94,44 @@ const SOCIAL_FIELDS: FieldSpec[] = [
   {
     key: 'contact_email',
     label: '联系邮箱',
-    placeholder: 'hello@example.com',
+    placeholder: 'qianxi0725@foxmail.com',
+    defaultValue: 'qianxi0725@foxmail.com',
     inputType: 'text',
   },
   {
     key: 'contact_github',
     label: 'GitHub 主页',
-    placeholder: 'https://github.com/username',
+    placeholder: 'https://github.com/qianxi-00',
+    defaultValue: 'https://github.com/qianxi-00',
     inputType: 'text',
   },
   {
     key: 'contact_wechat',
     label: '微信号',
-    placeholder: '微信号或公众号名称',
+    placeholder: 'k1964055097',
+    defaultValue: 'k1964055097',
     inputType: 'text',
   },
   {
     key: 'contact_qq',
     label: 'QQ 号',
-    placeholder: 'QQ 号码',
+    placeholder: '1964055097',
+    defaultValue: '1964055097',
     inputType: 'text',
   },
   {
     key: 'contact_bilibili',
     label: 'B站主页',
-    placeholder: 'https://space.bilibili.com/...',
+    placeholder: 'https://space.bilibili.com/1512128202?spm_id_from=333.1007.0.0',
+    defaultValue: 'https://space.bilibili.com/1512128202?spm_id_from=333.1007.0.0',
+    inputType: 'text',
+  },
+  {
+    key: 'contact_douyin',
+    label: '抖音号',
+    placeholder: 'ck1964055097',
+    description: '抖音号',
+    defaultValue: 'ck1964055097',
     inputType: 'text',
   },
 ];
@@ -177,8 +190,8 @@ const Settings: React.FC = () => {
           }
         }
         for (const spec of [...SITE_FIELDS, ...SOCIAL_FIELDS]) {
-          if (nextValues[spec.key] === undefined) {
-            nextValues[spec.key] = '';
+          if (nextValues[spec.key] === undefined || (spec.defaultValue && nextValues[spec.key] === '')) {
+            nextValues[spec.key] = spec.defaultValue ?? '';
           }
         }
 

@@ -353,10 +353,13 @@ async def patch_sections(
 
 
 async def _llm_with_retry(temperature: float, messages: list, attempts: int = 6) -> str:
-    """带全局并发限流与指数退避的 LLM 调用：429/限流/超时均释放信号量后指数退避重试。"""
+    """带全局并发限流与指数退避的 LLM 调用：403/429/限流/超时均释放信号量后退避重试。"""
+    from .graph import is_retryable_403_error
+
     last_exc: Exception | None = None
     sem = get_global_llm_semaphore()
-    for i in range(attempts):
+    max_try = max(int(attempts), 6)
+    for i in range(max_try):
         try:
             async with sem:
                 resp = await _llm(temperature=temperature).ainvoke(messages)
@@ -365,17 +368,24 @@ async def _llm_with_retry(temperature: float, messages: list, attempts: int = 6)
             last_exc = exc
             msg = str(exc)
             low = msg.lower()
+            if is_retryable_403_error(msg):
+                if i == max_try - 1:
+                    break
+                wait = min(20, 2 * (i + 1))
+                _log(f"章节调用遇 403 账号受限（{msg[:60]}）——{wait}s 后自动切号重试({i + 2}/{max_try})")
+                await asyncio.sleep(wait)
+                continue
             if "429" in msg or "rate_limit" in low or "concurrency" in low:
                 wait = min(60, 5 * (2 ** i))
-                _log(f"章节调用限流（{msg[:50]}）——{wait}s 后重试({i + 2}/{attempts})")
+                _log(f"章节调用限流（{msg[:50]}）——{wait}s 后重试({i + 2}/{max_try})")
                 await asyncio.sleep(wait)
                 continue
             if "timed out" in low or "timeout" in low:
                 wait = min(60, 5 * (2 ** i))
-                _log(f"章节调用超时（{msg[:50]}）——{wait}s 后重试({i + 2}/{attempts})")
+                _log(f"章节调用超时（{msg[:50]}）——{wait}s 后重试({i + 2}/{max_try})")
                 await asyncio.sleep(wait)
                 continue
-            if i == attempts - 1:
+            if i == max_try - 1:
                 break
             await asyncio.sleep(min(15, 2 * (i + 1)))
     raise last_exc  # type: ignore[misc]

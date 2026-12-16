@@ -76,6 +76,18 @@ class BatchRequeueRequest(BaseModel):
     since_date: Optional[str] = None
 
 
+class ReworkJobRequeueRequest(BaseModel):
+    mode: Optional[Literal["auto_polish_draft", "admin_polish", "admin_full_rework"]] = None
+    instruction: Optional[str] = Field(None, max_length=2000)
+
+
+class BatchReworkRequeueRequest(BaseModel):
+    rework_ids: Optional[List[int]] = None
+    mode: Optional[Literal["auto_polish_draft", "admin_polish", "admin_full_rework"]] = None
+    instruction: Optional[str] = Field(None, max_length=2000)
+    only_failed: bool = False
+
+
 def _now_cst() -> datetime:
     return datetime.now(CST)
 
@@ -95,7 +107,13 @@ def _iso_or_none(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat()
 
 
-def _serialize_job(job: HotspotGenJob, title: Optional[str]) -> Dict[str, Any]:
+def _serialize_job(
+    job: HotspotGenJob,
+    title: Optional[str],
+    *,
+    review_score: Optional[int] = None,
+    has_active_rework: bool = False,
+) -> Dict[str, Any]:
     return {
         "id": job.id,
         "topic_id": job.topic_id,
@@ -109,6 +127,8 @@ def _serialize_job(job: HotspotGenJob, title: Optional[str]) -> Dict[str, Any]:
         "error": job.error,
         "hot_topic_id": job.hotspot_id,
         "hotspot_id": job.hotspot_id,
+        "review_score": review_score,
+        "has_active_rework": has_active_rework,
     }
 
 
@@ -246,6 +266,7 @@ async def get_pipeline_overview(
         d_str = (today_cst_date - timedelta(days=offset)).isoformat()
         daily_7d_map[d_str] = {"date": d_str, "done": 0, "failed": 0}
 
+    today_jobs: List[Dict[str, Any]] = []
     recent_jobs: List[Dict[str, Any]] = []
     legacy_cap = int(getattr(settings, "LEGACY_AUTO_POLISH_DAILY_CAP", 10) or 10)
     rework_counts = {
@@ -329,18 +350,64 @@ async def get_pipeline_overview(
             if bucket is not None and st in ("done", "failed"):
                 bucket[st] += 1
 
-        # 5. 最近 30 条任务记录（含选题标题）
-        job_rows = (
+        # 5. 今日（CST）完整排期任务（全量返回，与顶部 today_counts 口径 100% 一致；若今日未入队则回退最近 50 条）
+        active_rw_hids: set[int] = set()
+        active_rw_tids: set[int] = set()
+        try:
+            active_rw_rows = (
+                await db.execute(
+                    select(HotspotReworkJob.hotspot_id, HotspotReworkJob.topic_id).where(
+                        HotspotReworkJob.status.in_(("pending", "running"))
+                    )
+                )
+            ).all()
+            for r_hid, r_tid in active_rw_rows:
+                if r_hid is not None:
+                    active_rw_hids.add(int(r_hid))
+                if r_tid is not None:
+                    active_rw_tids.add(int(r_tid))
+        except (OperationalError, ProgrammingError):
+            pass
+
+        today_job_rows = (
             await db.execute(
-                select(HotspotGenJob, HotspotTopicBank.title)
+                select(HotspotGenJob, HotspotTopicBank.title, HotTopic.review_score)
                 .outerjoin(HotspotTopicBank, HotspotGenJob.topic_id == HotspotTopicBank.id)
+                .outerjoin(HotTopic, HotspotGenJob.hotspot_id == HotTopic.id)
+                .where(
+                    HotspotGenJob.scheduled_at >= today_start,
+                    HotspotGenJob.scheduled_at < today_end,
+                )
                 .order_by(HotspotGenJob.scheduled_at.desc(), HotspotGenJob.id.desc())
-                .limit(30)
             )
         ).all()
-        recent_jobs = [_serialize_job(job, title) for job, title in job_rows]
+
+        recent_job_rows = (
+            await db.execute(
+                select(HotspotGenJob, HotspotTopicBank.title, HotTopic.review_score)
+                .outerjoin(HotspotTopicBank, HotspotGenJob.topic_id == HotspotTopicBank.id)
+                .outerjoin(HotTopic, HotspotGenJob.hotspot_id == HotTopic.id)
+                .order_by(HotspotGenJob.scheduled_at.desc(), HotspotGenJob.id.desc())
+                .limit(max(60, len(today_job_rows)))
+            )
+        ).all()
+
+        def _pack_job(job: HotspotGenJob, title: Optional[str], rscore: Optional[int]) -> Dict[str, Any]:
+            return _serialize_job(
+                job,
+                title,
+                review_score=rscore,
+                has_active_rework=(
+                    (job.hotspot_id is not None and int(job.hotspot_id) in active_rw_hids)
+                    or (job.topic_id is not None and int(job.topic_id) in active_rw_tids)
+                ),
+            )
+
+        today_jobs = [_pack_job(job, title, rscore) for job, title, rscore in today_job_rows]
+        recent_jobs = [_pack_job(job, title, rscore) for job, title, rscore in recent_job_rows]
     except (OperationalError, ProgrammingError) as exc:
         logger.warning("pipeline-overview 主队列查询降级返回空统计: %s", exc)
+        today_jobs = []
 
     # 6. 一期教学路径进度统计
     try:
@@ -428,7 +495,7 @@ async def get_pipeline_overview(
                 .outerjoin(HotTopic, HotspotReworkJob.hotspot_id == HotTopic.id)
                 .outerjoin(HotspotTopicBank, HotspotReworkJob.topic_id == HotspotTopicBank.id)
                 .order_by(HotspotReworkJob.id.desc())
-                .limit(30)
+                .limit(60)
             )
         ).all()
         recent_rework_jobs = [
@@ -446,6 +513,7 @@ async def get_pipeline_overview(
         "all_job_counts": all_job_counts,
         "bank_counts": bank_counts,
         "daily_7d": list(daily_7d_map.values()),
+        "today_jobs": today_jobs,
         "recent_jobs": recent_jobs,
         "curriculum_progress": {
             "tracks": curriculum_tracks_progress,
@@ -467,7 +535,7 @@ async def requeue_pipeline_job(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(get_current_admin),
 ):
-    """将失败的高产流水线任务重新放回 pending 队列（保留 topic_id 与 scheduled_at）。"""
+    """将失败的高产流水线任务重新放回 pending 队列（重置尝试次数，保留 topic_id 与 scheduled_at）。"""
     set_private_no_store(response)
 
     job = (
@@ -483,6 +551,7 @@ async def requeue_pipeline_job(
         )
 
     job.status = "pending"
+    job.attempts = 0
     job.error = None
     job.started_at = None
     job.finished_at = None
@@ -498,6 +567,140 @@ async def requeue_pipeline_job(
     payload = _serialize_job(job, title)
     payload["message"] = "任务已重新加入队列"
     return payload
+
+
+@router.post("/pipeline-jobs/{job_id}/rework")
+async def rework_pipeline_job(
+    job_id: int,
+    payload: HotspotReworkRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """从生产排期队列直接发起返稿精修/彻底回炉（支持已发布成稿与失败草稿）。"""
+    set_private_no_store(response)
+
+    job = (
+        await db.execute(select(HotspotGenJob).where(HotspotGenJob.id == job_id))
+    ).scalar_one_or_none()
+    if job is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="流水线任务不存在")
+
+    cleaned_instruction = (payload.instruction or "").strip() or None
+
+    # 1. 已成稿：复用热点精修/彻底回炉入队逻辑（自动去重）
+    if job.hotspot_id:
+        topic = (
+            await db.execute(select(HotTopic).where(HotTopic.id == job.hotspot_id))
+        ).scalar_one_or_none()
+        if topic is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="关联热点成稿不存在")
+
+        existing = (
+            await db.execute(
+                select(HotspotReworkJob)
+                .where(
+                    HotspotReworkJob.hotspot_id == job.hotspot_id,
+                    HotspotReworkJob.status.in_(("pending", "running")),
+                )
+                .order_by(HotspotReworkJob.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            data = _serialize_rework_job(existing, hotspot_title=topic.title)
+            data["deduped"] = True
+            data["message"] = "该成稿已在精修队列中，无需重复入队"
+            return data
+
+        rw = HotspotReworkJob(
+            hotspot_id=job.hotspot_id,
+            topic_id=job.topic_id,
+            mode=payload.mode,
+            priority=10,
+            status="pending",
+            instruction=cleaned_instruction,
+            before_score=getattr(topic, "review_score", None),
+        )
+        db.add(rw)
+        await db.commit()
+        await db.refresh(rw)
+        data = _serialize_rework_job(rw, hotspot_title=topic.title)
+        data["deduped"] = False
+        data["message"] = (
+            "已加入高优彻底回炉队列" if payload.mode == "admin_full_rework" else "已加入高优返稿精修队列"
+        )
+        return data
+
+    # 2. 未发布（如 failed / polishing）：优先找该 topic 的既有草稿精修记录重置，否则建彻底回炉任务
+    bank_title = (
+        await db.execute(select(HotspotTopicBank.title).where(HotspotTopicBank.id == job.topic_id))
+    ).scalar_one_or_none()
+
+    active_rw = (
+        await db.execute(
+            select(HotspotReworkJob)
+            .where(
+                HotspotReworkJob.topic_id == job.topic_id,
+                HotspotReworkJob.status.in_(("pending", "running")),
+            )
+            .order_by(HotspotReworkJob.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if active_rw is not None:
+        data = _serialize_rework_job(active_rw, topic_title=bank_title)
+        data["deduped"] = True
+        data["message"] = "该选题已在精修队列中，无需重复入队"
+        return data
+
+    prev_draft_rw = (
+        await db.execute(
+            select(HotspotReworkJob)
+            .where(HotspotReworkJob.topic_id == job.topic_id)
+            .order_by(HotspotReworkJob.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if prev_draft_rw is not None and payload.mode == "admin_polish" and (prev_draft_rw.draft_md or "").strip():
+        prev_draft_rw.status = "pending"
+        prev_draft_rw.mode = "auto_polish_draft"
+        prev_draft_rw.priority = 10
+        prev_draft_rw.attempts = 0
+        prev_draft_rw.error = None
+        prev_draft_rw.started_at = None
+        prev_draft_rw.finished_at = None
+        prev_draft_rw.next_retry_at = None
+        if cleaned_instruction:
+            prev_draft_rw.instruction = cleaned_instruction
+        job.status = "polishing"
+        job.error = "人工发起草稿返稿精修"
+        await db.commit()
+        await db.refresh(prev_draft_rw)
+        data = _serialize_rework_job(prev_draft_rw, topic_title=bank_title)
+        data["deduped"] = False
+        data["message"] = "已将失败草稿重新送入高优精修队列"
+        return data
+
+    rw = HotspotReworkJob(
+        hotspot_id=None,
+        topic_id=job.topic_id,
+        mode="admin_full_rework",
+        priority=10,
+        status="pending",
+        instruction=cleaned_instruction,
+        publish_at=job.scheduled_at,
+    )
+    db.add(rw)
+    job.status = "polishing"
+    job.error = "人工发起彻底回炉重造"
+    await db.commit()
+    await db.refresh(rw)
+    data = _serialize_rework_job(rw, topic_title=bank_title)
+    data["deduped"] = False
+    data["message"] = "已加入高优彻底回炉队列"
+    return data
 
 
 @router.post("/pipeline-jobs/batch-requeue")
@@ -562,6 +765,7 @@ async def batch_requeue_pipeline_jobs(
 
     for job in eligible_jobs:
         job.status = "pending"
+        job.attempts = 0
         job.error = None
         job.started_at = None
         job.finished_at = None
@@ -579,6 +783,238 @@ async def batch_requeue_pipeline_jobs(
         "message": (
             f"已批量重入 {len(requeued_ids)} 条失败任务"
             + (f"（跳过 {skipped_old_count} 条早期历史失败）" if skipped_old_count else "")
+        ),
+    }
+
+
+@router.post("/rework-jobs/{rework_id}/requeue")
+async def requeue_rework_job(
+    rework_id: int,
+    payload: Optional[ReworkJobRequeueRequest] = None,
+    response: Response = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """重置失败的精修/回炉任务（attempts 清零、priority=10），或对已完成的精修记录再建一条高优返稿精修。"""
+    if response is not None:
+        set_private_no_store(response)
+
+    req = payload or ReworkJobRequeueRequest()
+    rw = (
+        await db.execute(select(HotspotReworkJob).where(HotspotReworkJob.id == rework_id))
+    ).scalar_one_or_none()
+    if rw is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="精修任务不存在")
+
+    if rw.status in ("pending", "running"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"该精修任务已在执行或排队中（当前状态：{rw.status}）",
+        )
+
+    cleaned_instruction = (req.instruction or "").strip() or None
+
+    ht_title = None
+    tb_title = None
+    if rw.hotspot_id:
+        ht_title = (
+            await db.execute(select(HotTopic.title).where(HotTopic.id == rw.hotspot_id))
+        ).scalar_one_or_none()
+    if rw.topic_id:
+        tb_title = (
+            await db.execute(select(HotspotTopicBank.title).where(HotspotTopicBank.id == rw.topic_id))
+        ).scalar_one_or_none()
+
+    if rw.status == "done":
+        if not rw.hotspot_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="已完成的精修任务缺少关联 hotspot_id，无法再次精修",
+            )
+        active_existing = (
+            await db.execute(
+                select(HotspotReworkJob)
+                .where(
+                    HotspotReworkJob.hotspot_id == rw.hotspot_id,
+                    HotspotReworkJob.status.in_(("pending", "running")),
+                )
+                .order_by(HotspotReworkJob.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_existing is not None:
+            data = _serialize_rework_job(active_existing, hotspot_title=ht_title, topic_title=tb_title)
+            data["deduped"] = True
+            data["message"] = "该热点已在精修队列中，无需重复入队"
+            return data
+        new_mode = req.mode if req.mode in ("admin_polish", "admin_full_rework") else "admin_polish"
+        new_rw = HotspotReworkJob(
+            hotspot_id=rw.hotspot_id,
+            topic_id=rw.topic_id,
+            mode=new_mode,
+            priority=10,
+            status="pending",
+            instruction=cleaned_instruction,
+            before_score=rw.after_score or rw.before_score,
+        )
+        db.add(new_rw)
+        await db.commit()
+        await db.refresh(new_rw)
+        data = _serialize_rework_job(new_rw, hotspot_title=ht_title, topic_title=tb_title)
+        data["message"] = (
+            "已新建高优彻底回炉任务" if new_mode == "admin_full_rework" else "已新建高优返稿精修任务"
+        )
+        return data
+
+    # status == 'failed'：原地重置，清空 attempts 与 next_retry_at，允许切换模式（如彻底回炉）
+    if req.mode:
+        if req.mode == "admin_polish" and not rw.hotspot_id and (rw.draft_md or "").strip():
+            rw.mode = "auto_polish_draft"
+        else:
+            rw.mode = req.mode
+    if cleaned_instruction is not None:
+        rw.instruction = cleaned_instruction
+    rw.status = "pending"
+    rw.priority = max(int(rw.priority or 0), 10)
+    rw.attempts = 0
+    rw.error = None
+    rw.started_at = None
+    rw.finished_at = None
+    rw.next_retry_at = None
+
+    if rw.topic_id and rw.mode in ("auto_polish_draft", "admin_full_rework"):
+        gen_job = (
+            await db.execute(
+                select(HotspotGenJob).where(
+                    HotspotGenJob.topic_id == rw.topic_id,
+                    HotspotGenJob.status == "failed",
+                )
+            )
+        ).scalar_one_or_none()
+        if gen_job is not None:
+            gen_job.status = "polishing"
+            gen_job.error = "人工重试精修中"
+
+    await db.commit()
+    await db.refresh(rw)
+    data = _serialize_rework_job(rw, hotspot_title=ht_title, topic_title=tb_title)
+    data["message"] = f"精修任务 #{rw.id} 已重置并重新入队（默认自动重试 3 次，403 自动重试）"
+    return data
+
+
+@router.post("/rework-jobs/batch-requeue")
+async def batch_requeue_rework_jobs(
+    payload: Optional[BatchReworkRequeueRequest] = None,
+    response: Response = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """批量重试失败精修任务，或对选中的精修记录批量发起返稿精修/彻底回炉。"""
+    if response is not None:
+        set_private_no_store(response)
+
+    req = payload or BatchReworkRequeueRequest()
+    cleaned_instruction = (req.instruction or "").strip() or None
+    requeued_ids: List[int] = []
+    created_ids: List[int] = []
+    skipped_count = 0
+
+    if req.rework_ids:
+        unique_ids = list(dict.fromkeys(int(i) for i in req.rework_ids if int(i) > 0))
+        rows = (
+            await db.execute(select(HotspotReworkJob).where(HotspotReworkJob.id.in_(unique_ids)))
+        ).scalars().all()
+    else:
+        rows = (
+            await db.execute(select(HotspotReworkJob).where(HotspotReworkJob.status == "failed"))
+        ).scalars().all()
+
+    active_hids = {
+        int(h)
+        for h in (
+            await db.execute(
+                select(HotspotReworkJob.hotspot_id).where(
+                    HotspotReworkJob.hotspot_id.is_not(None),
+                    HotspotReworkJob.status.in_(("pending", "running")),
+                )
+            )
+        ).scalars().all()
+        if h is not None
+    }
+
+    for rw in rows:
+        if rw.status in ("pending", "running"):
+            skipped_count += 1
+            continue
+        if rw.status == "failed":
+            if req.mode:
+                if req.mode == "admin_polish" and not rw.hotspot_id and (rw.draft_md or "").strip():
+                    rw.mode = "auto_polish_draft"
+                else:
+                    rw.mode = req.mode
+            if cleaned_instruction is not None:
+                rw.instruction = cleaned_instruction
+            rw.status = "pending"
+            rw.priority = max(int(rw.priority or 0), 10)
+            rw.attempts = 0
+            rw.error = None
+            rw.started_at = None
+            rw.finished_at = None
+            rw.next_retry_at = None
+            requeued_ids.append(int(rw.id))
+            if rw.topic_id and rw.mode in ("auto_polish_draft", "admin_full_rework"):
+                gen_job = (
+                    await db.execute(
+                        select(HotspotGenJob).where(
+                            HotspotGenJob.topic_id == rw.topic_id,
+                            HotspotGenJob.status == "failed",
+                        )
+                    )
+                ).scalar_one_or_none()
+                if gen_job is not None:
+                    gen_job.status = "polishing"
+                    gen_job.error = "人工批量重试精修中"
+        elif rw.status == "done" and not req.only_failed and rw.hotspot_id:
+            if int(rw.hotspot_id) in active_hids:
+                skipped_count += 1
+                continue
+            new_mode = req.mode if req.mode in ("admin_polish", "admin_full_rework") else "admin_polish"
+            new_rw = HotspotReworkJob(
+                hotspot_id=rw.hotspot_id,
+                topic_id=rw.topic_id,
+                mode=new_mode,
+                priority=10,
+                status="pending",
+                instruction=cleaned_instruction,
+                before_score=rw.after_score or rw.before_score,
+            )
+            db.add(new_rw)
+            await db.flush()
+            created_ids.append(int(new_rw.id))
+            active_hids.add(int(rw.hotspot_id))
+        else:
+            skipped_count += 1
+
+    if requeued_ids or created_ids:
+        await db.commit()
+
+    total_ops = len(requeued_ids) + len(created_ids)
+    return {
+        "requeued_count": len(requeued_ids),
+        "created_count": len(created_ids),
+        "requeued_job_ids": requeued_ids,
+        "created_job_ids": created_ids,
+        "skipped_count": skipped_count,
+        "message": (
+            f"已入队 {total_ops} 条精修任务"
+            + (f"（重试失败 {len(requeued_ids)} 条" if requeued_ids else "")
+            + (
+                f"{'，' if requeued_ids else '（'}新建返稿 {len(created_ids)} 条"
+                if created_ids
+                else ""
+            )
+            + ("）" if (requeued_ids or created_ids) else "")
+            + (f"，跳过 {skipped_count} 条" if skipped_count else "")
         ),
     }
 

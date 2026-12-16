@@ -1609,6 +1609,26 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
 
     hotspot_id_raw = rework_job.get("hotspot_id")
     if not hotspot_id_raw:
+        if mode == "admin_full_rework" and rework_job.get("topic_id"):
+            topic = await _resolve_bank_topic_for_rework(rework_job, {"id": 0, "title": "", "summary": "", "analysis_md": ""}, [])
+            is_curr = str(topic.get("source") or "") == "curriculum" or bool(topic.get("series_key"))
+            publish_at = str(rework_job.get("publish_at") or "")
+            state = await run_harness(
+                mode="curriculum" if is_curr else "bulk",
+                track_slot="",
+                publish_flag=True,
+                bulk_topic=topic,
+                publish_at=publish_at,
+                target_hotspot_id=None,
+                profile="curriculum" if is_curr else "bulk",
+            )
+            return {
+                "hotspot_id": state.get("hotspot_id"),
+                "before_score": before_score,
+                "after_score": int(state.get("review_score") or 0) or None,
+                "draft_md": str(state.get("draft_md") or ""),
+                "failed_reason": str(state.get("failed_reason") or ("" if state.get("hotspot_id") else "回炉未达 85 分发布线")),
+            }
         return {"hotspot_id": None, "before_score": before_score, "after_score": None, "failed_reason": f"模式 {mode} 缺少 hotspot_id"}
     hotspot_id = int(hotspot_id_raw)
     existing, sources = await _load_hotspot_for_rework(hotspot_id)

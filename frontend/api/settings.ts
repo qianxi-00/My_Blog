@@ -18,6 +18,7 @@ export interface ContactInfo {
     github?: string;
     qq?: string;
     bilibili?: string;
+    douyin?: string;
 }
 
 export interface PublicSiteSettings {

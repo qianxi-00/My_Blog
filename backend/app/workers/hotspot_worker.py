@@ -33,6 +33,8 @@ PRECLAIM_LEAD_MINUTES = int(os.environ.get("HOTSPOT_PRECLAIM_MINUTES", "12"))
 HEARTBEAT = "/data/pipeline/worker.heartbeat"
 PID_FILE = "/data/pipeline/worker.pid"
 MAX_ATTEMPTS = 3
+MAX_REWORK_RETRIES = 3  # 精修/回炉失败默认自动重试 3 次（首跑 1 次 + 重试 3 次 = 最多 4 次尝试）
+MAX_403_AUTO_RETRIES = 6  # HTTP 403 / 上游账号受限默认自动重试 6 次（首跑 + 6 次切号重试）
 
 _LEGACY_ENQUEUE_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
@@ -89,9 +91,21 @@ def _today_cst_bounds_local() -> tuple[dt.datetime, dt.datetime]:
     )
 
 
-def _retry_backoff_until(attempts: int) -> dt.datetime:
-    """指数退避（北京时间 naive）：第 1 次失败 +10m，第 2 次 +30m。"""
-    minutes = 10 if attempts <= 1 else 30
+def _is_403_error(error: str) -> bool:
+    """识别 HTTP 403 / WorkBuddy 账号受限类错误，此类错误可通过切号自动恢复。"""
+    from ..services.hotspot_pipeline.graph import is_retryable_403_error
+
+    return is_retryable_403_error(error)
+
+
+def _retry_backoff_until(attempts: int, *, is_403: bool = False) -> dt.datetime:
+    """指数退避（北京时间 naive）：403 切号重试采用短退避（2m/5m/8m/10m/15m），常规失败 10m/20m/30m。"""
+    if is_403:
+        schedule = (2, 5, 8, 10, 15, 15)
+        idx = min(max(attempts - 1, 0), len(schedule) - 1)
+        minutes = schedule[idx]
+    else:
+        minutes = 10 if attempts <= 1 else (20 if attempts == 2 else 30)
     return _now_bj() + dt.timedelta(minutes=minutes)
 
 
@@ -170,12 +184,16 @@ async def _finish_gen_job(job_id: int, hotspot_id: int | None, error: str = "") 
         else:
             row = (await db.execute(text("SELECT attempts FROM hotspot_gen_jobs WHERE id=:id"), {"id": job_id})).first()
             attempts = int(row[0]) if row else MAX_ATTEMPTS
-            if attempts >= MAX_ATTEMPTS:
+            is_403 = _is_403_error(error)
+            max_total = (MAX_403_AUTO_RETRIES + 1) if is_403 else MAX_ATTEMPTS
+            if attempts >= max_total:
                 status = "failed"
                 next_retry = None
             else:
                 status = "pending"
-                next_retry = _retry_backoff_until(attempts)
+                next_retry = _retry_backoff_until(attempts, is_403=is_403)
+                if is_403:
+                    _log(f"job#{job_id} 命中 HTTP 403，自动安排重试（{attempts}/{max_total}，next={next_retry}）")
             await db.execute(
                 text(
                     "UPDATE hotspot_gen_jobs "
@@ -488,7 +506,7 @@ async def _finish_rework_job(
                     "id": rid,
                 },
             )
-            if mode == "auto_polish_draft" and topic_id:
+            if topic_id and mode in ("auto_polish_draft", "admin_full_rework"):
                 await db.execute(
                     text(
                         "UPDATE hotspot_gen_jobs "
@@ -503,13 +521,19 @@ async def _finish_rework_job(
                 )
         else:
             row = (await db.execute(text("SELECT attempts FROM hotspot_rework_jobs WHERE id=:id"), {"id": rid})).first()
-            attempts = int(row[0]) if row else MAX_ATTEMPTS
-            if attempts >= MAX_ATTEMPTS:
+            attempts = int(row[0]) if row else (MAX_REWORK_RETRIES + 1)
+            is_403 = _is_403_error(error)
+            max_total = (MAX_403_AUTO_RETRIES + 1) if is_403 else (MAX_REWORK_RETRIES + 1)
+            if attempts >= max_total:
                 st = "failed"
                 next_retry = None
             else:
                 st = "pending"
-                next_retry = _retry_backoff_until(attempts)
+                next_retry = _retry_backoff_until(attempts, is_403=is_403)
+                _log(
+                    f"rework#{rid} {'命中 HTTP 403' if is_403 else '精修失败'}，"
+                    f"自动安排重试（{attempts}/{max_total}，next={next_retry}）"
+                )
             await db.execute(
                 text(
                     "UPDATE hotspot_rework_jobs "
@@ -527,7 +551,7 @@ async def _finish_rework_job(
                     "id": rid,
                 },
             )
-            if st == "failed" and mode == "auto_polish_draft" and topic_id:
+            if st == "failed" and topic_id and mode in ("auto_polish_draft", "admin_full_rework"):
                 await db.execute(
                     text(
                         "UPDATE hotspot_gen_jobs SET status='failed', finished_at=:now, error=:err "
