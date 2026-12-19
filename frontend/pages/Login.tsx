@@ -12,6 +12,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { sendLoginCode } from '../api/auth';
 import { getPublicSettings, PublicSiteSettings } from '../api/settings';
 import { errorText } from '../utils/errors';
+import { usePageMeta } from '../utils/pageMeta';
 
 type LoginTab = 'password' | 'otp';
 
@@ -33,6 +34,12 @@ const INPUT_CLS =
   'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
 const Login: React.FC = () => {
+  usePageMeta({
+    title: '登录 · DevLog',
+    description: '登录 DevLog 账号，支持密码登录与邮箱验证码一键免密登录。',
+    canonicalPath: '/login',
+  });
+
   const [searchParams] = useSearchParams();
   const safeRedirect = useMemo(
     () => getSafeRedirect(searchParams.get('redirect')),
@@ -210,9 +217,11 @@ const Login: React.FC = () => {
         className="grid grid-cols-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950/70 p-1 mb-6"
       >
         <button
+          id="login-tab-password"
           type="button"
           role="tab"
           aria-selected={tab === 'password'}
+          aria-controls="login-panel-password"
           onClick={() => switchTab('password')}
           className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-medium transition-colors motion-reduce:transition-none ${
             tab === 'password'
@@ -220,13 +229,15 @@ const Login: React.FC = () => {
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
           }`}
         >
-          <KeyRound className="h-3.5 w-3.5" />
+          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
           密码登录
         </button>
         <button
+          id="login-tab-otp"
           type="button"
           role="tab"
           aria-selected={tab === 'otp'}
+          aria-controls="login-panel-otp"
           onClick={() => switchTab('otp')}
           className={`inline-flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-medium transition-colors motion-reduce:transition-none ${
             tab === 'otp'
@@ -234,7 +245,7 @@ const Login: React.FC = () => {
               : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
           }`}
         >
-          <Mail className="h-3.5 w-3.5" />
+          <Mail className="h-3.5 w-3.5" aria-hidden="true" />
           邮箱免密登录
         </button>
       </div>
@@ -243,9 +254,10 @@ const Login: React.FC = () => {
       {error && (
         <div
           role="alert"
+          aria-live="polite"
           className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-rose-700 dark:text-rose-300"
         >
-          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
@@ -253,15 +265,22 @@ const Login: React.FC = () => {
       {info && !error && (
         <div
           role="status"
+          aria-live="polite"
           className="mb-4 flex items-start gap-2 rounded-lg border border-primary-200 dark:border-primary-900/70 bg-primary-50/80 dark:bg-primary-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-primary-700 dark:text-primary-300"
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+          <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
           <span>{info}</span>
         </div>
       )}
 
       {tab === 'password' ? (
-        <form onSubmit={handlePasswordSubmit} className="space-y-4">
+        <form
+          id="login-panel-password"
+          role="tabpanel"
+          aria-labelledby="login-tab-password"
+          onSubmit={handlePasswordSubmit}
+          className="space-y-4"
+        >
           <div>
             <label
               htmlFor="login-username"
@@ -317,7 +336,13 @@ const Login: React.FC = () => {
           </button>
         </form>
       ) : (
-        <form onSubmit={handleOtpSubmit} className="space-y-4">
+        <form
+          id="login-panel-otp"
+          role="tabpanel"
+          aria-labelledby="login-tab-otp"
+          onSubmit={handleOtpSubmit}
+          className="space-y-4"
+        >
           <div>
             <label
               htmlFor="login-otp-email"

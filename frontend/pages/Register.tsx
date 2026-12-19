@@ -8,10 +8,12 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle, ArrowLeft, CheckCircle2, Loader2, Lock } from 'lucide-react';
 import AuthShell from '../components/AuthShell';
 import PasswordInput from '../components/PasswordInput';
+import { PasswordEntropyMeter } from '../components/user/SecurityTab';
 import { useAuth } from '../contexts/AuthContext';
 import { sendRegisterCode } from '../api/auth';
 import { getPublicSettings, PublicSiteSettings } from '../api/settings';
 import { errorText } from '../utils/errors';
+import { usePageMeta } from '../utils/pageMeta';
 
 type PublicSettingsWithAuth = PublicSiteSettings & {
   registration_enabled?: boolean;
@@ -31,6 +33,12 @@ const INPUT_CLS =
   'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
 const Register: React.FC = () => {
+  usePageMeta({
+    title: '注册 · DevLog',
+    description: '创建 DevLog 账号，参与技术文章创作、前沿 AI 论文精读与开放社区讨论。',
+    canonicalPath: '/register',
+  });
+
   const [searchParams] = useSearchParams();
   const safeRedirect = useMemo(
     () => getSafeRedirect(searchParams.get('redirect')),
@@ -173,6 +181,7 @@ const Register: React.FC = () => {
         ? '第 1 步：验证你的邮箱地址'
         : `第 2 步：完善账号信息（${email}）`
       : '创建个人账号，加入技术社区与创作空间';
+  const confirmMatches = confirmPassword.length > 0 && password === confirmPassword;
 
   return (
     <AuthShell
@@ -262,9 +271,10 @@ const Register: React.FC = () => {
           {error && (
             <div
               role="alert"
+              aria-live="polite"
               className="mb-4 flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900/70 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-rose-700 dark:text-rose-300"
             >
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
@@ -272,9 +282,10 @@ const Register: React.FC = () => {
           {info && !error && (
             <div
               role="status"
+              aria-live="polite"
               className="mb-4 flex items-start gap-2 rounded-lg border border-primary-200 dark:border-primary-900/70 bg-primary-50/80 dark:bg-primary-950/40 px-3.5 py-2.5 text-xs leading-relaxed text-primary-700 dark:text-primary-300"
             >
-              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
               <span>{info}</span>
             </div>
           )}
@@ -409,12 +420,13 @@ const Register: React.FC = () => {
                   id="reg-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="至少 8 位字符"
+                  placeholder="建议 ≥ 12 位字符（后端最低 8 位）"
                   autoComplete="new-password"
                   required
                   minLength={8}
-                  showStrength
+                  aria-describedby="reg-password-entropy"
                 />
+                <PasswordEntropyMeter id="reg-password-entropy" password={password} />
               </div>
 
               <div>
@@ -432,7 +444,26 @@ const Register: React.FC = () => {
                   autoComplete="new-password"
                   required
                   minLength={8}
+                  aria-invalid={confirmPassword.length > 0 && !confirmMatches}
+                  aria-describedby={
+                    confirmPassword.length > 0 ? 'reg-confirm-status' : undefined
+                  }
                 />
+                {confirmPassword.length > 0 && (
+                  <p
+                    id="reg-confirm-status"
+                    data-testid="password-confirm-status"
+                    role="status"
+                    aria-live="polite"
+                    className={`mt-1.5 text-[11px] font-medium ${
+                      confirmMatches
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {confirmMatches ? '两次输入的密码一致' : '两次输入的密码不一致'}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -450,6 +481,7 @@ const Register: React.FC = () => {
                   onChange={(e) => setDisplayName(e.target.value)}
                   className={INPUT_CLS}
                   placeholder="对外展示的名称，默认同用户名"
+                  autoComplete="nickname"
                   maxLength={32}
                 />
               </div>
