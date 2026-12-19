@@ -2,9 +2,10 @@
  * ForumThreadDetail — 技术社区讨论详情页
  * 支持：点赞、引用回复、采纳最佳回答、作者/管理员行内编辑与删除、管理员快捷治理条、举报弹窗、混合身份回复框
  */
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowUpRight,
   Award,
@@ -16,10 +17,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
   Eye,
   EyeOff,
   Flag,
   Flame,
+  Image as ImageIcon,
   Link2,
   Loader2,
   Lock,
@@ -31,7 +34,9 @@ import {
   Quote,
   Send,
   Shield,
+  ShieldCheck,
   Sparkles,
+  Star,
   ThumbsUp,
   Trash2,
   Unlock,
@@ -68,6 +73,7 @@ import {
   updateForumThread,
 } from '../api/forum';
 import { errorText } from '../utils/errors';
+import { copyToClipboard } from '../utils/helpers';
 
 const LazyMarkdownContent = React.lazy(() => import('../components/MarkdownContent'));
 
@@ -95,44 +101,203 @@ const formatDateTime = (v?: string | null) => {
   });
 };
 
+export const FORUM_TRACKED_STORAGE_KEY = 'devlog_forum_tracked_threads_v1';
+export const FORUM_TRACKED_CHANGE_EVENT = 'devlog:forum-tracked-change';
+const MAX_TRACKED_THREADS = 100;
+
+export interface TrackedForumThread {
+  id: number;
+  category_id: number;
+  category_name?: string | null;
+  title: string;
+  reply_count: number;
+  view_count: number;
+  like_count: number;
+  is_solved?: boolean;
+  is_pinned?: boolean;
+  is_featured?: boolean;
+  is_locked?: boolean;
+  thread_kind?: string | null;
+  has_poll?: boolean;
+  poll_total_votes?: number;
+  ref_type?: 'article' | 'hotspot' | null;
+  ref_id?: number | null;
+  ref_title?: string | null;
+  username?: string | null;
+  author_nickname: string;
+  author_display_name?: string | null;
+  author_avatar?: string | null;
+  author_role?: string | null;
+  created_at: string;
+  last_post_at?: string | null;
+  tracked_at: string;
+}
+
+export function readTrackedThreadsFromStorage(): TrackedForumThread[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(FORUM_TRACKED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is TrackedForumThread =>
+        Boolean(item) && typeof item.id === 'number' && typeof item.title === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function isThreadTrackedInStorage(threadId: number): boolean {
+  if (!Number.isFinite(threadId)) return false;
+  return readTrackedThreadsFromStorage().some((item) => item.id === threadId);
+}
+
+export function toggleTrackedThreadInStorage(snapshot: TrackedForumThread): {
+  tracked: boolean;
+  items: TrackedForumThread[];
+} {
+  const existing = readTrackedThreadsFromStorage();
+  const exists = existing.some((item) => item.id === snapshot.id);
+  const next = exists
+    ? existing.filter((item) => item.id !== snapshot.id)
+    : [snapshot, ...existing.filter((item) => item.id !== snapshot.id)].slice(0, MAX_TRACKED_THREADS);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(FORUM_TRACKED_STORAGE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new CustomEvent(FORUM_TRACKED_CHANGE_EVENT, { detail: { count: next.length } }));
+    } catch {
+      // 忽略隐私模式或配额异常
+    }
+  }
+  return { tracked: !exists, items: next };
+}
+
+export function isSiteAuthorRole(role?: string | null, isAdminPost?: boolean): boolean {
+  return role === 'super_admin' || role === 'admin' || Boolean(isAdminPost);
+}
+
+export function isPostOpAuthor(
+  thread: { user_id?: number | null },
+  post: { floor: number; user_id?: number | null },
+  isMainPost = false,
+): boolean {
+  return isMainPost || post.floor === 1 || Boolean(thread.user_id && post.user_id && thread.user_id === post.user_id);
+}
+
 const renderRoleBadge = (role?: string | null, isAdminPost?: boolean) => {
-  if (role === 'super_admin') {
-    return (
-      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/70">
-        博主
-      </span>
-    );
-  }
-  if (role === 'admin' || isAdminPost) {
-    return (
-      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-        管理员
-      </span>
-    );
-  }
-  return null;
+  if (!isSiteAuthorRole(role, isAdminPost)) return null;
+  const isSuper = role === 'super_admin';
+  return (
+    <span
+      data-badge="site-author"
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold border ${
+        isSuper
+          ? 'bg-amber-50/90 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70'
+          : 'bg-primary-50/90 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border-primary-200/80 dark:border-primary-800/70'
+      }`}
+    >
+      <ShieldCheck className="h-2.5 w-2.5 shrink-0" />
+      <span>站长 · Author</span>
+    </span>
+  );
 };
 
-interface ForumPollOption {
+export interface ForumPollOption {
   index: number;
   label: string;
   votes: number;
   percent: number;
 }
 
-interface ForumPollData {
+export interface ForumPollData {
   question: string;
   options: ForumPollOption[];
   total_votes: number;
   viewer_vote: number | null;
 }
 
-interface ForumThreadDetailV2 extends ForumThreadDetail {
+export interface ForumThreadDetailV2 extends ForumThreadDetail {
   ref_type?: 'article' | 'hotspot' | null;
   ref_id?: number | null;
   ref_title?: string | null;
   thread_kind?: string | null;
   poll?: ForumPollData | null;
+}
+
+export function getLeadingPollSummary(poll?: ForumPollData | null): string | null {
+  if (!poll || !Array.isArray(poll.options) || poll.options.length === 0) return null;
+  if (poll.total_votes > 0) {
+    const sorted = [...poll.options].sort((a, b) => b.votes - a.votes || b.percent - a.percent);
+    const leader = sorted[0];
+    return `投票领先：${leader.label}（${leader.percent.toFixed(1)}%，${leader.votes}/${poll.total_votes} 票）`;
+  }
+  const labels = poll.options.slice(0, 4).map((o) => o.label).join(' / ');
+  return `路线投票「${poll.question}」：${labels}`;
+}
+
+export function buildForumSharePosterPayload(
+  thread: ForumThreadDetailV2,
+  firstPost: ForumPost | null,
+  canonicalUrl: string,
+) {
+  const leadingPoll = getLeadingPollSummary(thread.poll);
+  const cleanExcerpt = (firstPost?.content || '')
+    .replace(/```[\s\S]*?```/g, ' [代码片段] ')
+    .replace(/[#>*`_\[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+
+  const tags: string[] = [];
+  if (thread.thread_kind) tags.push(thread.thread_kind);
+  if (thread.category_name) tags.push(thread.category_name);
+  if (thread.is_solved) tags.push('已采纳最佳解答');
+  if (thread.poll && thread.poll.total_votes > 0) tags.push(`${thread.poll.total_votes}人已表态`);
+
+  const metrics: Array<{ label: string; value: string | number }> = [
+    { label: '回复', value: thread.reply_count },
+    { label: '点赞', value: thread.like_count ?? 0 },
+    { label: '浏览', value: thread.view_count },
+  ];
+  if (thread.poll) {
+    metrics.push({ label: '投票', value: thread.poll.total_votes });
+  }
+
+  return {
+    type: 'forum',
+    id: thread.id,
+    title: thread.title,
+    subtitle: leadingPoll || (thread.ref_title ? `关联原文：《${thread.ref_title}》` : cleanExcerpt),
+    quote: leadingPoll
+      ? cleanExcerpt
+        ? `${leadingPoll}\n${cleanExcerpt}`
+        : leadingPoll
+      : cleanExcerpt || `来自极客技术社区 · ${thread.category_name || '深度思辨'}`,
+    category: thread.thread_kind || thread.category_name || '极客思辨',
+    tags: tags.slice(0, 4),
+    url: canonicalUrl,
+    author: thread.author_display_name || thread.author_nickname,
+    publishedAt: formatDateTime(thread.created_at),
+    metrics,
+  };
+}
+
+export function buildForumCitationMarkdown(
+  thread: ForumThreadDetailV2,
+  canonicalUrl: string,
+): string {
+  const author = thread.author_display_name || thread.author_nickname;
+  const kindTag = thread.thread_kind ? `[${thread.thread_kind}] ` : '';
+  const leading = getLeadingPollSummary(thread.poll);
+  const lines = [
+    `> ${kindTag}[${thread.title}](${canonicalUrl}) — ${author} · DevLog 极客技术社区`,
+  ];
+  if (leading) {
+    lines.push(`> ${leading}`);
+  }
+  return lines.join('\n');
 }
 
 const THREAD_KIND_BADGE_MAP: Record<string, { cls: string; dot: string }> = {
@@ -205,6 +370,31 @@ const ForumThreadDetailPage: React.FC = () => {
   const [reportReason, setReportReason] = useState(REPORT_REASONS[0]);
   const [reportDesc, setReportDesc] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
+
+  // 本地关注追踪、引用导出与锚点高亮状态（所有 Hook 严格位于早返回之前）
+  const [isTracked, setIsTracked] = useState<boolean>(() => isThreadTrackedInStorage(threadId));
+  const [copiedCitation, setCopiedCitation] = useState(false);
+  const [highlightedPostId, setHighlightedPostId] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setIsTracked(isThreadTrackedInStorage(threadId));
+    const syncTracked = () => setIsTracked(isThreadTrackedInStorage(threadId));
+    window.addEventListener('storage', syncTracked);
+    window.addEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+    return () => {
+      window.removeEventListener('storage', syncTracked);
+      window.removeEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+    };
+  }, [threadId]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const fetchAll = useCallback(
     async (targetPage: number, silent = false) => {
@@ -648,8 +838,79 @@ const ForumThreadDetailPage: React.FC = () => {
     const el = document.getElementById(`post-${postId}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedPostId(postId);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedPostId((curr) => (curr === postId ? null : curr));
+      }, 2200);
     } else {
       showToast('目标楼层位于其他分页，请翻页查看', 'info');
+    }
+  };
+
+  const getCanonicalUrl = () => {
+    if (typeof window === 'undefined') return `/forum/threads/${threadId}`;
+    return `${window.location.origin}/forum/threads/${thread?.id ?? threadId}`;
+  };
+
+  const handleOpenSharePoster = () => {
+    if (!thread) return;
+    const payload = buildForumSharePosterPayload(thread, firstPost, getCanonicalUrl());
+    window.dispatchEvent(
+      new CustomEvent('devlog:open-share-poster', {
+        detail: payload,
+      }),
+    );
+  };
+
+  const handleToggleTrack = () => {
+    if (!thread) return;
+    const snapshot: TrackedForumThread = {
+      id: thread.id,
+      category_id: thread.category_id,
+      category_name: thread.category_name,
+      title: thread.title,
+      reply_count: thread.reply_count,
+      view_count: thread.view_count,
+      like_count: thread.like_count ?? 0,
+      is_solved: thread.is_solved,
+      is_pinned: thread.is_pinned,
+      is_featured: thread.is_featured,
+      is_locked: thread.is_locked,
+      thread_kind: thread.thread_kind,
+      has_poll: Boolean(thread.poll && thread.poll.options.length >= 2),
+      poll_total_votes: thread.poll?.total_votes ?? 0,
+      ref_type: thread.ref_type,
+      ref_id: thread.ref_id,
+      ref_title: thread.ref_title,
+      username: thread.username,
+      author_nickname: thread.author_nickname,
+      author_display_name: thread.author_display_name,
+      author_avatar: thread.author_avatar,
+      author_role: thread.author_role,
+      created_at: thread.created_at,
+      last_post_at: thread.last_post_at,
+      tracked_at: new Date().toISOString(),
+    };
+    const { tracked } = toggleTrackedThreadInStorage(snapshot);
+    setIsTracked(tracked);
+    showToast(
+      tracked ? '已加入「我追踪的议题」，可在社区主页一键筛选' : '已取消追踪此议题',
+      tracked ? 'success' : 'info',
+    );
+  };
+
+  const handleCopyCitation = async () => {
+    if (!thread) return;
+    const citation = buildForumCitationMarkdown(thread, getCanonicalUrl());
+    const ok = await copyToClipboard(citation);
+    if (ok) {
+      setCopiedCitation(true);
+      showToast('已复制 Markdown 引用（含议题链接与投票结论）', 'success');
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedCitation(false), 2000);
+    } else {
+      showToast('复制失败，请手动复制页面链接', 'error');
     }
   };
 
@@ -699,20 +960,22 @@ const ForumThreadDetailPage: React.FC = () => {
     const canEdit = isAdmin || isOwner;
     const canDelete = !isMainPost && (isAdmin || isOwner);
     const isEditing = editingPostId === p.id;
-    const isPostAuthorOp =
-      isMainPost || Boolean(thread.user_id && p.user_id && thread.user_id === p.user_id);
+    const isPostAuthorOp = isPostOpAuthor(thread, p, isMainPost);
     const parentPost = p.parent_id ? postsById.get(p.parent_id) : null;
+    const isHighlighted = highlightedPostId === p.id;
 
     return (
       <article
         key={p.id}
         id={`post-${p.id}`}
-        className={`rounded-xl border bg-white dark:bg-slate-900 p-5 sm:p-6 transition-colors motion-reduce:transition-none ${
-          isAccepted
-            ? 'border-emerald-300 dark:border-emerald-700/80 ring-1 ring-emerald-500/20'
-            : p.is_hidden
-              ? 'border-amber-300/80 dark:border-amber-800/70 opacity-85'
-              : 'border-slate-200/80 dark:border-slate-800'
+        className={`rounded-xl border bg-white dark:bg-slate-900 p-5 sm:p-6 transition-all motion-reduce:transition-none ${
+          isHighlighted
+            ? 'border-emerald-500 dark:border-emerald-400 ring-2 ring-emerald-500/35 shadow-md'
+            : isAccepted
+              ? 'border-emerald-300 dark:border-emerald-700/80 ring-1 ring-emerald-500/20'
+              : p.is_hidden
+                ? 'border-amber-300/80 dark:border-amber-800/70 opacity-85'
+                : 'border-slate-200/80 dark:border-slate-800'
         }`}
       >
         {/* Accepted header strip */}
@@ -751,8 +1014,11 @@ const ForumThreadDetailPage: React.FC = () => {
                   </span>
                 )}
                 {isPostAuthorOp && (
-                  <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-                    楼主
+                  <span
+                    data-badge="op"
+                    className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold font-mono tracking-tight bg-indigo-50/90 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/90 dark:border-indigo-800/70"
+                  >
+                    楼主 OP
                   </span>
                 )}
                 {renderRoleBadge(p.author_role, p.is_admin_post)}
@@ -881,7 +1147,7 @@ const ForumThreadDetailPage: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed">
+          <div className="prose prose-slate dark:prose-invert max-w-none text-sm leading-relaxed [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
             <Suspense
               fallback={
                 <div className="py-4 text-xs text-slate-400">正在渲染正文...</div>
@@ -890,6 +1156,7 @@ const ForumThreadDetailPage: React.FC = () => {
               <LazyMarkdownContent
                 allowHtml={false}
                 compact={!isMainPost}
+                allowCompactComponents
                 className="!max-w-none"
               >
                 {p.content}
@@ -1199,6 +1466,43 @@ const ForumThreadDetailPage: React.FC = () => {
 
                 <button
                   type="button"
+                  onClick={handleOpenSharePoster}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-600 dark:hover:text-amber-400 transition-colors motion-reduce:transition-none"
+                >
+                  <ImageIcon className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                  <span>🖼️ 生成思辨海报</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleToggleTrack}
+                  aria-pressed={isTracked}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    isTracked
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-700 dark:text-slate-200 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-600 dark:hover:text-amber-400'
+                  }`}
+                >
+                  <Star className={`h-3.5 w-3.5 ${isTracked ? 'fill-amber-500 text-amber-500' : 'text-amber-500'}`} />
+                  <span>{isTracked ? '已追踪议题' : '⭐ 追踪此议题'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCitation()}
+                  title="复制 Markdown 讨论引用（含链接与投票结论）"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors motion-reduce:transition-none"
+                >
+                  {copiedCitation ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  <span className="hidden sm:inline">{copiedCitation ? '已复制引用' : '复制引用'}</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleToggleThreadLike()}
                   disabled={likingThread}
                   aria-pressed={!!thread.viewer_liked}
@@ -1312,19 +1616,23 @@ const ForumThreadDetailPage: React.FC = () => {
           </header>
 
           {/* Accepted Best Answer Banner */}
-          {thread.is_solved && thread.accepted_post_id && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/30 px-4 py-3">
+          {Boolean(thread.accepted_post_id) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/35 px-4 py-3">
               <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-emerald-800 dark:text-emerald-200">
                 <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                <span>该问题已有被采纳为最佳回答的解决方案</span>
+                <span>该议题已有被采纳为最佳解答的权威方案</span>
               </div>
-              <button
-                type="button"
-                onClick={() => scrollToPost(thread.accepted_post_id!)}
-                className="inline-flex items-center gap-1 rounded-md border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-emerald-950/60 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-900/60 transition-colors motion-reduce:transition-none"
+              <a
+                href={`#post-${thread.accepted_post_id}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  scrollToPost(thread.accepted_post_id!);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-emerald-950/70 px-3 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/70 shadow-sm transition-colors motion-reduce:transition-none"
               >
-                跳转至最佳回答
-              </button>
+                <span>✅ 查看已采纳最佳解答 ↓</span>
+                <ArrowDown className="h-3.5 w-3.5 sr-only" aria-hidden="true" />
+              </a>
             </div>
           )}
 

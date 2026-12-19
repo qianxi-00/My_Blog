@@ -29,6 +29,7 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
   ThumbsUp,
   X,
   Zap,
@@ -162,22 +163,56 @@ const formatRelativeTime = (iso?: string | null): string => {
   });
 };
 
+const FORUM_TRACKED_STORAGE_KEY = 'devlog_forum_tracked_threads_v1';
+const FORUM_TRACKED_CHANGE_EVENT = 'devlog:forum-tracked-change';
+const MAX_TRACKED_THREADS = 100;
+
+interface TrackedForumThreadRecord extends ForumThreadV2 {
+  tracked_at: string;
+}
+
+const readTrackedThreads = (): TrackedForumThreadRecord[] => {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(FORUM_TRACKED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is TrackedForumThreadRecord =>
+        Boolean(item) && typeof item.id === 'number' && typeof item.title === 'string',
+    );
+  } catch {
+    return [];
+  }
+};
+
+const writeTrackedThreads = (items: TrackedForumThreadRecord[]): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(FORUM_TRACKED_STORAGE_KEY, JSON.stringify(items));
+    window.dispatchEvent(new CustomEvent(FORUM_TRACKED_CHANGE_EVENT, { detail: { count: items.length } }));
+  } catch {
+    // 忽略隐私模式或配额异常
+  }
+};
+
 const renderRoleBadge = (role?: string | null) => {
-  if (role === 'super_admin') {
-    return (
-      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/70">
-        博主
-      </span>
-    );
-  }
-  if (role === 'admin') {
-    return (
-      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
-        管理员
-      </span>
-    );
-  }
-  return null;
+  if (role !== 'super_admin' && role !== 'admin') return null;
+  const isSuper = role === 'super_admin';
+  return (
+    <span
+      data-badge="site-author"
+      className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold border ${
+        isSuper
+          ? 'bg-amber-50/90 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70'
+          : 'bg-primary-50/90 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border-primary-200/80 dark:border-primary-800/70'
+      }`}
+    >
+      <ShieldCheck className="h-2.5 w-2.5 shrink-0" />
+      <span>站长 · Author</span>
+    </span>
+  );
 };
 
 const renderKindBadge = (kind?: string | null, onClick?: () => void) => {
@@ -222,6 +257,9 @@ const ForumHome: React.FC = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
   const [likingIds, setLikingIds] = useState<Record<number, boolean>>({});
+  const [trackedThreads, setTrackedThreads] = useState<TrackedForumThreadRecord[]>(() =>
+    readTrackedThreads(),
+  );
 
   // URL 参数解析
   const categoryIdParam = searchParams.get('category_id');
@@ -233,6 +271,7 @@ const ForumHome: React.FC = () => {
   const sort: ForumV2Sort = normalizeSort(searchParams.get('sort'));
   const tagParam = (searchParams.get('tag') || '').trim();
   const featuredOnly = searchParams.get('featured') === '1';
+  const trackedOnly = searchParams.get('tracked') === '1';
   const refTypeParam =
     searchParams.get('ref_type') === 'article' || searchParams.get('ref_type') === 'hotspot'
       ? (searchParams.get('ref_type') as 'article' | 'hotspot')
@@ -256,6 +295,16 @@ const ForumHome: React.FC = () => {
   useEffect(() => {
     setQInput(searchQueryParam);
   }, [searchQueryParam]);
+
+  useEffect(() => {
+    const syncTracked = () => setTrackedThreads(readTrackedThreads());
+    window.addEventListener('storage', syncTracked);
+    window.addEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+    return () => {
+      window.removeEventListener('storage', syncTracked);
+      window.removeEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+    };
+  }, []);
 
   // 加载版块列表与社区脉搏指标
   useEffect(() => {
@@ -384,6 +433,67 @@ const ForumHome: React.FC = () => {
     });
   };
 
+  const toggleTrackedOnly = () => {
+    updateParams((next) => {
+      if (trackedOnly) next.delete('tracked');
+      else next.set('tracked', '1');
+      next.delete('page');
+    });
+  };
+
+  const trackedIdSet = useMemo(
+    () => new Set(trackedThreads.map((item) => item.id)),
+    [trackedThreads],
+  );
+
+  const handleTrackToggle = (e: React.MouseEvent, thread: ForumThreadV2) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const exists = trackedIdSet.has(thread.id);
+    const next: TrackedForumThreadRecord[] = exists
+      ? trackedThreads.filter((item) => item.id !== thread.id)
+      : [
+          { ...thread, tracked_at: new Date().toISOString() },
+          ...trackedThreads.filter((item) => item.id !== thread.id),
+        ].slice(0, MAX_TRACKED_THREADS);
+    setTrackedThreads(next);
+    writeTrackedThreads(next);
+    showToast(exists ? '已取消追踪此议题' : '已加入「⭐ 我追踪的议题」', exists ? 'info' : 'success');
+  };
+
+  const displayedThreads = useMemo(() => {
+    if (!trackedOnly) return threads;
+    const liveMap = new Map<number, ForumThreadV2>();
+    threads.forEach((t) => liveMap.set(t.id, t));
+
+    const kw = searchQueryParam.toLowerCase();
+    return trackedThreads
+      .map((snap) => liveMap.get(snap.id) || snap)
+      .filter((t) => {
+        if (selectedCategoryId && t.category_id !== selectedCategoryId) return false;
+        if (tagParam && t.thread_kind !== tagParam) return false;
+        if (featuredOnly && !t.is_featured) return false;
+        if (refTypeParam && refIdParam && (t.ref_type !== refTypeParam || t.ref_id !== refIdParam)) {
+          return false;
+        }
+        if (kw) {
+          const hay = `${t.title} ${t.ref_title || ''} ${t.category_name || ''}`.toLowerCase();
+          if (!hay.includes(kw)) return false;
+        }
+        return true;
+      });
+  }, [
+    trackedOnly,
+    threads,
+    trackedThreads,
+    selectedCategoryId,
+    tagParam,
+    featuredOnly,
+    refTypeParam,
+    refIdParam,
+    searchQueryParam,
+  ]);
+
   const clearRefFilter = () => {
     updateParams((next) => {
       next.delete('ref_type');
@@ -459,7 +569,7 @@ const ForumHome: React.FC = () => {
   }, [selectedCategoryId, tagParam, refTypeParam, refIdParam]);
 
   const hasActiveFilters = Boolean(
-    searchQueryParam || tagParam || selectedCategoryId || featuredOnly || refTypeParam,
+    searchQueryParam || tagParam || selectedCategoryId || featuredOnly || trackedOnly || refTypeParam,
   );
 
   return (
@@ -472,7 +582,7 @@ const ForumHome: React.FC = () => {
               极客技术社区
             </h1>
             <span className="inline-flex items-center gap-1 rounded-md border border-primary-200/80 dark:border-primary-800/70 bg-primary-50/70 dark:bg-primary-950/50 px-2 py-0.5 text-[11px] font-mono text-primary-700 dark:text-primary-300">
-              2.0 · Stance Polls
+              3.0 · Stance Polls
             </span>
           </div>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
@@ -813,23 +923,42 @@ const ForumHome: React.FC = () => {
                   <Sparkles className="h-3 w-3" />
                   仅看精华
                 </button>
+                <button
+                  type="button"
+                  onClick={toggleTrackedOnly}
+                  aria-pressed={trackedOnly}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    trackedOnly
+                      ? 'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-700 dark:hover:text-amber-300'
+                  }`}
+                >
+                  <Star className={`h-3 w-3 ${trackedOnly ? 'fill-amber-500 text-amber-500' : 'text-amber-500'}`} />
+                  <span>⭐ 我追踪的议题</span>
+                  {trackedThreads.length > 0 && (
+                    <span className="font-mono text-[10px] tabular-nums opacity-80">
+                      {trackedThreads.length}
+                    </span>
+                  )}
+                </button>
               </div>
 
               <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                共 {total} 条
+                共 {trackedOnly ? displayedThreads.length : total} 条
               </span>
             </div>
           </div>
 
           {/* Thread stream */}
-          {loading ? (
+          {loading && !trackedOnly ? (
             <ListSkeleton rows={5} />
-          ) : threads.length > 0 ? (
+          ) : displayedThreads.length > 0 ? (
             <div className="space-y-2.5">
-              {threads.map((t) => {
+              {displayedThreads.map((t) => {
                 const authorName = t.author_display_name || t.author_nickname;
                 const activityTime = formatRelativeTime(t.last_post_at || t.created_at);
                 const isLiking = !!likingIds[t.id];
+                const isTracked = trackedIdSet.has(t.id);
                 const refLink =
                   t.ref_type && t.ref_id
                     ? t.ref_type === 'article'
@@ -945,6 +1074,22 @@ const ForumHome: React.FC = () => {
                       <div className="flex items-center gap-2 sm:gap-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
                         <button
                           type="button"
+                          onClick={(e) => handleTrackToggle(e, t)}
+                          aria-label={isTracked ? '取消追踪议题' : '追踪此议题'}
+                          aria-pressed={isTracked}
+                          title={isTracked ? '取消追踪' : '追踪此议题'}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-sans transition-colors motion-reduce:transition-none ${
+                            isTracked
+                              ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-500 dark:text-slate-400 hover:border-amber-300 dark:hover:border-amber-700 hover:text-amber-600 dark:hover:text-amber-400'
+                          }`}
+                        >
+                          <Star className={`h-3.5 w-3.5 ${isTracked ? 'fill-amber-500 text-amber-500' : ''}`} />
+                          <span className="hidden sm:inline">{isTracked ? '已追踪' : '追踪'}</span>
+                        </button>
+
+                        <button
+                          type="button"
                           onClick={(e) => handleLikeToggle(e, t)}
                           disabled={isLiking}
                           aria-label={t.viewer_liked ? '取消点赞' : '点赞主题'}
@@ -987,12 +1132,14 @@ const ForumHome: React.FC = () => {
                 <MessageCircle className="h-5 w-5" />
               </div>
               <h2 className="mt-4 text-base font-semibold text-slate-900 dark:text-slate-100">
-                当前筛选下暂无讨论
+                {trackedOnly ? '暂未追踪任何讨论议题' : '当前筛选下暂无讨论'}
               </h2>
               <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                {hasActiveFilters
-                  ? '试试切换筛选条件，或者直接发起一个新的技术议题。'
-                  : '社区刚刚启程，欢迎发起第一个技术思辨话题。'}
+                {trackedOnly
+                  ? '点击任意讨论帖的「⭐ 追踪」或详情页顶栏的「⭐ 追踪此议题」，即可随时回看进展。'
+                  : hasActiveFilters
+                    ? '试试切换筛选条件，或者直接发起一个新的技术议题。'
+                    : '社区刚刚启程，欢迎发起第一个技术思辨话题。'}
               </p>
               <div className="mt-5 flex items-center justify-center gap-2.5">
                 {hasActiveFilters && (
@@ -1016,7 +1163,7 @@ const ForumHome: React.FC = () => {
           )}
 
           {/* Pagination */}
-          {totalPages > 1 && (
+          {!trackedOnly && totalPages > 1 && (
             <nav
               aria-label="分页导航"
               className="flex flex-wrap items-center justify-center gap-1.5 pt-4"
