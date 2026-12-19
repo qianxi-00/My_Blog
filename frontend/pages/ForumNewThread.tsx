@@ -6,15 +6,25 @@
  * - Markdown 分屏实时预览编辑器（编辑 / 分屏实时预览 / 纯预览 + 工具栏 + 截图粘贴上传）
  * - 一键开启「📊 附加技术路线投票」（2~5 个技术路线选项 + 快捷示例填充）
  */
-import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
   Bold,
   BookOpen,
   Check,
+  CheckCircle2,
   Code,
   Code2,
   Columns2,
@@ -29,9 +39,12 @@ import {
   PencilLine,
   Plus,
   Quote,
+  RotateCcw,
   Send,
   Sparkles,
+  Table2,
   Trash2,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -43,6 +56,357 @@ import { useToast } from '../components/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { invalidateCache } from '../utils/swrCache';
+import {
+  analyzeWritingQuality,
+  detectTabularData,
+  insertSnippetAtSelection,
+  tabularToMarkdownTable,
+} from '../utils/editorHelpers';
+
+export interface ForumMarkdownHealStats {
+  totalFixes: number;
+  unclosedCodeFenceFixed: number;
+  unclosedMathFixed: number;
+  tableSeparatorFixed: number;
+  blankLinesFixed: number;
+}
+
+export interface ForumMarkdownHealResult {
+  healed: string;
+  changed: boolean;
+  stats: ForumMarkdownHealStats;
+}
+
+export interface ForumMarkdownHealth {
+  unclosedCodeFenceCount: number;
+  unclosedMathCount: number;
+  misalignedTableCount: number;
+  excessBlankLineCount: number;
+  structuralIssueCount: number;
+  totalFixableCount: number;
+  isHealthy: boolean;
+  wordCount: number;
+  readingMinutes: number;
+}
+
+function splitForumPipeRow(line: string): string[] {
+  let trimmed = line.trim();
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const cells: string[] = [];
+  let cur = '';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+      cur += '\\|';
+      i += 1;
+      continue;
+    }
+    if (trimmed[i] === '|') {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += trimmed[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseForumTableSeparator(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return null;
+  const cells = splitForumPipeRow(trimmed);
+  if (cells.length === 0) return null;
+  if (!cells.every((c) => /^:?-{1,}:?$/.test(c))) return null;
+  return cells;
+}
+
+function normalizeForumSepCell(cell: string): string {
+  const trimmed = cell.trim();
+  const left = trimmed.startsWith(':');
+  const right = trimmed.endsWith(':');
+  if (left && right) return ':---:';
+  if (left) return ':---';
+  if (right) return '---:';
+  return '---';
+}
+
+function countForumDoubleDollars(line: string): number {
+  const withoutInlineCode = line.replace(/`[^`]*`/g, ' ');
+  let count = 0;
+  for (let i = 0; i < withoutInlineCode.length - 1; i += 1) {
+    if (withoutInlineCode[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (withoutInlineCode[i] === '$' && withoutInlineCode[i + 1] === '$') {
+      count += 1;
+      i += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * 社区发帖台 0ms Markdown 结构自愈引擎（纯函数，自动跳过已闭合代码块内容）：
+ * 1) 安全闭合未闭合的代码块围栏（``` 或 ~~~）
+ * 2) 安全闭合代码块之外未闭合的块级 $$ 公式
+ * 3) 对齐 GFM 管道表格分隔行列数偏差与短横线
+ * 4) 收敛代码块之外连续 3+ 换行为标准双换行
+ */
+export function healForumMarkdown(markdown: string): ForumMarkdownHealResult {
+  const emptyStats: ForumMarkdownHealStats = {
+    totalFixes: 0,
+    unclosedCodeFenceFixed: 0,
+    unclosedMathFixed: 0,
+    tableSeparatorFixed: 0,
+    blankLinesFixed: 0,
+  };
+  if (!markdown) {
+    return { healed: markdown || '', changed: false, stats: emptyStats };
+  }
+
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const rawLines = normalized.split('\n');
+
+  let unclosedCodeFenceFixed = 0;
+  let unclosedMathFixed = 0;
+  let tableSeparatorFixed = 0;
+  let blankLinesFixed = 0;
+
+  // Stage 1: Close unclosed block $$ formulas & unclosed fenced code blocks
+  const stage1: string[] = [];
+  let fenceChar = '';
+  let fenceLen = 0;
+  let fenceOpenIdx = -1;
+  let lastFenceNonEmptyIdx = -1;
+  let mathOpen = false;
+  let mathOpenIdx = -1;
+  let lastMathNonEmptyIdx = -1;
+
+  const closeOpenMath = () => {
+    if (!mathOpen || mathOpenIdx < 0) return;
+    const opener = stage1[mathOpenIdx] || '';
+    if (lastMathNonEmptyIdx === mathOpenIdx && opener.trim() !== '$$') {
+      stage1[mathOpenIdx] = `${opener.replace(/\s+$/, '')} $$`;
+    } else {
+      const insertPos = Math.max(mathOpenIdx, lastMathNonEmptyIdx) + 1;
+      stage1.splice(insertPos, 0, '$$');
+    }
+    unclosedMathFixed += 1;
+    mathOpen = false;
+    mathOpenIdx = -1;
+    lastMathNonEmptyIdx = -1;
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    if (!fenceChar) {
+      const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+      if (openFence) {
+        if (mathOpen) closeOpenMath();
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        stage1.push(line);
+        fenceOpenIdx = stage1.length - 1;
+        lastFenceNonEmptyIdx = stage1.length - 1;
+        continue;
+      }
+    } else {
+      stage1.push(line);
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = '';
+        fenceLen = 0;
+        fenceOpenIdx = -1;
+        lastFenceNonEmptyIdx = -1;
+      } else if (line.trim().length > 0) {
+        lastFenceNonEmptyIdx = stage1.length - 1;
+      }
+      continue;
+    }
+
+    if (mathOpen && /^\s*#{1,6}\s+/.test(line)) {
+      closeOpenMath();
+    }
+
+    const dd = countForumDoubleDollars(line);
+    stage1.push(line);
+    if (dd % 2 === 1) {
+      if (!mathOpen) {
+        mathOpen = true;
+        mathOpenIdx = stage1.length - 1;
+        lastMathNonEmptyIdx = stage1.length - 1;
+      } else {
+        mathOpen = false;
+        mathOpenIdx = -1;
+        lastMathNonEmptyIdx = -1;
+      }
+    } else if (mathOpen && line.trim().length > 0) {
+      lastMathNonEmptyIdx = stage1.length - 1;
+    }
+  }
+
+  if (fenceChar && fenceOpenIdx >= 0) {
+    const insertPos = Math.max(fenceOpenIdx, lastFenceNonEmptyIdx) + 1;
+    stage1.splice(insertPos, 0, fenceChar.repeat(fenceLen));
+    unclosedCodeFenceFixed += 1;
+  }
+  if (mathOpen) {
+    closeOpenMath();
+  }
+
+  // Stage 2: Align GFM pipe table separator columns outside fenced code blocks & math blocks
+  const stage2: string[] = [];
+  fenceChar = '';
+  fenceLen = 0;
+  let inMathBlock = false;
+
+  for (let i = 0; i < stage1.length; i += 1) {
+    const line = stage1[i];
+    if (!fenceChar) {
+      const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+      if (openFence) {
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        stage2.push(line);
+        continue;
+      }
+    } else {
+      stage2.push(line);
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    const dd = countForumDoubleDollars(line);
+    if (inMathBlock) {
+      stage2.push(line);
+      if (dd % 2 === 1) inMathBlock = false;
+      continue;
+    }
+    if (dd % 2 === 1) {
+      stage2.push(line);
+      inMathBlock = true;
+      continue;
+    }
+
+    const isHeadingOrQuote = /^\s*(?:#{1,6}\s+|>)/.test(line);
+    if (!isHeadingOrQuote && line.includes('|') && i + 1 < stage1.length) {
+      const headerCells = splitForumPipeRow(line);
+      const sepCells = headerCells.length >= 2 ? parseForumTableSeparator(stage1[i + 1]) : null;
+      if (sepCells) {
+        stage2.push(line);
+        const hasShortDashes = sepCells.some((c) => (c.match(/-/g) || []).length < 3);
+        if (sepCells.length !== headerCells.length || hasShortDashes) {
+          const aligned = Array.from({ length: headerCells.length }, (_, idx) =>
+            idx < sepCells.length ? normalizeForumSepCell(sepCells[idx]) : '---',
+          );
+          stage2.push(`| ${aligned.join(' | ')} |`);
+          tableSeparatorFixed += 1;
+        } else {
+          stage2.push(stage1[i + 1]);
+        }
+        i += 1;
+        continue;
+      }
+    }
+
+    stage2.push(line);
+  }
+
+  // Stage 3: Collapse 3+ consecutive newlines outside fenced code blocks
+  const stage3: string[] = [];
+  fenceChar = '';
+  fenceLen = 0;
+  let blankRun = 0;
+
+  for (let i = 0; i < stage2.length; i += 1) {
+    const line = stage2[i];
+    if (!fenceChar) {
+      const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+      if (openFence) {
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        blankRun = 0;
+        stage3.push(line);
+        continue;
+      }
+    } else {
+      blankRun = 0;
+      stage3.push(line);
+      const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(line)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (line.trim() === '') {
+      blankRun += 1;
+      if (blankRun === 1) {
+        stage3.push('');
+      } else if (blankRun === 2) {
+        blankLinesFixed += 1;
+      }
+    } else {
+      blankRun = 0;
+      stage3.push(line);
+    }
+  }
+
+  const totalFixes =
+    unclosedCodeFenceFixed + unclosedMathFixed + tableSeparatorFixed + blankLinesFixed;
+  if (totalFixes === 0) {
+    return { healed: markdown, changed: false, stats: emptyStats };
+  }
+
+  const healed = stage3.join('\n');
+  return {
+    healed,
+    changed: healed !== normalized,
+    stats: {
+      totalFixes,
+      unclosedCodeFenceFixed,
+      unclosedMathFixed,
+      tableSeparatorFixed,
+      blankLinesFixed,
+    },
+  };
+}
+
+export function inspectForumMarkdownHealth(markdown: string): ForumMarkdownHealth {
+  const { stats } = healForumMarkdown(markdown);
+  const quality = analyzeWritingQuality(markdown);
+  const structuralIssueCount =
+    stats.unclosedCodeFenceFixed + stats.unclosedMathFixed + stats.tableSeparatorFixed;
+  return {
+    unclosedCodeFenceCount: stats.unclosedCodeFenceFixed,
+    unclosedMathCount: stats.unclosedMathFixed,
+    misalignedTableCount: stats.tableSeparatorFixed,
+    excessBlankLineCount: stats.blankLinesFixed,
+    structuralIssueCount,
+    totalFixableCount: stats.totalFixes,
+    isHealthy: structuralIssueCount === 0,
+    wordCount: quality.nonWhitespaceChars,
+    readingMinutes: quality.readingMinutes,
+  };
+}
+
+function formatForumHealToast(stats: ForumMarkdownHealStats): string {
+  const parts: string[] = [];
+  if (stats.unclosedCodeFenceFixed > 0) parts.push(`代码块闭合 ${stats.unclosedCodeFenceFixed} 处`);
+  if (stats.unclosedMathFixed > 0) parts.push(`公式闭合 ${stats.unclosedMathFixed} 处`);
+  if (stats.tableSeparatorFixed > 0) parts.push(`表格对齐 ${stats.tableSeparatorFixed} 处`);
+  if (stats.blankLinesFixed > 0) parts.push(`冗余空行 ${stats.blankLinesFixed} 处`);
+  return `已自愈 ${stats.totalFixes} 处结构与排版瑕疵（${parts.join(' · ')}），可随时撤销`;
+}
 
 const LazyMarkdownContent = React.lazy(() => import('../components/MarkdownContent'));
 
@@ -257,8 +621,20 @@ const ForumNewThread: React.FC = () => {
     typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'split' : 'edit',
   );
   const [uploadingImg, setUploadingImg] = useState(false);
+  const [autoConvertTsv, setAutoConvertTsv] = useState(true);
+  const [showTableConverter, setShowTableConverter] = useState(false);
+  const [rawTableInput, setRawTableInput] = useState('');
+  const [lastPreHealContent, setLastPreHealContent] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 0ms Markdown 结构健康检查与 TSV/CSV 识别（延迟内容避免打字掉帧）
+  const deferredContent = useDeferredValue(content);
+  const markdownHealth = useMemo(
+    () => inspectForumMarkdownHealth(deferredContent),
+    [deferredContent],
+  );
+  const detectedTableKind = useMemo(() => detectTabularData(rawTableInput), [rawTableInput]);
 
   // 技术路线投票构建器
   const [pollEnabled, setPollEnabled] = useState(false);
@@ -414,21 +790,109 @@ const ForumNewThread: React.FC = () => {
     }
   };
 
+  const applyInsertedSnippet = useCallback(
+    (next: { value: string; selectionStart: number; selectionEnd: number }) => {
+      const clamped = next.value.slice(0, MAX_CONTENT_LEN);
+      setContent(clamped);
+      const start = Math.min(next.selectionStart, clamped.length);
+      const end = Math.min(next.selectionEnd, clamped.length);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(start, end);
+      });
+    },
+    [],
+  );
+
+  const handleSmartTableButton = useCallback(() => {
+    if (submitting) return;
+    const el = textareaRef.current;
+    if (el && el.selectionStart !== el.selectionEnd) {
+      const selected = content.slice(el.selectionStart, el.selectionEnd);
+      const converted = tabularToMarkdownTable(selected);
+      if (converted) {
+        if (viewMode === 'preview') setViewMode('edit');
+        applyInsertedSnippet(
+          insertSnippetAtSelection(content, el.selectionStart, el.selectionEnd, converted, true),
+        );
+        showToast('已将选中实验数据转换为对齐 GFM 表格', 'success');
+        return;
+      }
+    }
+    setShowTableConverter((prev) => !prev);
+  }, [applyInsertedSnippet, content, showToast, submitting, viewMode]);
+
+  const handleConvertRawTable = useCallback(() => {
+    const converted = tabularToMarkdownTable(rawTableInput);
+    if (!converted) {
+      showToast('未识别到有效 TSV/CSV 表格（需至少 2 行 2 列）', 'error');
+      return;
+    }
+    if (viewMode === 'preview') setViewMode('edit');
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? content.length;
+    const end = el?.selectionEnd ?? content.length;
+    applyInsertedSnippet(insertSnippetAtSelection(content, start, end, converted, true));
+    setRawTableInput('');
+    setShowTableConverter(false);
+    showToast('已生成对齐 GFM Markdown 表格', 'success');
+  }, [applyInsertedSnippet, content, rawTableInput, showToast, viewMode]);
+
+  const handleSelfHealMarkdown = useCallback(() => {
+    if (submitting) return;
+    if (!content.trim()) {
+      showToast('请先输入正文内容再执行排版自愈', 'info');
+      return;
+    }
+    const result = healForumMarkdown(content);
+    if (!result.changed || result.stats.totalFixes === 0) {
+      showToast('当前正文代码块、公式与表格结构已健康，无需自愈', 'info');
+      return;
+    }
+    setLastPreHealContent(content);
+    setContent(result.healed.slice(0, MAX_CONTENT_LEN));
+    showToast(formatForumHealToast(result.stats), 'success');
+  }, [content, showToast, submitting]);
+
+  const handleUndoSelfHeal = useCallback(() => {
+    if (lastPreHealContent === null) return;
+    setContent(lastPreHealContent);
+    setLastPreHealContent(null);
+    showToast('已撤销最近一次排版自愈', 'info');
+  }, [lastPreHealContent, showToast]);
+
   const handlePaste: React.ClipboardEventHandler<HTMLTextAreaElement> = (e) => {
-    if (!isAuthenticated || submitting || uploadingImg) return;
-    const items = e.clipboardData?.items;
-    if (!items) return;
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          void handleImageFile(file);
-          return;
+    if (submitting) return;
+    if (isAuthenticated && !uploadingImg) {
+      const items = e.clipboardData?.items;
+      if (items) {
+        for (let i = 0; i < items.length; i += 1) {
+          const item = items[i];
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void handleImageFile(file);
+              return;
+            }
+          }
         }
       }
     }
+
+    if (!autoConvertTsv) return;
+    const pasted = e.clipboardData?.getData('text/plain');
+    if (!pasted || detectTabularData(pasted) !== 'tsv') return;
+    const mdTable = tabularToMarkdownTable(pasted, { delimiter: '\t' });
+    if (!mdTable) return;
+    e.preventDefault();
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? content.length;
+    const end = el.selectionEnd ?? content.length;
+    applyInsertedSnippet(insertSnippetAtSelection(content, start, end, mdTable, true));
+    showToast('已自动将 Excel/TSV 实验数据转为 GFM Markdown 表格', 'success');
   };
 
   const handleApplyPollPreset = () => {
@@ -1073,8 +1537,98 @@ const ForumNewThread: React.FC = () => {
                     if (file) void handleImageFile(file);
                   }}
                 />
+                <span aria-hidden="true" className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-800" />
+                <button
+                  type="button"
+                  data-testid="forum-table-converter-btn"
+                  disabled={submitting}
+                  onClick={handleSmartTableButton}
+                  title="选中或粘贴 Excel / TSV / CSV 实验数据，一键转为标准 GFM 管道表格"
+                  className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border transition-colors ${
+                    showTableConverter
+                      ? 'bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border-primary-300 dark:border-primary-500/40'
+                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200/90 dark:border-slate-700 hover:border-primary-400'
+                  }`}
+                >
+                  <Table2 className="h-3 w-3 text-primary-500" />
+                  <span>📊 格式化粘贴表格</span>
+                </button>
+                <label
+                  className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none"
+                  title="开启后直接粘贴 Excel/TSV 制表符数据将自动转为标准 GFM 表格"
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoConvertTsv}
+                    onChange={(e) => setAutoConvertTsv(e.target.checked)}
+                    className="h-3 w-3 rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                  />
+                  <span>自动粘表</span>
+                </label>
+                <button
+                  type="button"
+                  data-testid="forum-toolbar-heal-btn"
+                  disabled={submitting}
+                  onClick={handleSelfHealMarkdown}
+                  title="跳过已闭合代码块，一键补齐未闭合代码块/$$公式、对齐 GFM 表格分隔行并收敛多余空行"
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white transition-colors"
+                >
+                  <Wand2 className="h-3 w-3" />
+                  <span>排版自愈</span>
+                  {markdownHealth.totalFixableCount > 0 && (
+                    <span className="px-1 rounded bg-white/20 text-[10px] tabular-nums">
+                      {markdownHealth.totalFixableCount}
+                    </span>
+                  )}
+                </button>
               </div>
             </div>
+
+            {/* Excel / TSV / CSV Table Converter Drawer */}
+            {showTableConverter && (
+              <div
+                data-testid="forum-table-converter-drawer"
+                className="px-3.5 py-3 bg-primary-50/50 dark:bg-primary-950/20 border-b border-primary-200/70 dark:border-primary-800/40 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-200">
+                    粘贴 Excel / TSV / CSV 实验数据，一键转为标准对齐 GFM 管道表格
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowTableConverter(false)}
+                    aria-label="关闭表格转换面板"
+                    className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <textarea
+                  data-testid="forum-raw-table-input"
+                  value={rawTableInput}
+                  onChange={(e) => setRawTableInput(e.target.value)}
+                  rows={4}
+                  placeholder={'Model\tTTFT(ms)\tThroughput(tok/s)\nBaseline\t142.5\t68.4\nOurs\t48.2\t196.0'}
+                  className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-primary-500"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {detectedTableKind
+                      ? `已识别为 ${detectedTableKind.toUpperCase()} 表格数据`
+                      : '支持 Excel/Sheets 直接复制的制表符 TSV 或标准逗号 CSV'}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="forum-convert-table-btn"
+                    onClick={handleConvertRawTable}
+                    disabled={!rawTableInput.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-primary-600 hover:bg-primary-700 disabled:opacity-40 text-white font-medium transition-colors"
+                  >
+                    转换并插入表格
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Editor / Split / Preview Panes */}
             <div
@@ -1107,7 +1661,7 @@ const ForumNewThread: React.FC = () => {
                       Live Preview
                     </div>
                   )}
-                  {content.trim() ? (
+                  {deferredContent.trim() ? (
                     <Suspense
                       fallback={
                         <div className="flex items-center gap-2 py-8 justify-center text-xs text-slate-400">
@@ -1118,7 +1672,7 @@ const ForumNewThread: React.FC = () => {
                     >
                       <article className="prose prose-slate dark:prose-invert max-w-none text-sm [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
                         <LazyMarkdownContent allowHtml={false} className="!max-w-none">
-                          {content}
+                          {deferredContent}
                         </LazyMarkdownContent>
                       </article>
                     </Suspense>
@@ -1131,15 +1685,119 @@ const ForumNewThread: React.FC = () => {
               )}
             </div>
 
-            {/* Footer status strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-200/70 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-950/50 text-[11px] text-slate-500 dark:text-slate-400">
-              <span>
-                Markdown 渲染默认禁用原始 HTML
-                {isAuthenticated ? ' · 支持粘贴截图上传' : ''}
-              </span>
-              <span className="font-mono tabular-nums">
-                {content.length.toLocaleString()} / {MAX_CONTENT_LEN.toLocaleString()}
-              </span>
+            {/* Real-Time Markdown Structure Health HUD + Footer Status Strip */}
+            <div
+              data-testid="forum-markdown-health-hud"
+              className="border-t border-slate-200/70 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-950/55 px-3.5 py-2 space-y-1.5 text-[11px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {!deferredContent.trim() ? (
+                    <span
+                      data-testid="forum-health-status"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 font-medium"
+                    >
+                      <CheckCircle2 className="h-3 w-3 text-slate-400" />
+                      Markdown 结构体检就绪
+                    </span>
+                  ) : markdownHealth.isHealthy ? (
+                    <span
+                      data-testid="forum-health-status"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-medium"
+                    >
+                      <CheckCircle2 className="h-3 w-3" />
+                      Markdown 结构健康
+                    </span>
+                  ) : (
+                    <span
+                      data-testid="forum-health-status"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium tabular-nums"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      发现 {markdownHealth.structuralIssueCount} 处结构告警
+                    </span>
+                  )}
+
+                  {markdownHealth.unclosedCodeFenceCount > 0 && (
+                    <span
+                      data-testid="forum-unclosed-fence-alert"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium tabular-nums"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      未闭合代码块 ({markdownHealth.unclosedCodeFenceCount})
+                    </span>
+                  )}
+                  {markdownHealth.unclosedMathCount > 0 && (
+                    <span
+                      data-testid="forum-unclosed-math-alert"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium tabular-nums"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      未闭合 $$ ({markdownHealth.unclosedMathCount})
+                    </span>
+                  )}
+                  {markdownHealth.misalignedTableCount > 0 && (
+                    <span
+                      data-testid="forum-table-mismatch-alert"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 font-medium tabular-nums"
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      表格列错位 ({markdownHealth.misalignedTableCount})
+                    </span>
+                  )}
+                  {markdownHealth.excessBlankLineCount > 0 && (
+                    <span
+                      data-testid="forum-blank-lines-alert"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 font-medium tabular-nums"
+                    >
+                      冗余空行 ({markdownHealth.excessBlankLineCount})
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span
+                    data-testid="forum-reading-stats"
+                    className="text-slate-500 dark:text-slate-400 tabular-nums"
+                  >
+                    预计阅读 <strong className="text-slate-700 dark:text-slate-200">{markdownHealth.wordCount.toLocaleString()}</strong> 字 · 约{' '}
+                    <strong className="text-slate-700 dark:text-slate-200">{markdownHealth.readingMinutes}</strong> 分钟
+                  </span>
+                  {markdownHealth.totalFixableCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="forum-self-heal-btn"
+                      disabled={submitting}
+                      onClick={handleSelfHealMarkdown}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-primary-600 hover:bg-primary-700 text-white font-medium transition-colors"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      一键自愈 ({markdownHealth.totalFixableCount})
+                    </button>
+                  )}
+                  {lastPreHealContent !== null && (
+                    <button
+                      type="button"
+                      data-testid="forum-undo-heal-btn"
+                      onClick={handleUndoSelfHeal}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-amber-400 font-medium transition-colors"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      撤销自愈
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+                <span>
+                  Markdown 渲染默认禁用原始 HTML · 支持粘贴 Excel/TSV 自动转 GFM 表格
+                  {isAuthenticated ? ' · 支持粘贴截图上传' : ''}
+                </span>
+                <span className="font-mono tabular-nums">
+                  {content.length.toLocaleString()} / {MAX_CONTENT_LEN.toLocaleString()}
+                </span>
+              </div>
             </div>
           </div>
         </div>
