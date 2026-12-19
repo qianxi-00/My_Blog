@@ -9,12 +9,14 @@ import {
   Code2,
   Compass,
   Copy,
+  Download,
   ExternalLink,
   FileText,
   FlaskConical,
   GraduationCap,
   Layers,
   Microscope,
+  Pin,
   Plus,
   RefreshCw,
   Scale,
@@ -52,6 +54,12 @@ import {
   pointsToSvgString,
   serializeCompareIdsParam,
 } from '../utils/comparePresets';
+import {
+  buildCompareLatexBooktabs,
+  downloadCompareMarkdownReport,
+  pinCompareToWorkspaceMemo,
+  type CompareExportInput,
+} from '../utils/academicExport';
 
 type ArenaMode = 'preset' | 'matrix';
 type CatalogKindFilter = 'all' | 'article' | 'curriculum' | 'hotspot';
@@ -518,6 +526,57 @@ const TechCompare: React.FC = () => {
     }
   };
 
+  const buildCurrentExportInput = (): CompareExportInput | null => {
+    if (mode === 'preset') {
+      return { mode: 'preset', preset: activePreset };
+    }
+    const items = matrixData?.items || [];
+    if (items.length === 0) return null;
+    return { mode: 'matrix', items, comparison: matrixData?.comparison };
+  };
+
+  const handleCopyLatexBooktabs = async () => {
+    const input = buildCurrentExportInput();
+    const tex = input ? buildCompareLatexBooktabs(input) : '';
+    if (!tex) {
+      showToast('请先选择至少 1 篇文章后再导出 LaTeX', 'info');
+      return;
+    }
+    const ok = await copyToClipboard(tex);
+    if (ok) {
+      setCopiedKey('latex');
+      showToast('已复制 Overleaf booktabs 三线表，可直接粘贴到论文 LaTeX 源码', 'success');
+      window.setTimeout(() => setCopiedKey(null), 1800);
+    } else {
+      showToast('复制失败，请检查浏览器剪贴板权限', 'error');
+    }
+  };
+
+  const handleDownloadMarkdownReport = () => {
+    const input = buildCurrentExportInput();
+    if (!input || !downloadCompareMarkdownReport(input)) {
+      showToast('请先选择至少 1 篇文章后再导出 .md 报告', 'info');
+      return;
+    }
+    showToast('已下载含选型结论摘要的 Markdown 对比报告 (.md)', 'success');
+  };
+
+  const handlePinToWorkspace = () => {
+    const input = buildCurrentExportInput();
+    if (!input) {
+      showToast('请先选择至少 1 篇文章后再存入备忘', 'info');
+      return;
+    }
+    const res = pinCompareToWorkspaceMemo(input);
+    if (res.status === 'duplicate') {
+      showToast('该对比备忘已存在于 /workspace 笔记仓，无需重复保存', 'info');
+    } else if (res.status === 'added') {
+      showToast('已钉入 /workspace 第二大脑备忘仓，可随时回顾或转为闪卡', 'success');
+    } else {
+      showToast('当前无可保存内容', 'info');
+    }
+  };
+
   const handleCopyShareLink = async () => {
     const query =
       mode === 'matrix' && idsQueryString
@@ -751,6 +810,37 @@ const TechCompare: React.FC = () => {
                       <Copy className="w-4 h-4" />
                     )}
                     <span>导出 Markdown</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyLatexBooktabs}
+                    data-compare-action="copy-latex"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70 transition-colors"
+                  >
+                    {copiedKey === 'latex' ? (
+                      <Check className="w-4 h-4 text-emerald-500" />
+                    ) : (
+                      <FileText className="w-4 h-4" />
+                    )}
+                    <span>📄 复制 LaTeX 三线表 (booktabs)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadMarkdownReport}
+                    data-compare-action="download-md"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>⬇ 导出对比 .md</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePinToWorkspace}
+                    data-compare-action="pin-workspace"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-950/70 transition-colors"
+                  >
+                    <Pin className="w-4 h-4" />
+                    <span>📌 存入 /workspace 备忘</span>
                   </button>
                   <button
                     type="button"
@@ -1268,6 +1358,37 @@ const TechCompare: React.FC = () => {
                     >
                       <Copy className="w-3.5 h-3.5" />
                       <span>导出 Markdown</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyLatexBooktabs}
+                      data-compare-action="copy-latex"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/70 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/70 dark:hover:bg-indigo-950/70"
+                    >
+                      {copiedKey === 'latex' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" />
+                      )}
+                      <span>📄 复制 LaTeX 三线表 (booktabs)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadMarkdownReport}
+                      data-compare-action="download-md"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>⬇ 导出对比 .md</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePinToWorkspace}
+                      data-compare-action="pin-workspace"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-950/70"
+                    >
+                      <Pin className="w-3.5 h-3.5" />
+                      <span>📌 存入 /workspace 备忘</span>
                     </button>
                     <button
                       type="button"
