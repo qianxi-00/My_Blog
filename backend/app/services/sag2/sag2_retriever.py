@@ -76,6 +76,14 @@ DEFAULT_TOP_K = 12
 # BM25 FTS5 column weights: (title_tok, heading_tok, body_tok)
 FTS_BM25_WEIGHTS = (2.0, 2.0, 1.0)
 
+# Deterministic document-type priority for equal-score tie-breaking (lower = higher priority)
+_DOC_TYPE_PRIORITY: Dict[str, int] = {
+    "article": 0,
+    "hotspot": 1,
+    "prompt": 2,
+    "forum": 3,
+}
+
 # ---------------------------------------------------------------------------
 # Stopwords & Modified Jieba + Tech-Phrase Preserver Tokenizer
 # ---------------------------------------------------------------------------
@@ -135,27 +143,35 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 
 # Compound technical token patterns (matched after NFKC + lowercase):
+# 0. arXiv colon identifiers: arxiv:2610.22588v2, arxiv:2610.22588
 # 1. Dotted acronyms: a.h.g., u.s.a., i.e.
-# 2. Language / operator forms: c++, g++, c#
-# 3. Hyphen/dot/underscore/plus compound tech tokens: kv-cache, deepseek-v4.1, json-rpc, flash-attention, qwen2.5-72b
+# 2. Language / operator forms with optional version suffix: c++, c++20, c++23, g++14
+# 3. Hyphen/dot/underscore/plus compound tech tokens: kv-cache, deepseek-v4.1, qwen3.8-235b, fp8-e4m3, bitnet-b1.58, sm-2
 # 4. Alphanumeric unit/model tokens: 10hz, 8bit, 32k, fp8, bf16, int4, v4
+_ARXIV_COLON_RE = re.compile(
+    r"(?<![a-z0-9])arxiv\s*:\s*(\d{4}\.\d{4,5}(?:v\d+)?)(?![a-z0-9])"
+)
+_ARXIV_ID_RE = re.compile(r"^\d{4}\.\d{4,5}(?:v\d+)?$")
+
 _COMPOUND_TECH_RE = re.compile(
     r"(?<![a-z0-9])("
     r"(?:[a-z]\.){2,}"
-    r"|[a-z]\+\+"
+    r"|[a-z][a-z0-9]*\+\+(?:[a-z0-9]+(?:[-_.][a-z0-9]+)*)?"
     r"|[a-z0-9]+(?:[-_.+][a-z0-9]+)+"
     r"|\d+(?:\.\d+)?[a-z]{1,8}"
     r"|[a-z]{1,6}\d+(?:\.\d+)?"
     r")(?![a-z0-9])"
 )
 
+_HYPHEN_GROUP_SPLIT_RE = re.compile(r"[-_+/]+")
 _SUBWORD_SPLIT_RE = re.compile(r"[-_.+/]+")
 _CLEAN_TOKEN_RE = re.compile(r"^[a-z0-9\u4e00-\u9fff][a-z0-9\u4e00-\u9fff\-_.+]*$")
-_HAS_ALNUM_OR_CJK_RE = re.compile(r"[a-z0-9\u4e00-\u9fff]")
+_HAS_ALNUM_OR_CJK_RE = re.compile(r"[a-zA-Z0-9\u4e00-\u9fff]")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
 _ASCII_ONLY_RE = re.compile(r"^[a-z0-9\-_.+]+$")
 _BARE_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)+$")
+_CTRL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff\"'(])|\n+")
 
 
@@ -187,18 +203,45 @@ def _is_valid_token(tok: str) -> bool:
             return False
         if tok.isdigit() and len(tok) < 4:
             return False
-        if _BARE_DECIMAL_RE.match(tok):
+        if _BARE_DECIMAL_RE.match(tok) and not _ARXIV_ID_RE.match(tok):
             return False
     return True
+
+
+def _emit_arxiv_tokens(arxiv_id: str, out: List[str], *, include_prefix: bool) -> None:
+    """Emit canonical tokens for arXiv IDs (e.g. `2610.22588v2` -> `arxiv`, `2610.22588v2`, `2610.22588`, ...)."""
+    emitted: set[str] = set()
+
+    def _add(tok: str) -> None:
+        if tok and tok not in emitted and _is_valid_token(tok):
+            emitted.add(tok)
+            out.append(tok)
+
+    if include_prefix:
+        _add("arxiv")
+    _add(arxiv_id)
+    if "v" in arxiv_id:
+        base_id = arxiv_id.split("v", 1)[0]
+        _add(base_id)
+    else:
+        base_id = arxiv_id
+    for part in _SUBWORD_SPLIT_RE.split(arxiv_id):
+        if len(part) >= 2:
+            _add(part)
+    if base_id != arxiv_id:
+        for part in _SUBWORD_SPLIT_RE.split(base_id):
+            if len(part) >= 2:
+                _add(part)
 
 
 def tokenize_text(text: str) -> List[str]:
     """Modified Jieba + Tech-Phrase Preserver tokenizer.
 
     1. NFKC normalize + lowercase.
-    2. Preserve compound tech tokens (`kv-cache`, `deepseek-v4.1`, `json-rpc`, `10hz`,
-       `flash-attention`, `a.h.g.`, `c++`, etc.) AND emit their >=2-char alphanumeric
-       subwords so both exact compound phrases and component queries match.
+    2. Preserve arXiv identifiers (`arXiv:2610.22588v2`, `arXiv:2610.22588`) and compound tech
+       tokens (`kv-cache`, `deepseek-v4.1`, `qwen3.8-235b`, `fp8-e4m3`, `bitnet-b1.58`, `sm-2`,
+       `c++20`, `a.h.g.`, etc.) AND emit their >=2-char alphanumeric / dotted subwords so both
+       exact compound phrases and component queries match.
     3. Run `jieba.cut_for_search` on the remaining text.
     4. Filter Chinese & English stopwords and punctuation.
     """
@@ -207,6 +250,14 @@ def tokenize_text(text: str) -> List[str]:
         return []
 
     tokens: List[str] = []
+
+    def _capture_arxiv(match: re.Match[str]) -> str:
+        arxiv_id = match.group(1).strip()
+        if arxiv_id:
+            _emit_arxiv_tokens(arxiv_id, tokens, include_prefix=True)
+        return " "
+
+    without_arxiv = _ARXIV_COLON_RE.sub(_capture_arxiv, cleaned)
 
     def _capture_compound(match: re.Match[str]) -> str:
         raw = match.group(1).strip()
@@ -219,18 +270,44 @@ def tokenize_text(text: str) -> List[str]:
             compound = raw.strip("-_.")
             if raw.endswith("++"):
                 compound = raw
-        if _is_valid_token(compound):
-            tokens.append(compound)
+
+        if _ARXIV_ID_RE.match(compound):
+            _emit_arxiv_tokens(compound, tokens, include_prefix=False)
+            return " "
+
+        local_seen: set[str] = set()
+
+        def _add_local(tok: str) -> None:
+            if tok and tok not in local_seen and _is_valid_token(tok):
+                local_seen.add(tok)
+                tokens.append(tok)
+
+        _add_local(compound)
+
+        # Preserve `c++` / `g++` base token when a suffix follows (e.g. `c++20` -> `c++20`, `c++`)
+        if "++" in compound:
+            pp_idx = compound.find("++")
+            base_pp = compound[: pp_idx + 2]
+            if base_pp != compound:
+                _add_local(base_pp)
+
+        # Preserve dotted sub-compounds across hyphen/underscore/plus (e.g. `deepseek-v4.1` -> `v4.1`, `qwen3.8-235b` -> `qwen3.8`, `bitnet-b1.58` -> `b1.58`)
+        if any(sep in compound for sep in ("-", "_", "+")):
+            for seg in _HYPHEN_GROUP_SPLIT_RE.split(compound):
+                seg = seg.strip("-_.")
+                if len(seg) >= 2 and seg != compound:
+                    _add_local(seg)
+
         # Also emit >= 2-char alphanumeric subwords
         parts = _SUBWORD_SPLIT_RE.split(compound)
         if len(parts) > 1:
             for part in parts:
                 part = part.strip()
-                if len(part) >= 2 and part != compound and _is_valid_token(part):
-                    tokens.append(part)
+                if len(part) >= 2 and part != compound:
+                    _add_local(part)
         return " "
 
-    residual = _COMPOUND_TECH_RE.sub(_capture_compound, cleaned)
+    residual = _COMPOUND_TECH_RE.sub(_capture_compound, without_arxiv)
 
     if not _CJK_CHAR_RE.search(residual):
         # Fast ASCII path: exact parity with jieba on non-CJK text without triggering
@@ -368,14 +445,91 @@ def build_doc_url(doc_type: str, doc_id: int, slug: Optional[str] = None) -> str
 
 
 # ---------------------------------------------------------------------------
-# FTS5 Query Helpers
+# FTS5 Query Helpers & Safe Metadata Coercion
 # ---------------------------------------------------------------------------
+
+_SAFE_PREQUOTED_FTS_RE = re.compile(
+    r'^\s*"(?:[^"\x00-\x1f\x7f]|"")+"\s*(?:\s+(?:OR|AND)\s+"(?:[^"\x00-\x1f\x7f]|"")+"\s*)*$'
+)
 
 
 def _fts_quote_term(term: str) -> str:
-    cleaned = str(term).replace("\x00", "").strip()
+    cleaned = _CTRL_CHARS_RE.sub(" ", str(term or "")).strip()
     escaped = cleaned.replace('"', '""')
     return f'"{escaped}"'
+
+
+def _prepare_fts_query(raw_query: str, *, max_terms: int = 24) -> str:
+    """Normalize an FTS5 MATCH string so hyphen/dot/colon/plus tech tokens never trigger FTS5 syntax errors.
+
+    - Already-safe quoted boolean expressions (e.g. `"deepseek-v4.1" OR "deepseek"`) pass straight through.
+    - Raw user/technical queries (e.g. `DeepSeek-V4.1`, `FP8-E4M3`, `arXiv:2610.22588v2`, `C++20`, `SM-2`)
+      are tokenized via `tokenize_text` and wrapped in double-quoted FTS5 OR terms so `-V4` is NEVER
+      parsed as FTS5 column exclusion (`NOT V4`) and `arXiv:` NEVER triggers `no such column: arXiv`.
+    """
+    cleaned = _CTRL_CHARS_RE.sub(" ", str(raw_query or "")).strip()
+    if not cleaned or not _HAS_ALNUM_OR_CJK_RE.search(cleaned):
+        return ""
+    if _SAFE_PREQUOTED_FTS_RE.match(cleaned):
+        return cleaned
+
+    terms = tokenize_text(cleaned)
+    if not terms:
+        terms = [
+            t
+            for t in re.findall(r"[a-z0-9\-_.+]{2,}|[\u4e00-\u9fff]+", cleaned.lower())
+            if _HAS_ALNUM_OR_CJK_RE.search(t)
+        ]
+    return _build_fts_or_query(terms, max_terms=max_terms)
+
+
+def _safe_int(raw: Any, default: Optional[int] = 0) -> Optional[int]:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        try:
+            fval = float(raw)
+            if math.isfinite(fval):
+                return int(fval)
+        except (TypeError, ValueError):
+            pass
+        return default
+
+
+def _safe_float(raw: Any, default: float = 0.0) -> float:
+    if raw is None or isinstance(raw, bool):
+        return default
+    try:
+        val = float(raw)
+        return val if math.isfinite(val) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _row_get(row: sqlite3.Row, col: str, default: Any = None) -> Any:
+    try:
+        return row[col]
+    except (IndexError, KeyError):
+        return default
+
+
+def _safe_str_list_from_json(raw: Any) -> List[str]:
+    if isinstance(raw, list):
+        parsed = raw
+    else:
+        parsed = _safe_json_loads(raw, [])
+    if not isinstance(parsed, list):
+        return []
+    out: List[str] = []
+    for item in parsed:
+        if item is None or isinstance(item, (dict, list)):
+            continue
+        s = str(item).strip()
+        if s:
+            out.append(s)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -403,10 +557,18 @@ def _get_passage_meta_map(
     cur = conn.cursor()
     cur.row_factory = None
     meta_map: Dict[int, Tuple[str, int]] = {}
-    for rowid, doc_type, doc_id in cur.execute(
-        "SELECT rowid, doc_type, doc_id FROM sag2_passages"
-    ):
-        meta_map[int(rowid)] = (str(doc_type), int(doc_id))
+    try:
+        for rowid, doc_type, doc_id in cur.execute(
+            "SELECT rowid, doc_type, doc_id FROM sag2_passages"
+        ):
+            rid_val = _safe_int(rowid, None)
+            did_val = _safe_int(doc_id, None)
+            if rid_val is None or did_val is None or not doc_type:
+                continue
+            meta_map[rid_val] = (str(doc_type), did_val)
+    except sqlite3.DatabaseError as exc:
+        logger.warning("SAG2 passage meta map load skipped: %s", exc)
+        return {}
 
     with _PASSAGE_META_CACHE_LOCK:
         if len(_PASSAGE_META_CACHE) >= _PASSAGE_META_CACHE_MAX:
@@ -428,13 +590,14 @@ def search_passages_grouped_fast(
       2. Maps `(rowid -> (doc_type, doc_id))` via cached covering-index lookup.
       3. Runs ONE pure FTS5 postings scan (zero table JOIN, zero temp sort).
       4. Deduplicates to best BM25 passage per `(doc_type, doc_id)` and selects
-         exact top-`limit` per requested `doc_type`.
+         exact top-`limit` per requested `doc_type` with deterministic tie-breaking.
       5. Hydrates ONLY the final `<= len(types) * limit` winning rowids via PK lookup.
     """
     resolved = Path(db_path).resolve()
     norm_types = [t for t in requested_types if t]
     grouped: Dict[str, List[Dict[str, Any]]] = {t: [] for t in norm_types}
-    if not fts_query or not norm_types or limit <= 0:
+    safe_fts_query = _prepare_fts_query(fts_query)
+    if not safe_fts_query or not norm_types or limit <= 0:
         return grouped
 
     requested_set = set(norm_types)
@@ -450,6 +613,8 @@ def search_passages_grouped_fast(
             pass
 
         meta_map = _get_passage_meta_map(conn, resolved)
+        if not meta_map:
+            return grouped
 
         # Single FTS5 scan with plain tuple cursor (no sqlite3.Row allocation per posting)
         cur = conn.cursor()
@@ -460,29 +625,38 @@ def search_passages_grouped_fast(
             f"WHERE sag2_passages_fts MATCH ?"
         )
         best_per_doc: Dict[Tuple[str, int], Tuple[float, int]] = {}
-        for rowid, score in cur.execute(fts_sql, (fts_query,)):
-            info = meta_map.get(int(rowid))
-            if info is None or info[0] not in requested_set:
-                continue
-            sc = float(score or 0.0)
-            prev = best_per_doc.get(info)
-            if prev is None or sc < prev[0]:
-                best_per_doc[info] = (sc, int(rowid))
+        try:
+            for rowid, score in cur.execute(fts_sql, (safe_fts_query,)):
+                rid = int(rowid)
+                info = meta_map.get(rid)
+                if info is None or info[0] not in requested_set:
+                    continue
+                sc = _safe_float(score, 0.0)
+                prev = best_per_doc.get(info)
+                if prev is None or sc < prev[0] or (sc == prev[0] and rid < prev[1]):
+                    best_per_doc[info] = (sc, rid)
+        except sqlite3.DatabaseError as exc:
+            logger.warning("SAG2 fast grouped FTS5 query failed for %r: %s", safe_fts_query, exc)
+            return grouped
 
         if not best_per_doc:
             return grouped
 
-        candidates_by_type: Dict[str, List[Tuple[float, int]]] = {t: [] for t in norm_types}
-        for (dtype, _doc_id), (sc, rid) in best_per_doc.items():
-            candidates_by_type[dtype].append((sc, rid))
+        candidates_by_type: Dict[str, List[Tuple[float, int, int]]] = {t: [] for t in norm_types}
+        for (dtype, doc_id), (sc, rid) in best_per_doc.items():
+            candidates_by_type[dtype].append((sc, doc_id, rid))
 
-        ordered_picks: Dict[str, List[Tuple[float, int]]] = {}
+        ordered_picks: Dict[str, List[Tuple[float, int, int]]] = {}
         chosen_rowids: List[int] = []
         for dtype in norm_types:
             cands = candidates_by_type[dtype]
-            top_cands = heapq.nsmallest(limit, cands, key=lambda item: (item[0], item[1]))
+            top_cands = heapq.nsmallest(
+                limit,
+                cands,
+                key=lambda item: (round(item[0], 9), item[1], item[2]),
+            )
             ordered_picks[dtype] = top_cands
-            chosen_rowids.extend(rid for _sc, rid in top_cands)
+            chosen_rowids.extend(rid for _sc, _did, rid in top_cands)
 
         if not chosen_rowids:
             return grouped
@@ -498,12 +672,30 @@ def search_passages_grouped_fast(
             f"WHERE p.rowid IN ({placeholders})"
         )
         rows_by_rowid: Dict[int, Dict[str, Any]] = {}
-        for row in conn.execute(detail_sql, chosen_rowids):
-            rows_by_rowid[int(row["rowid"])] = dict(row)
+        try:
+            for row in conn.execute(detail_sql, chosen_rowids):
+                rows_by_rowid[int(row["rowid"])] = dict(row)
+        except sqlite3.DatabaseError:
+            # Minimal fallback if sag2_documents table is absent in a partial corpus
+            fallback_sql = (
+                "SELECT rowid, doc_type, doc_id, slug, url, title, heading, "
+                "category, topic_tag, published_at, body, is_comment "
+                f"FROM sag2_passages WHERE rowid IN ({placeholders})"
+            )
+            try:
+                for row in conn.execute(fallback_sql, chosen_rowids):
+                    rec = dict(row)
+                    rec.setdefault("doc_summary", None)
+                    rec.setdefault("doc_heat_score", 0.0)
+                    rec.setdefault("doc_comment_count", 0)
+                    rows_by_rowid[int(row["rowid"])] = rec
+            except sqlite3.DatabaseError as exc:
+                logger.warning("SAG2 fast grouped hydration failed: %s", exc)
+                return grouped
 
         for dtype in norm_types:
             bucket = grouped[dtype]
-            for sc, rid in ordered_picks[dtype]:
+            for sc, _did, rid in ordered_picks[dtype]:
                 rec = rows_by_rowid.get(rid)
                 if rec is None:
                     continue
@@ -519,8 +711,8 @@ def _build_fts_or_query(terms: Sequence[str], max_terms: int = 24) -> str:
     seen: set[str] = set()
     ordered: List[str] = []
     for t in terms:
-        t_clean = (t or "").strip()
-        if not t_clean or t_clean in seen:
+        t_clean = _CTRL_CHARS_RE.sub(" ", str(t or "")).strip()
+        if not t_clean or not _HAS_ALNUM_OR_CJK_RE.search(t_clean) or t_clean in seen:
             continue
         seen.add(t_clean)
         ordered.append(t_clean)
@@ -541,30 +733,29 @@ def _safe_json_loads(raw: Optional[str], default: Any) -> Any:
 
 
 def _row_to_passage_dict(row: sqlite3.Row, *, bm25_raw: Optional[float] = None) -> Dict[str, Any]:
-    tags = _safe_json_loads(row["tags_json"], [])
-    if not isinstance(tags, list):
-        tags = []
+    tags = _safe_str_list_from_json(_row_get(row, "tags_json"))
+    raw_lesson = _row_get(row, "lesson_order")
     return {
-        "rowid": int(row["rowid"]),
-        "passage_id": str(row["passage_id"]),
-        "doc_key": str(row["doc_key"]),
-        "doc_type": str(row["doc_type"]),
-        "doc_id": int(row["doc_id"]),
-        "slug": row["slug"],
-        "url": str(row["url"]),
-        "title": str(row["title"]),
-        "heading": str(row["heading"] or ""),
-        "chunk_index": int(row["chunk_index"] or 0),
-        "category": row["category"],
-        "topic_tag": row["topic_tag"],
+        "rowid": _safe_int(_row_get(row, "rowid"), 0) or 0,
+        "passage_id": str(_row_get(row, "passage_id") or ""),
+        "doc_key": str(_row_get(row, "doc_key") or ""),
+        "doc_type": str(_row_get(row, "doc_type") or ""),
+        "doc_id": _safe_int(_row_get(row, "doc_id"), 0) or 0,
+        "slug": _row_get(row, "slug"),
+        "url": str(_row_get(row, "url") or ""),
+        "title": str(_row_get(row, "title") or ""),
+        "heading": str(_row_get(row, "heading") or ""),
+        "chunk_index": _safe_int(_row_get(row, "chunk_index"), 0) or 0,
+        "category": _row_get(row, "category"),
+        "topic_tag": _row_get(row, "topic_tag"),
         "tags": tags,
-        "series_key": row["series_key"],
-        "lesson_order": int(row["lesson_order"]) if row["lesson_order"] is not None else None,
-        "published_at": row["published_at"],
-        "body": str(row["body"] or ""),
-        "body_tok": str(row["body_tok"] or ""),
-        "is_comment": bool(row["is_comment"]),
-        "bm25_raw": float(bm25_raw) if bm25_raw is not None else 0.0,
+        "series_key": _row_get(row, "series_key"),
+        "lesson_order": _safe_int(raw_lesson, None) if raw_lesson is not None else None,
+        "published_at": _row_get(row, "published_at"),
+        "body": str(_row_get(row, "body") or ""),
+        "body_tok": str(_row_get(row, "body_tok") or ""),
+        "is_comment": bool(_row_get(row, "is_comment")),
+        "bm25_raw": _safe_float(bm25_raw, 0.0) if bm25_raw is not None else 0.0,
     }
 
 
@@ -577,12 +768,13 @@ def _query_fts_passages(
     doc_types: Optional[Sequence[str]] = None,
     category: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    if not fts_query or limit <= 0:
+    safe_fts_query = _prepare_fts_query(fts_query)
+    if not safe_fts_query or limit <= 0:
         return []
 
     w_title, w_heading, w_body = FTS_BM25_WEIGHTS
     where_clauses = ["sag2_passages_fts MATCH ?"]
-    params: List[Any] = [fts_query]
+    params: List[Any] = [safe_fts_query]
 
     norm_types = [t for t in (normalize_doc_type(x) for x in (doc_types or [])) if t]
     if norm_types:
@@ -602,24 +794,26 @@ def _query_fts_passages(
         f"FROM sag2_passages_fts "
         f"JOIN sag2_passages p ON p.rowid = sag2_passages_fts.rowid "
         f"WHERE {' AND '.join(where_clauses)} "
-        f"ORDER BY bm25_score ASC "
+        f"ORDER BY bm25_score ASC, "
+        f"CASE p.doc_type WHEN 'article' THEN 0 WHEN 'hotspot' THEN 1 WHEN 'prompt' THEN 2 WHEN 'forum' THEN 3 ELSE 4 END ASC, "
+        f"p.doc_id ASC, p.chunk_index ASC, p.rowid ASC "
         f"LIMIT ?"
     )
     params.append(fetch_limit)
 
     try:
         rows = conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError as exc:
-        logger.warning("SAG2 FTS5 query error for %r: %s", fts_query, exc)
+    except sqlite3.DatabaseError as exc:
+        logger.warning("SAG2 FTS5 query error for %r: %s", safe_fts_query, exc)
         return []
 
     out: List[Dict[str, Any]] = []
     excluded = exclude_ids or set()
     for row in rows:
-        pid = str(row["passage_id"])
-        if pid in excluded:
+        pid = str(_row_get(row, "passage_id") or "")
+        if not pid or pid in excluded:
             continue
-        out.append(_row_to_passage_dict(row, bm25_raw=row["bm25_score"]))
+        out.append(_row_to_passage_dict(row, bm25_raw=_row_get(row, "bm25_score")))
         if len(out) >= limit:
             break
     return out
@@ -632,15 +826,22 @@ def _load_term_stats(conn: sqlite3.Connection, terms: Iterable[str]) -> Dict[str
     result: Dict[str, Tuple[int, float]] = {}
     # Batch IN queries to respect SQLite variable limit
     batch_size = 500
-    for i in range(0, len(unique_terms), batch_size):
-        chunk = unique_terms[i : i + batch_size]
-        placeholders = ",".join("?" for _ in chunk)
-        rows = conn.execute(
-            f"SELECT term, df, idf FROM sag2_term_stats WHERE term IN ({placeholders})",
-            chunk,
-        ).fetchall()
-        for r in rows:
-            result[str(r["term"])] = (int(r["df"]), float(r["idf"]))
+    try:
+        for i in range(0, len(unique_terms), batch_size):
+            chunk = unique_terms[i : i + batch_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT term, df, idf FROM sag2_term_stats WHERE term IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for r in rows:
+                df_val = _safe_int(r["df"], 0) or 0
+                idf_val = _safe_float(r["idf"], 0.0)
+                if df_val > 0 and idf_val > 0.0:
+                    result[str(r["term"])] = (df_val, idf_val)
+    except sqlite3.DatabaseError as exc:
+        logger.warning("SAG2 term stats unavailable: %s", exc)
+        return {}
     return result
 
 
@@ -648,11 +849,16 @@ def _get_total_passages(conn: sqlite3.Connection) -> int:
     try:
         row = conn.execute("SELECT value FROM sag2_meta WHERE key = 'total_passages'").fetchone()
         if row and row["value"] is not None:
-            return int(row["value"])
+            parsed = _safe_int(row["value"], None)
+            if parsed is not None and parsed >= 0:
+                return parsed
     except Exception:
         pass
-    row = conn.execute("SELECT COUNT(*) AS cnt FROM sag2_passages").fetchone()
-    return int(row["cnt"]) if row else 0
+    try:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM sag2_passages").fetchone()
+        return _safe_int(row["cnt"], 0) or 0 if row else 0
+    except sqlite3.DatabaseError:
+        return 0
 
 
 # ---------------------------------------------------------------------------
@@ -963,10 +1169,10 @@ def _score_via_bm25_fallback(
         return {}
 
     # FTS5 bm25() returns negative scores (more negative = stronger lexical match).
-    bm25_mags = [max(0.0, -float(c.get("bm25_raw", 0.0))) for c in candidates]
+    bm25_mags = [max(0.0, -_safe_float(c.get("bm25_raw", 0.0), 0.0)) for c in candidates]
     max_bm25 = max(bm25_mags) if bm25_mags else 0.0
 
-    bridge_acts = [float(c.get("bridge_activation", 0.0) or 0.0) for c in candidates]
+    bridge_acts = [max(0.0, _safe_float(c.get("bridge_activation", 0.0), 0.0)) for c in candidates]
     max_bridge = max(bridge_acts) if bridge_acts else 0.0
 
     scores: Dict[str, float] = {}
@@ -974,9 +1180,9 @@ def _score_via_bm25_fallback(
         pid = c["passage_id"]
         if c.get("hop", 1) == 1:
             if stage1_scores and pid in stage1_scores:
-                scores[pid] = stage1_scores[pid]
+                scores[pid] = _safe_float(stage1_scores[pid], 0.0)
             else:
-                mag = max(0.0, -float(c.get("bm25_raw", 0.0)))
+                mag = max(0.0, -_safe_float(c.get("bm25_raw", 0.0), 0.0))
                 if max_bm25 > 0:
                     norm = mag / max_bm25
                 else:
@@ -984,9 +1190,9 @@ def _score_via_bm25_fallback(
                 scores[pid] = round(0.15 + 0.85 * norm, 6)
         else:
             # Hop 2+ passage retrieved via activated bridge term
-            b_act = float(c.get("bridge_activation", 0.0) or 0.0)
+            b_act = max(0.0, _safe_float(c.get("bridge_activation", 0.0), 0.0))
             b_norm = (b_act / max_bridge) if max_bridge > 0 else 0.5
-            mag = max(0.0, -float(c.get("bm25_raw", 0.0)))
+            mag = max(0.0, -_safe_float(c.get("bm25_raw", 0.0), 0.0))
             t_norm = (mag / max_bm25) if max_bm25 > 0 else 0.5
             scores[pid] = round(0.25 + 0.65 * (0.7 * b_norm + 0.3 * t_norm), 6)
     return scores
@@ -1008,8 +1214,9 @@ def _score_candidates(
 
     if custom_scorer is not None:
         raw = custom_scorer(question, candidates, prior_evidence)
+        raw_map = raw if isinstance(raw, dict) else {}
         clamped = {
-            c["passage_id"]: max(0.0, min(1.0, float(raw.get(c["passage_id"], 0.0))))
+            c["passage_id"]: max(0.0, min(1.0, _safe_float(raw_map.get(c["passage_id"], 0.0), 0.0)))
             for c in candidates
         }
         return clamped, "custom", None
@@ -1061,7 +1268,7 @@ def _activate_bridge_terms(
         return []
 
     query_set = set(query_terms)
-    s_values = [max(0.0, float(seed_scores.get(d["passage_id"], 0.0))) for d in seeds]
+    s_values = [max(0.0, _safe_float(seed_scores.get(d["passage_id"], 0.0), 0.0)) for d in seeds]
     s_max = max(s_values) if s_values else 0.0
 
     # Collect all candidate tokens across sentences of all seeds + query terms for a single IDF lookup
@@ -1070,7 +1277,7 @@ def _activate_bridge_terms(
 
     for d in seeds:
         pid = d["passage_id"]
-        s_val = max(0.0, float(seed_scores.get(pid, 0.0)))
+        s_val = max(0.0, _safe_float(seed_scores.get(pid, 0.0), 0.0))
         w_d = 0.5 + 0.5 * (s_val / s_max) if s_max > 0 else 0.5
 
         combined_text = "\n".join(
@@ -1123,7 +1330,7 @@ def _activate_bridge_terms(
             df, idf = stats
             # A hypergraph bridge term must appear in >= 2 passages (df == 1 only occurs
             # inside the seed passage itself and can never retrieve any unvisited passage).
-            if df < 2 or idf <= 0.0:
+            if df < 2 or not math.isfinite(idf) or idf <= 0.0:
                 continue
             # Filter ultra-ubiquitous terms in larger corpora (>50% of all passages)
             if total_passages >= 20 and df > int(total_passages * 0.5):
@@ -1132,9 +1339,11 @@ def _activate_bridge_terms(
             g_q = g_q_map.get(t, 0.0)
             phi = (1.0 + math.log(float(tf_val))) * idf * (1.0 + g_q)
             act = w_d * phi
+            if not math.isfinite(act) or act <= 0.0:
+                continue
 
             existing = best_activation.get(t)
-            if existing is None or act > existing[0]:
+            if existing is None or act > existing[0] or (act == existing[0] and pid < existing[3]):
                 best_activation[t] = (act, idf, df, pid)
 
     ranked = sorted(
@@ -1284,14 +1493,30 @@ def sag2_search(
     query_terms = tokenize_text(clean_q)
     if not query_terms:
         # Fallback: keep raw alphanumeric/CJK segments if every word was a stopword
-        query_terms = re.findall(r"[a-z0-9\-_.+]{2,}|[\u4e00-\u9fff]+", clean_q.lower())
+        query_terms = [
+            t
+            for t in re.findall(r"[a-z0-9\-_.+]{2,}|[\u4e00-\u9fff]+", clean_q.lower())
+            if _HAS_ALNUM_OR_CJK_RE.search(t)
+        ]
 
     dedup_query_terms = list(dict.fromkeys(query_terms))
     empty_trace["query_terms"] = dedup_query_terms
+    if not dedup_query_terms:
+        empty_trace["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+        return {"query": clean_q, "evidence": [], "sag2_trace": empty_trace}
 
-    conn = _open_readonly_db(db_path)
+    try:
+        conn = _open_readonly_db(db_path)
+    except (FileNotFoundError, sqlite3.DatabaseError) as exc:
+        logger.warning("SAG2 unable to open read-only corpus DB %s: %s", db_path, exc)
+        empty_trace["fallback_reason"] = "corpus_unreadable"
+        empty_trace["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+        return {"query": clean_q, "evidence": [], "sag2_trace": empty_trace}
     try:
         total_passages = _get_total_passages(conn)
+        if total_passages <= 0:
+            empty_trace["latency_ms"] = int((time.perf_counter() - t0) * 1000)
+            return {"query": clean_q, "evidence": [], "sag2_trace": empty_trace}
 
         # ---- Stage 1: FTS5 BM25(2.0, 2.0, 1.0) lexical candidate pool C_0 ----
         fts_query = _build_fts_or_query(dedup_query_terms, max_terms=24)
@@ -1326,10 +1551,22 @@ def sag2_search(
             custom_scorer=custom_scorer,
         )
 
-        def _rank_key(pid: str, scores_map: Dict[str, float]) -> Tuple[float, float]:
-            return (round(scores_map.get(pid, 0.0), 6), 1.0 / (60.0 + float(rho.get(pid, 1000))))
+        def _rank_sort_key(
+            p: Dict[str, Any], scores_map: Dict[str, float]
+        ) -> Tuple[float, float, int, int, int, str]:
+            pid = str(p.get("passage_id") or "")
+            sc = round(_safe_float(scores_map.get(pid, 0.0), 0.0), 6)
+            rrf = 1.0 / (60.0 + float(rho.get(pid, 1000)))
+            return (
+                -sc,
+                -rrf,
+                _DOC_TYPE_PRIORITY.get(str(p.get("doc_type") or ""), 99),
+                _safe_int(p.get("doc_id"), 0) or 0,
+                _safe_int(p.get("chunk_index"), 0) or 0,
+                pid,
+            )
 
-        c0_sorted = sorted(c0, key=lambda p: _rank_key(p["passage_id"], s0), reverse=True)
+        c0_sorted = sorted(c0, key=lambda p: _rank_sort_key(p, s0))
         seeds = c0_sorted[:K]
         expanded_seed_ids: set[str] = {p["passage_id"] for p in seeds}
         accumulated_seeds: List[Dict[str, Any]] = list(seeds)
@@ -1409,8 +1646,7 @@ def sag2_search(
                     p
                     for p in sorted(
                         hop_candidates,
-                        key=lambda x: _rank_key(x["passage_id"], current_scores),
-                        reverse=True,
+                        key=lambda x: _rank_sort_key(x, current_scores),
                     )
                     if p["passage_id"] not in expanded_seed_ids
                 ]
@@ -1458,8 +1694,7 @@ def sag2_search(
 
         ranked_final = sorted(
             final_pool,
-            key=lambda p: _rank_key(p["passage_id"], final_scores),
-            reverse=True,
+            key=lambda p: _rank_sort_key(p, final_scores),
         )
 
         # Build output evidence list (top_k)
@@ -1491,8 +1726,7 @@ def sag2_search(
         # Trace top Hop 2 discoveries sorted by final score
         hop2_ranked = sorted(
             all_hop_discoveries,
-            key=lambda p: _rank_key(p["passage_id"], final_scores),
-            reverse=True,
+            key=lambda p: _rank_sort_key(p, final_scores),
         )
         hop2_trace = [
             {
@@ -1582,43 +1816,48 @@ def sag2_read_document(
     conn = _open_readonly_db(db_path)
     try:
         row = None
-        if isinstance(doc_id, int) or (isinstance(doc_id, str) and doc_id.strip().isdigit()):
-            row = conn.execute(
-                "SELECT * FROM sag2_documents WHERE doc_type = ? AND doc_id = ?",
-                (dtype, int(str(doc_id).strip())),
-            ).fetchone()
-        if row is None and isinstance(doc_id, str) and doc_id.strip():
-            row = conn.execute(
-                "SELECT * FROM sag2_documents WHERE doc_type = ? AND slug = ?",
-                (dtype, doc_id.strip()),
-            ).fetchone()
+        try:
+            if isinstance(doc_id, int) or (isinstance(doc_id, str) and doc_id.strip().isdigit()):
+                row = conn.execute(
+                    "SELECT * FROM sag2_documents WHERE doc_type = ? AND doc_id = ?",
+                    (dtype, int(str(doc_id).strip())),
+                ).fetchone()
+            if row is None and isinstance(doc_id, str) and doc_id.strip():
+                row = conn.execute(
+                    "SELECT * FROM sag2_documents WHERE doc_type = ? AND slug = ?",
+                    (dtype, doc_id.strip()),
+                ).fetchone()
+        except sqlite3.DatabaseError as exc:
+            logger.warning("SAG2 read_document query error: %s", exc)
+            return {"found": False, "doc_type": dtype, "doc_id": doc_id, "error": str(exc)}
 
         if row is None:
             return {"found": False, "doc_type": dtype, "doc_id": doc_id}
 
-        content_md = str(row["content_md"] or "")
+        content_md = str(_row_get(row, "content_md") or "")
         total_chars = len(content_md)
         chunk = content_md[safe_offset : safe_offset + safe_limit]
         next_offset = safe_offset + len(chunk)
-        tags = _safe_json_loads(row["tags_json"], [])
+        tags = _safe_str_list_from_json(_row_get(row, "tags_json"))
+        raw_lesson = _row_get(row, "lesson_order")
 
         return {
             "found": True,
-            "doc_key": str(row["doc_key"]),
-            "doc_type": str(row["doc_type"]),
-            "doc_id": int(row["doc_id"]),
-            "slug": row["slug"],
-            "url": str(row["url"]),
-            "title": str(row["title"]),
-            "summary": row["summary"] or "",
-            "category": row["category"],
-            "topic_tag": row["topic_tag"],
-            "tags": tags if isinstance(tags, list) else [],
-            "series_key": row["series_key"],
-            "series_title": row["series_title"],
-            "lesson_order": int(row["lesson_order"]) if row["lesson_order"] is not None else None,
-            "difficulty_level": row["difficulty_level"],
-            "published_at": row["published_at"],
+            "doc_key": str(_row_get(row, "doc_key") or ""),
+            "doc_type": str(_row_get(row, "doc_type") or dtype),
+            "doc_id": _safe_int(_row_get(row, "doc_id"), 0) or 0,
+            "slug": _row_get(row, "slug"),
+            "url": str(_row_get(row, "url") or ""),
+            "title": str(_row_get(row, "title") or ""),
+            "summary": _row_get(row, "summary") or "",
+            "category": _row_get(row, "category"),
+            "topic_tag": _row_get(row, "topic_tag"),
+            "tags": tags,
+            "series_key": _row_get(row, "series_key"),
+            "series_title": _row_get(row, "series_title"),
+            "lesson_order": _safe_int(raw_lesson, None) if raw_lesson is not None else None,
+            "difficulty_level": _row_get(row, "difficulty_level"),
+            "published_at": _row_get(row, "published_at"),
             "total_chars": total_chars,
             "offset": safe_offset,
             "limit": safe_limit,
@@ -1640,103 +1879,110 @@ def sag2_corpus_map(
     data_dir: Optional[str | Path] = None,
 ) -> Dict[str, Any]:
     """Browse the public knowledge corpus map: counts, categories, learning paths, and top items."""
+    empty_map: Dict[str, Any] = {
+        "total_documents": 0,
+        "doc_type_counts": {},
+        "categories": [],
+        "learning_paths": [],
+        "items": [],
+    }
     db_path = get_sag2_db_path(data_dir)
     if not db_path.is_file():
-        return {
-            "total_documents": 0,
-            "doc_type_counts": {},
-            "categories": [],
-            "learning_paths": [],
-            "items": [],
-        }
+        return empty_map
 
     dtype = normalize_doc_type(doc_type) if doc_type else None
     safe_limit = max(1, min(100, int(limit or 30)))
 
     conn = _open_readonly_db(db_path)
     try:
-        type_rows = conn.execute(
-            "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
-        ).fetchall()
-        doc_type_counts = {str(r["doc_type"]): int(r["cnt"]) for r in type_rows}
-        total_documents = sum(doc_type_counts.values())
+        try:
+            type_rows = conn.execute(
+                "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
+            ).fetchall()
+            doc_type_counts = {str(r["doc_type"]): int(r["cnt"]) for r in type_rows}
+            total_documents = sum(doc_type_counts.values())
 
-        cat_where = ["category IS NOT NULL", "category != ''"]
-        cat_params: List[Any] = []
-        if dtype:
-            cat_where.append("doc_type = ?")
-            cat_params.append(dtype)
-        cat_rows = conn.execute(
-            f"SELECT category, COUNT(*) AS cnt FROM sag2_documents "
-            f"WHERE {' AND '.join(cat_where)} "
-            f"GROUP BY category ORDER BY cnt DESC, category ASC LIMIT 50",
-            cat_params,
-        ).fetchall()
-        categories = [{"name": str(r["category"]), "count": int(r["cnt"])} for r in cat_rows]
+            cat_where = ["category IS NOT NULL", "category != ''"]
+            cat_params: List[Any] = []
+            if dtype:
+                cat_where.append("doc_type = ?")
+                cat_params.append(dtype)
+            cat_rows = conn.execute(
+                f"SELECT category, COUNT(*) AS cnt FROM sag2_documents "
+                f"WHERE {' AND '.join(cat_where)} "
+                f"GROUP BY category ORDER BY cnt DESC, category ASC LIMIT 50",
+                cat_params,
+            ).fetchall()
+            categories = [{"name": str(r["category"]), "count": int(r["cnt"])} for r in cat_rows]
 
-        lp_rows = conn.execute(
-            "SELECT series_key, COALESCE(MAX(series_title), series_key) AS series_title, "
-            "COUNT(*) AS lesson_count "
-            "FROM sag2_documents "
-            "WHERE doc_type = 'hotspot' AND series_key IS NOT NULL AND series_key != '' "
-            "GROUP BY series_key ORDER BY lesson_count DESC, series_key ASC"
-        ).fetchall()
-        learning_paths = [
-            {
-                "series_key": str(r["series_key"]),
-                "series_title": str(r["series_title"]),
-                "lesson_count": int(r["lesson_count"]),
-            }
-            for r in lp_rows
-        ]
+            lp_rows = conn.execute(
+                "SELECT series_key, COALESCE(MAX(series_title), series_key) AS series_title, "
+                "COUNT(*) AS lesson_count "
+                "FROM sag2_documents "
+                "WHERE doc_type = 'hotspot' AND series_key IS NOT NULL AND series_key != '' "
+                "GROUP BY series_key ORDER BY lesson_count DESC, series_key ASC"
+            ).fetchall()
+            learning_paths = [
+                {
+                    "series_key": str(r["series_key"]),
+                    "series_title": str(r["series_title"]),
+                    "lesson_count": int(r["lesson_count"]),
+                }
+                for r in lp_rows
+            ]
 
-        where_clauses: List[str] = ["1=1"]
-        params: List[Any] = []
-        if dtype:
-            where_clauses.append("doc_type = ?")
-            params.append(dtype)
-        if category and category.strip():
-            cat_clean = category.strip()
-            where_clauses.append("(category = ? OR topic_tag = ?)")
-            params.extend([cat_clean, cat_clean])
-        if series_key and series_key.strip():
-            where_clauses.append("series_key = ?")
-            params.append(series_key.strip())
+            where_clauses: List[str] = ["1=1"]
+            params: List[Any] = []
+            if dtype:
+                where_clauses.append("doc_type = ?")
+                params.append(dtype)
+            if category and category.strip():
+                cat_clean = category.strip()
+                where_clauses.append("(category = ? OR topic_tag = ?)")
+                params.extend([cat_clean, cat_clean])
+            if series_key and series_key.strip():
+                where_clauses.append("series_key = ?")
+                params.append(series_key.strip())
 
-        sort_key = (sort_by or "latest").strip().lower()
-        if series_key and series_key.strip():
-            order_sql = "COALESCE(lesson_order, 999999) ASC, doc_id ASC"
-        elif sort_key == "popular":
-            order_sql = "view_count DESC, like_count DESC, heat_score DESC, published_at DESC"
-        elif sort_key in ("heat", "score"):
-            order_sql = "heat_score DESC, published_at DESC, doc_id DESC"
-        else:
-            order_sql = "COALESCE(published_at, updated_at, '') DESC, doc_id DESC"
+            sort_key = (sort_by or "latest").strip().lower()
+            if series_key and series_key.strip():
+                order_sql = "COALESCE(lesson_order, 999999) ASC, doc_id ASC"
+            elif sort_key == "popular":
+                order_sql = "view_count DESC, like_count DESC, heat_score DESC, published_at DESC, doc_id ASC"
+            elif sort_key in ("heat", "score"):
+                order_sql = "heat_score DESC, published_at DESC, doc_id DESC"
+            else:
+                order_sql = "COALESCE(published_at, updated_at, '') DESC, doc_id DESC"
 
-        item_rows = conn.execute(
-            f"SELECT doc_type, doc_id, slug, url, title, summary, category, topic_tag, "
-            f"tags_json, series_key, lesson_order, heat_score, view_count, published_at "
-            f"FROM sag2_documents WHERE {' AND '.join(where_clauses)} "
-            f"ORDER BY {order_sql} LIMIT ?",
-            [*params, safe_limit],
-        ).fetchall()
+            item_rows = conn.execute(
+                f"SELECT doc_type, doc_id, slug, url, title, summary, category, topic_tag, "
+                f"tags_json, series_key, lesson_order, heat_score, view_count, published_at "
+                f"FROM sag2_documents WHERE {' AND '.join(where_clauses)} "
+                f"ORDER BY {order_sql} LIMIT ?",
+                [*params, safe_limit],
+            ).fetchall()
+        except sqlite3.DatabaseError as exc:
+            logger.warning("SAG2 corpus_map query error: %s", exc)
+            return empty_map
 
         items = [
             {
-                "doc_type": str(r["doc_type"]),
-                "doc_id": int(r["doc_id"]),
-                "slug": r["slug"],
-                "url": str(r["url"]),
-                "title": str(r["title"]),
-                "summary": (r["summary"] or "")[:240],
-                "category": r["category"],
-                "topic_tag": r["topic_tag"],
-                "tags": _safe_json_loads(r["tags_json"], []),
-                "series_key": r["series_key"],
-                "lesson_order": int(r["lesson_order"]) if r["lesson_order"] is not None else None,
-                "heat_score": float(r["heat_score"] or 0.0),
-                "view_count": int(r["view_count"] or 0),
-                "published_at": r["published_at"],
+                "doc_type": str(_row_get(r, "doc_type") or ""),
+                "doc_id": _safe_int(_row_get(r, "doc_id"), 0) or 0,
+                "slug": _row_get(r, "slug"),
+                "url": str(_row_get(r, "url") or ""),
+                "title": str(_row_get(r, "title") or ""),
+                "summary": str(_row_get(r, "summary") or "")[:240],
+                "category": _row_get(r, "category"),
+                "topic_tag": _row_get(r, "topic_tag"),
+                "tags": _safe_str_list_from_json(_row_get(r, "tags_json")),
+                "series_key": _row_get(r, "series_key"),
+                "lesson_order": _safe_int(_row_get(r, "lesson_order"), None)
+                if _row_get(r, "lesson_order") is not None
+                else None,
+                "heat_score": _safe_float(_row_get(r, "heat_score"), 0.0),
+                "view_count": _safe_int(_row_get(r, "view_count"), 0) or 0,
+                "published_at": _row_get(r, "published_at"),
             }
             for r in item_rows
         ]
@@ -1771,29 +2017,36 @@ def sag2_site_analytics(*, data_dir: Optional[str | Path] = None) -> Dict[str, A
 
     conn = _open_readonly_db(db_path)
     try:
-        type_rows = conn.execute(
-            "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
-        ).fetchall()
-        counts = {str(r["doc_type"]): int(r["cnt"]) for r in type_rows}
-        total_passages = _get_total_passages(conn)
-        vocab_row = conn.execute("SELECT COUNT(*) AS cnt FROM sag2_term_stats").fetchone()
-        vocab_size = int(vocab_row["cnt"]) if vocab_row else 0
+        try:
+            type_rows = conn.execute(
+                "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
+            ).fetchall()
+            counts = {str(r["doc_type"]): int(r["cnt"]) for r in type_rows}
+            total_passages = _get_total_passages(conn)
+            try:
+                vocab_row = conn.execute("SELECT COUNT(*) AS cnt FROM sag2_term_stats").fetchone()
+                vocab_size = _safe_int(vocab_row["cnt"], 0) or 0 if vocab_row else 0
+            except sqlite3.DatabaseError:
+                vocab_size = 0
 
-        hs_cats = conn.execute(
-            "SELECT category AS name, COUNT(*) AS count FROM sag2_documents "
-            "WHERE doc_type = 'hotspot' AND category IS NOT NULL AND category != '' "
-            "GROUP BY category ORDER BY count DESC"
-        ).fetchall()
-        top_hs = conn.execute(
-            "SELECT doc_id AS id, title, url, category, heat_score, review_score, published_at "
-            "FROM sag2_documents WHERE doc_type = 'hotspot' "
-            "ORDER BY heat_score DESC, doc_id DESC LIMIT 10"
-        ).fetchall()
-        top_art = conn.execute(
-            "SELECT doc_id AS id, slug, title, url, category, view_count, like_count, published_at "
-            "FROM sag2_documents WHERE doc_type = 'article' "
-            "ORDER BY view_count DESC, doc_id DESC LIMIT 10"
-        ).fetchall()
+            hs_cats = conn.execute(
+                "SELECT category AS name, COUNT(*) AS count FROM sag2_documents "
+                "WHERE doc_type = 'hotspot' AND category IS NOT NULL AND category != '' "
+                "GROUP BY category ORDER BY count DESC, name ASC"
+            ).fetchall()
+            top_hs = conn.execute(
+                "SELECT doc_id AS id, title, url, category, heat_score, review_score, published_at "
+                "FROM sag2_documents WHERE doc_type = 'hotspot' "
+                "ORDER BY heat_score DESC, doc_id DESC LIMIT 10"
+            ).fetchall()
+            top_art = conn.execute(
+                "SELECT doc_id AS id, slug, title, url, category, view_count, like_count, published_at "
+                "FROM sag2_documents WHERE doc_type = 'article' "
+                "ORDER BY view_count DESC, doc_id DESC LIMIT 10"
+            ).fetchall()
+        except sqlite3.DatabaseError as exc:
+            logger.warning("SAG2 site_analytics fallback query error: %s", exc)
+            return {"generated_at": None, "totals": {}, "note": "SAG2 corpus schema unavailable"}
 
         return {
             "generated_at": None,
@@ -1851,9 +2104,9 @@ def get_sag2_status(*, data_dir: Optional[str | Path] = None) -> Dict[str, Any]:
             status["schema_version"] = meta.get("schema_version")
             status["built_at"] = meta.get("built_at")
             status["updated_at"] = meta.get("updated_at")
-            status["total_documents"] = int(meta.get("total_documents") or 0)
-            status["total_passages"] = int(meta.get("total_passages") or 0)
-            status["vocab_size"] = int(meta.get("vocab_size") or 0)
+            status["total_documents"] = _safe_int(meta.get("total_documents"), 0) or 0
+            status["total_passages"] = _safe_int(meta.get("total_passages"), 0) or 0
+            status["vocab_size"] = _safe_int(meta.get("vocab_size"), 0) or 0
             doc_counts = _safe_json_loads(meta.get("doc_counts_json"), {})
             status["doc_counts"] = doc_counts if isinstance(doc_counts, dict) else {}
             status["ready"] = True
