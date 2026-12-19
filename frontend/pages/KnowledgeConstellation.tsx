@@ -5,6 +5,7 @@ import {
   ArrowRight,
   BookOpen,
   Bot,
+  Camera,
   Check,
   CheckCircle2,
   Circle,
@@ -403,6 +404,95 @@ function renderTrackIcon(iconName: string, className = 'w-4 h-4') {
     default:
       return <Sparkles className={className} />;
   }
+}
+
+export interface SnapshotExportOptions {
+  title?: string;
+  domainLabel: string;
+  visibleCount: number;
+  isDark: boolean;
+  dateLabel?: string;
+}
+
+/**
+ * 将当前 Canvas2D 星图合成带标题与水印的高清导出画布（纯 DOM Canvas 逻辑，零外部依赖）
+ */
+export function exportConstellationSnapshotCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  options: SnapshotExportOptions,
+): HTMLCanvasElement {
+  const srcW = Math.max(1, sourceCanvas.width || 1280);
+  const srcH = Math.max(1, sourceCanvas.height || 720);
+  const upscale = srcW < 1600 ? 2 : 1;
+  const outW = Math.min(3840, srcW * upscale);
+  const outH = Math.min(2160, Math.round((outW * srcH) / srcW));
+
+  const out = document.createElement('canvas');
+  out.width = outW;
+  out.height = outH;
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
+
+  const isDark = options.isDark;
+  ctx.fillStyle = isDark ? '#070B14' : '#F8FAFC';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(sourceCanvas, 0, 0, outW, outH);
+
+  // 顶部与底部柔和标题水印条
+  const s = Math.max(1, outW / 1400);
+  const pad = Math.round(28 * s);
+  const titleText = options.title || 'DevLog · 神经知识星图';
+  const dateText = options.dateLabel || new Date().toISOString().slice(0, 10);
+  const subtitleText = `${options.domainLabel} · ${options.visibleCount} 个知识节点 · ${dateText}`;
+  const brandText = 'blog.qianxi7988.me/constellation';
+
+  ctx.save();
+  const barW = Math.min(outW - pad * 2, Math.round(460 * s));
+  const barH = Math.round(66 * s);
+  const radius = Math.round(14 * s);
+
+  // 左上角标题胶囊
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(pad, pad, barW, barH, radius);
+  else ctx.rect(pad, pad, barW, barH);
+  ctx.fillStyle = isDark ? 'rgba(11, 15, 23, 0.84)' : 'rgba(255, 255, 255, 0.88)';
+  ctx.fill();
+  ctx.lineWidth = Math.max(1, s);
+  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.28)' : 'rgba(15, 23, 42, 0.12)';
+  ctx.stroke();
+
+  ctx.fillStyle = isDark ? '#F8FAFC' : '#0F172A';
+  ctx.font = `700 ${Math.round(22 * s)}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(titleText, pad + Math.round(18 * s), pad + Math.round(12 * s));
+
+  ctx.fillStyle = isDark ? '#94A3B8' : '#475569';
+  ctx.font = `500 ${Math.round(13 * s)}px ui-monospace, SFMono-Regular, monospace`;
+  ctx.fillText(subtitleText, pad + Math.round(18 * s), pad + Math.round(41 * s));
+
+  // 右下角极简来源水印
+  ctx.font = `600 ${Math.round(14 * s)}px ui-monospace, SFMono-Regular, monospace`;
+  const brandW = Math.ceil(ctx.measureText(brandText).width) + Math.round(28 * s);
+  const brandH = Math.round(34 * s);
+  const bx = outW - pad - brandW;
+  const by = outH - pad - brandH;
+
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(bx, by, brandW, brandH, Math.round(10 * s));
+  else ctx.rect(bx, by, brandW, brandH);
+  ctx.fillStyle = isDark ? 'rgba(11, 15, 23, 0.78)' : 'rgba(255, 255, 255, 0.86)';
+  ctx.fill();
+  ctx.strokeStyle = isDark ? 'rgba(148, 163, 184, 0.24)' : 'rgba(15, 23, 42, 0.1)';
+  ctx.stroke();
+
+  ctx.fillStyle = isDark ? '#CBD5E1' : '#334155';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(brandText, bx + brandW / 2, by + brandH / 2 + 0.5);
+  ctx.restore();
+
+  return out;
 }
 
 const KnowledgeConstellation: React.FC = () => {
@@ -1175,6 +1265,57 @@ const KnowledgeConstellation: React.FC = () => {
     ).length;
   }, [payload, filtered.visibleNodeIds]);
 
+  const handleExportSnapshot = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || loading || !payload) {
+      showToast('星图尚未渲染完成，请稍后重试', 'info');
+      return;
+    }
+    try {
+      const domainLabel =
+        domainFilter === 'all'
+          ? '全部 5 大星系'
+          : payload.domains.find((d) => d.key === domainFilter)?.label || domainFilter;
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const outCanvas = exportConstellationSnapshotCanvas(canvas, {
+        title: 'DevLog · 神经知识星图',
+        domainLabel,
+        visibleCount: visibleContentCount,
+        isDark,
+        dateLabel: dateStr,
+      });
+      const filename = `devlog-constellation-${dateStr}.png`;
+      const triggerDownload = (href: string, shouldRevoke: boolean) => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        if (shouldRevoke) {
+          window.setTimeout(() => URL.revokeObjectURL(href), 1500);
+        }
+      };
+
+      if (typeof outCanvas.toBlob === 'function') {
+        outCanvas.toBlob((blob) => {
+          if (blob) {
+            triggerDownload(URL.createObjectURL(blob), true);
+            showToast('已导出高清星系快照 (.png)', 'success');
+          } else {
+            triggerDownload(outCanvas.toDataURL('image/png'), false);
+            showToast('已导出高清星系快照 (.png)', 'success');
+          }
+        }, 'image/png');
+      } else {
+        triggerDownload(outCanvas.toDataURL('image/png'), false);
+        showToast('已导出高清星系快照 (.png)', 'success');
+      }
+    } catch {
+      showToast('导出快照失败，请稍后重试', 'error');
+    }
+  }, [loading, payload, domainFilter, visibleContentCount, isDark, showToast]);
+
   return (
     <div className="w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-5 sm:space-y-6 overflow-x-clip">
       {/* ===== 刊头与双视图切换 ===== */}
@@ -1192,6 +1333,22 @@ const KnowledgeConstellation: React.FC = () => {
               >
                 <Activity className="w-3 h-3 text-emerald-500" />
                 <span>工程观测台</span>
+              </Link>
+              <Link
+                to="/collections"
+                data-constellation-nav="collections"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:border-amber-400 hover:text-amber-600 dark:hover:text-amber-400 no-underline hover:no-underline transition-colors"
+              >
+                <BookOpen className="w-3 h-3 text-amber-500" />
+                <span>专著书架</span>
+              </Link>
+              <Link
+                to="/roadmaps"
+                data-constellation-nav="roadmaps"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:border-violet-400 hover:text-violet-600 dark:hover:text-violet-400 no-underline hover:no-underline transition-colors"
+              >
+                <Workflow className="w-3 h-3 text-violet-500" />
+                <span>通关路线图</span>
               </Link>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words">
@@ -1428,6 +1585,16 @@ const KnowledgeConstellation: React.FC = () => {
                 <span className="font-mono tabular-nums text-slate-400">
                   当前显示 {visibleContentCount} 篇
                 </span>
+                <button
+                  type="button"
+                  data-export-constellation-png="1"
+                  onClick={handleExportSnapshot}
+                  disabled={loading || !payload}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Camera className="w-3.5 h-3.5 text-sky-500" />
+                  <span>导出高清星系快照 (.png)</span>
+                </button>
               </div>
             </div>
           </div>
