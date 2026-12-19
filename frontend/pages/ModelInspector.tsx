@@ -10,8 +10,10 @@ import {
   Check,
   Copy,
   Cpu,
+  Database,
   Filter,
   Flame,
+  GitBranch,
   Grid3X3,
   Layers,
   Microscope,
@@ -39,7 +41,6 @@ import {
   FloatQuantStatus,
   FormatDissection,
   INSPECTOR_ARTICLE_CITATIONS,
-  InspectorTabId,
   MLA_PRESETS,
   MlaCompareInput,
   MlaCompressionAnalysis,
@@ -67,9 +68,27 @@ import {
   buildInspectorPoroPrompt,
   buildInspectorReportMarkdown,
   flipFormatBit,
-  normalizeInspectorTab,
   simulateMoeRouting,
 } from '../utils/inspectorMath';
+import {
+  InspectorLensId,
+  KV_BLOCK_SIZES,
+  KV_MAX_SEQ_OPTIONS,
+  KvBlockSize,
+  MTP_PRESETS,
+  MtpSpecInput,
+  MtpSpecResult,
+  PAGED_KV_PRESETS,
+  PagedKvSimInput,
+  PagedKvSimResult,
+  PhysicalKvBlock,
+  SpecTreeNode,
+  buildKvMtpPoroPrompt,
+  buildKvMtpReportAppendix,
+  normalizeInspectorLens,
+  simulateMtpSpeculative,
+  simulatePagedKvCache,
+} from '../utils/kvAndMtpSim';
 
 // ============================================================================
 // 常量与样式映射
@@ -89,7 +108,7 @@ const TOKEN_RAINBOW_STYLES = [
 ];
 
 const LENS_TABS: Array<{
-  id: InspectorTabId;
+  id: InspectorLensId;
   badge: string;
   label: string;
   subtitle: string;
@@ -129,6 +148,18 @@ const LENS_TABS: Array<{
     badge: '透镜 6',
     label: 'FP8 / BF16 / NF4 位级解剖仪',
     subtitle: '点击翻转 0/1 位 · E4M3 vs E5M2 上下溢与误差对比',
+  },
+  {
+    id: 'paged-kv',
+    badge: '透镜 7',
+    label: '🧱 PagedAttention 与前缀共享物理块',
+    subtitle: '连续预分配 vs vLLM 分页 vs RadixAttention RefCount',
+  },
+  {
+    id: 'mtp-tree',
+    badge: '透镜 8',
+    label: '🌲 MTP / EAGLE 树状投机解码',
+    subtitle: '接受率 α × 深度 K × 树宽 B · 拐点 K* 与负优化边界',
   },
 ];
 
@@ -1438,6 +1469,638 @@ const BitCellsStrip: React.FC<{
 };
 
 // ============================================================================
+// 原生 SVG 7A：PagedAttention / RadixAttention GPU HBM 物理块池网格
+// ============================================================================
+
+const PagedKvPoolSvg: React.FC<{
+  result: PagedKvSimResult;
+  poolMode: 'radix' | 'paged';
+  selectedBlockId: number | null;
+  onSelectBlock: (block: PhysicalKvBlock) => void;
+}> = ({ result, poolMode, selectedBlockId, onSelectBlock }) => {
+  const blocks = poolMode === 'radix' ? result.radixPhysicalBlocks : result.pagedPhysicalBlocks;
+  const cols = 8;
+  const displaySlots = Math.max(
+    result.poolDisplayCapacityBlocks,
+    Math.min(128, Math.ceil(blocks.length / cols) * cols),
+  );
+  const visibleBlocks = blocks.slice(0, displaySlots);
+  const rows = Math.ceil(displaySlots / cols);
+
+  const cellW = 72;
+  const cellH = 38;
+  const gapX = 6;
+  const gapY = 6;
+  const padX = 12;
+  const padY = 12;
+  const svgW = padX * 2 + cols * cellW + (cols - 1) * gapX;
+  const svgH = padY * 2 + rows * cellH + (rows - 1) * gapY;
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label={
+        poolMode === 'radix'
+          ? 'SGLang RadixAttention GPU HBM 物理显存块网格（高亮共享前缀 RefCount 复用）'
+          : 'vLLM PagedAttention GPU HBM 物理显存块网格'
+      }
+    >
+      {Array.from({ length: displaySlots }).map((_, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const x = padX + col * (cellW + gapX);
+        const y = padY + row * (cellH + gapY);
+        const blk = visibleBlocks[idx];
+
+        if (!blk) {
+          const isSavedSlot =
+            poolMode === 'radix' &&
+            idx >= result.radixPhysicalBlocks.length &&
+            idx < result.pagedPhysicalBlocks.length;
+          return (
+            <g key={`free-${idx}`}>
+              <rect
+                x={x}
+                y={y}
+                width={cellW}
+                height={cellH}
+                rx={6}
+                className={
+                  isSavedSlot
+                    ? 'fill-emerald-50/70 dark:fill-emerald-950/25 stroke-emerald-300 dark:stroke-emerald-800/70'
+                    : 'fill-slate-100/80 dark:fill-slate-900/60 stroke-slate-200 dark:stroke-slate-800'
+                }
+                strokeWidth={1}
+                strokeDasharray="3 2"
+              />
+              <text
+                x={x + cellW / 2}
+                y={y + cellH / 2 + 3}
+                textAnchor="middle"
+                className={`text-[9px] font-mono ${
+                  isSavedSlot
+                    ? 'fill-emerald-600 dark:fill-emerald-400 font-semibold'
+                    : 'fill-slate-400 dark:fill-slate-600'
+                }`}
+              >
+                {isSavedSlot ? '已省出' : `#${idx} 空闲`}
+              </text>
+            </g>
+          );
+        }
+
+        const fillRatio = Math.max(0.08, Math.min(1, blk.filledTokens / Math.max(1, blk.capacityTokens)));
+        const innerW = (cellW - 4) * fillRatio;
+        const isShared = blk.kind === 'shared-prefix';
+        const isSelected = selectedBlockId === blk.blockId;
+
+        return (
+          <g
+            key={`blk-${blk.blockId}`}
+            data-kv-block={`${poolMode}-${blk.blockId}`}
+            data-kv-shared={isShared ? '1' : '0'}
+            onMouseEnter={() => onSelectBlock(blk)}
+            onClick={() => onSelectBlock(blk)}
+            className="cursor-pointer"
+          >
+            {/* 块底框（未填满部分即为内部碎片尾区） */}
+            <rect
+              x={x}
+              y={y}
+              width={cellW}
+              height={cellH}
+              rx={6}
+              className="fill-slate-100 dark:fill-slate-800/90"
+              stroke={isSelected ? '#0f172a' : isShared ? '#10b981' : blk.color}
+              strokeWidth={isSelected ? 2.2 : isShared ? 1.8 : 1}
+            >
+              <title>{`物理块 #${blk.blockId} | ${blk.logicalSpanLabel} | 填充 ${blk.filledTokens}/${blk.capacityTokens} tok (碎片 ${blk.fragTokens}) | Ref=${blk.refCount}`}</title>
+            </rect>
+
+            {/* 有效填充进度条 */}
+            <rect
+              x={x + 2}
+              y={y + 2}
+              width={innerW}
+              height={cellH - 4}
+              rx={4.5}
+              fill={blk.color}
+              fillOpacity={isShared ? 0.88 : blk.kind === 'private-decode' ? 0.78 : 0.62}
+            />
+
+            {/* 内部碎片警示斜纹区 */}
+            {blk.fragTokens > 0 && (
+              <rect
+                x={x + 2 + innerW}
+                y={y + 2}
+                width={Math.max(0, cellW - 4 - innerW)}
+                height={cellH - 4}
+                rx={3}
+                fill="#f43f5e"
+                fillOpacity={0.28}
+              />
+            )}
+
+            {/* 左上角物理块编号 / 所属请求 */}
+            <text
+              x={x + 6}
+              y={y + 14}
+              className="text-[9px] font-mono font-bold fill-white pointer-events-none"
+            >
+              {isShared ? `P#${blk.blockId} SYS` : `#${blk.blockId} ${blk.ownerRequestIds[0]}`}
+            </text>
+
+            {/* 底部已填充 token 数 */}
+            <text
+              x={x + 6}
+              y={y + 29}
+              className="text-[9px] font-mono fill-white/95 pointer-events-none"
+            >
+              {`${blk.filledTokens}/${blk.capacityTokens}`}
+            </text>
+
+            {/* 右上角 RefCount 复用徽标（RefCount > 1 高亮红利） */}
+            {isShared && blk.refCount > 1 && (
+              <g>
+                <rect
+                  x={x + cellW - 26}
+                  y={y + 4}
+                  width={22}
+                  height={13}
+                  rx={4}
+                  fill="#064e3b"
+                />
+                <text
+                  x={x + cellW - 15}
+                  y={y + 13}
+                  textAnchor="middle"
+                  className="text-[8.5px] font-mono font-bold fill-emerald-200 pointer-events-none"
+                >
+                  ×{blk.refCount}
+                </text>
+              </g>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 7B：三大显存分配策略横向对比条形图（物理块与浪费拆解）
+// ============================================================================
+
+const PagedKvStrategyCompareSvg: React.FC<{ result: PagedKvSimResult }> = ({ result }) => {
+  const rows = result.strategyList;
+  const maxSlots = Math.max(1, ...rows.map((r) => r.allocatedTokenSlots));
+  const svgW = 580;
+  const rowH = 44;
+  const padL = 120;
+  const padR = 132;
+  const padT = 8;
+  const svgH = padT + rows.length * rowH + 8;
+  const plotW = svgW - padL - padR;
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label="连续预分配、PagedAttention 与 RadixAttention 显存槽位与浪费对比图"
+    >
+      {rows.map((s, idx) => {
+        const y = padT + idx * rowH;
+        const totalW = Math.max(12, (s.allocatedTokenSlots / maxSlots) * plotW);
+        const activeW = Math.max(4, (s.physicalActiveTokens / maxSlots) * plotW);
+        const fragW = (s.internalFragTokens / maxSlots) * plotW;
+        const extW = (s.externalReserveWasteTokens / maxSlots) * plotW;
+
+        return (
+          <g key={s.id}>
+            <text
+              x={padL - 8}
+              y={y + 18}
+              textAnchor="end"
+              className="text-[11px] font-semibold fill-slate-800 dark:fill-slate-200"
+            >
+              {s.shortLabel}
+            </text>
+            <text
+              x={padL - 8}
+              y={y + 31}
+              textAnchor="end"
+              className="text-[9px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {`${s.allocatedBlocks} 块 · ${s.estimatedVramMb.toFixed(0)} MB`}
+            </text>
+
+            {/* 背景轨道 */}
+            <rect
+              x={padL}
+              y={y + 8}
+              width={plotW}
+              height={22}
+              rx={5}
+              className="fill-slate-100 dark:fill-slate-800/80"
+            />
+
+            {/* 有效数据段 */}
+            <rect
+              x={padL}
+              y={y + 8}
+              width={activeW}
+              height={22}
+              rx={5}
+              fill={s.accentColor}
+              fillOpacity={0.92}
+            >
+              <title>{`${s.label}: 有效填充 ${s.physicalActiveTokens} tok (${s.effectiveUtilizationPct.toFixed(1)}%)`}</title>
+            </rect>
+
+            {/* 内部碎片段（琥珀色） */}
+            {fragW > 0.5 && (
+              <rect
+                x={padL + activeW}
+                y={y + 8}
+                width={Math.max(2, fragW)}
+                height={22}
+                fill="#f59e0b"
+                fillOpacity={0.85}
+              >
+                <title>{`页内内部碎片: ${s.internalFragTokens} tok (${s.internalFragRatePct.toFixed(1)}%)`}</title>
+              </rect>
+            )}
+
+            {/* 外部预留浪费段（淡红虚影） */}
+            {extW > 0.5 && (
+              <rect
+                x={padL + activeW + fragW}
+                y={y + 8}
+                width={Math.max(2, totalW - activeW - fragW)}
+                height={22}
+                rx={4}
+                fill="#f43f5e"
+                fillOpacity={0.28}
+              >
+                <title>{`外部预留浪费: ${s.externalReserveWasteTokens} tok (${s.externalWasteRatePct.toFixed(1)}%)`}</title>
+              </rect>
+            )}
+
+            <text
+              x={padL + plotW + 8}
+              y={y + 18}
+              className="text-[10.5px] font-mono font-bold fill-slate-800 dark:fill-slate-100"
+            >
+              {s.id === 'contiguous'
+                ? `有效 ${s.effectiveUtilizationPct.toFixed(1)}%`
+                : `省 ${s.savingsVsContiguousPct.toFixed(1)}%`}
+            </text>
+            <text
+              x={padL + plotW + 8}
+              y={y + 31}
+              className="text-[9.5px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {s.id === 'radix'
+                ? `放大 ${s.logicalAmplificationRatio.toFixed(2)}×`
+                : s.id === 'paged'
+                ? `碎片 ${s.internalFragRatePct.toFixed(1)}%`
+                : `浪费 ${s.externalWasteRatePct.toFixed(1)}%`}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 8A：MTP / EAGLE 投机深度 K 扫描加速比拐点与负优化边界曲线
+// ============================================================================
+
+const MtpSpeedupCurveSvg: React.FC<{
+  result: MtpSpecResult;
+  onSelectDepthK: (k: number) => void;
+}> = ({ result, onSelectDepthK }) => {
+  const pts = result.depthSweep;
+  const svgW = 640;
+  const svgH = 240;
+  const padL = 48;
+  const padR = 22;
+  const padT = 22;
+  const padB = 34;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+
+  const maxSpeedup = Math.max(
+    2.2,
+    ...pts.map((p) => Math.max(p.chainSpeedup, p.treeSpeedup)),
+  ) * 1.12;
+  const minSpeedup = 0;
+
+  const toX = (k: number) => padL + (k / 8) * plotW;
+  const toY = (s: number) =>
+    padT + plotH - ((Math.max(minSpeedup, Math.min(maxSpeedup, s)) - minSpeedup) / (maxSpeedup - minSpeedup)) * plotH;
+
+  const baselineY = toY(1.0);
+  const chainPath = pts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.k).toFixed(1)} ${toY(p.chainSpeedup).toFixed(1)}`)
+    .join(' ');
+  const treePath = pts
+    .map((p, i) => `${i === 0 ? 'M' : 'L'} ${toX(p.k).toFixed(1)} ${toY(p.treeSpeedup).toFixed(1)}`)
+    .join(' ');
+
+  const optPoint = pts[result.optimalK];
+  const curPoint = pts[result.input.specDepthK];
+
+  const yStep = maxSpeedup > 5 ? 1 : 0.5;
+  const yTicks: number[] = [];
+  for (let v = 0; v <= maxSpeedup; v += yStep) {
+    yTicks.push(Number(v.toFixed(2)));
+  }
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label="MTP 与 EAGLE 树状投机解码加速比随投机深度 K 变化曲线与负优化红区"
+    >
+      {/* 负优化警示区（Speedup < 1.0×） */}
+      <rect
+        x={padL}
+        y={baselineY}
+        width={plotW}
+        height={Math.max(0, padT + plotH - baselineY)}
+        className="fill-rose-500/10 dark:fill-rose-500/15"
+      />
+
+      {/* 水平网格 */}
+      {yTicks.map((v) => {
+        const y = toY(v);
+        return (
+          <g key={v}>
+            <line
+              x1={padL}
+              y1={y}
+              x2={padL + plotW}
+              y2={y}
+              className="stroke-slate-200 dark:stroke-slate-800"
+              strokeDasharray="2 3"
+            />
+            <text
+              x={padL - 8}
+              y={y + 3}
+              textAnchor="end"
+              className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {v.toFixed(1)}×
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 1.0× 自回归基线 */}
+      <line
+        x1={padL}
+        y1={baselineY}
+        x2={padL + plotW}
+        y2={baselineY}
+        stroke="#e11d48"
+        strokeWidth={1.4}
+        strokeDasharray="5 3"
+      />
+      <text
+        x={padL + plotW - 4}
+        y={baselineY + 13}
+        textAnchor="end"
+        className="text-[10px] font-mono font-semibold fill-rose-600 dark:fill-rose-400"
+      >
+        负优化红线（&lt; 1.00× 慢于纯自回归）
+      </text>
+
+      {/* 链式对照曲线（B=1） */}
+      <path
+        d={chainPath}
+        fill="none"
+        stroke="#0284c7"
+        strokeWidth={result.input.branchFactorB === 1 ? 2.6 : 1.7}
+        strokeDasharray={result.input.branchFactorB === 1 ? undefined : '5 3'}
+      />
+
+      {/* 当前树状 / 活跃曲线 */}
+      <path
+        d={treePath}
+        fill="none"
+        stroke={result.isNegativeOptimization ? '#e11d48' : '#10b981'}
+        strokeWidth={2.8}
+      />
+
+      {/* 理论最优拐点 K* 标注 */}
+      {optPoint && (
+        <g>
+          <line
+            x1={toX(optPoint.k)}
+            y1={toY(optPoint.treeSpeedup)}
+            x2={toX(optPoint.k)}
+            y2={padT + plotH}
+            stroke="#7c3aed"
+            strokeWidth={1.1}
+            strokeDasharray="3 3"
+          />
+          <circle
+            cx={toX(optPoint.k)}
+            cy={toY(optPoint.treeSpeedup)}
+            r={6.5}
+            fill="none"
+            stroke="#7c3aed"
+            strokeWidth={2}
+          />
+          <text
+            x={Math.min(padL + plotW - 44, Math.max(padL + 36, toX(optPoint.k)))}
+            y={Math.max(padT + 10, toY(optPoint.treeSpeedup) - 10)}
+            textAnchor="middle"
+            className="text-[10px] font-mono font-bold fill-violet-700 dark:fill-violet-300"
+          >
+            {`K*=${optPoint.k} (${optPoint.treeSpeedup.toFixed(2)}×)`}
+          </text>
+        </g>
+      )}
+
+      {/* 可点击 K=1..8 节点 */}
+      {pts.map((p) => {
+        const cx = toX(p.k);
+        const cy = toY(p.treeSpeedup);
+        const isCurrent = p.k === result.input.specDepthK;
+        return (
+          <g
+            key={p.k}
+            onClick={() => {
+              if (p.k >= 1) onSelectDepthK(p.k);
+            }}
+            className={p.k >= 1 ? 'cursor-pointer' : ''}
+          >
+            <circle
+              cx={cx}
+              cy={cy}
+              r={isCurrent ? 5.5 : 3.5}
+              fill={
+                isCurrent
+                  ? p.isNegativeOpt
+                    ? '#e11d48'
+                    : '#10b981'
+                  : p.isNegativeOpt
+                  ? '#fda4af'
+                  : '#94a3b8'
+              }
+              stroke="#ffffff"
+              strokeWidth={isCurrent ? 2 : 1}
+            >
+              <title>{`K=${p.k} | 产出 ${p.treeExpectedTokens.toFixed(2)} tok | 开销 ${p.treeRoundCost.toFixed(2)} | 加速比 ${p.treeSpeedup.toFixed(2)}×`}</title>
+            </circle>
+            <text
+              x={cx}
+              y={svgH - 10}
+              textAnchor="middle"
+              className={`text-[10px] font-mono ${
+                isCurrent
+                  ? 'font-bold fill-primary-600 dark:fill-primary-400'
+                  : 'fill-slate-500 dark:fill-slate-400'
+              }`}
+            >
+              K={p.k}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 当前点数值标签 */}
+      {curPoint && curPoint.k !== optPoint?.k && (
+        <text
+          x={Math.min(padL + plotW - 26, Math.max(padL + 26, toX(curPoint.k)))}
+          y={toY(curPoint.treeSpeedup) + 16}
+          textAnchor="middle"
+          className={`text-[10px] font-mono font-bold ${
+            curPoint.isNegativeOpt
+              ? 'fill-rose-600 dark:fill-rose-400'
+              : 'fill-emerald-700 dark:fill-emerald-300'
+          }`}
+        >
+          {curPoint.treeSpeedup.toFixed(2)}×
+        </text>
+      )}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 8B：EAGLE / MTP 候选 Token 树单轮并行验证状态图
+// ============================================================================
+
+const MtpVerificationTreeSvg: React.FC<{
+  result: MtpSpecResult;
+  selectedNodeId: string | null;
+  onSelectNode: (node: SpecTreeNode) => void;
+}> = ({ result, selectedNodeId, onSelectNode }) => {
+  const nodeMap = useMemo(() => {
+    const map = new Map<string, SpecTreeNode>();
+    for (const n of result.treeNodes) {
+      map.set(n.id, n);
+    }
+    return map;
+  }, [result.treeNodes]);
+
+  const statusColors = (status: SpecTreeNode['status']) => {
+    if (status === 'root') return { fill: '#0f172a', stroke: '#334155', text: '#ffffff' };
+    if (status === 'accepted') return { fill: '#10b981', stroke: '#059669', text: '#ffffff' };
+    if (status === 'bonus') return { fill: '#f59e0b', stroke: '#d97706', text: '#ffffff' };
+    if (status === 'rejected') return { fill: '#e11d48', stroke: '#be123c', text: '#ffffff' };
+    return { fill: '#cbd5e1', stroke: '#94a3b8', text: '#334155' };
+  };
+
+  return (
+    <svg
+      viewBox="0 0 640 276"
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label="MTP 与 EAGLE 候选 Token 树并行验证节点状态图"
+    >
+      {/* 连边 */}
+      {result.treeEdges.map((edge) => {
+        const from = nodeMap.get(edge.fromId);
+        const to = nodeMap.get(edge.toId);
+        if (!from || !to) return null;
+        const midX = (from.x + to.x) / 2;
+        const d = `M ${from.x.toFixed(1)} ${from.y.toFixed(1)} C ${midX.toFixed(1)} ${from.y.toFixed(1)}, ${midX.toFixed(1)} ${to.y.toFixed(1)}, ${to.x.toFixed(1)} ${to.y.toFixed(1)}`;
+        const isBonus = to.status === 'bonus';
+        const isRejected = to.status === 'rejected';
+        return (
+          <path
+            key={`${edge.fromId}->${edge.toId}`}
+            d={d}
+            fill="none"
+            stroke={
+              isBonus
+                ? '#f59e0b'
+                : edge.accepted
+                ? '#10b981'
+                : isRejected
+                ? '#e11d48'
+                : '#94a3b8'
+            }
+            strokeWidth={edge.accepted || isBonus ? 2.4 : 1.3}
+            strokeDasharray={edge.accepted || isBonus ? undefined : '4 3'}
+            strokeOpacity={edge.accepted || isBonus ? 0.95 : 0.6}
+          />
+        );
+      })}
+
+      {/* 节点 */}
+      {result.treeNodes.map((node) => {
+        const c = statusColors(node.status);
+        const isSel = selectedNodeId === node.id;
+        const pillW = node.status === 'bonus' ? 76 : 64;
+        const pillH = 26;
+        return (
+          <g
+            key={node.id}
+            data-mtp-node={node.id}
+            data-mtp-status={node.status}
+            onMouseEnter={() => onSelectNode(node)}
+            onClick={() => onSelectNode(node)}
+            className="cursor-pointer"
+          >
+            <rect
+              x={node.x - pillW / 2}
+              y={node.y - pillH / 2}
+              width={pillW}
+              height={pillH}
+              rx={8}
+              fill={c.fill}
+              stroke={isSel ? '#0284c7' : c.stroke}
+              strokeWidth={isSel ? 2.4 : 1.2}
+            >
+              <title>{`Depth ${node.depth} · "${node.token}" | 状态: ${node.status} | Draft ${(node.draftProb * 100).toFixed(0)}% / Target ${(node.targetProb * 100).toFixed(0)}%`}</title>
+            </rect>
+            <text
+              x={node.x}
+              y={node.y + 3.5}
+              textAnchor="middle"
+              fill={c.text}
+              className="text-[10px] font-mono font-bold pointer-events-none"
+            >
+              {node.token}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
 // 主页面组件：ModelInspector
 // ============================================================================
 
@@ -1449,11 +2112,11 @@ const ModelInspector: React.FC = () => {
   usePageMeta({
     title: '大模型内部机制显微镜 · DevLog',
     description:
-      '纯前端实时交互的 6 大 LLM 内部机制显微镜：BPE 分词与 Token 税、RoPE/YaRN 旋转频谱、DeepSeek 无损 MoE 热力图、Logits 采样截断、注意力掩码/MLA 潜空间与 FP8/BF16/NF4 位级浮点解剖仪。',
+      '纯前端实时交互的 8 大 LLM 内部机制显微镜：BPE 分词与 Token 税、RoPE/YaRN 旋转频谱、DeepSeek 无损 MoE 热力图、Logits 采样截断、注意力掩码/MLA 潜空间、FP8/BF16/NF4 位级浮点解剖、PagedAttention/RadixAttention 物理块仿真与 MTP/EAGLE 树状投机解码。',
   });
 
-  const activeTab: InspectorTabId = useMemo(
-    () => normalizeInspectorTab(searchParams.get('tab')),
+  const activeTab: InspectorLensId = useMemo(
+    () => normalizeInspectorLens(searchParams.get('lens') ?? searchParams.get('tab')),
     [searchParams],
   );
 
@@ -1516,6 +2179,17 @@ const ModelInspector: React.FC = () => {
   const [activeBitFormat, setActiveBitFormat] = useState<FloatFormatId>('fp8-e4m3');
   const [nf4BlockScale, setNf4BlockScale] = useState<number>(4);
 
+  // 透镜 7 状态：PagedAttention & RadixAttention 前缀共享物理块仿真
+  const [kvPresetId, setKvPresetId] = useState<string>(PAGED_KV_PRESETS[0].id);
+  const [kvInput, setKvInput] = useState<PagedKvSimInput>(PAGED_KV_PRESETS[0].config);
+  const [kvPoolMode, setKvPoolMode] = useState<'radix' | 'paged'>('radix');
+  const [inspectedKvBlock, setInspectedKvBlock] = useState<PhysicalKvBlock | null>(null);
+
+  // 透镜 8 状态：DeepSeek MTP & EAGLE 树状投机解码加速比显微镜
+  const [mtpPresetId, setMtpPresetId] = useState<string>(MTP_PRESETS[1].id);
+  const [mtpInput, setMtpInput] = useState<MtpSpecInput>(MTP_PRESETS[1].config);
+  const [inspectedTreeNode, setInspectedTreeNode] = useState<SpecTreeNode | null>(null);
+
   const [copiedReport, setCopiedReport] = useState(false);
 
   // 实时纯前端确定性计算
@@ -1529,6 +2203,8 @@ const ModelInspector: React.FC = () => {
     () => analyzePrecisionFormats(precisionValue, nf4BlockScale),
     [precisionValue, nf4BlockScale],
   );
+  const pagedKvResult = useMemo(() => simulatePagedKvCache(kvInput), [kvInput]);
+  const mtpResult = useMemo(() => simulateMtpSpeculative(mtpInput), [mtpInput]);
 
   const activeFormatDissection = useMemo(
     () =>
@@ -1558,13 +2234,35 @@ const ModelInspector: React.FC = () => {
   }, [bpeResult.tokens, inspectedTokenIdx]);
 
   const handleTabChange = useCallback(
-    (tab: InspectorTabId) => {
+    (tab: InspectorLensId) => {
       const next = new URLSearchParams(searchParams);
-      next.set('tab', tab);
+      next.set('lens', tab);
+      if (next.has('tab')) {
+        next.set('tab', tab);
+      }
       setSearchParams(next, { replace: true });
     },
     [searchParams, setSearchParams],
   );
+
+  const handleSelectKvPreset = useCallback((id: string) => {
+    const found = PAGED_KV_PRESETS.find((p) => p.id === id);
+    if (!found) return;
+    setKvPresetId(id);
+    setKvInput({
+      ...found.config,
+      requests: found.config.requests.map((r) => ({ ...r })),
+    });
+    setInspectedKvBlock(null);
+  }, []);
+
+  const handleSelectMtpPreset = useCallback((id: string) => {
+    const found = MTP_PRESETS.find((p) => p.id === id);
+    if (!found) return;
+    setMtpPresetId(id);
+    setMtpInput({ ...found.config });
+    setInspectedTreeNode(null);
+  }, []);
 
   const handleSelectBpePreset = useCallback((id: BpePresetId) => {
     const preset = BPE_PRESETS.find((p) => p.id === id);
@@ -1611,18 +2309,19 @@ const ModelInspector: React.FC = () => {
   );
 
   const handleCopyReport = useCallback(async () => {
-    const md = buildInspectorReportMarkdown({
-      bpe: bpeResult,
-      ropeInput,
-      rope: ropeResult,
-      moeInput,
-      moe: moeResult,
-      samplingInput,
-      sampling: samplingResult,
-      attention: attentionResult,
-      mla: mlaResult,
-      precision: precisionResult,
-    });
+    const md =
+      buildInspectorReportMarkdown({
+        bpe: bpeResult,
+        ropeInput,
+        rope: ropeResult,
+        moeInput,
+        moe: moeResult,
+        samplingInput,
+        sampling: samplingResult,
+        attention: attentionResult,
+        mla: mlaResult,
+        precision: precisionResult,
+      }) + buildKvMtpReportAppendix(pagedKvResult, mtpResult);
     const ok = await copyToClipboard(md);
     if (ok) {
       setCopiedReport(true);
@@ -1642,22 +2341,27 @@ const ModelInspector: React.FC = () => {
     attentionResult,
     mlaResult,
     precisionResult,
+    pagedKvResult,
+    mtpResult,
     showToast,
   ]);
 
   const handleAskPoro = useCallback(() => {
-    const question = buildInspectorPoroPrompt(activeTab, {
-      bpe: bpeResult,
-      ropeInput,
-      rope: ropeResult,
-      moeInput,
-      moe: moeResult,
-      samplingInput,
-      sampling: samplingResult,
-      attention: attentionResult,
-      mla: mlaResult,
-      precision: precisionResult,
-    });
+    const question =
+      activeTab === 'paged-kv' || activeTab === 'mtp-tree'
+        ? buildKvMtpPoroPrompt(activeTab, pagedKvResult, mtpResult)
+        : buildInspectorPoroPrompt(activeTab, {
+            bpe: bpeResult,
+            ropeInput,
+            rope: ropeResult,
+            moeInput,
+            moe: moeResult,
+            samplingInput,
+            sampling: samplingResult,
+            attention: attentionResult,
+            mla: mlaResult,
+            precision: precisionResult,
+          });
     window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
     showToast('已将当前显微镜实测参数发送给小魄罗拆解', 'success');
   }, [
@@ -1672,6 +2376,8 @@ const ModelInspector: React.FC = () => {
     attentionResult,
     mlaResult,
     precisionResult,
+    pagedKvResult,
+    mtpResult,
     showToast,
   ]);
 
@@ -1712,20 +2418,22 @@ const ModelInspector: React.FC = () => {
                   LLM Internals Microscope
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  Byte-BPE · RoPE/YaRN · Aux-Free MoE · Top-P/Min-P · MLA Mask · FP8/NF4
+                  Byte-BPE · RoPE/YaRN · Aux-Free MoE · Top-P/Min-P · MLA Mask · FP8/NF4 · PagedKV · MTP/EAGLE
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                 大模型内部机制可视化显微镜
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-                100% 浏览器纯前端实时数学仿真（零服务端开销 · 原生 SVG 60fps）：六大对称光学透镜同屏透视{' '}
+                100% 浏览器纯前端实时数学仿真（零服务端开销 · 原生 SVG 60fps）：八大对称（4×2）光学透镜全景透视{' '}
                 <span className="font-mono text-slate-800 dark:text-slate-200">Byte-BPE</span> Token 税、
                 <span className="font-mono text-slate-800 dark:text-slate-200">RoPE/YaRN</span> 旋转衰减、
                 <span className="font-mono text-slate-800 dark:text-slate-200">Aux-Free MoE</span> 路由、
                 <span className="font-mono text-slate-800 dark:text-slate-200">Logits</span> 采样、
-                <span className="font-mono text-slate-800 dark:text-slate-200">MLA</span> 低秩注意力掩码与{' '}
-                <span className="font-mono text-slate-800 dark:text-slate-200">FP8/NF4</span> 位级浮点解剖。
+                <span className="font-mono text-slate-800 dark:text-slate-200">MLA</span> 注意力掩码、
+                <span className="font-mono text-slate-800 dark:text-slate-200">FP8/NF4</span> 位翻转、
+                <span className="font-mono text-slate-800 dark:text-slate-200">PagedAttention/Radix</span> 物理块与{' '}
+                <span className="font-mono text-slate-800 dark:text-slate-200">MTP/EAGLE</span> 树状投机解码。
               </p>
             </div>
 
@@ -1751,11 +2459,11 @@ const ModelInspector: React.FC = () => {
             </div>
           </div>
 
-          {/* 六大显微镜 3×2 满格对称切换 Tab */}
+          {/* 八大显微镜 4×2 满格对称切换 Tab */}
           <div
             role="tablist"
             aria-label="大模型内部机制显微镜切换"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1"
           >
             {LENS_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -1783,6 +2491,8 @@ const ModelInspector: React.FC = () => {
                     {tab.id === 'sampling' && <Filter className="w-4 h-4 text-amber-500 shrink-0" />}
                     {tab.id === 'attention' && <Grid3X3 className="w-4 h-4 text-cyan-500 shrink-0" />}
                     {tab.id === 'precision' && <Binary className="w-4 h-4 text-rose-500 shrink-0" />}
+                    {tab.id === 'paged-kv' && <Database className="w-4 h-4 text-teal-500 shrink-0" />}
+                    {tab.id === 'mtp-tree' && <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />}
                   </div>
                   <div
                     className={`mt-1 text-xs font-semibold ${
@@ -3489,6 +4199,731 @@ const ModelInspector: React.FC = () => {
           </section>
         )}
 
+        {/* ==================== 透镜 7：PagedAttention & RadixAttention 前缀共享物理块 ==================== */}
+        {activeTab === 'paged-kv' && (
+          <section data-inspector-panel="paged-kv" className="space-y-5">
+            {/* 顶部控制区：预设 + Block Size / MaxSeqLen / SharedPrefix + 并发队列微调 */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-5 space-y-4 min-w-0">
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Database className="w-4 h-4 text-teal-500" />
+                      PagedAttention &amp; RadixAttention 显存参数
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectKvPreset(kvPresetId)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-primary-600 dark:hover:text-primary-400"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      重置预设
+                    </button>
+                  </div>
+
+                  {/* 4 大场景预设 */}
+                  <div className="grid grid-cols-2 gap-2">
+                    {PAGED_KV_PRESETS.map((preset) => {
+                      const active = kvPresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-kv-preset={preset.id}
+                          onClick={() => handleSelectKvPreset(preset.id)}
+                          className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                            active
+                              ? 'border-teal-500 bg-teal-50/80 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-slate-700 dark:text-slate-300 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="text-xs font-semibold truncate">{preset.label}</div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            {preset.badge}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Block Size 切换（8 / 16 / 32） */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">物理 Block 粒度（tokens / block）</span>
+                      <span className="font-mono font-bold text-teal-600 dark:text-teal-400">
+                        B = {kvInput.blockSize} tokens
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {KV_BLOCK_SIZES.map((bs) => (
+                        <button
+                          key={bs}
+                          type="button"
+                          data-kv-blocksize={bs}
+                          onClick={() => setKvInput((prev) => ({ ...prev, blockSize: bs as KvBlockSize }))}
+                          className={`py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                            kvInput.blockSize === bs
+                              ? 'border-teal-500 bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {bs} tokens
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Max Seq Len 切换（1024 / 2048 / 4096） */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">最大序列上限 max_seq_len</span>
+                      <span className="font-mono font-bold text-rose-600 dark:text-rose-400">
+                        {kvInput.maxSeqLen.toLocaleString('en-US')} tokens
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {KV_MAX_SEQ_OPTIONS.map((seq) => (
+                        <button
+                          key={seq}
+                          type="button"
+                          data-kv-maxseq={seq}
+                          onClick={() => setKvInput((prev) => ({ ...prev, maxSeqLen: seq }))}
+                          className={`py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                            kvInput.maxSeqLen === seq
+                              ? 'border-rose-500 bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300'
+                              : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {seq}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* 共享 System Prompt 前缀长度滑块 */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-700 dark:text-slate-300">共享 System Prompt 前缀</span>
+                      <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        {kvInput.sharedPrefixTokens} tok ({pagedKvResult.sharedFullPrefixBlocks} 满块
+                        {pagedKvResult.unalignedPrefixRemainder > 0
+                          ? ` + ${pagedKvResult.unalignedPrefixRemainder} 尾余`
+                          : ''}
+                        )
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={512}
+                      step={8}
+                      value={kvInput.sharedPrefixTokens}
+                      aria-label="共享前缀 Token 数滑块"
+                      onChange={(e) =>
+                        setKvInput((prev) => ({
+                          ...prev,
+                          sharedPrefixTokens: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+
+                  {/* 多并发请求队列动态长度与前缀开关 */}
+                  <div className="space-y-2 pt-1">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      并发请求队列（实时拖动生成长度 / 切换前缀复用）
+                    </div>
+                    <div className="space-y-2">
+                      {kvInput.requests.map((req, idx) => (
+                        <div
+                          key={req.id}
+                          className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-2.5 space-y-1.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                              <span
+                                className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+                                style={{ backgroundColor: req.color }}
+                              />
+                              {req.label}
+                            </span>
+                            <button
+                              type="button"
+                              data-kv-req-share={req.id}
+                              onClick={() =>
+                                setKvInput((prev) => ({
+                                  ...prev,
+                                  requests: prev.requests.map((item, i) =>
+                                    i === idx ? { ...item, usesSharedPrefix: !item.usesSharedPrefix } : item,
+                                  ),
+                                }))
+                              }
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border transition-colors ${
+                                req.usesSharedPrefix
+                                  ? 'border-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {req.usesSharedPrefix ? '共享前缀 ON' : '独立前缀 OFF'}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            <span className="shrink-0">生成 {req.generatedTokens} tok</span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={256}
+                              step={1}
+                              value={req.generatedTokens}
+                              aria-label={`${req.label} 生成 Token 长度滑块`}
+                              onChange={(e) => {
+                                const nextGen = Number(e.target.value);
+                                setKvInput((prev) => ({
+                                  ...prev,
+                                  requests: prev.requests.map((item, i) =>
+                                    i === idx ? { ...item, generatedTokens: nextGen } : item,
+                                  ),
+                                }));
+                              }}
+                              className="flex-1 accent-sky-600"
+                            />
+                            <span className="shrink-0 text-slate-700 dark:text-slate-300">
+                              总计{' '}
+                              {(req.usesSharedPrefix ? kvInput.sharedPrefixTokens : 0) +
+                                req.uniquePromptTokens +
+                                req.generatedTokens}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 右列：4 KPI + 3 策略对比柱图 + GPU HBM 物理显存块矩阵 */}
+              <div className="lg:col-span-7 space-y-4 min-w-0">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">连续预分配浪费</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-rose-600 dark:text-rose-400">
+                      {pagedKvResult.strategies.contiguous.externalWasteRatePct.toFixed(1)}%
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {pagedKvResult.strategies.contiguous.allocatedBlocks} 物理块
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">vLLM 分页块数</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-sky-600 dark:text-sky-400">
+                      {pagedKvResult.strategies.paged.allocatedBlocks}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      页尾内部碎片 {pagedKvResult.strategies.paged.internalFragRatePct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">Radix 共享块数</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                      {pagedKvResult.strategies.radix.allocatedBlocks}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      较连续省 {pagedKvResult.strategies.radix.savingsVsContiguousPct.toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">逻辑显存放大倍率</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-violet-600 dark:text-violet-400">
+                      {pagedKvResult.strategies.radix.logicalAmplificationRatio.toFixed(2)}×
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {pagedKvResult.sharedFullPrefixBlocks} 共享块 · Ref={pagedKvResult.sharedUserCount}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 诊断横幅 */}
+                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/60 dark:bg-emerald-950/30 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                  <span className="font-bold text-emerald-700 dark:text-emerald-300 mr-1.5">
+                    显存分配诊断：
+                  </span>
+                  {pagedKvResult.diagnosticNote}
+                </div>
+
+                {/* 三大策略显存占有对比条形图 */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      三大 KV Cache 分配策略对比（有效填充 vs 内部碎片 vs 外部预留浪费）
+                    </h3>
+                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      按 Llama-3-70B BF16 估算 MB
+                    </span>
+                  </div>
+                  <PagedKvStrategyCompareSvg result={pagedKvResult} />
+                </div>
+
+                {/* GPU HBM 物理显存块网格 SVG */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      GPU HBM 物理显存块矩阵（Block Table 实时映射）
+                    </h3>
+                    <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 p-0.5 bg-slate-50 dark:bg-slate-950/60">
+                      <button
+                        type="button"
+                        data-kv-pool-mode="radix"
+                        onClick={() => {
+                          setKvPoolMode('radix');
+                          setInspectedKvBlock(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                          kvPoolMode === 'radix'
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        RadixAttention ({pagedKvResult.strategies.radix.allocatedBlocks} 块)
+                      </button>
+                      <button
+                        type="button"
+                        data-kv-pool-mode="paged"
+                        onClick={() => {
+                          setKvPoolMode('paged');
+                          setInspectedKvBlock(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                          kvPoolMode === 'paged'
+                            ? 'bg-sky-600 text-white shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        vLLM Paged ({pagedKvResult.strategies.paged.allocatedBlocks} 块)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[520px]">
+                      <PagedKvPoolSvg
+                        result={pagedKvResult}
+                        poolMode={kvPoolMode}
+                        selectedBlockId={inspectedKvBlock?.blockId ?? null}
+                        onSelectBlock={setInspectedKvBlock}
+                      />
+                    </div>
+                  </div>
+
+                  {/* 图例与选中物理块探针 */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2.5 text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 共享前缀块 (Ref&gt;1)
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" /> 私有 Prompt / Decode 块
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-rose-400/50 inline-block" /> 尾块内部碎片
+                      </span>
+                    </div>
+                    {inspectedKvBlock && (
+                      <div
+                        data-kv-block-probe="1"
+                        className="font-mono text-slate-700 dark:text-slate-200"
+                      >
+                        物理块 #{inspectedKvBlock.blockId} · {inspectedKvBlock.logicalSpanLabel} · 填充{' '}
+                        {inspectedKvBlock.filledTokens}/{inspectedKvBlock.capacityTokens} tok · RefCount=
+                        {inspectedKvBlock.refCount}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 逻辑页表 -> 物理块 ID 映射明细表 */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Logical-to-Physical Block Table（每路请求逻辑页 → HBM 物理块号映射）
+                </h3>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                  绿色前缀块多请求共用同一物理地址（Copy-on-Write 写时复制保护）
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs font-mono">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 font-sans">
+                      <th className="py-1.5 text-left font-semibold">并发请求</th>
+                      <th className="py-1.5 text-right font-semibold">真实长度</th>
+                      <th className="py-1.5 text-right font-semibold">连续块</th>
+                      <th className="py-1.5 text-right font-semibold">Paged 块</th>
+                      <th className="py-1.5 text-right font-semibold">尾块碎片</th>
+                      <th className="py-1.5 text-left pl-4 font-semibold">Radix 物理块映射（共享 + 私有）</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {pagedKvResult.requestMappings.map((m) => (
+                      <tr key={m.requestId}>
+                        <td className="py-2 font-sans font-semibold text-slate-800 dark:text-slate-200">
+                          <span
+                            className="inline-block w-2 h-2 rounded-full mr-1.5"
+                            style={{ backgroundColor: m.color }}
+                          />
+                          {m.label}
+                        </td>
+                        <td className="py-2 text-right text-slate-700 dark:text-slate-300">
+                          {m.totalActiveTokens} tok
+                        </td>
+                        <td className="py-2 text-right text-rose-600 dark:text-rose-400">
+                          {m.contiguousBlocks}
+                        </td>
+                        <td className="py-2 text-right text-sky-600 dark:text-sky-400">
+                          {m.pagedBlocks}
+                        </td>
+                        <td className="py-2 text-right text-amber-600 dark:text-amber-400">
+                          {m.internalFragTokens} tok
+                        </td>
+                        <td className="py-2 pl-4">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {m.radixSharedBlockIds.length > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 font-bold text-[10px]">
+                                共享 P#0..P#{m.radixSharedBlockIds[m.radixSharedBlockIds.length - 1]} (
+                                {m.radixSharedBlockIds.length} 块 · Ref={pagedKvResult.sharedUserCount})
+                              </span>
+                            )}
+                            {m.radixPrivateBlockIds.slice(0, 8).map((pid) => (
+                              <span
+                                key={pid}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px]"
+                              >
+                                #{pid}
+                              </span>
+                            ))}
+                            {m.radixPrivateBlockIds.length > 8 && (
+                              <span className="text-[10px] text-slate-400">
+                                +{m.radixPrivateBlockIds.length - 8} 块
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ==================== 透镜 8：DeepSeek MTP & EAGLE 树状投机解码显微镜 ==================== */}
+        {activeTab === 'mtp-tree' && (
+          <section data-inspector-panel="mtp-tree" className="space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* 左列：预设 + 4 大物理参数滑块 */}
+              <div className="lg:col-span-4 space-y-4 min-w-0">
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <GitBranch className="w-4 h-4 text-indigo-500" />
+                      MTP / EAGLE 投机解码参数
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMtpPreset(mtpPresetId)}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-primary-600 dark:hover:text-primary-400"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      重置
+                    </button>
+                  </div>
+
+                  {/* 4 大工程预设 */}
+                  <div className="space-y-1.5">
+                    {MTP_PRESETS.map((preset) => {
+                      const active = mtpPresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-mtp-preset={preset.id}
+                          onClick={() => handleSelectMtpPreset(preset.id)}
+                          className={`w-full text-left rounded-xl border px-3 py-2 transition-all ${
+                            active
+                              ? 'border-indigo-500 bg-indigo-50/75 dark:bg-indigo-950/40'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {preset.label}
+                            </span>
+                            <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400">
+                              {preset.badge}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                            {preset.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 4 大核心滑块 */}
+                  <div className="space-y-3 pt-1">
+                    {/* α 单步草稿接受率 */}
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">单步草稿接受率 α</span>
+                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                          {mtpInput.alpha.toFixed(2)}
+                          {mtpInput.branchFactorB > 1 ? ` → α_eff=${mtpResult.effectiveAlpha.toFixed(2)}` : ''}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.3}
+                        max={0.95}
+                        step={0.01}
+                        value={mtpInput.alpha}
+                        aria-label="单步草稿接受率 α 滑块"
+                        onChange={(e) =>
+                          setMtpInput((prev) => ({ ...prev, alpha: Number(e.target.value) }))
+                        }
+                        className="w-full accent-emerald-600"
+                      />
+                    </div>
+
+                    {/* K 投机深度 */}
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">投机深度 K (步数)</span>
+                        <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                          K = {mtpInput.specDepthK} 步（最佳 K* = {mtpResult.optimalK}）
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={8}
+                        step={1}
+                        value={mtpInput.specDepthK}
+                        aria-label="投机深度 K 滑块"
+                        onChange={(e) =>
+                          setMtpInput((prev) => ({ ...prev, specDepthK: Number(e.target.value) }))
+                        }
+                        className="w-full accent-sky-600"
+                      />
+                    </div>
+
+                    {/* B 树状分支因子 */}
+                    <div className="space-y-1.5">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">树状分支因子 B</span>
+                        <span className="font-mono font-bold text-violet-600 dark:text-violet-400">
+                          B = {mtpInput.branchFactorB} ({mtpInput.branchFactorB === 1 ? '链式' : '树状并行'})
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {[1, 2, 3, 4].map((b) => (
+                          <button
+                            key={b}
+                            type="button"
+                            data-mtp-branch={b}
+                            onClick={() => setMtpInput((prev) => ({ ...prev, branchFactorB: b }))}
+                            className={`py-1 rounded-lg text-[11px] font-mono font-semibold border transition-colors ${
+                              mtpInput.branchFactorB === b
+                                ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            B={b}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* c 草稿相对耗时开销比 */}
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-700 dark:text-slate-300">草稿单步相对耗时比 c</span>
+                        <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                          c = {mtpInput.draftCostRatioC.toFixed(2)} ({(mtpInput.draftCostRatioC * 100).toFixed(0)}%)
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.01}
+                        max={0.25}
+                        step={0.01}
+                        value={mtpInput.draftCostRatioC}
+                        aria-label="草稿头相对耗时开销比 c 滑块"
+                        onChange={(e) =>
+                          setMtpInput((prev) => ({ ...prev, draftCostRatioC: Number(e.target.value) }))
+                        }
+                        className="w-full accent-amber-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 右列：4 KPI + 诊断横幅 + 加速比拐点曲线 + 候选 Token 验证树 */}
+              <div className="lg:col-span-8 space-y-4 min-w-0">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">单轮期望产出 E[tok]</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-sky-600 dark:text-sky-400">
+                      {mtpResult.expectedTokens.toFixed(2)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      链式基准 {mtpResult.chainExpectedTokens.toFixed(2)} tok
+                    </div>
+                  </div>
+                  <div
+                    data-mtp-speedup-card="1"
+                    className={`rounded-2xl border p-3.5 bg-white dark:bg-slate-900/75 ${
+                      mtpResult.isNegativeOptimization
+                        ? 'border-rose-400 dark:border-rose-700'
+                        : 'border-slate-200/80 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">端到端挂钟加速比</div>
+                    <div
+                      className={`mt-1 text-xl font-bold font-mono ${
+                        mtpResult.isNegativeOptimization
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      {mtpResult.speedup.toFixed(2)}×
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      单轮开销 {mtpResult.roundCost.toFixed(2)} (树+{mtpResult.treeOverhead.toFixed(2)})
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                      <span>理论最优拐点 K*</span>
+                      {mtpResult.optimalK > 0 && mtpResult.optimalK !== mtpInput.specDepthK && (
+                        <button
+                          type="button"
+                          data-mtp-jump-opt="1"
+                          onClick={() =>
+                            setMtpInput((prev) => ({ ...prev, specDepthK: mtpResult.optimalK }))
+                          }
+                          className="text-[10px] font-semibold text-violet-600 dark:text-violet-400 hover:underline"
+                        >
+                          跳至 K*
+                        </button>
+                      )}
+                    </div>
+                    <div className="mt-1 text-xl font-bold font-mono text-violet-600 dark:text-violet-400">
+                      {mtpResult.optimalK === 0 ? '关闭投机' : `K* = ${mtpResult.optimalK}`}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      峰值 {mtpResult.optimalSpeedup.toFixed(2)}×
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">盈亏平衡接受率 α_min</div>
+                    <div className="mt-1 text-xl font-bold font-mono text-amber-600 dark:text-amber-400">
+                      {mtpResult.breakEvenAlpha >= 1
+                        ? '无法回本'
+                        : `${(mtpResult.breakEvenAlpha * 100).toFixed(1)}%`}
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      并行验证树 {mtpResult.totalTreeNodes} 候选节点
+                    </div>
+                  </div>
+                </div>
+
+                {/* 诊断横幅（负优化标红，健康加速标绿） */}
+                <div
+                  data-mtp-diagnostic="1"
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    mtpResult.isNegativeOptimization
+                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50/75 dark:bg-rose-950/35 text-rose-900 dark:text-rose-200'
+                      : 'border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/60 dark:bg-indigo-950/30 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {mtpResult.diagnosticNote}
+                </div>
+
+                {/* SVG 8A：投机深度 K 扫描加速比拐点与负优化边界 */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      加速比随投机深度 K 变化曲线（点击圆点切换 K，识别负优化物理边界）
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                      <span className="text-sky-600">┅ 链式 B=1</span>
+                      <span className="text-emerald-600 font-bold">━ 当前 B={mtpInput.branchFactorB}</span>
+                      <span className="text-violet-600">○ 最优 K*</span>
+                    </div>
+                  </div>
+                  <MtpSpeedupCurveSvg
+                    result={mtpResult}
+                    onSelectDepthK={(k) => setMtpInput((prev) => ({ ...prev, specDepthK: k }))}
+                  />
+                </div>
+
+                {/* SVG 8B：候选 Token 验证树 */}
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Target LLM 单轮树状注意力并行验证拓扑（展示前 {mtpResult.visualTreeDepth} 层）
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" /> 接受草稿
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" /> +1 奖励/纠偏词
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-rose-500 inline-block" /> 拒绝节点
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-300 dark:bg-slate-600 inline-block" /> 剪枝分支
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[500px]">
+                      <MtpVerificationTreeSvg
+                        result={mtpResult}
+                        selectedNodeId={inspectedTreeNode?.id ?? null}
+                        onSelectNode={setInspectedTreeNode}
+                      />
+                    </div>
+                  </div>
+
+                  {inspectedTreeNode && (
+                    <div
+                      data-mtp-node-probe="1"
+                      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 px-3.5 py-2 text-xs font-mono text-slate-700 dark:text-slate-200 flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>
+                        节点 [{inspectedTreeNode.token}] · Depth {inspectedTreeNode.depth} · Branch #{inspectedTreeNode.branchIndex}
+                      </span>
+                      <span>
+                        状态: {inspectedTreeNode.status} · Draft q={(inspectedTreeNode.draftProb * 100).toFixed(1)}% · Target p=
+                        {(inspectedTreeNode.targetProb * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* ==================== 第一性原理公式与站内深文直达 ==================== */}
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3520,7 +4955,7 @@ const ModelInspector: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs font-mono">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
             <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
               <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
                 1. Byte-level BPE 压缩比与 1M 调用成本
@@ -3569,10 +5004,26 @@ const ModelInspector: React.FC = () => {
                 (−1)^s·2^(e−bias)·(1+m/2^M)：E4M3FN 上限 448（无 Inf，高精度前向）；E5M2 上限 57344（大动态梯度）；NF4 按 N(0,1) 分位量化。
               </div>
             </div>
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                7. PagedAttention &amp; RadixAttention 物理块复用
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                Paged 分页将外部预留归零、尾块内部碎片封顶 &lt;B tok；Radix 前缀树以 RefCount&gt;1 + CoW 多路共享 System Prompt 物理块。
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                8. DeepSeek MTP &amp; EAGLE 树状投机解码加速比
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                E[tok] = (1−α_eff^(K+1))/(1−α_eff)，Speedup = E[tok]/(1 + K·c + treeOverhead)；α 过低或 K 过深时坠入 &lt;1× 负优化区。
+              </div>
+            </div>
           </div>
 
           {/* 站内深度文章直达卡片 */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+          <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-3 gap-3 pt-1">
             {INSPECTOR_ARTICLE_CITATIONS.map((article) => (
               <Link
                 key={article.id}
