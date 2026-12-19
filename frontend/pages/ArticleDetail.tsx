@@ -46,6 +46,17 @@ import {
   readReaderPrefs,
   writeReaderPrefs,
 } from '../utils/readerNotes';
+import {
+  computeDocumentScrollPercent,
+  computeScrollYForPercent,
+  getReadingPosition,
+  isEligibleLongRead,
+  makeReadingDocKey,
+  READING_POS_MIN_PERCENT,
+  ReadingPositionEntry,
+  RESUME_BANNER_AUTO_DISMISS_MS,
+  saveReadingPosition,
+} from '../utils/readingPosition';
 
 // 仅在缺失预渲染 rendered_html 或存在 Markdown 评论时按需加载，ArticleDetail chunk 零静态依赖 remark/mermaid
 const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
@@ -155,6 +166,110 @@ const ArticleDetail: React.FC = () => {
   const [zenMode, setZenMode] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
   const [notes, setNotes] = useState<ReaderNoteItem[]>([]);
+  const [resumePrompt, setResumePrompt] = useState<ReadingPositionEntry | null>(null);
+  const resumeDismissTimerRef = useRef<number | null>(null);
+  const activeHeadingRef = useRef<string>('');
+
+  useEffect(() => {
+    activeHeadingRef.current = activeHeading;
+  }, [activeHeading]);
+
+  const clearResumeDismissTimer = useCallback(() => {
+    if (resumeDismissTimerRef.current !== null) {
+      window.clearTimeout(resumeDismissTimerRef.current);
+      resumeDismissTimerRef.current = null;
+    }
+  }, []);
+
+  const handleDismissResume = useCallback(() => {
+    clearResumeDismissTimer();
+    setResumePrompt(null);
+  }, [clearResumeDismissTimer]);
+
+  const handleResumeReading = useCallback(() => {
+    if (!resumePrompt || typeof window === 'undefined') return;
+    const targetY = computeScrollYForPercent(
+      resumePrompt.percent,
+      document.documentElement.scrollHeight,
+      window.innerHeight,
+      resumePrompt.scrollY,
+    );
+    clearResumeDismissTimer();
+    setResumePrompt(null);
+    window.scrollTo({ top: targetY, behavior: 'smooth' });
+  }, [clearResumeDismissTimer, resumePrompt]);
+
+  // 再次打开未读完长文时提示一键续读（6 秒无操作自动淡出）
+  useEffect(() => {
+    clearResumeDismissTimer();
+    if (loading || !article?.id || typeof window === 'undefined') {
+      setResumePrompt(null);
+      return;
+    }
+    const docKey = makeReadingDocKey('article', article.id);
+    const saved = getReadingPosition(docKey);
+    if (saved && (window.scrollY || 0) < 160) {
+      setResumePrompt(saved);
+      resumeDismissTimerRef.current = window.setTimeout(() => {
+        setResumePrompt(null);
+        resumeDismissTimerRef.current = null;
+      }, RESUME_BANNER_AUTO_DISMISS_MS);
+    } else {
+      setResumePrompt(null);
+    }
+    return () => {
+      clearResumeDismissTimer();
+    };
+  }, [article?.id, clearResumeDismissTimer, loading]);
+
+  // 节流记忆长文阅读进度（10%~92% 写入环形 LRU，>93% 自动清除）
+  useEffect(() => {
+    if (loading || !article?.id || typeof window === 'undefined') return;
+    const docKey = makeReadingDocKey('article', article.id);
+    const docTitle = article.title;
+    let throttleTimer: number | null = null;
+    let lastFlushTs = 0;
+
+    const flushProgress = () => {
+      throttleTimer = null;
+      lastFlushTs = Date.now();
+      const scrollY = window.scrollY || 0;
+      const scrollHeight = document.documentElement.scrollHeight;
+      const viewportHeight = window.innerHeight;
+      if (!isEligibleLongRead(scrollHeight, viewportHeight)) return;
+
+      const pct = computeDocumentScrollPercent(scrollY, scrollHeight, viewportHeight);
+      if (pct >= READING_POS_MIN_PERCENT) {
+        setResumePrompt((prev) => (prev ? null : prev));
+      }
+      saveReadingPosition(docKey, pct, {
+        scrollY,
+        headingId: activeHeadingRef.current || undefined,
+        title: docTitle,
+      });
+    };
+
+    const handleScroll = () => {
+      const elapsed = Date.now() - lastFlushTs;
+      if (elapsed >= 400) {
+        if (throttleTimer !== null) {
+          window.clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        flushProgress();
+      } else if (throttleTimer === null) {
+        throttleTimer = window.setTimeout(flushProgress, 400 - elapsed);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (throttleTimer !== null) {
+        window.clearTimeout(throttleTimer);
+      }
+    };
+  }, [article?.id, article?.title, loading]);
 
   useEffect(() => {
     if (article?.id) {
@@ -796,6 +911,35 @@ const ArticleDetail: React.FC = () => {
       className={`relative min-h-screen ${themeClasses.pageBgClass} pb-28 md:pb-24`}
     >
       <ReadingProgressBar />
+
+      {resumePrompt && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="resume-reading-banner"
+          data-quote-ignore="true"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] flex items-center gap-2 rounded-full border border-indigo-200/90 dark:border-indigo-500/40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3.5 py-2 shadow-xl shadow-slate-900/10 dark:shadow-black/40 text-xs sm:text-[13px] print:hidden animate-fade-in"
+        >
+          <button
+            type="button"
+            data-testid="resume-reading-action"
+            onClick={handleResumeReading}
+            className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100 hover:text-primary-600 dark:hover:text-primary-400 transition-colors cursor-pointer truncate"
+          >
+            <span aria-hidden="true">📖</span>
+            <span className="truncate">上次读到 {resumePrompt.percent}%，点击一键续读 →</span>
+          </button>
+          <button
+            type="button"
+            data-testid="resume-reading-close"
+            onClick={handleDismissResume}
+            aria-label="关闭续读提示"
+            className="inline-flex items-center justify-center w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className="max-w-screen-2xl mx-auto flex gap-0">
         {/* 侧边栏目录 */}
