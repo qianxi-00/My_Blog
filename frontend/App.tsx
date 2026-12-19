@@ -59,6 +59,36 @@ const BenchmarkArena = lazyWithRetry(() => import('./pages/BenchmarkArena'));
 const ResearchRoadmaps = lazyWithRetry(() => import('./pages/ResearchRoadmaps'));
 const DiagramFormulaStudio = lazyWithRetry(() => import('./pages/DiagramFormulaStudio'));
 
+// Wave 8 公共页面（import.meta.glob 零冲突注册，合流时可切换为直接 lazyWithRetry）
+const wave8PageModules = import.meta.glob<{ default: React.ComponentType<any> }>(
+  './pages/{PaperExplorer,SystemsCalculator,SeriesCollections}.tsx',
+);
+const lazyWave8Page = (name: string) =>
+  lazyWithRetry(async () => {
+    const loader = wave8PageModules[`./pages/${name}.tsx`];
+    if (!loader) {
+      return {
+        default: () => (
+          <div className="min-h-[60vh] flex items-center justify-center px-4 text-center">
+            <div className="space-y-2">
+              <p className="text-base font-semibold text-slate-900 dark:text-white">
+                模块正在总装中
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
+                ./pages/{name}.tsx
+              </p>
+            </div>
+          </div>
+        ),
+      };
+    }
+    return loader();
+  });
+
+const PaperExplorer = lazyWave8Page('PaperExplorer');
+const SystemsCalculator = lazyWave8Page('SystemsCalculator');
+const SeriesCollections = lazyWave8Page('SeriesCollections');
+
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
 const AdminLogin = lazyWithRetry(() => import('./pages/AdminLogin'));
@@ -161,6 +191,9 @@ const App: React.FC = () => {
                 <Route path="benchmarks" element={<BenchmarkArena />} />
                 <Route path="roadmaps" element={<ResearchRoadmaps />} />
                 <Route path="studio" element={<DiagramFormulaStudio />} />
+                <Route path="papers" element={<PaperExplorer />} />
+                <Route path="calculators" element={<SystemsCalculator />} />
+                <Route path="collections" element={<SeriesCollections />} />
                 <Route path="prompts" element={<PromptLibrary />} />
                 <Route path="prompts/:id" element={<PromptDetail />} />
                 <Route path="forum" element={<ForumHome />} />

@@ -4,7 +4,9 @@ import {
   Activity,
   BookA,
   BookOpen,
+  Calculator,
   Download,
+  FileCode2,
   Flame,
   FlaskConical,
   Gauge,
@@ -12,6 +14,7 @@ import {
   Home,
   Keyboard,
   Layers,
+  Library,
   Map,
   MessageSquare,
   Network,
@@ -57,6 +60,9 @@ export const GEEK_NAV_SHORTCUTS: readonly GeekNavShortcut[] = [
   { key: 'k', path: '/roadmaps', label: '通关路线图', desc: '六大 AI 工程跨语料进阶路径', icon: Map },
   { key: 'b', path: '/benchmarks', label: '模型帕累托榜', desc: '性能成本帕累托前沿与显卡匹配', icon: Gauge },
   { key: 'u', path: '/studio', label: '架构图与公式工坊', desc: 'Mermaid 与 KaTeX 实时渲染导出', icon: Workflow },
+  { key: 'e', path: '/papers', label: '论文代码库', desc: 'arXiv 论文脉冲与开源代码探索', icon: FileCode2 },
+  { key: 'v', path: '/calculators', label: '系统计算器', desc: '显存/算力/吞吐/KV-Cache 工程计算', icon: Calculator },
+  { key: 'z', path: '/collections', label: '技术专著书架', desc: '体系化专题合集与深度长文书架', icon: Library },
 ];
 
 export const G_SEQUENCE_ROUTE_MAP: Readonly<Record<string, string>> = Object.fromEntries(
@@ -299,7 +305,7 @@ const KeyboardShortcutsModal: React.FC = () => {
             g
           </kbd>
           <span className="text-slate-400">▸</span>
-          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u)</span>
+          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u/e/v/z)</span>
         </div>
       )}
 

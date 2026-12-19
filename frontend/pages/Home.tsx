@@ -4,13 +4,16 @@ import {
   Activity,
   BarChart3,
   BookA,
+  Calculator,
   Download,
+  FileCode2,
   Flame,
   FlaskConical,
   Gauge,
   GitCompareArrows,
   Hash,
   Layers,
+  Library,
   Network,
   Radar,
   Radio,
@@ -44,8 +47,18 @@ const AIHOT_QUICK_TABS = [
   { label: '额度重置', to: '/aihot/resets', icon: RefreshCw },
 ] as const;
 
+type EcosystemCategory = 'all' | 'sandbox' | 'research' | 'knowledge';
+
+const ECOSYSTEM_FILTER_TABS: ReadonlyArray<{ key: EcosystemCategory; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'sandbox', label: '交互实验' },
+  { key: 'research', label: '论文评测' },
+  { key: 'knowledge', label: '体系助记' },
+];
+
 interface EngineeringSuiteCard {
   key: string;
+  category: Exclude<EcosystemCategory, 'all'>;
   to?: string;
   actionEvent?: string;
   route: string;
@@ -60,20 +73,8 @@ interface EngineeringSuiteCard {
 
 const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
   {
-    key: 'constellation',
-    to: '/constellation',
-    route: '/constellation',
-    tag: 'GRAPH · 56 LECTURES',
-    title: '神经知识星图',
-    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
-    icon: Network,
-    iconWrap:
-      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
-    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
-    accentText: 'text-sky-600 dark:text-sky-400',
-  },
-  {
     key: 'lab',
+    category: 'sandbox',
     to: '/lab',
     route: '/lab',
     tag: 'WASM · WEB WORKER',
@@ -86,33 +87,36 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-indigo-600 dark:text-indigo-400',
   },
   {
-    key: 'compare',
-    to: '/compare',
-    route: '/compare',
-    tag: 'MATRIX · SIDE-BY-SIDE',
-    title: '架构对决矩阵',
-    desc: '主流大模型、注意力机制与推理框架多维横向 PK 对比。',
-    icon: GitCompareArrows,
+    key: 'calculators',
+    category: 'sandbox',
+    to: '/calculators',
+    route: '/calculators',
+    tag: 'VRAM · FLOPS · KV',
+    title: '系统与显存计算器',
+    desc: '参数/激活显存、KV-Cache、训练算力与多卡吞吐带宽一站式估算。',
+    icon: Calculator,
     iconWrap:
-      'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-500/25',
-    hoverBorder: 'hover:border-rose-300/90 dark:hover:border-rose-500/50',
-    accentText: 'text-rose-600 dark:text-rose-400',
+      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
+    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
+    accentText: 'text-sky-600 dark:text-sky-400',
   },
   {
-    key: 'deck',
-    to: '/deck',
-    route: '/deck',
-    tag: 'SM-2 · ACTIVE RECALL',
-    title: '间隔重复闪卡',
-    desc: '基于 SM-2 记忆曲线的 AI 核心概念主动回忆与本地复习卡组。',
-    icon: Layers,
+    key: 'studio',
+    category: 'sandbox',
+    to: '/studio',
+    route: '/studio',
+    tag: 'MERMAID · KATEX',
+    title: '架构图与公式工坊',
+    desc: '10 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。',
+    icon: Workflow,
     iconWrap:
-      'bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-200/70 dark:border-violet-500/25',
-    hoverBorder: 'hover:border-violet-300/90 dark:hover:border-violet-500/50',
-    accentText: 'text-violet-600 dark:text-violet-400',
+      'bg-purple-50 dark:bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-200/70 dark:border-purple-500/25',
+    hoverBorder: 'hover:border-purple-300/90 dark:hover:border-purple-500/50',
+    accentText: 'text-purple-600 dark:text-purple-400',
   },
   {
     key: 'prompts',
+    category: 'sandbox',
     to: '/prompts',
     route: '/prompts',
     tag: 'SSE · DIFF · SDK',
@@ -125,33 +129,50 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-amber-600 dark:text-amber-400',
   },
   {
-    key: 'observatory',
-    to: '/observatory',
-    route: '/observatory',
-    tag: 'SAG2 · TELEMETRY',
-    title: 'AI 工程透明观测台',
-    desc: 'Agentic-SAG2 只读超图语料指标、反 Slop 质量分布与开放协议健康度。',
-    icon: Activity,
+    key: 'papers',
+    category: 'research',
+    to: '/papers',
+    route: '/papers',
+    tag: 'ARXIV · CODE HUB',
+    title: '论文与代码探索器',
+    desc: '聚合 arXiv 前沿论文脉冲与开源代码链接，按方向快速筛选并直达精读。',
+    icon: FileCode2,
     iconWrap:
-      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
-    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
-    accentText: 'text-emerald-600 dark:text-emerald-400',
+      'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-500/25',
+    hoverBorder: 'hover:border-cyan-300/90 dark:hover:border-cyan-500/50',
+    accentText: 'text-cyan-700 dark:text-cyan-400',
   },
   {
-    key: 'digest',
-    to: '/digest',
-    route: '/digest',
-    tag: 'FEED · SIGNAL FILTER',
-    title: '定制 RSS 订阅',
-    desc: '按主题、评分阈值与更新频率定制高信噪比专属 RSS / JSON 订阅源。',
-    icon: Rss,
+    key: 'benchmarks',
+    category: 'research',
+    to: '/benchmarks',
+    route: '/benchmarks',
+    tag: 'PARETO · GPU MATCH',
+    title: '模型帕累托与显卡匹配',
+    desc: '2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。',
+    icon: Gauge,
     iconWrap:
-      'bg-orange-50 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-200/70 dark:border-orange-500/25',
-    hoverBorder: 'hover:border-orange-300/90 dark:hover:border-orange-500/50',
-    accentText: 'text-orange-600 dark:text-orange-400',
+      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
+    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
+    accentText: 'text-emerald-700 dark:text-emerald-400',
+  },
+  {
+    key: 'compare',
+    category: 'research',
+    to: '/compare',
+    route: '/compare',
+    tag: 'MATRIX · SIDE-BY-SIDE',
+    title: '架构对决矩阵',
+    desc: '主流大模型、注意力机制与推理框架多维横向 PK 对比。',
+    icon: GitCompareArrows,
+    iconWrap:
+      'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-500/25',
+    hoverBorder: 'hover:border-rose-300/90 dark:hover:border-rose-500/50',
+    accentText: 'text-rose-600 dark:text-rose-400',
   },
   {
     key: 'radar',
+    category: 'research',
     to: '/radar',
     route: '/radar',
     tag: 'RADAR · TIMELINE',
@@ -165,6 +186,7 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
   },
   {
     key: 'deconstruct',
+    category: 'research',
     to: '/deconstruct',
     route: '/deconstruct',
     tag: 'CRITIC · ANTI-SLOP',
@@ -177,20 +199,22 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-fuchsia-600 dark:text-fuchsia-400',
   },
   {
-    key: 'glossary',
-    to: '/glossary',
-    route: '/glossary',
-    tag: 'WIKI · CONCEPTS',
-    title: '核心概念词典',
-    desc: '高频 AI 概念的直觉解释、关键公式与站内精读双向索引。',
-    icon: BookA,
+    key: 'collections',
+    category: 'knowledge',
+    to: '/collections',
+    route: '/collections',
+    tag: 'SERIES · BOOKSHELF',
+    title: '技术专著书架',
+    desc: '将全站原创长文与系统专栏编排成可沉浸连读的技术专著与主题书架。',
+    icon: Library,
     iconWrap:
-      'bg-lime-50 dark:bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-200/70 dark:border-lime-500/25',
-    hoverBorder: 'hover:border-lime-300/90 dark:hover:border-lime-500/50',
-    accentText: 'text-lime-700 dark:text-lime-400',
+      'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
+    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
+    accentText: 'text-amber-700 dark:text-amber-400',
   },
   {
     key: 'roadmaps',
+    category: 'knowledge',
     to: '/roadmaps',
     route: '/roadmaps',
     tag: 'TREE · .ICS PLAN',
@@ -203,33 +227,78 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-blue-600 dark:text-blue-400',
   },
   {
-    key: 'benchmarks',
-    to: '/benchmarks',
-    route: '/benchmarks',
-    tag: 'PARETO · GPU MATCH',
-    title: '模型帕累托与显卡匹配',
-    desc: '2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。',
-    icon: Gauge,
+    key: 'constellation',
+    category: 'knowledge',
+    to: '/constellation',
+    route: '/constellation',
+    tag: 'GRAPH · 56 LECTURES',
+    title: '神经知识星图',
+    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
+    icon: Network,
     iconWrap:
-      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
-    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
-    accentText: 'text-emerald-700 dark:text-emerald-400',
+      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
+    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
+    accentText: 'text-sky-600 dark:text-sky-400',
   },
   {
-    key: 'studio',
-    to: '/studio',
-    route: '/studio',
-    tag: 'MERMAID · KATEX',
-    title: '架构图与公式工坊',
-    desc: '10 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。',
-    icon: Workflow,
+    key: 'deck',
+    category: 'knowledge',
+    to: '/deck',
+    route: '/deck',
+    tag: 'SM-2 · ACTIVE RECALL',
+    title: '间隔重复闪卡',
+    desc: '基于 SM-2 记忆曲线的 AI 核心概念主动回忆与本地复习卡组。',
+    icon: Layers,
     iconWrap:
-      'bg-purple-50 dark:bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-200/70 dark:border-purple-500/25',
-    hoverBorder: 'hover:border-purple-300/90 dark:hover:border-purple-500/50',
-    accentText: 'text-purple-600 dark:text-purple-400',
+      'bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-200/70 dark:border-violet-500/25',
+    hoverBorder: 'hover:border-violet-300/90 dark:hover:border-violet-500/50',
+    accentText: 'text-violet-600 dark:text-violet-400',
+  },
+  {
+    key: 'glossary',
+    category: 'knowledge',
+    to: '/glossary',
+    route: '/glossary',
+    tag: 'WIKI · CONCEPTS',
+    title: '核心概念词典',
+    desc: '高频 AI 概念的直觉解释、关键公式与站内精读双向索引。',
+    icon: BookA,
+    iconWrap:
+      'bg-lime-50 dark:bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-200/70 dark:border-lime-500/25',
+    hoverBorder: 'hover:border-lime-300/90 dark:hover:border-lime-500/50',
+    accentText: 'text-lime-700 dark:text-lime-400',
+  },
+  {
+    key: 'observatory',
+    category: 'knowledge',
+    to: '/observatory',
+    route: '/observatory',
+    tag: 'SAG2 · TELEMETRY',
+    title: 'AI 工程透明观测台',
+    desc: 'Agentic-SAG2 只读超图语料指标、反 Slop 质量分布与开放协议健康度。',
+    icon: Activity,
+    iconWrap:
+      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
+    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
+    accentText: 'text-emerald-600 dark:text-emerald-400',
+  },
+  {
+    key: 'digest',
+    category: 'knowledge',
+    to: '/digest',
+    route: '/digest',
+    tag: 'FEED · SIGNAL FILTER',
+    title: '定制 RSS 订阅',
+    desc: '按主题、评分阈值与更新频率定制高信噪比专属 RSS / JSON 订阅源。',
+    icon: Rss,
+    iconWrap:
+      'bg-orange-50 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-200/70 dark:border-orange-500/25',
+    hoverBorder: 'hover:border-orange-300/90 dark:hover:border-orange-500/50',
+    accentText: 'text-orange-600 dark:text-orange-400',
   },
   {
     key: 'offline-vault',
+    category: 'knowledge',
     actionEvent: 'devlog:open-offline-vault',
     route: '快捷键 O',
     tag: 'PWA · OFFLINE VAULT',
@@ -269,6 +338,25 @@ const Home: React.FC = () => {
   const [subscribing, setSubscribing] = useState(false);
   const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [subscribeMessage, setSubscribeMessage] = useState('');
+  const [ecosystemFilter, setEcosystemFilter] = useState<EcosystemCategory>('all');
+
+  const filteredEcosystemCards = useMemo(
+    () =>
+      ecosystemFilter === 'all'
+        ? ENGINEERING_SUITE_CARDS
+        : ENGINEERING_SUITE_CARDS.filter((card) => card.category === ecosystemFilter),
+    [ecosystemFilter],
+  );
+
+  const ecosystemCounts = useMemo<Record<EcosystemCategory, number>>(
+    () => ({
+      all: ENGINEERING_SUITE_CARDS.length,
+      sandbox: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'sandbox').length,
+      research: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'research').length,
+      knowledge: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'knowledge').length,
+    }),
+    [],
+  );
 
   // 右侧首屏双焦点：旗舰原创精选 + 最新高分前沿精读
   const featuredArticle = articles[0] || null;
@@ -601,27 +689,62 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== DevLog 2026 十四大极客能力生态（Interactive Engineering Suite） ===== */}
-      <section aria-label="DevLog 2026 十四大极客能力生态" className="space-y-3.5 min-w-0">
-        <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
+      {/* ===== DevLog Research OS 十七大极客研究操作系统（分类可筛选矩阵） ===== */}
+      <section aria-label="DevLog Research OS 十七大极客研究操作系统" className="space-y-3.5 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
               <Zap className="w-3.5 h-3.5" />
             </span>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog 2026 十四大极客能力生态
+              DevLog Research OS 十七大极客研究操作系统
             </h2>
-            <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              13-Module Suite + Vault
+            <span className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+              16-Module Suite + Vault
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-            按 ? 唤出极客快捷键 HUD · 零服务端算力负担
+            按 ? 唤出 20 组极客快捷键 HUD · 零服务端算力负担
           </span>
         </div>
 
+        <div
+          role="tablist"
+          aria-label="筛选极客研究操作系统模块"
+          className="flex flex-wrap items-center gap-1.5 min-w-0"
+        >
+          {ECOSYSTEM_FILTER_TABS.map((tab) => {
+            const active = ecosystemFilter === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setEcosystemFilter(tab.key)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                  active
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-md ${
+                    active
+                      ? 'bg-white/15 dark:bg-slate-900/15 text-current'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {ecosystemCounts[tab.key]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
-          {ENGINEERING_SUITE_CARDS.map((card) => {
+          {filteredEcosystemCards.map((card) => {
             const CardIcon = card.icon;
             const inner = (
               <>

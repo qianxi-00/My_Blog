@@ -88,6 +88,25 @@ try:
 except ImportError:
     pass
 
+# Wave 8 可选路由零冲突挂载（papers 自带 /papers 前缀，collections 自带 /collections 前缀）
+try:
+    from . import papers as _papers_api
+    if getattr(_papers_api.router, "prefix", ""):
+        api_router.include_router(_papers_api.router)
+    else:
+        api_router.include_router(_papers_api.router, prefix="/papers", tags=["Papers"])
+except ImportError:
+    pass
+
+try:
+    from . import collections as _collections_api
+    if getattr(_collections_api.router, "prefix", ""):
+        api_router.include_router(_collections_api.router)
+    else:
+        api_router.include_router(_collections_api.router, prefix="/collections", tags=["Collections"])
+except ImportError:
+    pass
+
 
 @api_router.get("/health", tags=["Health"])
 async def api_v1_health(response: Response):
