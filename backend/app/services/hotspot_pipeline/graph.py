@@ -49,6 +49,13 @@ from .prompts import (
     TOPIC_PICK_PROMPT,
     WRITER_SYSTEM_PROMPT,
 )
+from .quality_gates import (
+    apply_review_quality_gates,
+    audit_antislop_signals,
+    build_review_audit_addendum,
+    heal_markdown_artifacts,
+    run_structural_quality_gates,
+)
 from .tools import RESEARCH_TOOLS, RESEARCH_TOOLS_BY_NAME, search_aihot, validate_mermaid_blocks
 
 # 队列根：容器内 /data = 宿主 /data/blog/data（数据卷挂载）——落这里宿主可直接查稿。
@@ -724,6 +731,7 @@ async def write(state: PipelineState) -> dict:
         label="write",
     )
     draft = resp.content if isinstance(resp.content, str) else str(resp.content)
+    draft = heal_markdown_artifacts(draft)
     _log(f"稿件产出: {_chinese_chars(_parse_frontmatter(draft)[1])} 汉字（第 {round_ + 1} 稿）")
     return {"draft_md": draft, "log": [f"写作产出第 {round_ + 1} 稿"]}
 
@@ -734,78 +742,28 @@ async def write(state: PipelineState) -> dict:
 
 
 async def check_mermaid(state: PipelineState) -> dict:
-    from .writer import (
-        count_real_code_blocks,
-        detect_reference_issues,
-        detect_slop_issues,
-        detect_title_issues,
-        detect_truncation_issues,
-        postprocess_draft,
-        resolve_length_budget,
-    )
-
-    draft = postprocess_draft(state["draft_md"])
-    fm, body = _parse_frontmatter(draft)
-    errors: list[str] = []
-
     plan = state.get("plan") or {}
     bulk_topic = RUN_CTX.get("bulk_topic") or {}
-    min_chars, target_low, target_high = resolve_length_budget(plan, bulk_topic)
-
-    import re as _re
-
-    table_count = len(_re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
-    mermaid_count = len(_re.findall(r"```mermaid", draft))
-    img_count = len(_re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
-    code_count = count_real_code_blocks(draft)
-
-    # 闸 1：若存在 mermaid，必须通过白名单语法校验；且全篇至少 1 张真实架构/流程图（原图或 mermaid）
-    if mermaid_count > 0:
-        errors += validate_mermaid_blocks(draft)
-    if (mermaid_count + img_count) < 1:
-        errors.append("缺少真实架构/流程图：需至少 1 张论文原图、真实数据图或白名单 mermaid 流程图")
-
-    # 闸 2：至少 1 个有真实数据支撑的 Markdown 对比表
-    if table_count < 1:
-        errors.append("Markdown 表格只有 0 个，需至少 1 个有数据/参数支撑的对比表")
-
-    # 闸 3：工程/论文深度文必须包含至少 1 段真实代码/伪代码/配置块（不能全是 mermaid）
-    if code_count < 1:
-        errors.append(
-            "缺少真实代码/伪代码/配置块（需至少 1 段 ```python / ```typescript / ```rust / ```bash / ```yaml 等非 mermaid 代码块）"
-        )
-
-    # 闸 4：分层字数底线（深度论文/专栏 >=2400，工具/动态 >=1800），杜绝注水
-    chars = _chinese_chars(body)
-    if chars < min_chars:
-        errors.append(
-            f"正文中文字数 {chars} < 体裁底线 {min_chars}，请补充一手实验证据或核心机制拆解（禁止注水凑字）"
-        )
-    elif chars > MAX_BODY_CHARS_SOFT:
-        _log(f"字数 {chars} 超过软上限 {MAX_BODY_CHARS_SOFT}，将交审稿节点扣分减脂")
-
-    # 闸 5：标题卫生门禁（<= 28 字，禁反问句标题党，禁双冒号）
-    title = str(fm.get("title") or "").strip()
-    errors += detect_title_issues(title, max_chars=MAX_TITLE_CHARS)
-
-    # 闸 6：反 Slop 词频硬熔断 + 传统套话 + 虚构算术拦截
-    errors += detect_slop_issues(body)
-
-    # 闸 7：防截断门禁（未闭合代码块/公式块/半截句子/半截链接）
-    errors += detect_truncation_issues(body)
-
-    # 闸 8：参考资料真伪门禁（严禁「来源待补」与无效链接）
-    errors += detect_reference_issues(draft)
+    draft, errors, metrics = run_structural_quality_gates(
+        state["draft_md"],
+        plan=plan,
+        bulk_topic=bulk_topic,
+        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+        max_title_chars=MAX_TITLE_CHARS,
+    )
+    if metrics["over_soft_limit"]:
+        _log(f"字数 {metrics['chars']} 超过软上限 {MAX_BODY_CHARS_SOFT}，将交审稿节点扣分减脂")
 
     status = "通过" if not errors else f"失败 {len(errors)} 处"
     _log(
-        f"结构与反Slop校验（图/mermaid {img_count}+{mermaid_count}>=1 / 表格 {table_count}>=1 / 代码块 {code_count}>=1"
-        f" / 字数 {chars}>={min_chars} / 标题 {len(title)}<={MAX_TITLE_CHARS}）: {status}"
+        f"结构与反Slop校验（图/mermaid {metrics['img_count']}+{metrics['mermaid_count']}>=1"
+        f" / 表格 {metrics['table_count']}>=1 / 代码块 {metrics['code_count']}>=1"
+        f" / 字数 {metrics['chars']}>={metrics['min_chars']} / 标题 {metrics['title_len']}<={MAX_TITLE_CHARS}）: {status}"
     )
     update: dict = {
         "draft_md": draft,
         "mermaid_errors": errors,
-        "log": [f"结构校验 {status}（字数 {chars}）"],
+        "log": [f"结构校验 {status}（字数 {metrics['chars']}）"],
     }
     if errors:
         update["structure_round"] = state.get("structure_round", 0) + 1
@@ -867,11 +825,12 @@ async def review(state: PipelineState) -> dict:
         )
 
     payload_blocks: list[str] = [f"[审稿上下文: {', '.join(ctx_parts)}]"]
-    if body_chars > MAX_BODY_CHARS_SOFT:
-        payload_blocks.append(
-            f"【超长减脂提醒】当前正文中文字数为 {body_chars}（超过 {MAX_BODY_CHARS_SOFT} 字上限），"
-            "请严查重复铺垫、车轱辘话与注水段落，并扣分要求删冗减脂！"
-        )
+    audit_blocks, antislop_audit = build_review_audit_addendum(
+        state["draft_md"],
+        body_chars=body_chars,
+        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+    )
+    payload_blocks.extend(audit_blocks)
     if evidence_pack:
         payload_blocks.append(
             "【一手事实证据包（请逐条对照核验成稿中的实验数字、公式、表格与代码出处，发现编造立即扣分判 revise）】\n"
@@ -970,21 +929,18 @@ async def review(state: PipelineState) -> dict:
                     **({"section_index": item["section_index"]} if item.get("section_index") is not None else {}),
                 })
 
-    # 超长减脂硬扣分：超过 7500 汉字强制扣分并要求删冗减脂，终结万字水文
-    if body_chars > MAX_BODY_CHARS_SOFT:
-        score = min(score, 82)
-        if verdict == "pass":
-            verdict = "revise"
-        notes.insert(
-            0,
-            f"【超长减脂】正文 {body_chars} 字超过 {MAX_BODY_CHARS_SOFT} 字上限，存在冗余注水，请删减重复铺垫至 3600-4800 字区间",
-        )
-
-    # 程序质量硬门槛：v2/v3 bulk/curriculum/polish 严格 >= 85 分（取消 76 分带病发布）
-    _min_score = _profile()["min_score"]
-    if verdict == "pass" and score < _min_score:
-        verdict = "revise"
-        notes.insert(0, f"【程序门槛】审稿分 {score} < 发布线 {_min_score}——按下列意见润色提质后重交")
+    # 确定性质量门禁（Anti-Slop 2026 扣分与去八股指令 + 超长减脂 + 发布分数硬门槛）
+    verdict, score, notes, section_fixes, _ = apply_review_quality_gates(
+        verdict,
+        score,
+        notes,
+        section_fixes,
+        draft_md=state["draft_md"],
+        body_chars=body_chars,
+        min_score=int(_profile()["min_score"]),
+        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+        antislop_audit=antislop_audit,
+    )
 
     _log(f"审稿({'v2' if is_bulk else 'regular'}): {verdict} score={score} tag={result.get('topic_tag', '?')} fixes={len(section_fixes)}")
     _log("审稿意见: " + " ／ ".join(str(n)[:150] for n in notes[:6])[:800])
