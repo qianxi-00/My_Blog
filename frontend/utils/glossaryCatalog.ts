@@ -1,8 +1,9 @@
 /**
- * DevLog 2026 AI 与系统工程概念词典核心数据与检索/识别引擎
+ * DevLog 2026 AI 与系统工程概念词典核心数据与检索/识别引擎（2.0）
  * - 零外部运行时依赖（纯 TypeScript，不污染 ArticleDetail / HotspotDetail 首屏包体）
- * - 收录 66 个硬核工程与算法词条，覆盖 6 大领域集群
- * - 提供毫秒级检索、字母/集群筛选、正文概念自动识别与边界安全精准匹配
+ * - 收录 80 个硬核工程与算法词条，覆盖 6 大领域集群
+ * - 提供毫秒级检索、字母/集群筛选、概念演化血缘链（前置基石 ➔ 当前概念 ➔ 进阶变体）、
+ *   分领域公式速查手册（.md）导出、词条分享海报载荷与正文边界安全自动识别
  */
 
 export type GlossaryClusterId =
@@ -46,6 +47,10 @@ export interface GlossaryTerm {
   articleLink?: GlossaryLink;
   /** 关联词条 ID */
   relatedIds: string[];
+  /** 可选显式前置基石词条 ID（概念演化上游） */
+  prerequisites?: string[];
+  /** 可选显式进阶变体词条 ID（概念演化下游） */
+  evolvesTo?: string[];
   /** 一键 poro-ask 追问语 */
   poroQuestion: string;
 }
@@ -127,7 +132,7 @@ export const GLOSSARY_CLUSTER_MAP: Record<GlossaryClusterId, GlossaryClusterMeta
 
 export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
   // ==========================================================================
-  // 1. 优化器与训练动力学 (11)
+  // 1. 优化器与训练动力学 (16)
   // ==========================================================================
   {
     id: 'muon',
@@ -146,6 +151,8 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     labLink: { label: 'Muon vs AdamW 轨迹沙盒', to: '/lab?preset=muon-vs-adamw' },
     articleLink: { label: 'Muon 优化器深度解读', to: '/articles/142' },
     relatedIds: ['newton-schulz', 'adamw', 'soap-shampoo', 'fp8'],
+    prerequisites: ['adamw', 'newton-schulz'],
+    evolvesTo: ['soap-shampoo'],
     poroQuestion: 'Muon 优化器为什么只适合隐藏层 2D 矩阵，而 Embedding 和输出头必须保留 AdamW？',
   },
   {
@@ -183,7 +190,8 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     pitfall: '经典 Adam 把 L2 项混进梯度再除以 √v̂，导致大梯度参数的权重衰减失效；β₂ 过大（如 0.999）在 LLM 大 batch 下会迟钝引发 loss spike。',
     labLink: { label: 'AdamW vs Muon 曲率对比', to: '/lab?preset=muon-vs-adamw' },
     articleLink: { label: '大模型优化器演进笔记', to: '/articles/141' },
-    relatedIds: ['muon', 'zero', 'cosine-warmup', 'gradient-clipping'],
+    relatedIds: ['muon', 'zero', 'galore', 'cosine-warmup', 'gradient-clipping'],
+    evolvesTo: ['muon', 'soap-shampoo', 'galore'],
     poroQuestion: 'AdamW 相比传统 Adam+L2 在工程上到底修正了什么数学偏差，LLM 预训练为何常把 β2 从 0.999 调低到 0.95？',
   },
   {
@@ -201,26 +209,30 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     tradeoffs: 'ZeRO-1/2 几乎零额外通信开销即可削掉 4×–8× 状态显存；ZeRO-3/FSDP 可塞下超大模型但受跨机带宽制约明显。',
     pitfall: '跨节点千兆/低速以太网硬开 ZeRO-3 会让 GPU 算力利用率（MFU）跌破 15%，应优先机内 FSDP + 机间 ZeRO-1/DP 混合切分。',
     articleLink: { label: 'LLM 显存与并行训练指南', to: '/articles/141' },
-    relatedIds: ['adamw', 'gradient-checkpointing', 'fp8'],
+    relatedIds: ['adamw', 'gradient-checkpointing', 'tensor-parallelism', 'fp8'],
+    prerequisites: ['adamw', 'tensor-parallelism'],
+    evolvesTo: ['context-parallelism'],
     poroQuestion: 'ZeRO Stage 1/2/3 与 PyTorch FSDP 在通信原语和显存开销上有什么本质区别？',
   },
   {
     id: 'fp8',
-    term: 'FP8',
+    term: 'FP8 (E4M3 / E5M2)',
     zhName: '8 位浮点混合精度训练与推理',
-    aliases: ['FP8', 'E4M3', 'E5M2', 'FP8 混合精度'],
+    aliases: ['FP8', 'FP8 (E4M3 / E5M2)', 'E4M3', 'E5M2', 'E4M3FN', 'FP8 混合精度'],
     cluster: 'optimizers',
     letter: 'F',
     difficulty: 'engineering',
-    intuition: '前向激活与权重用 E4M3（保精度）、反向梯度用 E5M2（保动态范围），再按细粒度块（Tile/Block）动态缩放，把 Tensor Core 吞吐翻倍。',
-    formula: 'x_q = clip(round(x / s), -Q_max, Q_max),  s = max(|X_block|) / Q_max',
-    formulaLatex: 'x_q = \\operatorname{clip}\\!\\left(\\operatorname{round}(x / s), -Q_{\\max}, Q_{\\max}\\right)',
+    intuition: '前向激活与权重用 E4M3（4 位指数 3 位尾数，上限 448 保精度）、反向梯度用 E5M2（5 位指数 2 位尾数，上限 57344 保动态范围），再按细粒度块（Tile/Block）动态缩放，把 Tensor Core 吞吐翻倍。',
+    formula: 'x_q = clip(round(x / s), -Q_max, Q_max),  E4M3 ≤ 448 | E5M2 ≤ 57344',
+    formulaLatex: 'x_q = \\operatorname{clip}\\!\\left(\\operatorname{round}(x / s), -Q_{\\max}, Q_{\\max}\\right),\\quad s = \\frac{\\max(|X_{\\text{blk}}|)}{Q_{\\max}}',
     complexity: '带宽减半、H100/B200 峰值算力 2× BF16',
     tradeoffs: 'DeepSeek-V3 证明 1×128 激活分组 + 128×128 权重分块缩放可将 FP8 训练相对损失压在 0.25% 以内，而张量级粗缩放极易下溢。',
     pitfall: '长序列累加若留在 FP8 Tensor Core 内部低位累加器会累积舍入漂移，必须每隔 K 个 WGMMA 周期提升回 FP32 累加器。',
     labLink: { label: 'FP8 显存与吞吐计算器', to: '/lab?preset=llm-memory-roofline' },
-    articleLink: { label: 'DeepSeek-V3 架构与系统拆解', to: '/articles/142' },
-    relatedIds: ['bf16', 'roofline', 'kv-cache', 'deepseek-mla'],
+    articleLink: { label: 'FP8 / NF4 位级浮点解剖仪', to: '/inspector' },
+    relatedIds: ['bf16', 'nf4', 'bitnet-b158', 'roofline', 'deepseek-mla'],
+    prerequisites: ['bf16'],
+    evolvesTo: ['nf4', 'bitnet-b158'],
     poroQuestion: 'DeepSeek-V3 为什么要采用细粒度分块（Tile-wise / Block-wise）FP8 量化，以及高精度 FP32 累加如何避免精度漂移？',
   },
   {
@@ -328,9 +340,113 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     relatedIds: ['adamw', 'rmsnorm', 'cosine-warmup'],
     poroQuestion: '监控 LLM 预训练时，grad_norm 持续触发裁剪上限通常暴露了哪几类根因？',
   },
+  {
+    id: 'lora',
+    term: 'LoRA / QLoRA',
+    zhName: '低秩适配与 4-bit 量化微调',
+    aliases: ['LoRA', 'QLoRA', 'Low-Rank Adaptation', '低秩微调'],
+    cluster: 'optimizers',
+    letter: 'L',
+    difficulty: 'foundation',
+    intuition: '冻结庞大的预训练主权重 W₀，在旁路挂一对极窄的低秩矩阵 B·A（r ≪ d）只学增量变化；QLoRA 再把冻结的 W₀ 压到 NF4 4-bit，单张消费卡就能微调 65B 模型。',
+    formula: 'W = W_0 + (α / r) · B A,  A ∈ R^{r×k}, B ∈ R^{d×r}',
+    formulaLatex: 'W = W_0 + \\frac{\\alpha}{r}\\, B A,\\quad A \\in \\mathbb{R}^{r \\times k},\\; B \\in \\mathbb{R}^{d \\times r}',
+    complexity: '可训练参数降至原模型 0.1%–2%，推理前可合并 W₀ + (α/r)BA 零额外延迟',
+    tradeoffs: '把微调显存和优化器状态压到极低且支持多租户热切换 Adapter；但低秩子空间限制了海量新知识注入，拟合上限弱于全参微调。',
+    pitfall: '仅给 Attention 的 Q/V 挂 LoRA 效果远不如覆盖全部线性层（含 MLP gate/up/down）；且初始必须保证 B=0 让训练起点严格等价于原模型。',
+    labLink: { label: 'LoRA / DoRA / QLoRA 显存仿真', to: '/lab?preset=lora-svd-memory' },
+    articleLink: { label: '大模型高效微调与显存核算', to: '/calculator' },
+    relatedIds: ['dora', 'nf4', 'galore', 'adamw'],
+    prerequisites: ['adamw', 'bf16'],
+    evolvesTo: ['dora', 'nf4', 'galore'],
+    poroQuestion: 'LoRA 为什么要求 A 用高斯初始化、B 用全零初始化？只挂在 Q/V 上和挂在全部 Linear 层上表现差距有多大？',
+  },
+  {
+    id: 'dora',
+    term: 'DoRA',
+    zhName: '权重分解低秩自适应微调',
+    aliases: ['DoRA', 'Weight-Decomposed Low-Rank Adaptation', '权重分解微调'],
+    cluster: 'optimizers',
+    letter: 'D',
+    difficulty: 'frontier',
+    intuition: '把预训练权重拆成“模长向量 m（幅度）× 单位方向矩阵 V/‖V‖_c”，让 LoRA 专心学方向微调、独立标量向量 m 专心学幅度缩放，学习动力学逼近全参微调。',
+    formula: 'W\' = m · (W_0 + B A) / ‖W_0 + B A‖_c',
+    formulaLatex: 'W\' = m \\odot \\frac{W_0 + \\Delta V}{\\|W_0 + \\Delta V\\|_c},\\quad \\Delta V = \\frac{\\alpha}{r} B A',
+    complexity: '仅比 LoRA 多出每列 1 个标量参数 m（<0.01%），推理可无损融合零开销',
+    tradeoffs: '在低秩（r=4/8）下显著超越 LoRA，消除了 LoRA 幅度与方向强正相关的表达瓶颈；训练期因列范数归一化会略增约 15%–25% 显存与耗时。',
+    pitfall: '反向传播若把列范数 ‖W₀+BA‖_c 纳入梯度图会导致显存暴涨，论文标准实现必须对分母列范数加 stop-gradient（detach）兼顾显存与收敛。',
+    labLink: { label: 'LoRA vs DoRA 秩分解仿真', to: '/lab?preset=lora-svd-memory' },
+    articleLink: { label: 'LoRA / DoRA / QLoRA 显存测算', to: '/calculator' },
+    relatedIds: ['lora', 'nf4', 'galore', 'rmsnorm'],
+    prerequisites: ['lora'],
+    evolvesTo: ['galore'],
+    poroQuestion: 'DoRA 把权重分解为幅度 m 和方向 V/‖V‖ 后，为什么比标准 LoRA 的梯度更新模式更接近全参数微调？',
+  },
+  {
+    id: 'galore',
+    term: 'GaLore',
+    zhName: '梯度低秩投影全参显存压缩',
+    aliases: ['GaLore', 'Gradient Low-Rank Projection', '低秩梯度优化'],
+    cluster: 'optimizers',
+    letter: 'G',
+    difficulty: 'frontier',
+    intuition: '不把权重锁死在低秩旁路，而是利用“训练梯度天然近似低秩”的规律，定期用 SVD 求投影基 P 把完整梯度压进 r 维子空间跑 Adam，再反投影回全参数更新。',
+    formula: 'R_t = P_t^T G_t → Adam(R_t) → W_{t+1} = W_t - η · P_t N_t',
+    formulaLatex: 'R_t = P_t^{\\top} G_t,\\quad \\tilde{G}_t = P_t \\operatorname{Adam}(R_t),\\quad W_{t+1} = W_t - \\eta \\tilde{G}_t',
+    complexity: '优化器状态显存暴降 65%+（全参更新而非子空间受限），单张 24GB 卡可预训练 7B',
+    tradeoffs: '既保留全参数满秩表达力（可做从零预训练），又享受类 LoRA 级的极低优化器显存；配合逐层反向更新（Layer-wise Update）还能进一步削峰。',
+    pitfall: '投影矩阵 P_t 的刷新间隔 T 设得过小会让 SVD 成为训练瓶颈，设得过大则梯度子空间陈旧拖慢收敛（典型甜点 T=200 步）。',
+    labLink: { label: '对比全参 / LoRA / 低秩显存', to: '/lab?preset=lora-svd-memory' },
+    articleLink: { label: '大模型优化器与显存演进', to: '/articles/141' },
+    relatedIds: ['adamw', 'lora', 'dora', 'zero', 'muon'],
+    prerequisites: ['adamw', 'lora'],
+    evolvesTo: ['muon'],
+    poroQuestion: 'GaLore 和 LoRA 同样利用了低秩结构省显存，为什么 GaLore 支持从零预训练而 LoRA 通常只能用于微调？',
+  },
+  {
+    id: 'nf4',
+    term: 'NF4 (NormalFloat4)',
+    zhName: '正态分位 4 位信息论最优量化',
+    aliases: ['NF4', 'NormalFloat4', 'NF4 (NormalFloat4)', '4-bit NormalFloat', 'Double Quantization'],
+    cluster: 'optimizers',
+    letter: 'N',
+    difficulty: 'engineering',
+    intuition: '预训练神经网络权重天然近似零均值正态分布 N(0,σ²)，与其用等距 16 档 INT4 浪费尾部码点，不如按正态分布等概率分位点摆 16 个非均匀刻度，让每档承载完全相同的信息量。',
+    formula: 'q_i = ½ [ Q_X(i / (2^k + 1)) + Q_X((i+1) / (2^k + 1)) ],  i ∈ [0..15]',
+    formulaLatex: 'q_i = \\frac{1}{2}\\!\\left(Q_X\\!\\left(\\frac{i}{2^k + 1}\\right) + Q_X\\!\\left(\\frac{i+1}{2^k + 1}\\right)\\right),\\quad X \\sim \\mathcal{N}(0,1)',
+    complexity: '权重仅占 0.5 Bytes/param（配 64-权重分块 + 双重量化约 0.56 Bytes），显存压缩 ~4×',
+    tradeoffs: 'QLoRA 显存压缩引擎：在 4-bit 静态存储下精度显著高于 FP4/INT4，推理或反传时按块实时反量化回 BF16 计算。',
+    pitfall: '必须对零点做不对称精确对齐（确保 0.0 精确落在码表索引 7 避免 padding 偏差），且量化块过大（>64）会被单个离群大权重拉垮整块分辨率。',
+    labLink: { label: 'QLoRA NF4 显存与秩仿真', to: '/lab?preset=lora-svd-memory' },
+    articleLink: { label: 'NF4 位级码表解剖仪', to: '/inspector' },
+    relatedIds: ['lora', 'fp8', 'bitnet-b158', 'bf16'],
+    prerequisites: ['fp8', 'lora'],
+    evolvesTo: ['bitnet-b158'],
+    poroQuestion: 'QLoRA 的 NF4 为什么比均匀 INT4 精度高得多，双重量化（Double Quantization）又是如何进一步省下每个参数 0.37 bit 显存的？',
+  },
+  {
+    id: 'bitnet-b158',
+    term: 'BitNet b1.58',
+    zhName: '三值权重 1.58 位原生低比特架构',
+    aliases: ['BitNet', 'BitNet b1.58', '1.58-bit LLM', '三值量化'],
+    cluster: 'optimizers',
+    letter: 'B',
+    difficulty: 'frontier',
+    intuition: '把所有线性层权重原生训练成 {-1, 0, +1} 三个离散值（log₂3 ≈ 1.58 bit），矩阵乘法里的昂贵浮点乘彻底退化成纯整数加减法与跳过零值。',
+    formula: 'W̃ = RoundClip(W / (γ + ε), -1, 1),  γ = mean(|W|),  log₂(3) ≈ 1.585 bits',
+    formulaLatex: '\\tilde{W} = \\operatorname{RoundClip}\\!\\left(\\frac{W}{\\gamma + \\epsilon}, -1, 1\\right),\\quad \\gamma = \\frac{1}{nm}\\sum_{i,j}|W_{ij}|',
+    complexity: '权重显存较 FP16 压缩 ~10×，CPU/专用硬件能耗与延迟骤降 2×–6×',
+    tradeoffs: '在 3B+ 规模上从零训练（QAT + STE 直通估计）可逼近同尺寸 FP16 困惑度，彻底打破端侧大模型显存带宽墙；代价是不能直接把现成 FP16 权重无损后量化。',
+    pitfall: '前向用三值权重但反向必须保留高精度 FP32/BF16 隐权重（Shadow Weights）+ STE 直通梯度，且必须配更大初始学习率才能跨越量化台阶。',
+    labLink: { label: '对比低比特权重与带宽墙', to: '/lab?preset=llm-memory-roofline' },
+    articleLink: { label: '低精度数值格式位级解剖', to: '/inspector' },
+    relatedIds: ['nf4', 'fp8', 'roofline', 'bf16'],
+    prerequisites: ['fp8', 'nf4'],
+    poroQuestion: 'BitNet b1.58 为什么引入 0 形成 {-1, 0, +1} 后效果远好于纯 1-bit {-1, +1}，以及为什么在 GPU 上需要定制 LUT 核才能兑现加速？',
+  },
 
   // ==========================================================================
-  // 2. 强化学习与后训练 (12)
+  // 2. 强化学习与后训练 (15)
   // ==========================================================================
   {
     id: 'bellman',
@@ -404,7 +520,9 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     pitfall: 'LLM 场景下 Critic 初始未对齐会在前几百步输出噪声优势估计，直接把好策略带偏，通常需先单独预热 Critic 或改用无 Critic 方案。',
     labLink: { label: 'GRPO vs PPO 显存与方差仿真', to: '/lab?preset=grpo-vs-ppo' },
     articleLink: { label: 'DeepSeek-R1 与 PPO/GRPO 拆解', to: '/articles/132' },
-    relatedIds: ['grpo', 'gae', 'kl-penalty', 'policy-gradient'],
+    relatedIds: ['grpo', 'dpo', 'gae', 'kl-penalty', 'policy-gradient'],
+    prerequisites: ['policy-gradient', 'gae'],
+    evolvesTo: ['grpo', 'dpo', 'rloo'],
     poroQuestion: '为什么 PPO 在传统 RLHF 需要维护 4 个模型，而 Critic 预热不当会怎样摧毁 Actor 的推理能力？',
   },
   {
@@ -421,9 +539,54 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     complexity: '仅需 Actor + Ref（无 RM/Critic），显存减半、训练极简',
     tradeoffs: '工程上手成本最低，适合静态风格与安全对齐；但属 off-policy 离线训练，面对分布偏移和复杂多步数学/代码探索天花板低于在线 RL。',
     pitfall: '经典退化现象是 y_w 和 y_l 的似然一起下降（只要 y_l 降得更快损失就变小），导致模型胡言乱语，需控制 β、加 SFT 正则或切在线迭代。',
+    labLink: { label: 'DPO / IPO / SimPO 对齐沙盒', to: '/lab?preset=dpo-ipo-grpo' },
     articleLink: { label: '大模型后训练对齐路线对比', to: '/articles/132' },
-    relatedIds: ['ppo', 'grpo', 'kl-penalty', 'reward-hacking'],
+    relatedIds: ['ipo', 'simpo', 'ppo', 'grpo', 'kl-penalty'],
+    prerequisites: ['ppo', 'kl-penalty'],
+    evolvesTo: ['ipo', 'simpo'],
     poroQuestion: 'DPO 训练中为什么经常出现 chosen 和 rejected 的对数概率同时下降的现象，工程上怎么缓解？',
+  },
+  {
+    id: 'ipo',
+    term: 'IPO',
+    zhName: '恒等偏好优化（抗过拟合二次损失）',
+    aliases: ['IPO', 'Identity Preference Optimization', '恒等偏好优化'],
+    cluster: 'rl-post-training',
+    letter: 'I',
+    difficulty: 'engineering',
+    intuition: 'DPO 依赖 Bradley-Terry 强假设，遇到 100% 确定性偏好数据会把对数概率差无限推向 +∞ 导致过拟合；IPO 用二次回归损失把概率比锁定在有限目标间隔 1/(2τ) 处，自带硬正则刹车。',
+    formula: 'L_IPO = E[ ( log(π(y_w)/π_ref(y_w)) - log(π(y_l)/π_ref(y_l)) - 1/(2τ) )² ]',
+    formulaLatex: '\\mathcal{L}_{\\text{IPO}} = \\mathbb{E}\\!\\left[\\left(\\log\\frac{\\pi_\\theta(y_w)\\,\\pi_{\\text{ref}}(y_l)}{\\pi_{\\text{ref}}(y_w)\\,\\pi_\\theta(y_l)} - \\frac{1}{2\\tau}\\right)^2\\right]',
+    complexity: '同 DPO（Actor + Ref），零额外模型开销，多轮训练不崩坏',
+    tradeoffs: '彻底消除 DPO 在确定性标注集上的“无限放大 margin 压垮 KL 正则”缺陷；代价是对 τ 超参标定更敏感，且仍需维护冻结参考模型 π_ref。',
+    pitfall: '若把 τ 设得过小会导致目标间隔 1/(2τ) 过大，退化回与 DPO 类似的过优化；生产上通常取 τ ∈ [0.1, 0.5] 并监控 margin 收敛平台。',
+    labLink: { label: 'DPO vs IPO 抗过拟合仿真', to: '/lab?preset=dpo-ipo-grpo' },
+    articleLink: { label: '后训练偏好对齐演进专栏', to: '/hotspots?series_key=rl-post-training' },
+    relatedIds: ['dpo', 'simpo', 'kl-penalty', 'reward-hacking'],
+    prerequisites: ['dpo', 'kl-penalty'],
+    evolvesTo: ['simpo'],
+    poroQuestion: '为什么 DPO 在确定性偏好数据上会让 KL 正则完全失效，IPO 的二次损失函数是如何从数学上根治这一过拟合的？',
+  },
+  {
+    id: 'simpo',
+    term: 'SimPO',
+    zhName: '无参考模型长度归一化简单偏好优化',
+    aliases: ['SimPO', 'Simple Preference Optimization', '简单偏好优化'],
+    cluster: 'rl-post-training',
+    letter: 'S',
+    difficulty: 'frontier',
+    intuition: '彻底砍掉参考模型 π_ref，直接把序列平均对数概率当隐式奖励，并加一个目标裕度 γ——既省去 50% 推理显存，又消除“写得越长分数越低/越高”的长度对齐失配。',
+    formula: 'L_SimPO = -E[ log σ( (β/|y_w|) log π(y_w|x) - (β/|y_l|) log π(y_l|x) - γ ) ]',
+    formulaLatex: '\\mathcal{L}_{\\text{SimPO}} = -\\mathbb{E}\\!\\left[\\log \\sigma\\!\\left(\\frac{\\beta}{|y_w|}\\log\\pi_\\theta(y_w\\mid x) - \\frac{\\beta}{|y_l|}\\log\\pi_\\theta(y_l\\mid x) - \\gamma\\right)\\right]',
+    complexity: '仅需单个 Actor 模型（省去 π_ref 约 20%–50% 显存与 100% 参考前向开销）',
+    tradeoffs: '奖励定义与推理期长度归一化生成目标严格对齐，在 AlpacaEval 2 / Arena-Hard 上常反超 DPO；缺点是没了 π_ref 锚点，学习率稍大就易跑飞。',
+    pitfall: '去掉 π_ref 后缺少锚定拉力，若直接沿用 DPO 的学习率（如 5e-6）极易灾难性遗忘，必须将学习率压低至 3e-7–1e-6 并精细网格搜索 γ/β 比值。',
+    labLink: { label: 'SimPO 裕度 γ 与长度归一化仿真', to: '/lab?preset=dpo-ipo-grpo' },
+    articleLink: { label: '后训练偏好对齐演进专栏', to: '/hotspots?series_key=rl-post-training' },
+    relatedIds: ['dpo', 'ipo', 'grpo', 'rloo'],
+    prerequisites: ['dpo', 'ipo'],
+    evolvesTo: ['grpo'],
+    poroQuestion: 'SimPO 去掉参考模型 π_ref 后为什么反而能在长度控制和对齐指标上超越 DPO，失去 KL 锚点后工程上如何防止策略漂移？',
   },
   {
     id: 'grpo',
@@ -441,8 +604,31 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     pitfall: '原生 GRPO 除以 std 与序列长度会导致“答错时越写越长”的长度偏置及难题权重畸变，2025/2026 实践中常改用 Dr.GRPO（去 std/长度归一化）与 Clip-Higher。',
     labLink: { label: 'GRPO Group Size 与方差仿真', to: '/lab?preset=grpo-vs-ppo' },
     articleLink: { label: 'DeepSeek-R1 与 GRPO 深度解析', to: '/articles/132' },
-    relatedIds: ['ppo', 'rloo', 'rlvr', 'entropy-collapse'],
+    relatedIds: ['ppo', 'rloo', 'dapo', 'rlvr', 'entropy-collapse'],
+    prerequisites: ['ppo', 'rloo'],
+    evolvesTo: ['dapo', 'rlvr'],
     poroQuestion: 'GRPO 相比 PPO 省掉了 Critic 网络，但在组内奖励全相同或回复长度差异极大时会引发什么数学偏差？',
+  },
+  {
+    id: 'dapo',
+    term: 'DAPO',
+    zhName: '解耦裁剪与动态采样策略优化',
+    aliases: ['DAPO', 'Decoupled Clip and Dynamic Sampling', 'Clip-Higher'],
+    cluster: 'rl-post-training',
+    letter: 'D',
+    difficulty: 'frontier',
+    intuition: '把 GRPO 在大规模长思维链训练中的四大暗坑一次性补齐：非对称放宽上裁剪（Clip-Higher 防熵坍缩）、过滤全对/全错无效组（动态采样）、Token 级损失归约与超长软惩罚。',
+    formula: 'clip(r_{i,t}, 1 - ε_low, 1 + ε_high),  ε_high > ε_low;  0 < |{o_i correct}| < G',
+    formulaLatex: '\\operatorname{clip}\\!\\left(r_{i,t},\\; 1 - \\epsilon_{\\text{low}},\\; 1 + \\epsilon_{\\text{high}}\\right),\\quad \\epsilon_{\\text{high}} > \\epsilon_{\\text{low}}',
+    complexity: '消除无效全 0 梯度组，AIME 推理 RL 训练步数较原生 GRPO 节省 ~50%',
+    tradeoffs: '成为 2025–2026 开源大规模 RLVR 事实标准配方；代价是动态采样在训练后期（简单题准确率逼近 100%）会增加 Rollout 过采样倍率。',
+    pitfall: '直接用样本级均值损失会让超长错误轨迹的每个 token 权重被稀释，导致“胡说八道越写越长”，必须切到全批次 Token-Level Loss。',
+    labLink: { label: '观察 Clip-Higher 与方差收敛', to: '/lab?preset=grpo-vs-ppo' },
+    articleLink: { label: '强化学习后训练深度专栏', to: '/hotspots?series_key=rl-post-training' },
+    relatedIds: ['grpo', 'entropy-collapse', 'rlvr', 'rloo'],
+    prerequisites: ['grpo', 'entropy-collapse'],
+    evolvesTo: ['rlvr'],
+    poroQuestion: 'DAPO 的四项改进（Clip-Higher、Dynamic Sampling、Token-Level PG Loss、Overlong Reward Shaping）分别解决原生 GRPO 的哪个具体缺陷？',
   },
   {
     id: 'rloo',
@@ -459,14 +645,17 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     tradeoffs: '相比 GRPO 不除以组内标准差，保留了题目难度的真实奖励幅度信号，且在 K 较小（如 K=4）时比含自身均值基线方差更优。',
     pitfall: '当不同任务的奖励量纲差异悬殊时，缺少尺度归一化会让高量纲任务主导梯度更新，需提前统一奖励标度。',
     labLink: { label: '对比组内基线方差行为', to: '/lab?preset=grpo-vs-ppo' },
-    relatedIds: ['grpo', 'policy-gradient', 'ppo', 'rlvr'],
+    articleLink: { label: '后训练强化学习系列专栏', to: '/hotspots?series_key=rl-post-training' },
+    relatedIds: ['grpo', 'dapo', 'policy-gradient', 'ppo', 'rlvr'],
+    prerequisites: ['policy-gradient', 'ppo'],
+    evolvesTo: ['grpo', 'dapo'],
     poroQuestion: 'RLOO 和 GRPO 同属无 Critic 的多样本基线法，两者在无偏性和奖励尺度敏感度上如何取舍？',
   },
   {
     id: 'entropy-collapse',
     term: 'Entropy Collapse',
     zhName: '策略熵坍缩',
-    aliases: ['Entropy Collapse', '熵坍缩', '熵崩塌', 'Clip-Higher'],
+    aliases: ['Entropy Collapse', '熵坍缩', '熵崩塌'],
     cluster: 'rl-post-training',
     letter: 'E',
     difficulty: 'frontier',
@@ -477,7 +666,9 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     tradeoffs: '常用对策包括 DAPO 的非对称 Clip-Higher（放宽 ε_high 鼓励低概率探索词抬升）、温度调度及移除过强 KL 锚点。',
     pitfall: '在验证集分数还在涨的早期往往熵已经断崖下跌——等分数停滞再救已经来不及，必须把每步平均 token 熵当成第一生命线监控。',
     labLink: { label: '调整 KL/方差观察策略稳定性', to: '/lab?preset=grpo-vs-ppo' },
-    relatedIds: ['grpo', 'ppo', 'kl-penalty', 'rlvr'],
+    relatedIds: ['grpo', 'dapo', 'ppo', 'kl-penalty', 'rlvr'],
+    prerequisites: ['grpo', 'kl-penalty'],
+    evolvesTo: ['dapo'],
     poroQuestion: '大模型 RL 训练为什么极易发生 Entropy Collapse？DAPO 的 Clip-Higher 机制是如何打破这个僵局的？',
   },
   {
@@ -553,7 +744,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
   },
 
   // ==========================================================================
-  // 3. 注意力与高效推理 (12)
+  // 3. 注意力与高效推理 (17)
   // ==========================================================================
   {
     id: 'flash-attention',
@@ -571,7 +762,9 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     pitfall: 'FA3 在 Hopper 上高度依赖 TMA 异步拷贝 + Warp Specialization，若 Head Dim 非 64/128/256 对齐或带复杂任意 Mask 会掉回慢路径。',
     labLink: { label: 'FlashAttention 分块 IO 推演', to: '/lab?preset=flash-attention' },
     articleLink: { label: 'FlashAttention 原理深度拆解', to: '/articles/135' },
-    relatedIds: ['online-softmax', 'roofline', 'gqa', 'paged-attention'],
+    relatedIds: ['online-softmax', 'ring-attention', 'roofline', 'gqa', 'paged-attention'],
+    prerequisites: ['online-softmax', 'roofline'],
+    evolvesTo: ['ring-attention', 'paged-attention'],
     poroQuestion: 'FlashAttention 的计算量其实没有减少（反向还多了重算），为什么实际端到端速度反而快了 2–4 倍？',
   },
   {
@@ -652,7 +845,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     id: 'chunked-prefill',
     term: 'Chunked Prefill',
     zhName: '分块预填充双池混排调度',
-    aliases: ['Chunked Prefill', 'Sarathi', '分块预填充', 'Continuous Batching'],
+    aliases: ['Chunked Prefill', 'Sarathi', '分块预填充'],
     cluster: 'attention-inference',
     letter: 'C',
     difficulty: 'engineering',
@@ -663,7 +856,9 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     tradeoffs: '顺便让原本极度吃带宽的 Decode 搭上算力密集 Prefill 块的顺风车（Piggybacking），把 GPU 算术强度推向 Roofline 拐点。',
     pitfall: 'Chunk 切得太小（如 64 token）会增加反复读取历史 KV Cache 的额外带宽开销，需按模型尺寸和上下文分布标定最优 token budget。',
     labLink: { label: 'Chunked Prefill P99 抖动仿真', to: '/lab?preset=chunked-prefill' },
-    relatedIds: ['pd-disaggregation', 'roofline', 'kv-cache', 'paged-attention'],
+    relatedIds: ['continuous-batching', 'pd-disaggregation', 'roofline', 'kv-cache', 'paged-attention'],
+    prerequisites: ['continuous-batching', 'paged-attention'],
+    evolvesTo: ['pd-disaggregation'],
     poroQuestion: 'Chunked Prefill 和 PD 分离分别适合什么规模的推理集群？切块大小设得过小会产生什么副作用？',
   },
   {
@@ -706,7 +901,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     id: 'speculative-decoding',
     term: 'Speculative Decoding',
     zhName: '投机采样（草稿-并行验证解码）',
-    aliases: ['Speculative Decoding', '投机采样', 'MTP', 'EAGLE', 'Medusa'],
+    aliases: ['Speculative Decoding', '投机采样', 'MTP'],
     cluster: 'attention-inference',
     letter: 'S',
     difficulty: 'engineering',
@@ -716,7 +911,10 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     complexity: '低并发下吞吐与单路吐字提速 1.8×–3.2×，分布 100% 无损',
     tradeoffs: '对代码补全、RAG 摘要、JSON 输出接受率极高；但在高并发大 Batch 已经撞上算力墙时，多余草稿验证反而拖慢系统。',
     pitfall: '高采样温度（temperature ≥ 1.0）会显著拉低草稿命中率；工业界正从独立小模型转向 DeepSeek MTP / EAGLE-3 共享特征头。',
-    relatedIds: ['roofline', 'kv-cache', 'chunked-prefill'],
+    labLink: { label: '投机解码加速比与接受率仿真', to: '/lab?preset=speculative-decoding' },
+    relatedIds: ['eagle-medusa', 'roofline', 'kv-cache', 'chunked-prefill'],
+    prerequisites: ['roofline', 'kv-cache'],
+    evolvesTo: ['eagle-medusa'],
     poroQuestion: '投机采样的拒绝重采样公式为什么能在数学上严格保证输出分布与目标大模型完全一致？',
   },
   {
@@ -733,8 +931,115 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     complexity: '页表查表 O(1)，天然支持 Copy-on-Write 共享系统 Prompt 前缀',
     tradeoffs: '大幅抬升可承载的最大并发 Batch，是现代 vLLM/SGLang 推理引擎的基石；代价是非连续块访问略增 Kernel 访存复杂度。',
     pitfall: 'Block Size 过大增加尾部内部碎片、过小增加页表开销并降低内存合并访存效率，工程默认通常 16 或 32 tokens。',
-    relatedIds: ['kv-cache', 'chunked-prefill', 'prompt-caching', 'flash-attention'],
+    labLink: { label: 'KV 显存与并发上限核算', to: '/lab?preset=llm-memory-roofline' },
+    articleLink: { label: '推理集群配卡与显存计算器', to: '/calculator' },
+    relatedIds: ['kv-cache', 'continuous-batching', 'radix-attention', 'chunked-prefill', 'flash-attention'],
+    prerequisites: ['kv-cache', 'flash-attention'],
+    evolvesTo: ['continuous-batching', 'radix-attention'],
     poroQuestion: 'PagedAttention 是如何借助页表引用计数实现多请求共享前缀（Prefix Caching）和 Beam Search 零拷贝的？',
+  },
+  {
+    id: 'continuous-batching',
+    term: 'Continuous Batching',
+    zhName: '迭代级连续批处理调度',
+    aliases: ['Continuous Batching', 'Iteration-Level Scheduling', 'Orca', '连续批处理'],
+    cluster: 'attention-inference',
+    letter: 'C',
+    difficulty: 'engineering',
+    intuition: '彻底告别静态批处理“全班等最慢那个写完才能发新卷子”的空转浪费：调度粒度细化到单步 Token 迭代，谁吐出 EOS 立刻腾出槽位塞进新请求。',
+    formula: 'Throughput ≈ (∑_t |Active_t|) / T,  槽位释放延迟 = 1 decode step',
+    formulaLatex: '\\text{Goodput} = \\frac{\\sum_{t=1}^{T} |\\mathcal{B}_t|}{T},\\quad \\mathcal{B}_{t+1} = (\\mathcal{B}_t \\setminus \\mathcal{E}_t) \\cup \\mathcal{N}_{t+1}',
+    complexity: '高方差长短句混合流量下吞吐暴涨 5×–20×，消除 padding 算力空耗',
+    tradeoffs: '与 PagedAttention 构成现代推理引擎黄金底座；但纯迭代级混排遇到超长 Prefill 仍会阻塞同批次 Decode，需要升级到 Chunked Prefill。',
+    pitfall: '高负载下只顾无脑塞新请求而不控 KV 水位线会触发频繁抢占（Preemption / Swap-Out），导致尾延迟 P99 崩盘。',
+    labLink: { label: '连续批处理与 Chunked 抖动仿真', to: '/lab?preset=chunked-prefill' },
+    articleLink: { label: 'Continuous Batching 配卡计算器', to: '/calculator' },
+    relatedIds: ['paged-attention', 'chunked-prefill', 'pd-disaggregation', 'kv-cache'],
+    prerequisites: ['paged-attention', 'kv-cache'],
+    evolvesTo: ['chunked-prefill', 'pd-disaggregation'],
+    poroQuestion: 'Continuous Batching 为什么必须和 PagedAttention 搭档才能释放最大吞吐，以及 KV Cache 满载时的抢占策略（Recompute vs Swap）如何选？',
+  },
+  {
+    id: 'radix-attention',
+    term: 'Prefix Caching (RadixAttention)',
+    zhName: '基数树多请求 KV 前缀缓存',
+    aliases: ['RadixAttention', 'Prefix Caching', 'Prefix Caching (RadixAttention)', 'SGLang RadixAttention', '基数树缓存'],
+    cluster: 'attention-inference',
+    letter: 'P',
+    difficulty: 'frontier',
+    intuition: '推理引擎不再在请求结束后立刻销毁 KV Cache，而是把所有历史 KV 页按 Token 序列组织成一棵前缀压缩基数树（Radix Tree）配合 LRU 淘汰，多轮对话、Few-shot 和 Agent 公共前缀命中直接零重算。',
+    formula: 'TTFT_hit = TTFT_cold · (|S_suffix| / |S_total|),  Prefix Lookup O(L_hit)',
+    formulaLatex: '\\text{TTFT}_{\\text{hit}} \\approx \\text{TTFT}_{\\text{cold}} \\cdot \\frac{|S_{\\text{suffix}}|}{|S_{\\text{prefix}}| + |S_{\\text{suffix}}|}',
+    complexity: '基数树最长公共前缀匹配 O(L)，高复用 Agent 场景吞吐提 3×–6×',
+    tradeoffs: 'SGLang 杀手锏，无需用户手动标注缓存断点即可自动跨请求复用任意树状分支（Tree-of-Thought / Self-Consistency / 多轮工具链）；代价是需配合缓存感知调度（Cache-Aware Routing）避免抖动淘汰。',
+    pitfall: '多副本负载均衡若用纯轮询（Round-Robin）会把同一会话打散到不同 GPU 节点导致缓存命中率归零，必须配合一致性前缀路由与固定系统前缀排版。',
+    labLink: { label: '测算长前缀 KV 显存与延迟', to: '/lab?preset=llm-memory-roofline' },
+    articleLink: { label: '大模型架构与推理教学专栏', to: '/hotspots?series_key=llm-arch-inference' },
+    relatedIds: ['paged-attention', 'prompt-caching', 'kv-cache', 'continuous-batching'],
+    prerequisites: ['paged-attention', 'prompt-caching'],
+    evolvesTo: ['pd-disaggregation'],
+    poroQuestion: 'SGLang 的 RadixAttention 用基数树管理 KV Cache 相比固定哈希块（Automatic Prefix Caching）在树状推理和缓存感知调度上有什么优势？',
+  },
+  {
+    id: 'eagle-medusa',
+    term: 'EAGLE / Medusa 投机头',
+    zhName: '特征级轻量投机解码头与树状验证',
+    aliases: ['EAGLE', 'EAGLE-2', 'EAGLE-3', 'Medusa', 'EAGLE / Medusa 投机头', '投机解码头'],
+    cluster: 'attention-inference',
+    letter: 'E',
+    difficulty: 'frontier',
+    intuition: '省掉维护独立草稿小模型的麻烦：Medusa 在主模型顶层并行挂 k 个轻量解码头同时猜后 k 个词；EAGLE 更进一步，在“特征层（Hidden States）”做轻量单层自回归预测并用动态树状注意力一次并行验收，加速比更高且分布无损。',
+    formula: 'Speedup ≈ (1 + E[τ]) / (1 + c · γ),  EAGLE: f̂_{t+1} = Draft(f_t, e_{t+1})',
+    formulaLatex: '\\text{Speedup} \\approx \\frac{1 + \\mathbb{E}[\\tau]}{1 + c \\cdot \\gamma},\\quad \\hat{f}_{t+1} = \\operatorname{DraftHead}(f_t, e_{t+1})',
+    complexity: '仅增 <2% 参数与极低草稿开销，单路解码平均接受长度 τ 可达 3.5–6.5 tokens/step',
+    tradeoffs: 'EAGLE-2/3 借助上下文动态草稿树和多层特征融合，在代码与长文本上稳定实现 2.5×–4.5× 无损提速；相比独立草稿模型彻底免去双词表对齐难题。',
+    pitfall: '树状验证节点数设得过大（如 >64 节点）会在中等并发下把带宽受限推成算力受限，必须结合当前 Batch Size 动态收缩草稿树宽度或自动旁路。',
+    labLink: { label: 'EAGLE / Medusa 投机解码沙盒', to: '/lab?preset=speculative-decoding' },
+    articleLink: { label: '大模型高效推理架构专栏', to: '/hotspots?series_key=llm-arch-inference' },
+    relatedIds: ['speculative-decoding', 'roofline', 'kv-cache', 'continuous-batching'],
+    prerequisites: ['speculative-decoding', 'roofline'],
+    poroQuestion: 'EAGLE 为什么选择在特征层（Hidden States）而不是像传统投机采样在 Token 层做预测，EAGLE-3 又如何通过直接预测融合特征进一步拉高接受率？',
+  },
+  {
+    id: 'ring-attention',
+    term: 'Ring Attention',
+    zhName: '环形通信重叠超长上下文注意力',
+    aliases: ['Ring Attention', 'Striped Attention', '环形注意力'],
+    cluster: 'attention-inference',
+    letter: 'R',
+    difficulty: 'frontier',
+    intuition: '单卡塞不下百万 Token 序列时，把序列按块切给 N 张 GPU 围成一圈：每张卡用 FlashAttention 算本地 Q 与当前 KV 块的同时，后台异步把 KV 块沿环形传给下一张卡，让通信完全藏在计算后面。',
+    formula: 'Comm_step = 2 · (N/P) · d / BW_link  ≤  Compute_step = 4 · (N/P)² · d / FLOPs',
+    formulaLatex: 'T_{\\text{comm}} = \\frac{2(N/P)d}{\\text{BW}_{\\text{link}}} \\le T_{\\text{comp}} = \\frac{4(N/P)^2 d}{\\text{Peak}_{\\text{FLOPs}}}',
+    complexity: '单卡显存按卡数 P 线性下降 O(N/P)，理论上支持近乎无限上下文长度',
+    tradeoffs: '计算与点对点 P2P 通信完美重叠，零单点聚合瓶颈；但在标准因果掩码下，靠前分片几乎全是下三角空算、靠后分片满载，必须改用 Striped / Zig-Zag 交错切分均衡算力。',
+    pitfall: '如果不做 Zig-Zag / Striped 负载均衡直接顺序切块，第 1 张卡算完干等最后一张卡，全局算力利用率直接腰斩 50%！',
+    labLink: { label: 'FlashAttention 与分块 IO 推演', to: '/lab?preset=flash-attention' },
+    articleLink: { label: 'FlashAttention 与长上下文并行', to: '/articles/135' },
+    relatedIds: ['flash-attention', 'context-parallelism', 'online-softmax', 'rope'],
+    prerequisites: ['flash-attention', 'online-softmax'],
+    evolvesTo: ['context-parallelism'],
+    poroQuestion: 'Ring Attention 在因果语言模型（Causal Mask）下为什么会出现严重的负载不均，Zig-Zag（头尾配对）切分是如何实现完美均衡的？',
+  },
+  {
+    id: 'context-parallelism',
+    term: 'Context Parallelism (CP)',
+    zhName: '上下文维度分布式序列并行',
+    aliases: ['Context Parallelism', 'Context Parallelism (CP)', 'CP', 'DeepSpeed Ulysses', '上下文并行'],
+    cluster: 'attention-inference',
+    letter: 'C',
+    difficulty: 'frontier',
+    intuition: '在 4D/5D 并行矩阵里专门沿序列长度维度 S 切分全部层（含 Attention、MLP、LayerNorm 的激活与 KV），用 Ring Attention（传 KV）或 DeepSpeed Ulysses（All-to-All 换头维度）攻克 128K–1M 超长序列训练与 Prefill。',
+    formula: 'Mem_act(CP) = Mem_act / P_CP;  Ulysses All2All vs Ring P2P',
+    formulaLatex: '\\text{Act/KV Mem per GPU} = \\frac{\\text{Total Mem}}{P_{\\text{CP}}},\\quad P_{\\text{Ulysses}} \\le n_{\\text{kv}}',
+    complexity: '按 CP 度 P 线性削减超长序列激活与 KV 显存，正交叠加 TP/PP/DP',
+    tradeoffs: 'Ulysses 通信量极低（单次 All-to-All）但并行度受限于 KV 头数（GQA 下常仅 8 头）；Ring CP 不受头数限制但通信轮次多——2026 工业界普遍用 USP 混合二者（机内 Ulysses + 机间 Ring）。',
+    pitfall: '在短序列（如 4K）盲目开 CP 会因通信无法被计算掩盖而倒亏吞吐；且在 GQA 模型中硬让 Ulysses CP 度大于 n_kv 会被迫复制 KV 浪费通信带宽。',
+    labLink: { label: '超长上下文显存与并行测算', to: '/lab?preset=llm-memory-roofline' },
+    articleLink: { label: '大模型并行与显存计算器', to: '/calculator' },
+    relatedIds: ['ring-attention', 'tensor-parallelism', 'zero', 'gqa', 'flash-attention'],
+    prerequisites: ['ring-attention', 'tensor-parallelism'],
+    poroQuestion: 'Context Parallelism 的两条路线（Ring Attention vs DeepSpeed Ulysses）在 GQA 架构和跨节点带宽下应该怎样混合（USP）？',
   },
   {
     id: 'rope',
@@ -905,7 +1210,7 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     id: 'prompt-caching',
     term: 'Prompt Caching',
     zhName: '提示词前缀 KV 缓存复用',
-    aliases: ['Prompt Caching', 'Prefix Caching', 'KV 缓存复用'],
+    aliases: ['Prompt Caching', 'KV 缓存复用'],
     cluster: 'retrieval-agents',
     letter: 'P',
     difficulty: 'engineering',
@@ -915,7 +1220,9 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
     complexity: 'Radix Tree 前缀哈希匹配 O(L_prefix)',
     tradeoffs: 'ReAct 多轮智能体省钱提速第一神器；要求严格保持前缀字节级稳定。',
     pitfall: '在 System Prompt 开头塞入动态 `current_timestamp` 或随机 UUID 会让每一轮的缓存命中率直接归零！动态信息一律放到对话尾部。',
-    relatedIds: ['kv-cache', 'paged-attention', 'react-agent'],
+    relatedIds: ['radix-attention', 'kv-cache', 'paged-attention', 'react-agent'],
+    prerequisites: ['kv-cache', 'paged-attention'],
+    evolvesTo: ['radix-attention'],
     poroQuestion: '在设计 Agent 的 System Prompt 和工具注入顺序时，如何排版才能把 Prompt Caching 命中率拉到最高？',
   },
   {
@@ -1152,8 +1459,29 @@ export const GLOSSARY_TERMS: readonly GlossaryTerm[] = [
   },
 
   // ==========================================================================
-  // 6. 系统基建与 Web 性能 (10)
+  // 6. 系统基建与 Web 性能 (11)
   // ==========================================================================
+  {
+    id: 'tensor-parallelism',
+    term: 'Tensor & Sequence Parallelism (TP/SP)',
+    zhName: '张量并行与层内序列并行',
+    aliases: ['Tensor Parallelism', 'Sequence Parallelism', 'TP', 'SP', 'Megatron-LM TP', '张量并行'],
+    cluster: 'systems-infra',
+    letter: 'T',
+    difficulty: 'engineering',
+    intuition: '把单层巨大矩阵沿列/行切给机内多张 NVLink GPU 并行算（TP），再把 LayerNorm 和 Dropout 的重复激活沿序列维切开（SP），用一次 Reduce-Scatter + All-Gather 替代昂贵的全复制。',
+    formula: 'Y = X [A_1 | A_2] [B_1; B_2] = ∑_p (X A_p) B_p  (每 Transformer 层 2 次 AllReduce)',
+    formulaLatex: 'Y = \\sum_{p=1}^{P_{\\text{TP}}} (X A_p)\\, B_p,\\quad \\text{SP: } \\text{AllReduce} = \\text{ReduceScatter} + \\text{AllGather}',
+    complexity: '通信量 4·B·S·h 每层，强依赖机内高带宽 NVLink（通常 TP ≤ 8）',
+    tradeoffs: '单请求推理降延迟与超大层权重切分的首选；SP 在不增加一字节额外通信量的前提下，把非张量并行区域的激活显存也按 TP 度线性砍掉。',
+    pitfall: '跨节点以太网/普通 PCIe 硬拉 TP=16 会让 AllReduce 同步延迟彻底压垮算力；跨机一律改用 PP / DP / ZeRO / CP！',
+    labLink: { label: '多卡 TP / 显存与 Roofline 核算', to: '/lab?preset=llm-memory-roofline' },
+    articleLink: { label: '集群分布式并行计算器', to: '/calculator' },
+    relatedIds: ['zero', 'context-parallelism', 'gqa', 'moe', 'roofline'],
+    prerequisites: ['roofline'],
+    evolvesTo: ['zero', 'context-parallelism'],
+    poroQuestion: 'Megatron-LM 的张量并行（TP）为什么要采用“先列切分后行切分”的配对方式，叠加序列并行（SP）后通信总量为什么完全不变？',
+  },
   {
     id: 'sqlite-wal',
     term: 'SQLite WAL',
@@ -1456,6 +1784,20 @@ const CASE_SENSITIVE_SHORT_ALIASES = new Set([
   'BM25',
   'SAG2',
   'JEPA',
+  'CP',
+  'TP',
+  'SP',
+  'IPO',
+  'NF4',
+  'DoRA',
+  'LoRA',
+  'QLoRA',
+  'DAPO',
+  'SimPO',
+  'GaLore',
+  'EAGLE',
+  'E4M3',
+  'E5M2',
 ]);
 
 function compileAliasRegex(alias: string): RegExp {
@@ -1476,9 +1818,11 @@ const COMPILED_MATCHERS: readonly CompiledMatcher[] = GLOSSARY_TERMS.map((term) 
     .map((s) => s.trim())
     .filter((s) => s.length >= 2);
 
-  // 忽略过于泛化的 2 字符中文别名以免误报
+  // 忽略过于泛化的 2 字符缩写以免正文扫描误报（但保留 exactKeys 精准点击命中）
   const scanCandidates = candidates.filter((c) => {
-    if (c === 'PD' || c === 'DR' || c === 'SW') return false;
+    if (c === 'PD' || c === 'DR' || c === 'SW' || c === 'CP' || c === 'TP' || c === 'SP') {
+      return false;
+    }
     return true;
   });
 
@@ -1595,4 +1939,429 @@ export function detectGlossaryTermsInText(
 
   scored.sort((a, b) => b.score - a.score || a.term.term.localeCompare(b.term.term));
   return scored.slice(0, Math.max(1, limit)).map((entry) => entry.term);
+}
+
+// ============================================================================
+// Wave 13: 概念演化血缘链（前置基石 ➔ 当前概念 ➔ 进阶变体）
+// ============================================================================
+
+export interface GlossaryLineage {
+  /** 前置基石（演进上游） */
+  prerequisites: GlossaryTerm[];
+  /** 进阶变体（演进下游） */
+  evolvesTo: GlossaryTerm[];
+  /** 横向关联（未落入上下游的其他关联词条） */
+  siblings: GlossaryTerm[];
+}
+
+const DIFFICULTY_RANK: Record<GlossaryDifficulty, number> = {
+  foundation: 0,
+  engineering: 1,
+  frontier: 2,
+};
+
+const DIFFICULTY_LABELS: Record<GlossaryDifficulty, string> = {
+  foundation: '基石',
+  engineering: '工程',
+  frontier: '前沿',
+};
+
+/**
+ * 显式声明跨领域核心概念演化有向边 [前置基石 -> 进阶变体]（与词条内置字段自动双向合并）。
+ */
+const CANONICAL_LINEAGE_EDGES: ReadonlyArray<readonly [string, string]> = [
+  // 优化与训练动力学
+  ['adamw', 'muon'],
+  ['newton-schulz', 'muon'],
+  ['adamw', 'soap-shampoo'],
+  ['adamw', 'zero'],
+  ['adamw', 'lora'],
+  ['adamw', 'galore'],
+  ['bf16', 'fp8'],
+  ['bf16', 'lora'],
+  ['fp8', 'nf4'],
+  ['fp8', 'bitnet-b158'],
+  ['lora', 'dora'],
+  ['lora', 'nf4'],
+  ['lora', 'galore'],
+  ['dora', 'galore'],
+  ['nf4', 'bitnet-b158'],
+  ['gradient-checkpointing', 'zero'],
+  ['rmsnorm', 'rope'],
+  ['cosine-warmup', 'muon'],
+  ['gradient-clipping', 'adamw'],
+  // 强化学习与后训练
+  ['bellman', 'td-learning'],
+  ['td-learning', 'gae'],
+  ['gae', 'ppo'],
+  ['policy-gradient', 'ppo'],
+  ['policy-gradient', 'rloo'],
+  ['ppo', 'grpo'],
+  ['ppo', 'dpo'],
+  ['kl-penalty', 'dpo'],
+  ['kl-penalty', 'ipo'],
+  ['dpo', 'ipo'],
+  ['dpo', 'simpo'],
+  ['ipo', 'simpo'],
+  ['rloo', 'grpo'],
+  ['grpo', 'dapo'],
+  ['grpo', 'rlvr'],
+  ['entropy-collapse', 'dapo'],
+  ['reward-hacking', 'rlvr'],
+  ['dapo', 'rlvr'],
+  // 注意力与高效推理
+  ['online-softmax', 'flash-attention'],
+  ['flash-attention', 'ring-attention'],
+  ['ring-attention', 'context-parallelism'],
+  ['kv-cache', 'gqa'],
+  ['gqa', 'deepseek-mla'],
+  ['rope', 'deepseek-mla'],
+  ['kv-cache', 'paged-attention'],
+  ['paged-attention', 'continuous-batching'],
+  ['continuous-batching', 'chunked-prefill'],
+  ['chunked-prefill', 'pd-disaggregation'],
+  ['paged-attention', 'radix-attention'],
+  ['prompt-caching', 'radix-attention'],
+  ['roofline', 'flash-attention'],
+  ['roofline', 'speculative-decoding'],
+  ['speculative-decoding', 'eagle-medusa'],
+  ['deepseek-mla', 'moe'],
+  ['moe', 'pd-disaggregation'],
+  // 检索与智能体
+  ['bm25', 'rrf'],
+  ['bm25', 'agentic-sag2'],
+  ['fts5', 'agentic-sag2'],
+  ['react-agent', 'mcp'],
+  ['react-agent', 'tool-guard'],
+  ['mcp', 'readonly-sandbox'],
+  ['tool-guard', 'readonly-sandbox'],
+  ['kv-cache', 'prompt-caching'],
+  ['react-agent', 'context-rot'],
+  ['context-rot', 'agentic-sag2'],
+  ['mcp', 'structured-outputs'],
+  // 具身智能与世界模型
+  ['proprioception', 'act'],
+  ['act', 'vla'],
+  ['diffusion-policy', 'flow-matching'],
+  ['flow-matching', 'vla'],
+  ['domain-randomization', 'sim-to-real'],
+  ['sim-to-real', 'world-model'],
+  ['action-tokenization', 'vla'],
+  ['kv-cache', 'fast-weight-ttt'],
+  ['world-model', 'fast-weight-ttt'],
+  // 系统基建与 Web 性能
+  ['roofline', 'tensor-parallelism'],
+  ['tensor-parallelism', 'zero'],
+  ['tensor-parallelism', 'context-parallelism'],
+  ['sqlite-wal', 'fts5'],
+  ['sqlite-wal', 'cross-process-flock'],
+  ['composite-index', 'sqlite-wal'],
+  ['web-worker', 'pyodide-wasm'],
+  ['view-transitions', 'scheme-a-prerender'],
+  ['service-worker', 'scheme-a-prerender'],
+  ['csp', 'readonly-sandbox'],
+  ['sse', 'readonly-sandbox'],
+];
+
+const UPSTREAM_INDEX: ReadonlyMap<string, Set<string>> = (() => {
+  const map = new Map<string, Set<string>>();
+  const addEdge = (fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    if (!GLOSSARY_BY_ID.has(fromId) || !GLOSSARY_BY_ID.has(toId)) return;
+    let set = map.get(toId);
+    if (!set) {
+      set = new Set<string>();
+      map.set(toId, set);
+    }
+    set.add(fromId);
+  };
+
+  for (const [fromId, toId] of CANONICAL_LINEAGE_EDGES) {
+    addEdge(fromId, toId);
+  }
+  for (const term of GLOSSARY_TERMS) {
+    for (const preId of term.prerequisites ?? []) {
+      addEdge(preId, term.id);
+    }
+    for (const nextId of term.evolvesTo ?? []) {
+      addEdge(term.id, nextId);
+    }
+  }
+  return map;
+})();
+
+const DOWNSTREAM_INDEX: ReadonlyMap<string, Set<string>> = (() => {
+  const map = new Map<string, Set<string>>();
+  for (const [toId, fromSet] of UPSTREAM_INDEX.entries()) {
+    for (const fromId of fromSet) {
+      let set = map.get(fromId);
+      if (!set) {
+        set = new Set<string>();
+        map.set(fromId, set);
+      }
+      set.add(toId);
+    }
+  }
+  return map;
+})();
+
+/**
+ * 解析任意词条的「前置基石 ➔ 当前概念 ➔ 进阶变体」演化血缘链及横向关联词条。
+ * 保证无自环、无重复，且与有向演化图严格双向对称。
+ */
+export function getGlossaryLineage(termOrId: string | GlossaryTerm): GlossaryLineage {
+  const term = typeof termOrId === 'string' ? getGlossaryTermById(termOrId) : termOrId;
+  if (!term) {
+    return { prerequisites: [], evolvesTo: [], siblings: [] };
+  }
+
+  const preIds = new Set<string>(UPSTREAM_INDEX.get(term.id) ?? []);
+  const nextIds = new Set<string>(DOWNSTREAM_INDEX.get(term.id) ?? []);
+
+  // 防止同一词条同时出现在上游与下游（若冲突，按难度阶/前置优先裁决）
+  for (const id of Array.from(preIds)) {
+    if (nextIds.has(id)) {
+      nextIds.delete(id);
+    }
+  }
+
+  // 对尚未落在显式边中的 relatedIds，按难度梯度温和补充，同时其余归入横向关联
+  const siblingIds: string[] = [];
+  const selfRank = DIFFICULTY_RANK[term.difficulty];
+  for (const rid of term.relatedIds) {
+    if (rid === term.id || preIds.has(rid) || nextIds.has(rid)) continue;
+    const rel = GLOSSARY_BY_ID.get(rid);
+    if (!rel) continue;
+    const relRank = DIFFICULTY_RANK[rel.difficulty];
+    if (preIds.size === 0 && relRank < selfRank) {
+      preIds.add(rid);
+    } else if (nextIds.size === 0 && relRank > selfRank) {
+      nextIds.add(rid);
+    } else {
+      siblingIds.push(rid);
+    }
+  }
+
+  const resolveList = (ids: Iterable<string>, limit: number): GlossaryTerm[] => {
+    const out: GlossaryTerm[] = [];
+    for (const id of ids) {
+      const found = GLOSSARY_BY_ID.get(id);
+      if (found) out.push(found);
+      if (out.length >= limit) break;
+    }
+    return out;
+  };
+
+  return {
+    prerequisites: resolveList(preIds, 4),
+    evolvesTo: resolveList(nextIds, 4),
+    siblings: resolveList(siblingIds, 4),
+  };
+}
+
+// ============================================================================
+// Wave 13: 一键导出分领域《2026 核心概念与公式速查手册 (.md)》
+// ============================================================================
+
+export interface GlossaryCheatsheetOptions {
+  cluster?: GlossaryClusterId | 'all';
+  terms?: readonly GlossaryTerm[];
+  query?: string;
+  letter?: string | 'all';
+  generatedAt?: string;
+}
+
+export function getGlossaryCheatsheetFilename(cluster: GlossaryClusterId | 'all' = 'all'): string {
+  const slug = cluster === 'all' ? 'all-80-terms' : cluster;
+  return `devlog-2026-glossary-cheatsheet-${slug}.md`;
+}
+
+function escapeMdTableCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+}
+
+function formatLineageSummary(term: GlossaryTerm): string {
+  const { prerequisites, evolvesTo } = getGlossaryLineage(term);
+  const preText = prerequisites.length > 0 ? prerequisites.map((t) => t.term).join(' / ') : '基石起点';
+  const nextText = evolvesTo.length > 0 ? evolvesTo.map((t) => t.term).join(' / ') : '前沿终点';
+  return `${preText} ➔ **${term.term}** ➔ ${nextText}`;
+}
+
+/**
+ * 生成适配打印与 Obsidian 导入的《2026 核心概念与公式速查手册 (.md)》。
+ */
+export function buildGlossaryCheatsheetMarkdown(options: GlossaryCheatsheetOptions = {}): string {
+  const cluster = options.cluster ?? 'all';
+  const letter = options.letter ?? 'all';
+  const query = (options.query ?? '').trim();
+  const terms: readonly GlossaryTerm[] =
+    options.terms ??
+    searchGlossaryTerms({
+      cluster,
+      letter,
+      query,
+    });
+
+  const scopeLabel =
+    cluster === 'all' ? `全站 6 大领域集群` : GLOSSARY_CLUSTER_MAP[cluster].label;
+  const dateStr = options.generatedAt || new Date().toISOString().slice(0, 10);
+
+  const grouped = new Map<GlossaryClusterId, GlossaryTerm[]>();
+  for (const c of GLOSSARY_CLUSTERS) {
+    grouped.set(c.id, []);
+  }
+  for (const item of terms) {
+    grouped.get(item.cluster)?.push(item);
+  }
+
+  const activeClusters = GLOSSARY_CLUSTERS.filter((c) => (grouped.get(c.id)?.length ?? 0) > 0);
+  const diffCounts = { foundation: 0, engineering: 0, frontier: 0 };
+  for (const t of terms) diffCounts[t.difficulty] += 1;
+
+  const lines: string[] = [
+    '---',
+    `title: "2026 核心概念与公式速查手册 · ${scopeLabel}"`,
+    'source: "https://blog.qianxi7988.me/glossary"',
+    `cluster: "${cluster}"`,
+    `count: ${terms.length}`,
+    `generated_at: "${dateStr}"`,
+    'tags:',
+    '  - DevLog',
+    '  - AI-Glossary',
+    '  - Formula-Cheatsheet',
+    '  - 2026',
+    '---',
+    '',
+    `# 2026 核心概念与公式速查手册（${scopeLabel}）`,
+    '',
+    `> 共收录 **${terms.length}** 个硬核 AI 与系统工程词条（基石 ${diffCounts.foundation} · 工程 ${diffCounts.engineering} · 前沿 ${diffCounts.frontier}）｜生成日期：${dateStr}｜源站：[DevLog 核心概念词典](https://blog.qianxi7988.me/glossary)`,
+  ];
+
+  if (query || letter !== 'all') {
+    const filters: string[] = [];
+    if (query) filters.push(`关键词 \`${query}\``);
+    if (letter !== 'all') filters.push(`首字母 \`${letter}\``);
+    lines.push(`> 当前筛选条件：${filters.join(' · ')}`);
+  }
+
+  lines.push(
+    '> 适用于 **Obsidian**（原生支持 YAML 属性、`$$...$$` 公式与 `[!warning]` 踩坑高亮块）及考前/面试 A4 打印速查。',
+    '',
+    '## 目录索引',
+    '',
+  );
+
+  for (const c of activeClusters) {
+    const list = grouped.get(c.id) ?? [];
+    lines.push(`- **${c.label}**（${list.length} 词条）：${list.map((t) => `\`${t.term}\``).join(' · ')}`);
+  }
+
+  lines.push('');
+
+  for (const c of activeClusters) {
+    const list = grouped.get(c.id) ?? [];
+    lines.push(`## ${c.label}（${list.length} 词条）`, '');
+    lines.push(`*${c.description}*`, '');
+    lines.push('| 词条 | 中文名 | 难度 | 复杂度 / 性能阶 | 演化血缘 |');
+    lines.push('| --- | --- | --- | --- | --- |');
+    for (const t of list) {
+      const { prerequisites, evolvesTo } = getGlossaryLineage(t);
+      const lineageBrief = `${prerequisites.slice(0, 2).map((x) => x.term).join(', ') || '起点'} ➔ ${evolvesTo.slice(0, 2).map((x) => x.term).join(', ') || '前沿'}`;
+      lines.push(
+        `| **${escapeMdTableCell(t.term)}** | ${escapeMdTableCell(t.zhName)} | ${DIFFICULTY_LABELS[t.difficulty]} | ${escapeMdTableCell(t.complexity)} | ${escapeMdTableCell(lineageBrief)} |`,
+      );
+    }
+    lines.push('');
+
+    for (const t of list) {
+      const aliasText = t.aliases.length > 0 ? t.aliases.join(' / ') : t.term;
+      const texFormula = (t.formulaLatex || t.formula).trim();
+      lines.push(`### ${t.term} — ${t.zhName}`, '');
+      lines.push(
+        `- **难度**：${DIFFICULTY_LABELS[t.difficulty]}　｜　**别名**：\`${aliasText}\`　｜　**词典直链**：https://blog.qianxi7988.me/glossary?term=${encodeURIComponent(t.id)}`,
+      );
+      lines.push(`- **演化血缘**：${formatLineageSummary(t)}`);
+      lines.push(`- **物理直觉**：${t.intuition}`);
+      lines.push(`- **复杂度阶**：${t.complexity}`);
+      lines.push('');
+      lines.push('$$');
+      lines.push(texFormula);
+      lines.push('$$');
+      lines.push('');
+      lines.push(`- **工程取舍**：${t.tradeoffs}`);
+      lines.push('');
+      lines.push('> [!warning] 踩坑红线');
+      lines.push(`> ${t.pitfall}`);
+      lines.push('');
+
+      const links: string[] = [];
+      if (t.labLink) {
+        links.push(`[交互实验室：${t.labLink.label}](https://blog.qianxi7988.me${t.labLink.to})`);
+      }
+      if (t.articleLink) {
+        links.push(`[站内延伸：${t.articleLink.label}](https://blog.qianxi7988.me${t.articleLink.to})`);
+      }
+      if (links.length > 0) {
+        lines.push(`- **站内实验与延伸**：${links.join(' · ')}`, '');
+      }
+    }
+  }
+
+  return `${lines.join('\n').trim()}\n`;
+}
+
+// ============================================================================
+// Wave 13: 单张词条卡「🖼️ 词条分享海报」载荷构造器
+// ============================================================================
+
+export interface GlossarySharePosterPayload {
+  title: string;
+  subtitle: string;
+  quote: string;
+  category: string;
+  tags: string[];
+  url: string;
+  author: string;
+  metrics: Array<{ label: string; value: string }>;
+  theme: 'midnight' | 'academic' | 'amber';
+}
+
+export function buildGlossarySharePosterPayload(
+  term: GlossaryTerm,
+  origin = 'https://blog.qianxi7988.me',
+): GlossarySharePosterPayload {
+  const clusterMeta = GLOSSARY_CLUSTER_MAP[term.cluster];
+  const diffLabel = DIFFICULTY_LABELS[term.difficulty];
+  const lineage = getGlossaryLineage(term);
+  const preText = lineage.prerequisites[0]?.term || '基石起点';
+  const nextText = lineage.evolvesTo[0]?.term || '前沿演进';
+  const safeOrigin = (origin || 'https://blog.qianxi7988.me').replace(/\/+$/, '');
+
+  const tags = Array.from(
+    new Set([clusterMeta.shortLabel, diffLabel, ...term.aliases.slice(0, 3)]),
+  ).slice(0, 5);
+
+  const theme: 'midnight' | 'academic' | 'amber' =
+    term.difficulty === 'foundation'
+      ? 'academic'
+      : term.difficulty === 'frontier'
+        ? 'amber'
+        : 'midnight';
+
+  return {
+    title: `${term.term} · ${term.zhName}`,
+    subtitle: `${clusterMeta.label} · 公式：${term.formula}`,
+    quote: `${term.intuition} 踩坑红线：${term.pitfall}`,
+    category: `2026 核心概念词典 · ${clusterMeta.shortLabel}`,
+    tags,
+    url: `${safeOrigin}/glossary?term=${encodeURIComponent(term.id)}`,
+    author: '千禧 · DevLog 概念词典',
+    metrics: [
+      { label: '前置基石', value: preText },
+      { label: '进阶变体', value: nextText },
+      { label: '工程难度', value: diffLabel },
+      { label: '词典规模', value: `${GLOSSARY_TERMS.length} 词条` },
+    ],
+    theme,
+  };
 }
