@@ -938,6 +938,262 @@ def _build_explorer_cache_key(
     return f"papers:v1:explorer:{digest}"
 
 
+_YM_RE = re.compile(r"^(\d{4})-(\d{2})")
+
+
+def _extract_item_year_month(item: Dict[str, Any]) -> Optional[str]:
+    for key in ("topic_date", "published_at", "_date_key"):
+        val = item.get(key)
+        if not val:
+            continue
+        m = _YM_RE.match(str(val).strip())
+        if m:
+            year = int(m.group(1))
+            month = int(m.group(2))
+            if 2000 <= year <= 2100 and 1 <= month <= 12:
+                return f"{year:04d}-{month:02d}"
+    return None
+
+
+def _shift_year_month(year: int, month: int, delta_months: int) -> Tuple[int, int]:
+    total = year * 12 + (month - 1) + delta_months
+    new_year, zero_month = divmod(total, 12)
+    return new_year, zero_month + 1
+
+
+def _build_month_window(months: int, anchor_ym: str) -> List[str]:
+    y, m = int(anchor_ym[:4]), int(anchor_ym[5:7])
+    out: List[str] = []
+    for offset in range(-(months - 1), 1):
+        ny, nm = _shift_year_month(y, m, offset)
+        out.append(f"{ny:04d}-{nm:02d}")
+    return out
+
+
+def _aggregate_papers_trends(
+    base_index: Dict[str, Any],
+    *,
+    months: int = 12,
+    category: Optional[str] = None,
+    anchor_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    """
+    基于只读标量索引聚合近 N 个月前沿论文收录趋势、GitHub 开源率、90+ 殿堂级占比与高频开源技术栈标签。
+    """
+    raw_items: List[Dict[str, Any]] = base_index.get("items", [])
+    norm_cat = (category or "").strip()
+
+    scoped_items: List[Dict[str, Any]] = []
+    latest_item_ym: Optional[str] = None
+    for item in raw_items:
+        if norm_cat:
+            if item.get("category") != norm_cat and item.get("primary_category") != norm_cat:
+                continue
+        ym = _extract_item_year_month(item)
+        if ym and (latest_item_ym is None or ym > latest_item_ym):
+            latest_item_ym = ym
+        scoped_items.append(item)
+
+    now_day = anchor_date or datetime.now(timezone.utc).date()
+    now_ym = f"{now_day.year:04d}-{now_day.month:02d}"
+    anchor_ym = max(now_ym, latest_item_ym) if latest_item_ym else now_ym
+    month_keys = _build_month_window(months, anchor_ym)
+    month_set = set(month_keys)
+
+    buckets: Dict[str, Dict[str, Any]] = {
+        ym: {
+            "total": 0,
+            "with_code_count": 0,
+            "with_arxiv_count": 0,
+            "with_hf_count": 0,
+            "hall_of_fame_count": 0,
+            "score_sum": 0,
+            "score_count": 0,
+        }
+        for ym in month_keys
+    }
+
+    tag_total: Dict[str, int] = {}
+    tag_with_code: Dict[str, int] = {}
+
+    for item in scoped_items:
+        ym = _extract_item_year_month(item)
+        in_window = ym in month_set if ym else False
+        has_code = bool(item.get("has_code"))
+        has_arxiv = bool(item.get("has_arxiv"))
+        has_hf = bool(item.get("has_hf"))
+        sc = item.get("review_score")
+        sc_int = int(sc) if sc is not None else None
+
+        if in_window and ym:
+            b = buckets[ym]
+            b["total"] += 1
+            if has_code:
+                b["with_code_count"] += 1
+            if has_arxiv:
+                b["with_arxiv_count"] += 1
+            if has_hf:
+                b["with_hf_count"] += 1
+            if sc_int is not None:
+                b["score_sum"] += sc_int
+                b["score_count"] += 1
+                if sc_int >= 90:
+                    b["hall_of_fame_count"] += 1
+
+        # 统计高频开源技术栈标签（窗口内优先；若窗口内尚无，后面回退全量）
+        if in_window:
+            for t in item.get("tags") or []:
+                if not t or t in STANDARD_CATEGORIES:
+                    continue
+                tag_total[t] = tag_total.get(t, 0) + 1
+                if has_code:
+                    tag_with_code[t] = tag_with_code.get(t, 0) + 1
+
+    if not tag_with_code and scoped_items:
+        for item in scoped_items:
+            has_code = bool(item.get("has_code"))
+            for t in item.get("tags") or []:
+                if not t or t in STANDARD_CATEGORIES:
+                    continue
+                tag_total[t] = tag_total.get(t, 0) + 1
+                if has_code:
+                    tag_with_code[t] = tag_with_code.get(t, 0) + 1
+
+    series: List[Dict[str, Any]] = []
+    window_total = 0
+    window_with_code = 0
+    window_with_arxiv = 0
+    window_hall_of_fame = 0
+    peak_month: Optional[str] = None
+    peak_count = 0
+
+    for ym in month_keys:
+        b = buckets[ym]
+        tot = b["total"]
+        wc = b["with_code_count"]
+        wa = b["with_arxiv_count"]
+        wh = b["with_hf_count"]
+        hof = b["hall_of_fame_count"]
+        code_ratio = round((wc / tot) * 100.0, 1) if tot > 0 else 0.0
+        hof_ratio = round((hof / tot) * 100.0, 1) if tot > 0 else 0.0
+        avg_score = round(b["score_sum"] / b["score_count"], 1) if b["score_count"] > 0 else None
+
+        window_total += tot
+        window_with_code += wc
+        window_with_arxiv += wa
+        window_hall_of_fame += hof
+        if tot > peak_count:
+            peak_count = tot
+            peak_month = ym
+
+        series.append(
+            {
+                "month": ym,
+                "label": f"{int(ym[5:7])}月",
+                "total": tot,
+                "with_code_count": wc,
+                "with_arxiv_count": wa,
+                "with_hf_count": wh,
+                "hall_of_fame_count": hof,
+                "code_ratio": code_ratio,
+                "hall_of_fame_ratio": hof_ratio,
+                "avg_score": avg_score,
+            }
+        )
+
+    non_empty = [pt for pt in series if pt["total"] > 0]
+    latest_active = non_empty[-1] if non_empty else (series[-1] if series else None)
+    if len(non_empty) >= 2:
+        prev_active = non_empty[-2]
+        code_ratio_delta_pct = round(
+            float(latest_active["code_ratio"]) - float(prev_active["code_ratio"]), 1
+        )
+    else:
+        code_ratio_delta_pct = 0.0
+
+    overall_code_ratio = (
+        round((window_with_code / window_total) * 100.0, 1) if window_total > 0 else 0.0
+    )
+    overall_hof_ratio = (
+        round((window_hall_of_fame / window_total) * 100.0, 1) if window_total > 0 else 0.0
+    )
+
+    open_source_tags = [
+        {
+            "name": name,
+            "with_code_count": code_cnt,
+            "total_count": tag_total.get(name, code_cnt),
+            "code_ratio": round((code_cnt / max(1, tag_total.get(name, code_cnt))) * 100.0, 1),
+        }
+        for name, code_cnt in sorted(
+            tag_with_code.items(),
+            key=lambda kv: (-kv[1], -tag_total.get(kv[0], 0), kv[0]),
+        )[:12]
+    ]
+
+    return {
+        "months": months,
+        "category": norm_cat or None,
+        "series": series,
+        "summary": {
+            "window_months": months,
+            "window_total": window_total,
+            "window_with_code": window_with_code,
+            "window_with_arxiv": window_with_arxiv,
+            "window_hall_of_fame": window_hall_of_fame,
+            "overall_code_ratio": overall_code_ratio,
+            "overall_hall_of_fame_ratio": overall_hof_ratio,
+            "peak_month": peak_month,
+            "peak_count": peak_count,
+            "latest_month": latest_active["month"] if latest_active else anchor_ym,
+            "latest_count": latest_active["total"] if latest_active else 0,
+            "latest_code_ratio": latest_active["code_ratio"] if latest_active else 0.0,
+            "code_ratio_delta_pct": code_ratio_delta_pct,
+        },
+        "open_source_tags": open_source_tags,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _build_trends_cache_key(*, months: int, category: Optional[str]) -> str:
+    raw = f"m={months}|cat={(category or '').strip().lower()}"
+    digest = hashlib.blake2b(raw.encode("utf-8"), digest_size=10).hexdigest()
+    return f"papers:v1:trends:{digest}"
+
+
+@router.get("/trends")
+async def get_papers_trends(
+    request: Request,
+    months: int = Query(12, ge=3, le=24, description="聚合近 N 个月论文与开源趋势序列（默认 12）"),
+    category: Optional[str] = Query(None, max_length=64, description="可选：按五大标准领域筛选趋势"),
+    db: AsyncSession = Depends(get_db),
+):
+    """获取近 12 个月站内前沿论文收录、GitHub 开源率、90+ 殿堂级占比与高频开源技术栈标签（纯标量只读 SQL + 120s 缓存 + 弱 ETag/304）。"""
+    cache_key = _build_trends_cache_key(months=months, category=category)
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(
+            request,
+            hit[0],
+            hit[1],
+            max_age=PAPERS_CACHE_TTL,
+            s_maxage=300,
+            swr=600,
+        )
+
+    base_index = await _build_base_papers_index(db)
+    payload = _aggregate_papers_trends(base_index, months=months, category=category)
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=PAPERS_CACHE_TTL)
+    return build_public_json_response(
+        request,
+        raw_bytes,
+        etag,
+        max_age=PAPERS_CACHE_TTL,
+        s_maxage=300,
+        swr=600,
+    )
+
+
 @router.get("/explorer")
 async def get_papers_explorer(
     request: Request,
