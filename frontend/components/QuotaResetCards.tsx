@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Activity, ArrowRight, Clock } from 'lucide-react';
+import { Activity, ArrowRight, CalendarPlus, Clock } from 'lucide-react';
 import { AiResetEvent, AiResetSource, AiResetsPayload, getAiResets } from '../api/aiExtras';
 import { Skeleton } from './Skeleton';
 
@@ -477,7 +477,7 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
           </>
         );
 
-        const baseCardClass = `group block text-left rounded-xl border p-4 card-lift min-w-0 max-w-full overflow-hidden ${
+        const baseCardClass = `group block text-left rounded-xl border p-4 card-lift min-w-0 max-w-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/70 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950 ${
           isSelected
             ? 'border-primary-500 bg-primary-50/40 dark:bg-primary-950/20 dark:border-primary-500/80 ring-1 ring-primary-500/20'
             : freshness.level === 'archive'
@@ -490,6 +490,7 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
             <Link
               key={src.key}
               to={`/aihot/resets?source=${encodeURIComponent(src.key)}`}
+              aria-label={`查看 ${src.label} 额度重置详情（${freshness.label}，${status.text}）`}
               className={`${baseCardClass} no-underline hover:no-underline`}
             >
               {cardBody}
@@ -501,6 +502,8 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
           <button
             key={src.key}
             type="button"
+            aria-pressed={isSelected}
+            aria-label={`筛选 ${src.label} 额度重置记录（${freshness.label}，${status.text}）`}
             onClick={() => onSelect?.(src.key)}
             className={baseCardClass}
           >
@@ -594,13 +597,25 @@ export const HomeQuotaResetsSection: React.FC = () => {
           )}
         </div>
 
-        <Link
-          to="/aihot/resets"
-          className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
-        >
-          完整时间线
-          <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Link
+            to="/ai-resets"
+            data-resets-ics-link="1"
+            title="前往额度重置页导出 .ics 周期提醒日历"
+            aria-label="前往额度重置页导出 .ics 周期提醒日历"
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200/80 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/70 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/70 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-950"
+          >
+            <CalendarPlus className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span>导出 .ics 日历</span>
+          </Link>
+          <Link
+            to="/aihot/resets"
+            className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/70 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-950"
+          >
+            完整时间线
+            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+          </Link>
+        </div>
       </div>
 
       {loading ? (
