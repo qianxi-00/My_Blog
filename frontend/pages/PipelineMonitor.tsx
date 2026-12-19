@@ -25,6 +25,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Wrench,
   X,
@@ -60,10 +61,11 @@ import {
   AdminTabs,
 } from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
+import QualityRadarPanel from './admin/QualityRadarPanel';
 
 type StatusFilter = 'all' | 'running' | 'polishing' | 'pending' | 'done' | 'failed';
 type ReworkStatusFilter = 'all' | 'pending' | 'running' | 'done' | 'failed';
-type MonitorTab = 'jobs' | 'rework' | 'audit';
+type MonitorTab = 'jobs' | 'rework' | 'radar' | 'audit';
 
 interface ReworkModalTarget {
   kind: 'pipeline_job' | 'rework_job' | 'batch_pipeline' | 'batch_rework';
@@ -1005,6 +1007,11 @@ const PipelineMonitor: React.FC = () => {
                 count: reworkTotalCount,
               },
               {
+                id: 'radar',
+                label: '反 Slop 质量雷达',
+                icon: <ShieldCheck className="w-3.5 h-3.5" />,
+              },
+              {
                 id: 'audit',
                 label: '历史低质旧文体检',
                 icon: <ShieldAlert className="w-3.5 h-3.5" />,
@@ -1674,7 +1681,12 @@ const PipelineMonitor: React.FC = () => {
             </section>
           )}
 
-          {/* Tab 3: Quality Audit & Batch Rework */}
+          {/* Tab 3: Anti-Slop Quality Radar */}
+          {activeTab === 'radar' && (
+            <QualityRadarPanel onDispatched={() => void fetchOverview(true)} />
+          )}
+
+          {/* Tab 4: Quality Audit & Batch Rework */}
           {activeTab === 'audit' && (
             <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
               <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 space-y-3">

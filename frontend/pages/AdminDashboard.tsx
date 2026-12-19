@@ -54,6 +54,7 @@ import {
 } from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
 import { UserArticleReviewPanel } from '../components/UserAdminPanels';
+import QualityRadarPanel from './admin/QualityRadarPanel';
 
 type DashboardTab = 'overview' | 'user-articles';
 
@@ -510,6 +511,9 @@ const AdminDashboard: React.FC = () => {
               })}
             </div>
           </section>
+
+          {/* Content Quality & Anti-Slop Audit Radar */}
+          <QualityRadarPanel compact onDispatched={() => void fetchData(true)} />
 
           {/* Charts Row: Traffic Trend + 7-Day Pipeline Production */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

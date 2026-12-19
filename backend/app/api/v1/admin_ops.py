@@ -7,6 +7,8 @@
 - POST /api/v1/admin/ops/pipeline-jobs/batch-requeue    —— 批量重入近期 failed 任务（默认跳过历史周末失败批次）
 - POST /api/v1/admin/ops/hotspots/{id}/rework           —— 单篇高优返稿精修 / 彻底回炉入队
 - GET  /api/v1/admin/ops/hotspots/quality-audit         —— 已发布热点质量体检（低分/缺图/短文）
+- GET  /api/v1/admin/ops/quality-radar                  —— 全站内容质量与反 Slop 审计雷达（高速标量扫描）
+- POST /api/v1/admin/ops/enqueue-polish/{hotspot_id}    —— 一键将热点推入高优（priority=10）v3 精修队列（幂等）
 - POST /api/v1/admin/ops/hotspots/batch-rework          —— 批量入炉精修 / 彻底回炉
 - GET  /api/v1/admin/ops/system-health                  —— 数据库/预渲染覆盖率/缓存/SMTP 脱敏健康摘要
 - POST /api/v1/admin/ops/cache/refresh                  —— 清理核心缓存并尽力重建全局快照
@@ -36,10 +38,10 @@ from ...core.config import settings
 from ...core.database import get_db
 from ...core.deps import get_current_admin
 from ...core.redis import CacheKeys, cache_delete, cache_delete_pattern, get_redis
-from ...models.article import Article, ArticleBody
+from ...models.article import Article, ArticleBody, ArticleTag
 from ...models.comment import Comment
 from ...models.forum import ForumReport
-from ...models.hot_topic import HotTopic, HotTopicBody
+from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicTag
 from ...models.hotspot_bulk import HotspotGenJob, HotspotReworkJob, HotspotTopicBank
 from ...models.prompt import Prompt
 from ...models.user import User
@@ -58,6 +60,31 @@ _IMG_HTML_RE = re.compile(r"<img\b[^>]*\bsrc=", re.IGNORECASE)
 _TABLE_SEP_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
 _MERMAID_RE = re.compile(r"```\s*mermaid\b", re.IGNORECASE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+_FENCE_LINE_RE = re.compile(r"(?m)^[ \t]*```([^\r\n`]*)")
+
+_RADAR_CLICHE_THRESHOLDS: Dict[str, int] = {
+    "账本": 4,
+    "不只是": 3,
+    "闭环": 4,
+}
+_RADAR_FABRICATED_MARKERS: tuple[str, ...] = ("笔者构造", "非论文实测", "来源待补")
+_RADAR_VALID_DEFECTS = frozenset({
+    "all",
+    "cliche_overuse",
+    "fabricated_or_broken_ref",
+    "no_code_block",
+    "short_summary",
+    "low_or_missing_score",
+})
+_DEFAULT_V3_POLISH_INSTRUCTION = (
+    "Anti-Slop v3 定向精修：消除「账本/不只是/闭环」等高频口头禅与虚构/待补表述，"
+    "补充可运行或贴合工程实践的非 Mermaid 代码块，并打磨 90~150 字高密度摘要与 30 秒结构化导读。"
+)
+
+
+class EnqueuePolishRequest(BaseModel):
+    mode: Literal["admin_polish", "admin_full_rework"] = "admin_polish"
+    instruction: Optional[str] = Field(None, max_length=2000)
 
 
 class HotspotReworkRequest(BaseModel):
@@ -1572,4 +1599,574 @@ async def trigger_sag2_rebuild(
             f"{updated['term_count']} 词项（耗时 {elapsed_ms}ms）"
         ),
     }
+
+
+def _count_non_mermaid_code_blocks(md: str) -> int:
+    """线性扫描围栏代码块数量（排除 mermaid 图表块），零正则回溯。"""
+    if "```" not in md:
+        return 0
+    in_fence = False
+    count = 0
+    for m in _FENCE_LINE_RE.finditer(md):
+        lang = (m.group(1) or "").strip().split()[0].lower() if (m.group(1) or "").strip() else ""
+        if not in_fence:
+            in_fence = True
+            if lang != "mermaid":
+                count += 1
+        else:
+            in_fence = False
+    return count
+
+
+def _has_structured_hotspot_intro(key_points_json: Any) -> bool:
+    if not key_points_json:
+        return False
+    if isinstance(key_points_json, dict):
+        for key in ("points", "takeaways", "bullets", "summary"):
+            val = key_points_json.get(key)
+            if isinstance(val, list) and any(str(x).strip() for x in val):
+                return True
+            if isinstance(val, str) and val.strip():
+                return True
+        return False
+    if isinstance(key_points_json, list):
+        return any(str(x).strip() for x in key_points_json)
+    if isinstance(key_points_json, str):
+        return len(key_points_json.strip()) > 4
+    return False
+
+
+def _scan_item_defects(
+    *,
+    item_id: int,
+    content_type: Literal["hotspot", "article"],
+    title: str,
+    slug: Optional[str],
+    category: Optional[str],
+    summary: Optional[str],
+    body_md: Optional[str],
+    review_score: Optional[int],
+    has_pending_rework: bool,
+) -> Dict[str, Any]:
+    text_md = body_md or ""
+    clean_summary = (summary or "").strip()
+    summary_len = len(clean_summary)
+    code_block_count = _count_non_mermaid_code_blocks(text_md)
+
+    cliche_counts = {word: text_md.count(word) for word in _RADAR_CLICHE_THRESHOLDS}
+    cliche_hits = [
+        f"{word}×{cnt}"
+        for word, cnt in cliche_counts.items()
+        if cnt >= _RADAR_CLICHE_THRESHOLDS[word]
+    ]
+    fabricated_hits = [marker for marker in _RADAR_FABRICATED_MARKERS if marker in text_md]
+
+    defects: List[Dict[str, str]] = []
+    severity = 0
+
+    if fabricated_hits:
+        defects.append(
+            {
+                "code": "fabricated_or_broken_ref",
+                "label": "疑似虚构/死链",
+                "detail": "命中：" + "、".join(fabricated_hits),
+            }
+        )
+        severity += 40 + 10 * len(fabricated_hits)
+
+    if cliche_hits:
+        defects.append(
+            {
+                "code": "cliche_overuse",
+                "label": "口头禅超标",
+                "detail": " / ".join(cliche_hits),
+            }
+        )
+        excess = sum(
+            max(0, cliche_counts[w] - th + 1)
+            for w, th in _RADAR_CLICHE_THRESHOLDS.items()
+            if cliche_counts[w] >= th
+        )
+        severity += 28 + min(30, excess * 3)
+
+    if code_block_count == 0:
+        defects.append(
+            {
+                "code": "no_code_block",
+                "label": "缺少代码块",
+                "detail": "0 个非 Mermaid 代码块",
+            }
+        )
+        severity += 16
+
+    if summary_len < 45:
+        defects.append(
+            {
+                "code": "short_summary",
+                "label": "摘要过短",
+                "detail": f"当前 {summary_len} 字（建议 ≥45 字）",
+            }
+        )
+        severity += 14
+
+    if content_type == "hotspot":
+        if review_score is None:
+            defects.append(
+                {
+                    "code": "low_or_missing_score",
+                    "label": "未记录审稿分",
+                    "detail": "历史旧文无审稿分",
+                }
+            )
+            severity += 12
+        elif review_score < 85:
+            defects.append(
+                {
+                    "code": "low_or_missing_score",
+                    "label": f"低审稿分 ({review_score})",
+                    "detail": f"审稿分 {review_score} < 85 发布线",
+                }
+            )
+            severity += 20 + max(0, 85 - review_score)
+
+    return {
+        "id": int(item_id),
+        "content_type": content_type,
+        "title": title,
+        "slug": slug,
+        "url": f"/hotspots/{item_id}" if content_type == "hotspot" else f"/articles/{item_id}",
+        "category": category or "未分类",
+        "review_score": review_score,
+        "summary_len": summary_len,
+        "code_block_count": code_block_count,
+        "cliche_counts": cliche_counts,
+        "defects": defects,
+        "defect_codes": [d["code"] for d in defects],
+        "severity": severity,
+        "has_pending_rework": has_pending_rework,
+    }
+
+
+def _read_storage_telemetry(sqlite_path: Optional[str]) -> Dict[str, Any]:
+    db_size_bytes = 0
+    wal_size_bytes = 0
+    shm_size_bytes = 0
+    if sqlite_path:
+        for attr, suffix in (
+            ("db", ""),
+            ("wal", "-wal"),
+            ("shm", "-shm"),
+        ):
+            target = f"{sqlite_path}{suffix}"
+            if os.path.isfile(target):
+                try:
+                    sz = int(os.path.getsize(target))
+                except OSError:
+                    sz = 0
+                if attr == "db":
+                    db_size_bytes = sz
+                elif attr == "wal":
+                    wal_size_bytes = sz
+                else:
+                    shm_size_bytes = sz
+
+    sag2_raw: Dict[str, Any] = {}
+    try:
+        from ...services.sag2.sag2_retriever import get_sag2_status
+
+        sag2_raw = dict(get_sag2_status() or {})
+    except Exception as exc:
+        logger.warning("quality-radar 读取 SAG2 只读状态降级: %s", exc)
+
+    sag2_doc_counts = dict(sag2_raw.get("doc_counts") or {})
+    sag2_total_docs = int(
+        sag2_raw.get("total_documents")
+        or sum(int(v or 0) for v in sag2_doc_counts.values())
+    )
+    sag2_db_bytes = int(sag2_raw.get("db_size_bytes") or 0)
+
+    return {
+        "db_size_bytes": db_size_bytes,
+        "wal_size_bytes": wal_size_bytes,
+        "shm_size_bytes": shm_size_bytes,
+        "db_size_mb": round(db_size_bytes / (1024 * 1024), 2),
+        "wal_size_mb": round(wal_size_bytes / (1024 * 1024), 2),
+        "sag2": {
+            "ready": bool(sag2_raw.get("ready", False)),
+            "total_documents": sag2_total_docs,
+            "total_passages": int(sag2_raw.get("total_passages") or 0),
+            "vocab_size": int(sag2_raw.get("vocab_size") or 0),
+            "doc_counts": sag2_doc_counts,
+            "db_size_bytes": sag2_db_bytes,
+            "db_size_mb": round(sag2_db_bytes / (1024 * 1024), 2),
+            "updated_at": sag2_raw.get("updated_at") or sag2_raw.get("built_at"),
+            "readonly_mode": True,
+        },
+    }
+
+
+@router.get("/quality-radar")
+async def get_content_quality_radar(
+    response: Response,
+    defect_type: str = Query("all"),
+    content_type: Literal["all", "hotspot", "article"] = Query("all"),
+    limit: int = Query(20, ge=1, le=50),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """全站内容质量与反 Slop 审计雷达（管理员鉴权，高速标量扫描）。"""
+    set_private_no_store(response)
+    t0 = time_mod.perf_counter()
+
+    norm_defect = (defect_type or "all").strip().lower()
+    if norm_defect not in _RADAR_VALID_DEFECTS:
+        norm_defect = "all"
+
+    # 1. 标量拉取已发布热点与原创文章（不触发 ORM relationship 加载）
+    hotspot_rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.summary,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.review_score,
+                HotTopic.key_points_json,
+                HotTopic.analysis_md,
+                HotTopicBody.analysis_md.label("body_md"),
+            )
+            .outerjoin(HotTopicBody, HotTopic.id == HotTopicBody.topic_id)
+            .where(HotTopic.status == "published")
+        )
+    ).all()
+
+    article_rows = (
+        await db.execute(
+            select(
+                Article.id,
+                Article.title,
+                Article.slug,
+                Article.summary,
+                Article.category,
+                Article.ai_intro_adopted,
+                Article.content_md,
+                ArticleBody.content_md.label("body_md"),
+            )
+            .outerjoin(ArticleBody, Article.id == ArticleBody.article_id)
+            .where(Article.status == "published")
+        )
+    ).all()
+
+    tagged_hotspot_ids: set[int] = set()
+    tagged_article_ids: set[int] = set()
+    active_rework_ids: set[int] = set()
+    try:
+        ht_tag_rows = (
+            await db.execute(select(HotTopicTag.topic_id).distinct())
+        ).scalars().all()
+        tagged_hotspot_ids = {int(tid) for tid in ht_tag_rows if tid is not None}
+    except (OperationalError, ProgrammingError):
+        pass
+
+    try:
+        art_tag_rows = (
+            await db.execute(select(ArticleTag.article_id).distinct())
+        ).scalars().all()
+        tagged_article_ids = {int(aid) for aid in art_tag_rows if aid is not None}
+    except (OperationalError, ProgrammingError):
+        pass
+
+    try:
+        rw_rows = (
+            await db.execute(
+                select(HotspotReworkJob.hotspot_id).where(
+                    HotspotReworkJob.hotspot_id.is_not(None),
+                    HotspotReworkJob.status.in_(("pending", "running")),
+                )
+            )
+        ).scalars().all()
+        active_rework_ids = {int(hid) for hid in rw_rows if hid is not None}
+    except (OperationalError, ProgrammingError):
+        pass
+
+    # 2. 扫描指标与病灶统计
+    score_bands = {
+        "excellent_90_plus": 0,
+        "good_85_89": 0,
+        "warning_75_84": 0,
+        "low_under_75": 0,
+        "unscored": 0,
+    }
+    scored_sum = 0
+    scored_count = 0
+
+    defect_counts: Dict[str, int] = {
+        "cliche_overuse": 0,
+        "fabricated_or_broken_ref": 0,
+        "no_code_block": 0,
+        "short_summary": 0,
+        "low_or_missing_score": 0,
+    }
+
+    hotspot_tagged = 0
+    hotspot_with_intro = 0
+    article_tagged = 0
+    article_with_intro = 0
+
+    clean_slop_items = 0
+    with_code_items = 0
+    good_summary_items = 0
+
+    anomalies_all: List[Dict[str, Any]] = []
+
+    for row in hotspot_rows:
+        hid = int(row.id)
+        md = row.body_md if row.body_md else row.analysis_md
+        rscore = int(row.review_score) if row.review_score is not None else None
+        if rscore is None:
+            score_bands["unscored"] += 1
+        else:
+            scored_sum += rscore
+            scored_count += 1
+            if rscore >= 90:
+                score_bands["excellent_90_plus"] += 1
+            elif rscore >= 85:
+                score_bands["good_85_89"] += 1
+            elif rscore >= 75:
+                score_bands["warning_75_84"] += 1
+            else:
+                score_bands["low_under_75"] += 1
+
+        if hid in tagged_hotspot_ids or bool((row.topic_tag or "").strip()):
+            hotspot_tagged += 1
+        if _has_structured_hotspot_intro(row.key_points_json):
+            hotspot_with_intro += 1
+
+        scanned = _scan_item_defects(
+            item_id=hid,
+            content_type="hotspot",
+            title=row.title or f"热点 #{hid}",
+            slug=row.slug,
+            category=row.primary_category,
+            summary=row.summary,
+            body_md=md,
+            review_score=rscore,
+            has_pending_rework=hid in active_rework_ids,
+        )
+        codes = scanned["defect_codes"]
+        for c in codes:
+            if c in defect_counts:
+                defect_counts[c] += 1
+        if "cliche_overuse" not in codes and "fabricated_or_broken_ref" not in codes:
+            clean_slop_items += 1
+        if "no_code_block" not in codes:
+            with_code_items += 1
+        if "short_summary" not in codes:
+            good_summary_items += 1
+        if scanned["defects"]:
+            anomalies_all.append(scanned)
+
+    for row in article_rows:
+        aid = int(row.id)
+        md = row.body_md if row.body_md else row.content_md
+        if aid in tagged_article_ids:
+            article_tagged += 1
+        if bool(row.ai_intro_adopted):
+            article_with_intro += 1
+
+        scanned = _scan_item_defects(
+            item_id=aid,
+            content_type="article",
+            title=row.title or f"文章 #{aid}",
+            slug=row.slug,
+            category=row.category,
+            summary=row.summary,
+            body_md=md,
+            review_score=None,
+            has_pending_rework=False,
+        )
+        codes = scanned["defect_codes"]
+        for c in codes:
+            if c in defect_counts:
+                defect_counts[c] += 1
+        if "cliche_overuse" not in codes and "fabricated_or_broken_ref" not in codes:
+            clean_slop_items += 1
+        if "no_code_block" not in codes:
+            with_code_items += 1
+        if "short_summary" not in codes:
+            good_summary_items += 1
+        if scanned["defects"]:
+            anomalies_all.append(scanned)
+
+    total_hotspots = len(hotspot_rows)
+    total_articles = len(article_rows)
+    total_items = total_hotspots + total_articles
+
+    def _pct(num: int, den: int) -> float:
+        return round((num / den) * 100.0, 1) if den > 0 else 100.0
+
+    tag_total_covered = hotspot_tagged + article_tagged
+    intro_total_covered = hotspot_with_intro + article_with_intro
+
+    # 3. 综合健康度总分（0~100）
+    if total_items == 0:
+        health_score = 100
+    else:
+        slop_clean_ratio = clean_slop_items / total_items
+        code_ratio = with_code_items / total_items
+        summary_ratio = good_summary_items / total_items
+        tag_ratio = tag_total_covered / total_items
+        intro_ratio = intro_total_covered / total_items
+
+        if total_hotspots > 0:
+            passing_hotspots = score_bands["excellent_90_plus"] + score_bands["good_85_89"]
+            score_pass_ratio = passing_hotspots / total_hotspots
+            avg_score_ratio = ((scored_sum / scored_count) / 100.0) if scored_count > 0 else 0.7
+            score_component = 0.65 * score_pass_ratio + 0.35 * avg_score_ratio
+        else:
+            score_component = 1.0
+
+        raw_score = (
+            35.0 * slop_clean_ratio
+            + 25.0 * score_component
+            + 10.0 * code_ratio
+            + 10.0 * summary_ratio
+            + 10.0 * tag_ratio
+            + 10.0 * intro_ratio
+        )
+        health_score = max(0, min(100, int(round(raw_score))))
+
+    grade = "A" if health_score >= 85 else ("B" if health_score >= 70 else ("C" if health_score >= 55 else "D"))
+
+    # 4. 筛选与排序 Top N 异常清单
+    filtered_anomalies = [
+        item
+        for item in anomalies_all
+        if (content_type == "all" or item["content_type"] == content_type)
+        and (norm_defect == "all" or norm_defect in item["defect_codes"])
+    ]
+    filtered_anomalies.sort(
+        key=lambda x: (
+            -x["severity"],
+            -len(x["defects"]),
+            x["review_score"] if x["review_score"] is not None else -1,
+            -x["id"],
+        )
+    )
+
+    # 5. 存储与 SAG2 只读语料水位（零写库）
+    sqlite_path = _resolve_sqlite_file_path(db)
+    storage = await asyncio.to_thread(_read_storage_telemetry, sqlite_path)
+    db_journal_mode = "unknown"
+    try:
+        row_jm = (await db.execute(text("PRAGMA journal_mode"))).first()
+        if row_jm and row_jm[0]:
+            db_journal_mode = str(row_jm[0]).lower()
+    except Exception:
+        db_journal_mode = settings.DB_TYPE or "sqlite"
+    storage["journal_mode"] = db_journal_mode
+
+    scan_ms = round((time_mod.perf_counter() - t0) * 1000, 2)
+
+    return {
+        "health_score": health_score,
+        "health_grade": grade,
+        "scan_ms": scan_ms,
+        "totals": {
+            "total_items": total_items,
+            "hotspots": total_hotspots,
+            "articles": total_articles,
+            "anomalous_items": len(anomalies_all),
+            "clean_items": max(0, total_items - len(anomalies_all)),
+            "active_rework_count": len(active_rework_ids),
+        },
+        "score_bands": {
+            **score_bands,
+            "scored_count": scored_count,
+            "avg_score": round(scored_sum / scored_count, 1) if scored_count > 0 else None,
+        },
+        "coverage": {
+            "tag_coverage_pct": _pct(tag_total_covered, total_items),
+            "hotspot_tag_covered": hotspot_tagged,
+            "hotspot_tag_pct": _pct(hotspot_tagged, total_hotspots),
+            "article_tag_covered": article_tagged,
+            "article_tag_pct": _pct(article_tagged, total_articles),
+            "intro_30s_coverage_pct": _pct(intro_total_covered, total_items),
+            "hotspot_intro_covered": hotspot_with_intro,
+            "hotspot_intro_pct": _pct(hotspot_with_intro, total_hotspots),
+            "article_intro_covered": article_with_intro,
+            "article_intro_pct": _pct(article_with_intro, total_articles),
+        },
+        "defect_counts": defect_counts,
+        "storage": storage,
+        "anomalies_total": len(filtered_anomalies),
+        "anomalies": filtered_anomalies[:limit],
+    }
+
+
+@router.post("/enqueue-polish/{hotspot_id}")
+async def enqueue_hotspot_polish(
+    hotspot_id: int,
+    payload: Optional[EnqueuePolishRequest] = None,
+    response: Response = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """一键将指定热点推入 hotspot_rework_jobs（priority=10 高优定向精修，幂等防重复入队）。"""
+    if response is not None:
+        set_private_no_store(response)
+
+    req = payload or EnqueuePolishRequest()
+
+    topic = (
+        await db.execute(select(HotTopic).where(HotTopic.id == hotspot_id))
+    ).scalar_one_or_none()
+    if topic is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点文章不存在")
+
+    existing = (
+        await db.execute(
+            select(HotspotReworkJob)
+            .where(
+                HotspotReworkJob.hotspot_id == hotspot_id,
+                HotspotReworkJob.status.in_(("pending", "running")),
+            )
+            .order_by(HotspotReworkJob.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+    if existing is not None:
+        data = _serialize_rework_job(existing, hotspot_title=topic.title)
+        data["job_id"] = int(existing.id)
+        data["enqueued"] = False
+        data["deduped"] = True
+        data["already_queued"] = True
+        data["message"] = "该热点已在高优精修队列中，无需重复入队"
+        return data
+
+    cleaned_instruction = (req.instruction or "").strip() or _DEFAULT_V3_POLISH_INSTRUCTION
+    job = HotspotReworkJob(
+        hotspot_id=hotspot_id,
+        mode=req.mode,
+        priority=10,
+        status="pending",
+        instruction=cleaned_instruction,
+        before_score=getattr(topic, "review_score", None),
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+
+    data = _serialize_rework_job(job, hotspot_title=topic.title)
+    data["job_id"] = int(job.id)
+    data["enqueued"] = True
+    data["deduped"] = False
+    data["already_queued"] = False
+    data["message"] = (
+        f"已将「{topic.title[:28]}」派发至高优 v3 精修队列（priority=10）"
+    )
+    return data
 
