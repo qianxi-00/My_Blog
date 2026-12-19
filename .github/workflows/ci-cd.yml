@@ -50,8 +50,8 @@ jobs:
         run: pip install -r backend/requirements.txt pytest greenlet --quiet
       - name: 技能契约自检（零写库与只读沙箱红线）
         run: python backend/scripts/selfcheck_skills.py
-      - name: 核心后端单元测试（搜索性能 / API 减脂 / SEO Feed / 安全基线 / SAG2 增量 / 反 Slop v3 / Wave 3）
-        run: pytest backend/tests/test_search_and_perf.py backend/tests/test_v5_prompt_search_sync.py backend/tests/test_v5_sag2_incremental.py backend/tests/test_hotspot_antislop.py backend/tests/test_v2_editorial_upgrade.py backend/tests/test_wave3_stats_graph.py backend/tests/test_wave3_reactions_related.py -q
+      - name: 核心后端单元测试（搜索性能 / API 减脂 / SEO Feed / 安全基线 / SAG2 增量 / 反 Slop v3 / Wave 3 & 4）
+        run: pytest backend/tests/test_search_and_perf.py backend/tests/test_v5_prompt_search_sync.py backend/tests/test_v5_sag2_incremental.py backend/tests/test_hotspot_antislop.py backend/tests/test_v2_editorial_upgrade.py backend/tests/test_wave3_stats_graph.py backend/tests/test_wave3_reactions_related.py backend/tests/test_wave4_forum.py backend/tests/test_wave4_admin_quality.py -q
 
   frontend-checks:
     runs-on: ubuntu-latest

@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
@@ -19,36 +19,7 @@ const ArticleDetail = lazyWithRetry(() => import('./pages/ArticleDetail'));
 const Archives = lazyWithRetry(() => import('./pages/Archives'));
 const KnowledgeConstellation = lazyWithRetry(() => import('./pages/KnowledgeConstellation'));
 const Observatory = lazyWithRetry(() => import('./pages/Observatory'));
-// Zero-conflict lazy route: resolves CodeLab.tsx automatically once merged, renders a clean fallback standalone.
-const codeLabModules = import.meta.glob('./pages/CodeLab.tsx') as Record<
-  string,
-  () => Promise<{ default: React.ComponentType<any> }>
->;
-const CodeLabFallback: React.FC = () => (
-  <div className="max-w-3xl mx-auto px-4 py-20 text-center space-y-4">
-    <h1 className="text-2xl font-bold text-slate-900 dark:text-white">算法与显存实验室</h1>
-    <p className="text-sm text-slate-500 dark:text-slate-400">
-      交互式算法与显存仿真模块正在装配上线中，你可以先探索神经知识星图或 AI 工程透明观测台。
-    </p>
-    <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-      <Link
-        to="/constellation"
-        className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-900 text-white dark:bg-white dark:text-slate-900 no-underline hover:no-underline"
-      >
-        前往神经星图
-      </Link>
-      <Link
-        to="/observatory"
-        className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 no-underline hover:no-underline"
-      >
-        前往观测台
-      </Link>
-    </div>
-  </div>
-);
-const CodeLab = codeLabModules['./pages/CodeLab.tsx']
-  ? lazyWithRetry(codeLabModules['./pages/CodeLab.tsx'])
-  : CodeLabFallback;
+const CodeLab = lazyWithRetry(() => import('./pages/CodeLab'));
 const PromptLibrary = lazyWithRetry(() => import('./pages/PromptLibrary'));
 const PromptDetail = lazyWithRetry(() => import('./pages/PromptDetail'));
 const Unsubscribe = lazyWithRetry(() => import('./pages/Unsubscribe'));
