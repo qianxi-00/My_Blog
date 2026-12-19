@@ -206,17 +206,85 @@ export const OPEN_PROTOCOLS: readonly OpenProtocolEntry[] = [
   },
 ];
 
+export interface V6MilestonePillar {
+  id: string;
+  code: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  highlights: readonly string[];
+  accentClass: string;
+  badgeClass: string;
+  href: string;
+  ctaLabel: string;
+}
+
+export const V6_MILESTONE_PILLARS: readonly V6MilestonePillar[] = [
+  {
+    id: 'weak-etag-304',
+    code: 'V6 · 01',
+    title: '全站 HTTP Weak ETag 304 零拷贝字节缓存层',
+    subtitle: 'PRAGMA data_version / mtime_ns 驱动亚毫秒条件协商',
+    badge: 'SUB-MS 304',
+    highlights: [
+      '覆盖 Prompts、Hotspots、Articles、Forum、Search 五大高频核心链路',
+      '贯通 Collections、Stats、Radar、Briefings 公开分析与专题接口',
+      '未变更请求直返 304 Not Modified，零冗余 JSON 序列化与带宽回传',
+    ],
+    accentClass: 'from-sky-500/10 via-transparent to-transparent dark:from-sky-500/15',
+    badgeClass:
+      'text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-500/15 border-sky-200/80 dark:border-sky-500/30',
+    href: '/observatory',
+    ctaLabel: '查看 304 实时探针',
+  },
+  {
+    id: 'research-matrix-16',
+    code: 'V6 · 02',
+    title: '16 大极客科研生态矩阵',
+    subtitle: '学习闭环 · 机理可视化 · 算力仿真 · 学术出版全链路',
+    badge: '16-MODULE OS',
+    highlights: [
+      '5 大 AI 专栏通关统考与防伪 SVG / Retina 荣誉证书颁发闭环',
+      '8 透镜大模型机理显微镜（PagedAttention / Radix / MTP / EAGLE）',
+      '6 维工业算力与 PD 分离 / BF16·FP8·AWQ·NF4·BitNet 全精度量化计算器',
+      '80 词条概念血缘词典 + Overleaf LaTeX booktabs / Zotero .ris 出版桥接',
+    ],
+    accentClass: 'from-violet-500/10 via-transparent to-transparent dark:from-violet-500/15',
+    badgeClass:
+      'text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border-violet-200/80 dark:border-violet-500/30',
+    href: '/workspace',
+    ctaLabel: '打开科研工作台',
+  },
+  {
+    id: 'dual-ast-guard',
+    code: 'V6 · 03',
+    title: '双 AST 静态工程防线与物理只读沙箱',
+    subtitle: '编译期零容忍契约守卫 + 内核级最小权限隔离',
+    badge: 'ZERO-DRIFT CI',
+    highlights: [
+      '全站 61 页 React Rules-of-Hooks #310 零早返回违规 AST 守卫',
+      '全仓 0 原生弹窗 AST 守卫（统一收敛为无阻塞 Toast 反馈）',
+      '4 层物理只读 qianxi-agent-sandbox（--read-only --cap-drop=ALL 零写权限）',
+    ],
+    accentClass: 'from-emerald-500/10 via-transparent to-transparent dark:from-emerald-500/15',
+    badgeClass:
+      'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200/80 dark:border-emerald-500/30',
+    href: '/about#architecture-blueprint',
+    ctaLabel: '核验架构防线',
+  },
+];
+
 export const ARCHITECTURE_LAYERS: readonly ArchitectureLayer[] = [
   {
     id: 'cache',
     index: '01',
-    shortLabel: '四层缓存 <35ms',
-    title: '四层缓存与 <35ms 极速响应体系',
-    subtitle: 'Cloudflare Edge → Nginx Microcache → SQLite Versioned Cache → Scheme A 静态预渲染',
-    badge: 'EDGE + MEMORY + VERSIONED',
-    tradeoffTitle: '用版本戳精准失效，替代多级分布式缓存集群',
+    shortLabel: 'ETag 304 零拷贝缓存',
+    title: '全站 HTTP Weak ETag 304 零拷贝字节缓存层',
+    subtitle: 'Cloudflare Edge → Nginx Microcache → Weak ETag 304 (data_version / mtime_ns) → Scheme A 预渲染',
+    badge: 'WEAK ETAG 304 · <35ms',
+    tradeoffTitle: '用版本戳驱动 304 亚毫秒协商，替代多级分布式缓存集群',
     tradeoffBody:
-      '个人研究站点以读多写少为核心特征。与其引入 Redis 哨兵与复杂的消息队列失效协议，不如利用 SQLite 原生 PRAGMA data_version 作为零开销写入代数信号：数据一旦变更，进程内预序列化 JSON 字节缓存瞬时失效，上游再叠加 Nginx /dev/shm 内存微缓存与 Cloudflare 边缘节点，兼顾首屏毫秒级响应与极简运维面。',
+      '个人研究站点以读多写少为核心特征。与其引入 Redis 哨兵与复杂的消息队列失效协议，不如利用 SQLite 原生 PRAGMA data_version 与快照文件 mtime_ns 生成 Weak ETag：Prompts、Hotspots、Articles、Forum、Search、Collections、Stats、Radar、Briefings 全站公开只读接口支持亚毫秒 304 条件协商，数据变更即瞬时失效，上游再叠加 Nginx /dev/shm 微缓存与 Cloudflare 边缘节点。',
     rejectedAlternative: '放弃：多节点缓存集群 + 复杂双写一致性协调层（运维复杂度远超收益）',
     accentHex: '#0ea5e9',
     accentSoftClass: 'bg-sky-50/80 dark:bg-sky-500/10',
@@ -225,9 +293,9 @@ export const ARCHITECTURE_LAYERS: readonly ArchitectureLayer[] = [
     icon: Zap,
     metrics: [
       { label: '目标 P95 首包', value: '<35 ms' },
-      { label: '缓存层级', value: '4 Layers' },
-      { label: '失效信号', value: 'data_version' },
-      { label: '静态壳策略', value: 'Scheme A' },
+      { label: '条件协商', value: 'Weak ETag 304' },
+      { label: '失效信号', value: 'data_version / mtime_ns' },
+      { label: '覆盖链路', value: '9 大核心模块' },
     ],
     stages: [
       {
@@ -479,7 +547,7 @@ export const TWENTY_CAPABILITIES: readonly CapabilityLaunchItem[] = [
   {
     id: 'inspector',
     title: 'LLM 内部机制显微镜',
-    desc: '交互式观察分词、注意力权重与解码采样的逐层变化',
+    desc: '8 透镜交互仿真：分词、注意力、PagedAttention/Radix 前缀共享与 MTP/EAGLE 投机解码',
     path: '/inspector',
     category: 'wave9',
     categoryLabel: 'Wave 9',
@@ -520,7 +588,7 @@ export const TWENTY_CAPABILITIES: readonly CapabilityLaunchItem[] = [
   {
     id: 'calculators',
     title: '系统与显存计算器',
-    desc: '参数量、KV-Cache、Roofline 算力与吞吐工程估算',
+    desc: '6 维工业算力矩阵：PD 分离跨机 KV 传输与 BF16/FP8/AWQ/NF4/BitNet 全精度量化估算',
     path: '/calculators',
     category: 'sandbox',
     categoryLabel: '交互沙盒',
@@ -642,7 +710,7 @@ export const TWENTY_CAPABILITIES: readonly CapabilityLaunchItem[] = [
   {
     id: 'glossary',
     title: '核心概念词典',
-    desc: 'AI 核心术语、公式直觉与站内延伸阅读双向索引',
+    desc: '80 词条概念血缘图谱、公式直觉、Overleaf LaTeX booktabs 与 Zotero .ris 引用桥接',
     path: '/glossary',
     category: 'knowledge',
     categoryLabel: '专著与知识',
@@ -681,14 +749,20 @@ const PHILOSOPHY_COMPARISONS = [
   {
     dimension: '热路径缓存失效',
     common: 'Redis 集群 + 异步事件广播与 TTL 猜测',
-    devlog: 'Nginx /dev/shm + PRAGMA data_version 字节缓存',
-    reason: '写代数驱动精确失效，读命中直返内存字节，无脏缓存窗口。',
+    devlog: 'Weak ETag 304 + data_version / mtime_ns 字节缓存',
+    reason: '写代数与文件时间戳驱动亚毫秒 304 协商，读命中零序列化、无脏缓存窗口。',
   },
   {
     dimension: 'AI 工具安全边界',
     common: 'Prompt 软约束 + 给模型开放数据库查询接口',
     devlog: '4 层物理只读沙箱 + 脱敏快照单向挂载',
     reason: '假设模型会被注入攻击，用内核级隔离保证零破坏半径。',
+  },
+  {
+    dimension: '前端静态工程质量',
+    common: '人工代码走查 + 线上偶发 Hooks 崩溃与阻塞弹窗',
+    devlog: '双 AST 静态防线（61 页 #310 零违规 + 0 原生弹窗）',
+    reason: '在 CI 编译期用 TypeScript AST 阻断规则违规，杜绝回归进入生产。',
   },
   {
     dimension: '交互工具算力归属',
@@ -1100,7 +1174,8 @@ const AboutPlatform: React.FC = () => {
   usePageMeta({
     title: '关于站长与系统架构 · DevLog',
     description:
-      'QianXi · DevLog 工程宣言：交互式四层物理只读 AI 架构蓝图、单机百万级性能设计哲学与 Research OS 二十大极客能力全景展厅。',
+      'QianXi · DevLog v6 工程宣言：全站 HTTP Weak ETag 304 零拷贝缓存、16 大极客科研生态矩阵、双 AST 静态工程防线与 4 层物理只读 AI 沙箱。',
+    canonicalPath: '/about',
   });
 
   const activeLayer = useMemo(
@@ -1188,14 +1263,18 @@ const AboutPlatform: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-[11px] font-mono font-semibold tracking-wider uppercase">
                   <Code2 className="w-3.5 h-3.5 text-sky-400 dark:text-sky-600" />
-                  QIANXI · DEVLOG MANIFESTO
+                  QIANXI · DEVLOG v6 MANIFESTO
                 </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
                   <Lock className="w-3 h-3" />
                   4-LAYER READ-ONLY AI ARCHITECTURE
                 </span>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-500/10 text-[11px] font-mono text-sky-700 dark:text-sky-300">
+                  <Zap className="w-3 h-3" />
+                  WEAK ETAG 304 · DUAL AST GUARD
+                </span>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200/80 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-[11px] font-mono text-slate-600 dark:text-slate-300">
-                  RESEARCH OS · 20 MODULES
+                  RESEARCH OS · 16+ MATRIX
                 </span>
               </div>
 
@@ -1400,15 +1479,68 @@ const AboutPlatform: React.FC = () => {
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold uppercase tracking-[0.14em] text-sky-600 dark:text-sky-400">
               <Database className="w-3.5 h-3.5" />
-              ACT II · INTERACTIVE SYSTEM ARCHITECTURE
+              ACT II · DEVLOG v6 INTERACTIVE ARCHITECTURE
             </span>
             <h2 className="text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">
-              可交互系统架构蓝图与性能设计哲学
+              DevLog v6 全景架构里程碑与交互拓扑蓝图
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400">
               仅展示公开软件工程原理与设计取舍，点击拓扑图节点或下方底座卡片即可切换详解。
             </p>
           </div>
+        </div>
+
+        {/* DevLog v6 三大核心里程碑总览 */}
+        <div
+          className="grid grid-cols-1 lg:grid-cols-3 gap-3.5"
+          data-testid="v6-milestones-panel"
+        >
+          {V6_MILESTONE_PILLARS.map((milestone) => (
+            <div
+              key={milestone.id}
+              data-testid={`v6-milestone-${milestone.id}`}
+              className={`rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br ${milestone.accentClass} bg-white dark:bg-[#0B0F17] p-5 flex flex-col justify-between gap-4 min-w-0`}
+            >
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10.5px] font-mono font-semibold ${milestone.badgeClass}`}
+                  >
+                    {milestone.code}
+                  </span>
+                  <span className="text-[10.5px] font-mono font-semibold text-slate-400 dark:text-slate-500">
+                    {milestone.badge}
+                  </span>
+                </div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                  {milestone.title}
+                </h3>
+                <p className="text-[11.5px] font-mono text-slate-500 dark:text-slate-400">
+                  {milestone.subtitle}
+                </p>
+                <ul className="space-y-1.5 pt-1">
+                  {milestone.highlights.map((line) => (
+                    <li
+                      key={line}
+                      className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                    >
+                      <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/70">
+                <Link
+                  to={milestone.href}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+                >
+                  {milestone.ctaLabel}
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            </div>
+          ))}
         </div>
 
         {/* SVG 拓扑图 */}

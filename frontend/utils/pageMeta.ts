@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 export const SITE_BRAND = 'DevLog';
+export const DEFAULT_SITE_ORIGIN = 'https://blog.qianxi7988.me';
 export const DEFAULT_SITE_TITLE = '千禧的个人博客 — AI 与大模型实战笔记';
 export const DEFAULT_SITE_DESCRIPTION =
   '千禧的 AI / 大模型学习笔记：模型原理拆解、工程化部署实战、踩坑与思考。含提示词库、AIHOT 日报与站内 AI 问答。';
@@ -8,13 +9,100 @@ export const DEFAULT_SITE_DESCRIPTION =
 export interface PageMetaOptions {
   /** 页面短标题（自动拼接为 `<页面名> · DevLog`，若已含 DevLog 尾标则不重复拼接） */
   title: string;
-  /** 页面 SEO 描述（同步写入 `meta[name="description"]` 与 `meta[property="og:description"]`） */
+  /** 页面 SEO 描述（同步写入 `meta[name="description"]`、`og:description` 与 `twitter:description`） */
   description?: string;
+  /** 可选规范化路由路径覆盖（自动拼接至站点域名并剥离临时追踪参数） */
+  canonicalPath?: string;
   /** 卸载时是否恢复进入页面前的标题与 meta（默认 true） */
   restoreOnUnmount?: boolean;
 }
 
 const BRAND_SUFFIX_RE = /(?:·|—|-|\|)\s*DevLog\s*$/i;
+
+const TRACKING_QUERY_PARAMS = new Set([
+  'fbclid',
+  'gclid',
+  'msclkid',
+  'yclid',
+  'igshid',
+  'spm',
+  'from',
+  'ref',
+  'share',
+  'source',
+  'si',
+  '_ga',
+  '_gl',
+  'mc_cid',
+  'mc_eid',
+]);
+
+function isTrackingParam(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.startsWith('utm_') || TRACKING_QUERY_PARAMS.has(lower);
+}
+
+/**
+ * 规范化 SPA 当前或显式指定的 Canonical URL：
+ * - 固定输出 `https://blog.qianxi7988.me<cleanPath>`（可通过 `siteOrigin` 覆写便于单测）；
+ * - 自动合并重复斜杠、移除非根路径尾斜杠、剥离 hash 与常见追踪参数（`utm_*` / `fbclid` / `gclid` 等）；
+ * - 保留有语义的查询参数（如 `?issue=2026-W51`）并按 key 稳定排序；
+ * - SSR / 无 `window` 环境安全返回规范化根地址或传入路径。
+ */
+export function buildCanonicalUrl(
+  canonicalPath?: string | null,
+  siteOrigin: string = DEFAULT_SITE_ORIGIN,
+): string {
+  const cleanOrigin = (siteOrigin || DEFAULT_SITE_ORIGIN).trim().replace(/\/+$/, '') || DEFAULT_SITE_ORIGIN;
+
+  let rawTarget = '';
+  if (typeof canonicalPath === 'string' && canonicalPath.trim()) {
+    rawTarget = canonicalPath.trim();
+  } else if (typeof window !== 'undefined' && window.location) {
+    rawTarget = `${window.location.pathname || '/'}${window.location.search || ''}`;
+  } else {
+    rawTarget = '/';
+  }
+
+  let parsed: URL;
+  try {
+    const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(rawTarget);
+    if (hasScheme && !/^https?:\/\//i.test(rawTarget)) {
+      return `${cleanOrigin}/`;
+    }
+    const normalizedInput = hasScheme
+      ? rawTarget
+      : `/${rawTarget.replace(/^\/+/, '')}`;
+    parsed = new URL(normalizedInput, cleanOrigin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      parsed = new URL('/', cleanOrigin);
+    }
+  } catch {
+    parsed = new URL('/', cleanOrigin);
+  }
+
+  // 合并重复斜杠并去除非根路径尾斜杠
+  let pathname = (parsed.pathname || '/').replace(/\/{2,}/g, '/');
+  if (!pathname.startsWith('/')) pathname = `/${pathname}`;
+  if (pathname.length > 1) pathname = pathname.replace(/\/+$/, '');
+
+  // 剥离临时追踪参数并稳定排序
+  const keptParams: Array<[string, string]> = [];
+  parsed.searchParams.forEach((value, key) => {
+    if (!isTrackingParam(key)) {
+      keptParams.push([key, value]);
+    }
+  });
+  keptParams.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+
+  const cleanParams = new URLSearchParams();
+  for (const [k, v] of keptParams) {
+    cleanParams.append(k, v);
+  }
+  const query = cleanParams.toString();
+
+  return `${cleanOrigin}${pathname}${query ? `?${query}` : ''}`;
+}
 
 /**
  * 规范化动态路由页面标题：始终产出简洁的 `<页面名> · DevLog` 格式，避免首页长标题串台或重复拼接。
@@ -61,87 +149,156 @@ function writeMetaContent(attr: 'name' | 'property', key: string, value: string)
   }
 }
 
-/**
- * 立即将页面标题与描述同步到 `document.title`、`meta[name="description"]`、
- * `meta[property="og:title"]` 与 `meta[property="og:description"]`。
- */
-export function applyPageMeta(options: PageMetaOptions): () => void {
-  if (typeof document === 'undefined') {
-    return () => {};
+function restoreMetaContent(attr: 'name' | 'property', key: string, prev: string | null): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  const el = document.head.querySelector<HTMLMetaElement>(`meta[${attr}="${key}"]`);
+  if (prev === null) {
+    el?.remove();
+    return;
   }
+  writeMetaContent(attr, key, prev);
+}
 
-  const prevTitle = document.title || DEFAULT_SITE_TITLE;
-  const prevDesc = readMetaContent('name', 'description') ?? DEFAULT_SITE_DESCRIPTION;
-  const prevOgTitle = readMetaContent('property', 'og:title') ?? prevTitle;
-  const prevOgDesc = readMetaContent('property', 'og:description') ?? prevDesc;
+function ensureLinkElement(rel: string): HTMLLinkElement | null {
+  if (typeof document === 'undefined' || !document.head) return null;
+  let el = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+  if (!el) {
+    el = document.createElement('link');
+    el.setAttribute('rel', rel);
+    document.head.appendChild(el);
+  }
+  return el;
+}
 
+function readLinkHref(rel: string): string | null {
+  if (typeof document === 'undefined' || !document.head) return null;
+  const el = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+  return el ? el.getAttribute('href') : null;
+}
+
+function writeLinkHref(rel: string, href: string): void {
+  const el = ensureLinkElement(rel);
+  if (el) {
+    el.setAttribute('href', href);
+  }
+}
+
+function restoreLinkHref(rel: string, prev: string | null): void {
+  if (typeof document === 'undefined' || !document.head) return;
+  const el = document.head.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+  if (prev === null) {
+    el?.remove();
+    return;
+  }
+  writeLinkHref(rel, prev);
+}
+
+interface HeadMetaSnapshot {
+  title: string;
+  desc: string | null;
+  canonical: string | null;
+  ogTitle: string | null;
+  ogDesc: string | null;
+  ogUrl: string | null;
+  twitterTitle: string | null;
+  twitterDesc: string | null;
+}
+
+function captureHeadSnapshot(): HeadMetaSnapshot {
+  return {
+    title: document.title || DEFAULT_SITE_TITLE,
+    desc: readMetaContent('name', 'description'),
+    canonical: readLinkHref('canonical'),
+    ogTitle: readMetaContent('property', 'og:title'),
+    ogDesc: readMetaContent('property', 'og:description'),
+    ogUrl: readMetaContent('property', 'og:url'),
+    twitterTitle: readMetaContent('name', 'twitter:title'),
+    twitterDesc: readMetaContent('name', 'twitter:description'),
+  };
+}
+
+function restoreHeadSnapshot(snapshot: HeadMetaSnapshot): void {
+  document.title = snapshot.title;
+  restoreMetaContent('name', 'description', snapshot.desc);
+  restoreLinkHref('canonical', snapshot.canonical);
+  restoreMetaContent('property', 'og:title', snapshot.ogTitle);
+  restoreMetaContent('property', 'og:description', snapshot.ogDesc);
+  restoreMetaContent('property', 'og:url', snapshot.ogUrl);
+  restoreMetaContent('name', 'twitter:title', snapshot.twitterTitle);
+  restoreMetaContent('name', 'twitter:description', snapshot.twitterDesc);
+}
+
+function syncHeadMeta(options: Pick<PageMetaOptions, 'title' | 'description' | 'canonicalPath'>): void {
   const formattedTitle = formatPageTitle(options.title);
   const nextDesc = normalizeDescription(options.description);
+  const canonicalUrl = buildCanonicalUrl(options.canonicalPath);
 
   document.title = formattedTitle;
+  writeLinkHref('canonical', canonicalUrl);
   writeMetaContent('property', 'og:title', formattedTitle);
+  writeMetaContent('property', 'og:url', canonicalUrl);
+  writeMetaContent('name', 'twitter:title', formattedTitle);
+
   if (nextDesc) {
     writeMetaContent('name', 'description', nextDesc);
     writeMetaContent('property', 'og:description', nextDesc);
+    writeMetaContent('name', 'twitter:description', nextDesc);
   }
+}
+
+/**
+ * 立即将页面标题、描述、Canonical 与 OpenGraph / Twitter Card 同步到 `document.head`。
+ * 在 SSR / 无 `document` 环境安全空操作。
+ */
+export function applyPageMeta(options: PageMetaOptions): () => void {
+  if (typeof document === 'undefined' || !document.head) {
+    return () => {};
+  }
+
+  const snapshot = captureHeadSnapshot();
+  syncHeadMeta(options);
 
   return () => {
     if (options.restoreOnUnmount === false) return;
-    document.title = prevTitle;
-    writeMetaContent('property', 'og:title', prevOgTitle);
-    writeMetaContent('name', 'description', prevDesc);
-    writeMetaContent('property', 'og:description', prevOgDesc);
+    restoreHeadSnapshot(snapshot);
   };
 }
 
 /**
- * React 路由级动态 SEO `<title>` / Description / OG 管理器。
+ * React 路由级动态 SEO `<title>` / Description / Canonical / OpenGraph / Twitter Card 管理器。
  *
- * - 挂载与参数变化时同步更新 `document.title`、`meta[name="description"]`、`meta[property="og:title"]`、`meta[property="og:description"]`；
- * - 组件真正卸载时再恢复挂载前的默认值，避免页内状态切换（如切换 Tab/预设）导致标题抖动。
+ * - 挂载与参数/路由变化时同步更新 `document.title`、`link[rel="canonical"]`、
+ *   `meta[name="description"]`、`og:title`、`og:description`、`og:url`、`twitter:title`、`twitter:description`；
+ * - 组件真正卸载时再恢复挂载前快照，避免页内状态切换导致标题/元信息抖动。
  */
 export function usePageMeta({
   title,
   description,
+  canonicalPath,
   restoreOnUnmount = true,
 }: PageMetaOptions): void {
-  const snapshotRef = useRef<{
-    title: string;
-    desc: string;
-    ogTitle: string;
-    ogDesc: string;
-  } | null>(null);
+  const snapshotRef = useRef<HeadMetaSnapshot | null>(null);
   const restoreFlagRef = useRef<boolean>(restoreOnUnmount);
   restoreFlagRef.current = restoreOnUnmount;
 
+  const locationKey =
+    typeof window !== 'undefined' && window.location
+      ? `${window.location.pathname || ''}${window.location.search || ''}`
+      : '';
+
   // 仅在组件首次挂载时捕获进入前的基线，并在真正卸载时恢复
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    snapshotRef.current = {
-      title: document.title || DEFAULT_SITE_TITLE,
-      desc: readMetaContent('name', 'description') ?? DEFAULT_SITE_DESCRIPTION,
-      ogTitle: readMetaContent('property', 'og:title') ?? (document.title || DEFAULT_SITE_TITLE),
-      ogDesc: readMetaContent('property', 'og:description') ?? DEFAULT_SITE_DESCRIPTION,
-    };
+    if (typeof document === 'undefined' || !document.head) return;
+    snapshotRef.current = captureHeadSnapshot();
     return () => {
       if (!restoreFlagRef.current || !snapshotRef.current) return;
-      document.title = snapshotRef.current.title;
-      writeMetaContent('property', 'og:title', snapshotRef.current.ogTitle);
-      writeMetaContent('name', 'description', snapshotRef.current.desc);
-      writeMetaContent('property', 'og:description', snapshotRef.current.ogDesc);
+      restoreHeadSnapshot(snapshotRef.current);
     };
   }, []);
 
-  // 标题或描述变更时实时同步
+  // 标题、描述、显式 canonicalPath 或当前路由路径变更时实时同步
   useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const formattedTitle = formatPageTitle(title);
-    const nextDesc = normalizeDescription(description);
-    document.title = formattedTitle;
-    writeMetaContent('property', 'og:title', formattedTitle);
-    if (nextDesc) {
-      writeMetaContent('name', 'description', nextDesc);
-      writeMetaContent('property', 'og:description', nextDesc);
-    }
-  }, [title, description]);
+    if (typeof document === 'undefined' || !document.head) return;
+    syncHeadMeta({ title, description, canonicalPath });
+  }, [title, description, canonicalPath, locationKey]);
 }
