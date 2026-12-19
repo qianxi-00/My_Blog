@@ -3,9 +3,12 @@ import { Link } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  Download,
   Flame,
   FlaskConical,
+  GitCompareArrows,
   Hash,
+  Layers,
   Network,
   Radio,
   RefreshCw,
@@ -35,8 +38,23 @@ const AIHOT_QUICK_TABS = [
   { label: '额度重置', to: '/aihot/resets', icon: RefreshCw },
 ] as const;
 
-const ENGINEERING_SUITE_CARDS = [
+interface EngineeringSuiteCard {
+  key: string;
+  to?: string;
+  actionEvent?: string;
+  route: string;
+  tag: string;
+  title: string;
+  desc: string;
+  icon: React.ComponentType<{ className?: string }>;
+  iconWrap: string;
+  hoverBorder: string;
+  accentText: string;
+}
+
+const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
   {
+    key: 'constellation',
     to: '/constellation',
     route: '/constellation',
     tag: 'GRAPH · 56 LECTURES',
@@ -49,6 +67,7 @@ const ENGINEERING_SUITE_CARDS = [
     accentText: 'text-sky-600 dark:text-sky-400',
   },
   {
+    key: 'lab',
     to: '/lab',
     route: '/lab',
     tag: 'WASM · WEB WORKER',
@@ -61,6 +80,33 @@ const ENGINEERING_SUITE_CARDS = [
     accentText: 'text-indigo-600 dark:text-indigo-400',
   },
   {
+    key: 'compare',
+    to: '/compare',
+    route: '/compare',
+    tag: 'MATRIX · SIDE-BY-SIDE',
+    title: '架构对决矩阵',
+    desc: '主流大模型、注意力机制与推理框架多维横向 PK 对比。',
+    icon: GitCompareArrows,
+    iconWrap:
+      'bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-500/25',
+    hoverBorder: 'hover:border-rose-300/90 dark:hover:border-rose-500/50',
+    accentText: 'text-rose-600 dark:text-rose-400',
+  },
+  {
+    key: 'deck',
+    to: '/deck',
+    route: '/deck',
+    tag: 'SM-2 · ACTIVE RECALL',
+    title: '间隔重复闪卡',
+    desc: '基于 SM-2 记忆曲线的 AI 核心概念主动回忆与本地复习卡组。',
+    icon: Layers,
+    iconWrap:
+      'bg-violet-50 dark:bg-violet-500/15 text-violet-600 dark:text-violet-400 border-violet-200/70 dark:border-violet-500/25',
+    hoverBorder: 'hover:border-violet-300/90 dark:hover:border-violet-500/50',
+    accentText: 'text-violet-600 dark:text-violet-400',
+  },
+  {
+    key: 'prompts',
     to: '/prompts',
     route: '/prompts',
     tag: 'SSE · DIFF · SDK',
@@ -73,6 +119,7 @@ const ENGINEERING_SUITE_CARDS = [
     accentText: 'text-amber-600 dark:text-amber-400',
   },
   {
+    key: 'observatory',
     to: '/observatory',
     route: '/observatory',
     tag: 'SAG2 · TELEMETRY',
@@ -84,7 +131,33 @@ const ENGINEERING_SUITE_CARDS = [
     hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
     accentText: 'text-emerald-600 dark:text-emerald-400',
   },
-] as const;
+  {
+    key: 'digest',
+    to: '/digest',
+    route: '/digest',
+    tag: 'FEED · SIGNAL FILTER',
+    title: '定制 RSS 订阅',
+    desc: '按主题、评分阈值与更新频率定制高信噪比专属 RSS / JSON 订阅源。',
+    icon: Rss,
+    iconWrap:
+      'bg-orange-50 dark:bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-200/70 dark:border-orange-500/25',
+    hoverBorder: 'hover:border-orange-300/90 dark:hover:border-orange-500/50',
+    accentText: 'text-orange-600 dark:text-orange-400',
+  },
+  {
+    key: 'offline-vault',
+    actionEvent: 'devlog:open-offline-vault',
+    route: '快捷键 O',
+    tag: 'PWA · OFFLINE VAULT',
+    title: '离线飞行阅读仓',
+    desc: '一键缓存长文至本地存储，飞行模式与弱网环境亦可零延迟精读。',
+    icon: Download,
+    iconWrap:
+      'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-500/25',
+    hoverBorder: 'hover:border-cyan-300/90 dark:hover:border-cyan-500/50',
+    accentText: 'text-cyan-600 dark:text-cyan-400',
+  },
+];
 
 const Home: React.FC = () => {
   const {
@@ -433,34 +506,30 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== DevLog 2026 前卫工程矩阵（Interactive Engineering Suite） ===== */}
-      <section aria-label="DevLog 2026 前卫工程矩阵" className="space-y-3.5 min-w-0">
+      {/* ===== DevLog 2026 八大极客能力生态（Interactive Engineering Suite） ===== */}
+      <section aria-label="DevLog 2026 八大极客能力生态" className="space-y-3.5 min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
               <Zap className="w-3.5 h-3.5" />
             </span>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog 2026 前卫工程矩阵
+              DevLog 2026 八大极客能力生态
             </h2>
             <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              Interactive Suite
+              8-Module Suite
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-            零服务端算力负担 · 浏览器端即时交互
+            按 ? 唤出极客快捷键 HUD · 零服务端算力负担
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
           {ENGINEERING_SUITE_CARDS.map((card) => {
             const CardIcon = card.icon;
-            return (
-              <Link
-                key={card.to}
-                to={card.to}
-                className={`group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors`}
-              >
+            const inner = (
+              <>
                 <div className="space-y-2.5 min-w-0">
                   <div className="flex items-center justify-between gap-2 min-w-0">
                     <span
@@ -485,10 +554,31 @@ const Home: React.FC = () => {
                 <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono">
                   <span className="text-slate-400 dark:text-slate-500 truncate">{card.route}</span>
                   <span className={`inline-flex items-center gap-1 font-semibold shrink-0 ${card.accentText}`}>
-                    进入
+                    {card.actionEvent ? '打开' : '进入'}
                     <Icons.ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
                   </span>
                 </div>
+              </>
+            );
+            const cardClassName = `group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors text-left w-full`;
+
+            if (card.actionEvent) {
+              const eventName = card.actionEvent;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent(eventName))}
+                  className={cardClassName}
+                >
+                  {inner}
+                </button>
+              );
+            }
+
+            return (
+              <Link key={card.key} to={card.to!} className={cardClassName}>
+                {inner}
               </Link>
             );
           })}
@@ -861,7 +951,10 @@ const Home: React.FC = () => {
                 { to: '/hotspots', icon: Icons.TrendingUp, label: 'AI 热点' },
                 { to: '/constellation', icon: Network, label: '神经星图' },
                 { to: '/lab', icon: FlaskConical, label: '算法实验室' },
+                { to: '/compare', icon: GitCompareArrows, label: '架构对决' },
+                { to: '/deck', icon: Layers, label: '记忆闪卡' },
                 { to: '/observatory', icon: Activity, label: '工程观测台' },
+                { to: '/digest', icon: Rss, label: '定制 RSS' },
                 { to: '/aihot', icon: Radio, label: 'AI 情报中心' },
                 { to: '/prompts', icon: Icons.Bot, label: '提示词库' },
                 { to: '/forum', icon: Icons.MessageSquare, label: '技术论坛' },

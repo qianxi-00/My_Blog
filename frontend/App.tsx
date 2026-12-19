@@ -1,12 +1,13 @@
 import React, { Suspense, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
 import PublicLayout from './layouts/PublicLayout';
 import ErrorBoundary from './components/ErrorBoundary';
 import RouteTransitionBar from './components/RouteTransitionBar';
-import { lazyWithRetry } from './utils/lazyWithRetry';
+import KeyboardShortcutsModal from './components/KeyboardShortcutsModal';
+import { lazyOptional, lazyWithRetry } from './utils/lazyWithRetry';
 
 // 路由级代码分割：33 个页面全部按需加载，避免首屏就下载整个 3MB 主包。
 // AdminLayout 属后台壳，同样只在进后台时才拉取。
@@ -39,6 +40,56 @@ const ForgotPassword = lazyWithRetry(() => import('./pages/ForgotPassword'));
 const UserCenter = lazyWithRetry(() => import('./pages/UserCenter'));
 const AuthorPage = lazyWithRetry(() => import('./pages/AuthorPage'));
 const WritePage = lazyWithRetry(() => import('./pages/WritePage'));
+
+// Wave 5 跨分支零冲突懒加载：单分支缺省文件时 0 报错，合入兄弟分支后自动无缝激活
+const WAVE5_PAGES = import.meta.glob<{ default: React.ComponentType }>(
+  './pages/{TechCompare,KnowledgeDeck,CustomDigest}.tsx',
+);
+const WAVE5_MODALS = import.meta.glob<{ default: React.ComponentType }>(
+  './components/{OfflineVaultModal,CitationModal}.tsx',
+);
+
+const createWave5PendingPage = (title: string, path: string): React.FC => () => (
+  <div className="min-h-[60vh] flex items-center justify-center px-4 py-12">
+    <div className="max-w-md w-full rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center space-y-3">
+      <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+        {path}
+      </div>
+      <h1 className="text-lg font-bold text-slate-900 dark:text-white">{title}</h1>
+      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+        该模块正在集成上线中，稍后刷新即可访问完整功能。
+      </p>
+      <Link
+        to="/"
+        className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold no-underline hover:no-underline hover:opacity-90 transition-opacity"
+      >
+        返回首页
+      </Link>
+    </div>
+  </div>
+);
+
+const resolveWave5Page = (
+  key: string,
+  title: string,
+  routePath: string,
+): React.ComponentType => {
+  const loader = WAVE5_PAGES[key];
+  if (!loader) return createWave5PendingPage(title, routePath);
+  return lazyWithRetry(loader);
+};
+
+const resolveWave5Modal = (key: string): React.ComponentType => {
+  const loader = WAVE5_MODALS[key];
+  if (!loader) return () => null;
+  return lazyOptional(loader);
+};
+
+const TechCompare = resolveWave5Page('./pages/TechCompare.tsx', '架构对决矩阵', '/compare');
+const KnowledgeDeck = resolveWave5Page('./pages/KnowledgeDeck.tsx', '间隔重复闪卡', '/deck');
+const CustomDigest = resolveWave5Page('./pages/CustomDigest.tsx', '定制 RSS 订阅', '/digest');
+const OfflineVaultModal = resolveWave5Modal('./components/OfflineVaultModal.tsx');
+const CitationModal = resolveWave5Modal('./components/CitationModal.tsx');
 
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
@@ -133,6 +184,9 @@ const App: React.FC = () => {
                 <Route path="constellation" element={<KnowledgeConstellation />} />
                 <Route path="lab" element={<CodeLab />} />
                 <Route path="observatory" element={<Observatory />} />
+                <Route path="compare" element={<TechCompare />} />
+                <Route path="deck" element={<KnowledgeDeck />} />
+                <Route path="digest" element={<CustomDigest />} />
                 <Route path="prompts" element={<PromptLibrary />} />
                 <Route path="prompts/:id" element={<PromptDetail />} />
                 <Route path="forum" element={<ForumHome />} />
@@ -187,6 +241,11 @@ const App: React.FC = () => {
 
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
+            </Suspense>
+            <KeyboardShortcutsModal />
+            <Suspense fallback={null}>
+              <OfflineVaultModal />
+              <CitationModal />
             </Suspense>
           </BrowserRouter>
         </AuthProvider>

@@ -1,13 +1,21 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
 import {
+  Activity,
   BarChart3,
+  Download,
   Flame,
+  FlaskConical,
+  GitCompareArrows,
   Hash,
+  Keyboard,
+  Layers,
+  Network,
   Newspaper,
   Radio,
   RefreshCw,
   Rss,
+  Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Shared';
@@ -19,6 +27,7 @@ import { lazyOptional } from '../utils/lazyWithRetry';
 import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { sendViewBeacon } from '../api/stats';
 import { prefetchRoute, warmCommonPublicChunks } from '../utils/routePrefetch';
+import { withViewTransition } from '../utils/viewTransitions';
 import MobileBottomNav, { shouldHideMobileBottomNav } from '../components/MobileBottomNav';
 
 // 桌宠懒加载；且内部 MarkdownContent 仅在打开聊天气泡时再按需加载，不占首屏带宽。
@@ -67,6 +76,45 @@ const AIHOT_SUB_ITEMS = [
   },
 ] as const;
 
+const GEEK_LAB_SUB_ITEMS = [
+  {
+    label: '神经知识星图',
+    desc: '知识拓扑图谱与 56 讲课程打卡',
+    path: '/constellation',
+    icon: Network,
+  },
+  {
+    label: '算法与显存实验室',
+    desc: 'Muon / GRPO / KV-Cache 实时仿真',
+    path: '/lab',
+    icon: FlaskConical,
+  },
+  {
+    label: '架构对决矩阵',
+    desc: '大模型与系统架构横向 PK',
+    path: '/compare',
+    icon: GitCompareArrows,
+  },
+  {
+    label: '间隔重复闪卡',
+    desc: 'SM-2 主动回忆核心概念复习',
+    path: '/deck',
+    icon: Layers,
+  },
+  {
+    label: 'AI 工程透明观测台',
+    desc: 'SAG2 语料指标与反 Slop 分布',
+    path: '/observatory',
+    icon: Activity,
+  },
+  {
+    label: '定制 RSS 订阅',
+    desc: '高信噪比主题过滤与聚合推送',
+    path: '/digest',
+    icon: Rss,
+  },
+] as const;
+
 const PublicLayoutInner: React.FC = () => {
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
@@ -77,12 +125,15 @@ const PublicLayoutInner: React.FC = () => {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
   const [isAiHotMenuOpen, setIsAiHotMenuOpen] = useState(false);
+  const [isGeekLabMenuOpen, setIsGeekLabMenuOpen] = useState(false);
   const [isCmdOpen, setIsCmdOpen] = useState(false);
   const [hasOpenedCmd, setHasOpenedCmd] = useState(false);
   const [showDesktopPet, setShowDesktopPet] = useState(false);
 
   const aiHotMenuRef = useRef<HTMLDivElement | null>(null);
   const aiHotHoverTimerRef = useRef<number | null>(null);
+  const geekLabMenuRef = useRef<HTMLDivElement | null>(null);
+  const geekLabHoverTimerRef = useRef<number | null>(null);
 
   // 浏览器空闲（或 1.2s 兜底）后挂载轻量桌宠并静默预热最高频的 3 个前台路由 Chunk
   useEffect(() => {
@@ -148,19 +199,26 @@ const PublicLayoutInner: React.FC = () => {
   useEffect(() => {
     setIsMobileMenuOpen(false);
     setIsAiHotMenuOpen(false);
+    setIsGeekLabMenuOpen(false);
     setIsUserMenuOpen(false);
   }, [location.pathname]);
 
-  // 点击外部或 Escape 关闭 AI 情报下拉
+  // 点击外部或 Escape 关闭 AI 情报与极客实验室下拉
   useEffect(() => {
-    if (!isAiHotMenuOpen) return;
+    if (!isAiHotMenuOpen && !isGeekLabMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (aiHotMenuRef.current && !aiHotMenuRef.current.contains(event.target as Node)) {
         setIsAiHotMenuOpen(false);
       }
+      if (geekLabMenuRef.current && !geekLabMenuRef.current.contains(event.target as Node)) {
+        setIsGeekLabMenuOpen(false);
+      }
     };
     const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setIsAiHotMenuOpen(false);
+      if (event.key === 'Escape') {
+        setIsAiHotMenuOpen(false);
+        setIsGeekLabMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     window.addEventListener('keydown', handleEsc);
@@ -168,11 +226,31 @@ const PublicLayoutInner: React.FC = () => {
       document.removeEventListener('mousedown', handleClickOutside);
       window.removeEventListener('keydown', handleEsc);
     };
-  }, [isAiHotMenuOpen]);
+  }, [isAiHotMenuOpen, isGeekLabMenuOpen]);
 
   const openCommandPalette = () => {
     setHasOpenedCmd(true);
     setIsCmdOpen(true);
+  };
+
+  const openOfflineVault = () => {
+    setIsGeekLabMenuOpen(false);
+    setIsMobileMenuOpen(false);
+    window.dispatchEvent(new CustomEvent('devlog:open-offline-vault'));
+  };
+
+  const openShortcutsHud = () => {
+    setIsGeekLabMenuOpen(false);
+    setIsMobileMenuOpen(false);
+    window.dispatchEvent(new CustomEvent('devlog:open-shortcuts'));
+  };
+
+  const handleToggleTheme = () => {
+    const nextDark = theme !== 'dark';
+    void withViewTransition(() => {
+      document.documentElement.classList.toggle('dark', nextDark);
+      toggleTheme();
+    });
   };
 
   const handleTogglePoro = () => {
@@ -203,6 +281,7 @@ const PublicLayoutInner: React.FC = () => {
       aiHotHoverTimerRef.current = null;
     }
     prefetchRoute('/aihot');
+    setIsGeekLabMenuOpen(false);
     setIsAiHotMenuOpen(true);
   };
 
@@ -215,12 +294,34 @@ const PublicLayoutInner: React.FC = () => {
     }, 120);
   };
 
+  const openGeekLabHover = () => {
+    if (geekLabHoverTimerRef.current) {
+      window.clearTimeout(geekLabHoverTimerRef.current);
+      geekLabHoverTimerRef.current = null;
+    }
+    setIsAiHotMenuOpen(false);
+    setIsGeekLabMenuOpen(true);
+  };
+
+  const closeGeekLabHover = () => {
+    if (geekLabHoverTimerRef.current) {
+      window.clearTimeout(geekLabHoverTimerRef.current);
+    }
+    geekLabHoverTimerRef.current = window.setTimeout(() => {
+      setIsGeekLabMenuOpen(false);
+    }, 120);
+  };
+
   const isAiHotActive =
     location.pathname.startsWith('/aihot') ||
     location.pathname.startsWith('/ai-daily') ||
     location.pathname.startsWith('/ai-weekly') ||
     location.pathname.startsWith('/leaderboard') ||
     location.pathname.startsWith('/ai-resets');
+
+  const isGeekLabActive = GEEK_LAB_SUB_ITEMS.some(
+    (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
+  );
 
   const isRouteActive = (path: string) => {
     if (path === '/') return location.pathname === '/';
@@ -372,6 +473,106 @@ const PublicLayoutInner: React.FC = () => {
                 )}
               </div>
 
+              {/* 极客实验室下拉菜单（收纳 6 大实验室板块 + 离线仓 & 快捷键 HUD） */}
+              <div
+                ref={geekLabMenuRef}
+                className="relative"
+                onMouseEnter={openGeekLabHover}
+                onMouseLeave={closeGeekLabHover}
+              >
+                <button
+                  type="button"
+                  onClick={() => setIsGeekLabMenuOpen((prev) => !prev)}
+                  aria-expanded={isGeekLabMenuOpen}
+                  aria-haspopup="menu"
+                  className={`${navItemClass(isGeekLabActive)} pr-1.5`}
+                >
+                  <Zap className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span>极客实验室</span>
+                  <Icons.ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                      isGeekLabMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {isGeekLabMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute left-0 top-full pt-2 z-50 w-[348px]"
+                  >
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2 space-y-0.5">
+                      {GEEK_LAB_SUB_ITEMS.map((sub) => {
+                        const SubIcon = sub.icon;
+                        const subActive =
+                          location.pathname === sub.path ||
+                          location.pathname.startsWith(`${sub.path}/`);
+                        return (
+                          <Link
+                            key={sub.path}
+                            to={sub.path}
+                            role="menuitem"
+                            onClick={() => setIsGeekLabMenuOpen(false)}
+                            className={`flex items-start gap-3 px-3 py-2 rounded-lg transition-colors no-underline hover:no-underline ${
+                              subActive
+                                ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                            }`}
+                          >
+                            <span
+                              className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                                subActive
+                                  ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <SubIcon className="w-3.5 h-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-medium leading-tight">{sub.label}</div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                {sub.desc}
+                              </div>
+                            </div>
+                          </Link>
+                        );
+                      })}
+
+                      <div className="border-t border-slate-100 dark:border-slate-800 my-1.5 pt-1.5 grid grid-cols-2 gap-1.5 px-1 pb-0.5">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={openOfflineVault}
+                          className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <Download className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                            <span className="truncate">离线阅读仓</span>
+                          </span>
+                          <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-slate-400 shrink-0">
+                            o
+                          </kbd>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={openShortcutsHud}
+                          className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                        >
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                            <span className="truncate">快捷键</span>
+                          </span>
+                          <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-slate-400 shrink-0">
+                            ?
+                          </kbd>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <Link
                 to="/prompts"
                 onMouseEnter={() => prefetchRoute('/prompts')}
@@ -395,24 +596,6 @@ const PublicLayoutInner: React.FC = () => {
                 className={navItemClass(isRouteActive('/archives'))}
               >
                 归档
-              </Link>
-              <Link
-                to="/constellation"
-                className={navItemClass(isRouteActive('/constellation'))}
-              >
-                星图
-              </Link>
-              <Link
-                to="/lab"
-                className={navItemClass(isRouteActive('/lab'))}
-              >
-                实验室
-              </Link>
-              <Link
-                to="/observatory"
-                className={navItemClass(isRouteActive('/observatory'))}
-              >
-                观测台
               </Link>
             </nav>
 
@@ -464,10 +647,10 @@ const PublicLayoutInner: React.FC = () => {
               {/* Notification Bell (authenticated only) */}
               {!isLoading && isAuthenticated && user && <NotificationBell />}
 
-              {/* Theme Toggle */}
+              {/* Theme Toggle (with GPU View Transitions) */}
               <button
                 type="button"
-                onClick={toggleTheme}
+                onClick={handleToggleTheme}
                 className="flex items-center justify-center w-9 h-9 rounded-lg text-slate-500 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-white transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
                 title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
                 aria-label={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
@@ -632,13 +815,55 @@ const PublicLayoutInner: React.FC = () => {
               </div>
             </div>
 
+            {/* 极客实验室分组 */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-2.5 space-y-2 my-1">
+              <div className="flex items-center justify-between px-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Zap className="w-3.5 h-3.5 text-primary-500" />
+                  极客实验室
+                </span>
+                <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                  6 模块 + 工具
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {GEEK_LAB_SUB_ITEMS.map((sub) => {
+                  const SubIcon = sub.icon;
+                  return (
+                    <Link
+                      key={sub.path}
+                      to={sub.path}
+                      onClick={() => setIsMobileMenuOpen(false)}
+                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
+                    >
+                      <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                      <span className="truncate">{sub.label}</span>
+                    </Link>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={openOfflineVault}
+                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span className="truncate">离线阅读仓</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openShortcutsHud}
+                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
+                >
+                  <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span className="truncate">快捷键 ?</span>
+                </button>
+              </div>
+            </div>
+
             {[
               { label: '提示词', path: '/prompts' },
               { label: '论坛', path: '/forum' },
               { label: '归档', path: '/archives' },
-              { label: '神经星图 · 56讲', path: '/constellation' },
-              { label: '算法与显存实验室', path: '/lab' },
-              { label: '工程观测台', path: '/observatory' },
             ].map((link) => (
               <Link
                 key={link.path}
@@ -774,11 +999,37 @@ const PublicLayoutInner: React.FC = () => {
                 实验室
               </Link>
               <Link
+                to="/compare"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                架构对决
+              </Link>
+              <Link
+                to="/deck"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                记忆闪卡
+              </Link>
+              <Link
                 to="/observatory"
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 工程观测台
               </Link>
+              <Link
+                to="/digest"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                定制 RSS
+              </Link>
+              <button
+                type="button"
+                onClick={openShortcutsHud}
+                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors font-mono"
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+                快捷键 ?
+              </button>
               <a
                 href="/feed.xml"
                 target="_blank"
