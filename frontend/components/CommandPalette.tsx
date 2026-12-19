@@ -124,10 +124,189 @@ interface PaletteItem {
   isOriginal?: boolean;
   titleHit?: boolean;
   keywords?: string;
+  deepRoute?: string;
   external?: boolean;
   icon: React.ReactNode;
   onSelect: () => void;
 }
+
+export interface DeepActionPreset {
+  id: string;
+  path: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  keywords: string;
+  visitCategory: string;
+}
+
+export const DEEP_ACTION_PRESETS: ReadonlyArray<DeepActionPreset> = [
+  {
+    id: 'deep-deck-exam',
+    path: '/deck?mode=exam',
+    title: '🎓 五大 AI 专栏通关认证统考 & 荣誉证书',
+    subtitle: '闭卷通关考核 · 自动签发可验证数字荣誉证书（支持 1-4 快捷作答）',
+    badge: '/deck?mode=exam',
+    keywords: 'exam cert certificate 统考 认证 证书 荣誉 闭卷 考试 毕业 通关',
+    visitCategory: '认证统考',
+  },
+  {
+    id: 'deep-deck-quiz',
+    path: '/deck?mode=quiz',
+    title: '🎯 10 题极速闯关测验',
+    subtitle: '基于 SM-2 卡组的即时随机抽考 · 1-4 选答与 Enter 下一题',
+    badge: '/deck?mode=quiz',
+    keywords: 'quiz test 抽考 测验 闯关 刷题 随机 10题',
+    visitCategory: '闪卡测验',
+  },
+  {
+    id: 'deep-calc-pd-disagg',
+    path: '/calculators?tab=pd-disagg',
+    title: '🔀 Prefill-Decode (PD) 分离与 KV 传输仿真器',
+    subtitle: 'Mooncake / Dynamo 跨机 KV 传输带宽、TTFT/TPOT 收益与配比仿真',
+    badge: 'tab=pd-disagg',
+    keywords: 'pd disagg disaggregated mooncake dynamo kv-transfer 分离 prefill decode 传输 带宽',
+    visitCategory: '系统计算器',
+  },
+  {
+    id: 'deep-calc-quant',
+    path: '/calculators?tab=quant',
+    title: '⚖️ 全精度后训练量化损益帕累托计算器',
+    subtitle: 'FP8 / AWQ / INT4 / NF4 / BitNet 显存压缩、吞吐与精度损失对比',
+    badge: 'tab=quant',
+    keywords: 'quant quantization fp8 awq int4 nf4 bitnet 量化 后训练 帕累托 损益',
+    visitCategory: '系统计算器',
+  },
+  {
+    id: 'deep-calc-serving',
+    path: '/calculators?tab=serving',
+    title: '🚀 在线推理并发与自建 vs API 盈亏平衡计算器',
+    subtitle: 'vLLM / SGLang 并发 SLA 延迟预算与自建 GPU vs 云端 API ROI 测算',
+    badge: 'tab=serving',
+    keywords: 'serving vllm sglang sla roi breakeven 并发 推理 盈亏平衡 自建 成本',
+    visitCategory: '系统计算器',
+  },
+  {
+    id: 'deep-calc-training',
+    path: '/calculators?tab=training',
+    title: '🧮 训练显存与 ZeRO/FSDP 集群算力计算器',
+    subtitle: '模型权重、梯度、优化器状态与激活值显存拆解及 MFU 估算',
+    badge: 'tab=training',
+    keywords: 'training zero fsdp dp tp pp mfu 训练 显存 算力 集群',
+    visitCategory: '系统计算器',
+  },
+  {
+    id: 'deep-inspector-paged-kv',
+    path: '/inspector?lens=paged-kv',
+    title: '🧱 PagedAttention & Radix 前缀共享物理块显微镜',
+    subtitle: '连续预分配 vs vLLM 分页 vs SGLang Radix RefCount 显存碎片仿真',
+    badge: 'lens=paged-kv',
+    keywords: 'paged pagedattention radix prefix kv块 分页 物理块 碎片 共享 前缀',
+    visitCategory: '机制显微镜',
+  },
+  {
+    id: 'deep-inspector-mtp-tree',
+    path: '/inspector?lens=mtp-tree',
+    title: '🌲 DeepSeek MTP / EAGLE 树状投机解码透镜',
+    subtitle: '接受率 α × 预测深度 K × 树宽 B · 加速比拐点 K* 与负优化边界',
+    badge: 'lens=mtp-tree',
+    keywords: 'mtp eagle speculative tree draft verify 投机 解码 树状 预测 加速比',
+    visitCategory: '机制显微镜',
+  },
+  {
+    id: 'deep-inspector-attention',
+    path: '/inspector?lens=attention',
+    title: '🔍 注意力掩码与 MLA 潜空间热力图透镜',
+    subtitle: 'Causal / SWA / Sink / Prefix-LM 掩码及 MHA vs GQA vs MLA 压缩比',
+    badge: 'lens=attention',
+    keywords: 'attention attn mask causal swa sink prefix-lm gqa mha 注意力 掩码 热力图 潜空间',
+    visitCategory: '机制显微镜',
+  },
+  {
+    id: 'deep-inspector-precision',
+    path: '/inspector?lens=precision',
+    title: '🔬 IEEE FP8 / BF16 / NF4 位翻转实验台',
+    subtitle: '点击翻转 0/1 位 · 实时观测 E4M3 vs E5M2 上下溢与量化误差',
+    badge: 'lens=precision',
+    keywords: 'fp8-bits precision bf16 fp16 fp32 e4m3 e5m2 nf4 bits bitflip ieee 位翻转 精度 解剖',
+    visitCategory: '机制显微镜',
+  },
+  {
+    id: 'deep-radar-stack-builder',
+    path: '/radar#radar-stack-builder',
+    title: '🛠️ CTO 团队 AI 技术栈评估器 & ADR 导出',
+    subtitle: '按场景组合推理/编排/检索技术栈，一键导出架构决策记录 (ADR)',
+    badge: '#radar-stack-builder',
+    keywords: 'adr stack builder cto 技术栈 选型 评估 架构决策',
+    visitCategory: '技术雷达',
+  },
+  {
+    id: 'deep-benchmarks-duel',
+    path: '/benchmarks#radar-duel',
+    title: '⚔️ 模型六维雷达比武台',
+    subtitle: '双模型或多模型六维能力雷达叠加对决与强弱项量化对比',
+    badge: '#radar-duel',
+    keywords: 'duel battle pk radar 比武 对决 雷达 六维 评测',
+    visitCategory: '模型评测',
+  },
+  {
+    id: 'deep-benchmarks-api-bill',
+    path: '/benchmarks#api-bill-simulator',
+    title: '💸 月度 API 账单与缓存命中模拟器',
+    subtitle: '按日请求量、输入/输出 Token 与 Prompt Cache 命中率测算月账单',
+    badge: '#api-bill-simulator',
+    keywords: 'bill api cost cache simulator billing 账单 月度 缓存 费用 模拟器 价格',
+    visitCategory: '模型评测',
+  },
+  {
+    id: 'deep-observatory-etag',
+    path: '/observatory',
+    title: '⚡ 全站 HTTP 304 零拷贝缓存基准与 SAG2 观测台',
+    subtitle: '实测公开端点 Weak ETag 304 命中率、载荷节省与 SAG2 检索延迟',
+    badge: 'HTTP 304',
+    keywords: '304 etag not-modified sag2 latency cache 零拷贝 缓存 基准 延迟 观测',
+    visitCategory: '透明观测台',
+  },
+  {
+    id: 'deep-workspace-passport',
+    path: '/workspace',
+    title: '🧠 个人研究工作台 & 数字学术护照',
+    subtitle: '跨设备导出/导入全站学习进度、书签、闪卡、论文批注与第二大脑笔记',
+    badge: 'Passport',
+    keywords: 'passport brain notes research 护照 数字护照 第二大脑 笔记 研究 工作台',
+    visitCategory: '科研工作台',
+  },
+  {
+    id: 'deep-workspace-export',
+    path: '/workspace?tab=export',
+    title: '📦 导出个人 Research OS 全量护照备份',
+    subtitle: '直达工作台数据导出中心，备份或迁移 JSON 研究档案',
+    badge: 'tab=export',
+    keywords: 'export backup json migration 备份 导出 迁移 档案',
+    visitCategory: '科研工作台',
+  },
+];
+
+export const scoreDeepActionMatch = (preset: DeepActionPreset, query: string): number => {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const keywordTokens = preset.keywords.toLowerCase().split(/\s+/).filter(Boolean);
+  const titleLower = preset.title.toLowerCase();
+  const pathLower = preset.path.toLowerCase();
+  const subtitleLower = preset.subtitle.toLowerCase();
+  const haystack = `${titleLower} ${subtitleLower} ${pathLower} ${preset.keywords.toLowerCase()}`;
+
+  if (keywordTokens.includes(q)) return 100;
+  if (pathLower.includes(q)) return 90;
+  if (titleLower.includes(q)) return 85;
+  if (keywordTokens.some((tok) => tok.startsWith(q) && q.length >= 2)) return 70;
+  if (subtitleLower.includes(q)) return 55;
+  const queryTokens = q.split(/\s+/).filter(Boolean);
+  if (queryTokens.length > 1 && queryTokens.every((tok) => haystack.includes(tok))) {
+    return 45;
+  }
+  return 0;
+};
 
 interface RemoteResults {
   articles: Array<{
@@ -1042,6 +1221,44 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     return top;
   }, [query]);
 
+  // DevLog v6 高阶子透镜 0ms 深链直达命令
+  const deepActionIcon = (id: string) => {
+    if (id.startsWith('deep-deck')) return <GraduationCap className="w-4 h-4" />;
+    if (id.startsWith('deep-calc')) return <Calculator className="w-4 h-4" />;
+    if (id.startsWith('deep-inspector')) return <Microscope className="w-4 h-4" />;
+    if (id.startsWith('deep-radar')) return <Radar className="w-4 h-4" />;
+    if (id.startsWith('deep-benchmarks')) return <Gauge className="w-4 h-4" />;
+    if (id.startsWith('deep-observatory')) return <Activity className="w-4 h-4" />;
+    return <FolderKanban className="w-4 h-4" />;
+  };
+
+  const deepActions = useMemo<Array<{ preset: DeepActionPreset; item: PaletteItem }>>(() => {
+    return DEEP_ACTION_PRESETS.map((preset) => ({
+      preset,
+      item: {
+        id: preset.id,
+        group: 'v6 子透镜直达',
+        title: preset.title,
+        subtitle: preset.subtitle,
+        badge: preset.badge,
+        keywords: preset.keywords,
+        deepRoute: preset.path,
+        icon: deepActionIcon(preset.id),
+        onSelect: () => {
+          const trimmedQuery = query.trim();
+          if (trimmedQuery) {
+            setRecentSearches(recordRecentSearch(trimmedQuery));
+          }
+          go(preset.path, {
+            title: preset.title,
+            type: 'page',
+            category: preset.visitCategory,
+          });
+        },
+      },
+    }));
+  }, [go, query]);
+
   // 合并所有结果项
   const allItems = useMemo<PaletteItem[]>(() => {
     const trimmed = query.trim();
@@ -1076,8 +1293,17 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         },
       }));
 
-      return [...visitItems, ...searchItems, ...matchedQuick];
+      return [...visitItems, ...searchItems, ...matchedQuick, ...deepActions.map((d) => d.item)];
     }
+
+    const matchedDeepActions: PaletteItem[] = deepActions
+      .map((entry) => ({
+        item: entry.item,
+        score: scoreDeepActionMatch(entry.preset, trimmed),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((entry) => entry.item);
 
     const rememberSearch = () => {
       setRecentSearches(recordRecentSearch(trimmed));
@@ -1195,6 +1421,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     };
 
     return [
+      ...matchedDeepActions,
       ...articleItems,
       ...hotspotItems,
       ...aiFeedMatches,
@@ -1203,7 +1430,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       ...matchedQuick,
       askPoroItem,
     ];
-  }, [activeFacet, aiFeed, go, handleOpenPoro, navigate, onClose, query, quickActions, recentSearches, recentVisits, remote]);
+  }, [activeFacet, aiFeed, deepActions, go, handleOpenPoro, navigate, onClose, query, quickActions, recentSearches, recentVisits, remote]);
 
   // 分组渲染结构，同时记录扁平索引供键盘导航使用
   const grouped = useMemo(() => {
@@ -1316,7 +1543,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               setActiveFacet('all');
               setActiveIndex(0);
             }}
-            placeholder="搜索文章、概念公式（如 Muon / GRPO）、热点、提示词，或极客指令…"
+            placeholder="搜索文章、概念公式、v6 子透镜（PD / MTP / 证书 / 304 / ADR / 账单）或极客指令…"
             className="flex-1 min-w-0 bg-transparent text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
             autoComplete="off"
             spellCheck={false}
@@ -1572,6 +1799,8 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                         key={item.id}
                         type="button"
                         data-cmd-index={item.flatIndex}
+                        data-deep-route={item.deepRoute}
+                        data-testid={item.deepRoute ? 'cmdk-deep-action' : undefined}
                         onMouseEnter={() => setActiveIndex(item.flatIndex)}
                         onClick={item.onSelect}
                         className={`w-full min-h-[44px] text-left px-2.5 py-2.5 sm:py-2 rounded-lg flex items-center gap-2.5 sm:gap-3 transition-colors duration-100 ${
@@ -1663,7 +1892,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               快捷键
             </span>
           </div>
-          <span className="tabular-nums truncate">BM25 倒排检索 · 最近浏览 · 极客指令流</span>
+          <span className="tabular-nums truncate">BM25 倒排检索 · 0ms 子透镜直达 · 极客指令流</span>
         </div>
       </div>
     </div>
