@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
@@ -69,6 +69,7 @@ const ResearchWorkspace = lazyWithRetry(() => import('./pages/ResearchWorkspace'
 const ModelInspector = lazyWithRetry(() => import('./pages/ModelInspector'));
 const WeeklyBriefings = lazyWithRetry(() => import('./pages/WeeklyBriefings'));
 const AboutPlatform = lazyWithRetry(() => import('./pages/AboutPlatform'));
+const NotFoundPage = lazyWithRetry(() => import('./pages/NotFoundPage'));
 
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
@@ -196,6 +197,7 @@ const App: React.FC = () => {
                 <Route path="user" element={<UserCenter />} />
                 <Route path="user/:username" element={<AuthorPage />} />
                 <Route path="write" element={<WritePage />} />
+                <Route path="*" element={<NotFoundPage />} />
               </Route>
 
               {/* Unsubscribe (独立页面，不使用 PublicLayout) */}
@@ -230,8 +232,6 @@ const App: React.FC = () => {
                 <Route path="hotspots/:id/edit" element={<HotspotEditor />} />
                 <Route path="hotspots/:id" element={<HotspotEditor />} />
               </Route>
-
-              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
             </Suspense>
             <KeyboardShortcutsModal />
