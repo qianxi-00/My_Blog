@@ -5,7 +5,7 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 ChatRole = Literal["user", "assistant", "system"]
@@ -173,5 +173,58 @@ class ChatSessionBatchDeleteResponse(BaseModel):
     deleted_count: int = 0
     deleted_ids: List[str] = Field(default_factory=list)
     message: str = "批量删除完成"
+
+
+PaperCriticLens = Literal["mechanism", "reviewer2", "deslop", "blueprint"]
+
+
+class PaperCriticStreamRequest(BaseModel):
+    """论文/技术稿件四棱镜只读拆解 SSE 请求模型（严禁外部 URL 抓取，杜绝 SSRF）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    content: Optional[str] = Field(
+        None,
+        max_length=12000,
+        description="待拆解的技术稿件或论文节选正文（最多 12,000 字符）",
+    )
+    article_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="站内已发布原创文章 ID（后端物理只读查正文）",
+    )
+    hotspot_id: Optional[int] = Field(
+        None,
+        ge=1,
+        description="站内已发布热点/论文解读 ID（后端物理只读查正文）",
+    )
+    title: Optional[str] = Field(
+        None,
+        max_length=240,
+        description="可选的稿件标题上下文",
+    )
+    lens: PaperCriticLens = Field(
+        "mechanism",
+        description="审视透镜: mechanism / reviewer2 / deslop / blueprint",
+    )
+    enable_thinking: bool = Field(False, description="是否开启深度思考")
+    temperature: float = Field(0.4, ge=0.0, le=1.5, description="生成温度")
+    max_tokens: int = Field(2600, ge=256, le=6000, description="最大生成 token 数")
+
+    @model_validator(mode="after")
+    def _validate_source(self) -> "PaperCriticStreamRequest":
+        import re as _re
+
+        if self.article_id is not None and self.hotspot_id is not None:
+            raise ValueError("article_id 与 hotspot_id 不能同时传入，请只选择一个站内来源")
+
+        cleaned = (self.content or "").strip()
+        if cleaned and _re.fullmatch(r"https?://\S+", cleaned, flags=_re.IGNORECASE):
+            raise ValueError("出于安全只读策略，不支持抓取外部 URL，请直接粘贴正文或选择站内已发布文章")
+
+        if not cleaned and self.article_id is None and self.hotspot_id is None:
+            raise ValueError("请粘贴待拆解正文（<= 12,000 字符），或传入站内已发布 article_id / hotspot_id")
+
+        return self
 
 
