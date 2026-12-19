@@ -45,6 +45,7 @@ import {
 } from '../utils/archiveInsights';
 import { CitationInput } from '../utils/citations';
 import { copyToClipboard } from '../utils/helpers';
+import { usePageMeta } from '../utils/pageMeta';
 
 const SVG_CELL_SIZE = 11;
 const SVG_CELL_GAP = 3;
@@ -62,6 +63,11 @@ const WEEKDAY_AXIS_LABELS: ReadonlyArray<{ row: number; label: string }> = [
 
 const Archives: React.FC = () => {
   const { showToast } = useToast();
+  usePageMeta({
+    title: '知识档案馆与编年总目 · DevLog',
+    description:
+      '全景收录 DevLog 原创深文、1260+ AI 前沿论文精读、五大系统教学专栏、精选提示词与极客社区思辨归档。',
+  });
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [citationTarget, setCitationTarget] = useState<CitationInput | null>(null);
   const [cockpitOpen, setCockpitOpen] = useState(true);

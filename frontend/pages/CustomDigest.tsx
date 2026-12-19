@@ -42,6 +42,7 @@ import {
 import { ListSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
+import { usePageMeta } from '../utils/pageMeta';
 
 interface DigestConfig {
   includeOriginals: boolean;
@@ -549,14 +550,11 @@ const CustomDigest: React.FC = () => {
   const abortRef = useRef<AbortController | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
 
-  // Set concise page title for SEO & browser tabs
-  useEffect(() => {
-    const prevTitle = document.title;
-    document.title = '专属订阅流定制台 · DevLog';
-    return () => {
-      document.title = prevTitle;
-    };
-  }, []);
+  usePageMeta({
+    title: '定制 RSS 与高信噪比订阅源 · DevLog',
+    description:
+      '自由组合原创深度长文、五大 AI 领域、细分技术标签、56 讲教学专栏与反 Slop 质量分门槛，一键生成专属 RSS 2.0、JSON Feed 1.1 与 OPML 2.0 订阅包。',
+  });
 
   // Load metadata facets & learning paths
   useEffect(() => {

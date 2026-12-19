@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { Bot, ExternalLink } from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { usePageMeta } from '../utils/pageMeta';
 import {
   HubTab,
   MAX_READ_IDS,
@@ -34,13 +35,11 @@ const AiHotHub: React.FC = () => {
 
   const activeTab: HubTab = VALID_TABS.includes(tab as HubTab) ? (tab as HubTab) : 'feed';
 
-  useEffect(() => {
-    const prev = document.title;
-    document.title = 'AI 实时情报中枢 · DevLog';
-    return () => {
-      document.title = prev;
-    };
-  }, []);
+  usePageMeta({
+    title: 'AI 实时情报中枢 · DevLog',
+    description:
+      '一站聚合 AI 实时动态流、48h 热点事件时间线、公司与技术主题追踪、日报周月报、模型实测榜与额度重置监控。',
+  });
 
   useEffect(() => {
     if (tab && !VALID_TABS.includes(tab as HubTab)) {
