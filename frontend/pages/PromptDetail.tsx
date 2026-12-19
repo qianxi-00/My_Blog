@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
+  ArrowDown,
   ArrowLeft,
+  BarChart3,
   Bookmark,
   Bot,
   Braces,
@@ -22,12 +24,17 @@ import {
   Loader2,
   Network,
   Play,
+  Plus,
   RotateCcw,
+  ShieldCheck,
   Sparkles,
   Square,
   Swords,
+  Table2,
   Terminal,
+  Trash2,
   Wand2,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import { Button, Modal } from '../components/Shared';
@@ -73,6 +80,26 @@ import {
   PromptCodeGenLanguage,
   generatePromptSdkCode,
 } from '../utils/promptCodeGen';
+import {
+  BatchEvalCaseInput,
+  BatchEvalCaseResult,
+  CHAIN_STEP_PRESETS,
+  ChainStepPresetKey,
+  MAX_BATCH_CASES,
+  MAX_CHAIN_STEPS,
+  PromptChainStepConfig,
+  buildSampleBatchCases,
+  computeBatchEvalSummary,
+  createEmptyBatchResult,
+  createInitialBatchCases,
+  createPresetChainStep,
+  evaluatePromptQuality,
+  exportBatchEvalReportMarkdown,
+  exportPromptChainAsJson,
+  exportPromptChainAsPython,
+  hasChainOutputReference,
+  resolveChainStepPayload,
+} from '../utils/promptChainEngine';
 import { recordRecentVisit } from '../utils/commandHistory';
 
 const MarkdownContent = lazy(() => import('../components/MarkdownContent'));
@@ -125,7 +152,55 @@ const formatDate = (v?: string) => {
 };
 
 type MobileTab = 'template' | 'lab' | 'optimize';
-type WorkspaceMode = 'standard' | 'arena';
+type WorkspaceMode = 'standard' | 'arena' | 'chain' | 'batch';
+type CopiedMode =
+  | 'raw'
+  | 'filled'
+  | 'md'
+  | 'openai'
+  | 'share'
+  | 'lab'
+  | 'opt'
+  | 'sdk'
+  | 'arenaA'
+  | 'arenaB'
+  | 'chainJson'
+  | 'chainPy'
+  | 'batchReport'
+  | `chainStep:${string}`
+  | `batchCase:${string}`;
+
+interface ChainStepRuntimeState {
+  status: 'idle' | 'running' | 'done' | 'error';
+  thinking: string;
+  thinkingOpen: boolean;
+  output: string;
+  usage: PromptStreamUsage | null;
+  error: string | null;
+  startedAtMs: number | null;
+  firstTokenAtMs: number | null;
+  endedAtMs: number | null;
+}
+
+const createEmptyChainRuntime = (): ChainStepRuntimeState => ({
+  status: 'idle',
+  thinking: '',
+  thinkingOpen: false,
+  output: '',
+  usage: null,
+  error: null,
+  startedAtMs: null,
+  firstTokenAtMs: null,
+  endedAtMs: null,
+});
+
+const resolveInitialWorkspaceMode = (params: URLSearchParams): WorkspaceMode => {
+  const mode = params.get('mode');
+  if (mode === 'chain') return 'chain';
+  if (mode === 'batch') return 'batch';
+  if (mode === 'arena' || params.get('fork')) return 'arena';
+  return 'standard';
+};
 
 interface ArenaLaneState {
   streaming: boolean;
@@ -170,7 +245,7 @@ const PromptDetail: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [mobileTab, setMobileTab] = useState<MobileTab>('template');
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() =>
-    searchParams.get('mode') === 'arena' || searchParams.get('fork') ? 'arena' : 'standard',
+    resolveInitialWorkspaceMode(searchParams),
   );
 
   // 收藏、点赞、复制状态
@@ -178,9 +253,29 @@ const PromptDetail: React.FC = () => {
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [isLiked, setIsLiked] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
-  const [copiedMode, setCopiedMode] = useState<
-    'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt' | 'sdk' | 'arenaA' | 'arenaB' | null
-  >(null);
+  const [copiedMode, setCopiedMode] = useState<CopiedMode | null>(null);
+
+  // 0ms 五维工程结构诊断仪展开状态
+  const [qualityPanelOpen, setQualityPanelOpen] = useState(true);
+
+  // 🔗 多步链式管道（Prompt Chain Mode，最多 3 步串联）状态
+  const [chainSteps, setChainSteps] = useState<PromptChainStepConfig[]>([]);
+  const [chainRuns, setChainRuns] = useState<Record<string, ChainStepRuntimeState>>({});
+  const [chainRunning, setChainRunning] = useState(false);
+  const [chainActiveStepId, setChainActiveStepId] = useState<string | null>(null);
+  const [chainNowMs, setChainNowMs] = useState<number>(() => Date.now());
+  const [chainExportPreview, setChainExportPreview] = useState<'none' | 'json' | 'python'>('none');
+  const chainAbortRef = useRef<AbortController | null>(null);
+
+  // 📊 批量变量测试集矩阵（Batch Eval Matrix）状态
+  const [batchCases, setBatchCases] = useState<BatchEvalCaseInput[]>([]);
+  const [batchResults, setBatchResults] = useState<Record<string, BatchEvalCaseResult>>({});
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchActiveCaseId, setBatchActiveCaseId] = useState<string | null>(null);
+  const [batchTemperature, setBatchTemperature] = useState<number>(0.7);
+  const [batchEnableThinking, setBatchEnableThinking] = useState<boolean>(false);
+  const [batchNowMs, setBatchNowMs] = useState<number>(() => Date.now());
+  const batchAbortRef = useRef<AbortController | null>(null);
 
   // 多语言 SDK 代码生成器 Modal 状态
   const [showCodeGenModal, setShowCodeGenModal] = useState(false);
@@ -252,8 +347,28 @@ const PromptDetail: React.FC = () => {
       arenaAbortARef.current?.abort();
       arenaAbortBRef.current?.abort();
       arenaOptAbortRef.current?.abort();
+      chainAbortRef.current?.abort();
+      batchAbortRef.current?.abort();
     };
   }, [promptId]);
+
+  // 链式管道实时耗时刷新
+  useEffect(() => {
+    if (!chainRunning) return;
+    const timer = window.setInterval(() => {
+      setChainNowMs(performance.now());
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [chainRunning]);
+
+  // 批量测试集实时耗时刷新
+  useEffect(() => {
+    if (!batchRunning) return;
+    const timer = window.setInterval(() => {
+      setBatchNowMs(performance.now());
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [batchRunning]);
 
   // A/B 竞技场实时遥测计时器（仅在有流运行时启动 120ms 刷新）
   useEffect(() => {
@@ -299,14 +414,44 @@ const PromptDetail: React.FC = () => {
         setVariantA(norm);
         setVariantB(matchedFork ? matchedFork.content : norm);
         setActiveForkId(matchedFork ? matchedFork.id : null);
-        if (matchedFork?.variables && Object.keys(decodePromptVarsParam(searchParams.get('vars'))).length === 0) {
+        const initialVars = decodePromptVarsParam(searchParams.get('vars'));
+        const resolvedVars =
+          matchedFork?.variables && Object.keys(initialVars).length === 0
+            ? matchedFork.variables
+            : initialVars;
+        if (matchedFork?.variables && Object.keys(initialVars).length === 0) {
           setVarValues(matchedFork.variables);
         }
-        if (searchParams.get('mode') === 'arena' || matchedFork) {
+        const requestedMode = searchParams.get('mode');
+        if (requestedMode === 'chain') {
+          setWorkspaceMode('chain');
+        } else if (requestedMode === 'batch') {
+          setWorkspaceMode('batch');
+        } else if (requestedMode === 'arena' || matchedFork) {
           setWorkspaceMode('arena');
         }
         setLaneA(createEmptyArenaLane());
         setLaneB(createEmptyArenaLane());
+
+        // 初始化链式管道（默认 Step 1 主模板 + Step 2 对抗性漏洞与边界审查）
+        const step1: PromptChainStepConfig = {
+          id: 'step_primary_1',
+          name: `Step 1 · ${data.title}（主 Prompt）`,
+          preset: 'primary',
+          template: norm,
+          temperature: 0.7,
+          enableThinking: false,
+        };
+        const step2 = createPresetChainStep('adversarial_review', 2);
+        setChainSteps([step1, step2]);
+        setChainRuns({});
+        setChainExportPreview('none');
+
+        // 初始化批量变量测试集（默认 2 组可编辑用例）
+        const detectedVars = extractPromptVariables(norm);
+        const initBatchCases = createInitialBatchCases(detectedVars, resolvedVars, '');
+        setBatchCases(initBatchCases);
+        setBatchResults({});
         recordRecentVisit({
           path: `/prompts/${data.id}`,
           title: data.title,
@@ -386,6 +531,44 @@ const PromptDetail: React.FC = () => {
   );
 
   const activeLabPrompt = labPromptOverride ?? filledPrompt;
+
+  // 0ms 五维提示词工程结构诊断仪
+  const qualityReport = useMemo(
+    () => evaluatePromptQuality(normalizedContent),
+    [normalizedContent],
+  );
+
+  // 链式管道导出 JSON / Python 编排代码
+  const chainExportJson = useMemo(
+    () =>
+      exportPromptChainAsJson({
+        title: prompt?.title,
+        steps: chainSteps,
+        variables: varValues,
+        initialInput: labInput,
+      }),
+    [prompt?.title, chainSteps, varValues, labInput],
+  );
+
+  const chainExportPython = useMemo(
+    () =>
+      exportPromptChainAsPython({
+        title: prompt?.title,
+        steps: chainSteps,
+        variables: varValues,
+        initialInput: labInput,
+      }),
+    [prompt?.title, chainSteps, varValues, labInput],
+  );
+
+  // 批量测试集汇总与稳定性评分
+  const batchSummary = useMemo(
+    () =>
+      computeBatchEvalSummary(
+        batchCases.map((c) => batchResults[c.id] ?? createEmptyBatchResult(c.id)),
+      ),
+    [batchCases, batchResults],
+  );
 
   // A/B 竞技场派生状态：合并 A/B 两版模板变量、填充结果、词级 Diff 与双路遥测
   const arenaVariables = useMemo<PromptTemplateVariable[]>(() => {
@@ -500,41 +683,16 @@ const PromptDetail: React.FC = () => {
     return `${base}\n\n---\n补充输入：\n${extra}`;
   }, [activeLabPrompt, labInput]);
 
-  const triggerCopyFeedback = useCallback(
-    (
-      mode:
-        | 'raw'
-        | 'filled'
-        | 'md'
-        | 'openai'
-        | 'share'
-        | 'lab'
-        | 'opt'
-        | 'sdk'
-        | 'arenaA'
-        | 'arenaB',
-    ) => {
-      setCopiedMode(mode);
-      window.setTimeout(() => {
-        setCopiedMode((curr) => (curr === mode ? null : curr));
-      }, 1800);
-    },
-    [],
-  );
+  const triggerCopyFeedback = useCallback((mode: CopiedMode) => {
+    setCopiedMode(mode);
+    window.setTimeout(() => {
+      setCopiedMode((curr) => (curr === mode ? null : curr));
+    }, 1800);
+  }, []);
 
   const handleCopyText = async (
     text: string,
-    mode:
-      | 'raw'
-      | 'filled'
-      | 'md'
-      | 'openai'
-      | 'share'
-      | 'lab'
-      | 'opt'
-      | 'sdk'
-      | 'arenaA'
-      | 'arenaB',
+    mode: CopiedMode,
     label: string,
     shouldTrackUsage = false,
   ) => {
@@ -1057,6 +1215,558 @@ const PromptDetail: React.FC = () => {
     navigate(`/admin/ai-agent?prefill=${encodeURIComponent(composedForAI)}`);
   };
 
+  // 按 0ms 结构诊断仪的改进建议一键载入 AI 润色
+  const handleApplyQualitySuggestionsToOptimize = () => {
+    const hints = qualityReport.topSuggestions.join('；').slice(0, 380);
+    setOptGoal('structured');
+    setOptContext(hints);
+    setWorkspaceMode('standard');
+    setMobileTab('optimize');
+    showToast('已将五维诊断改进建议填入 AI 润色场景，点击「开始 AI 润色」即可升级模板', 'info');
+  };
+
+  // 🔗 链式管道操作：添加 / 删除 / 切换预设 / 更新步骤
+  const handleAddChainStep = (presetKey: ChainStepPresetKey) => {
+    if (chainSteps.length >= MAX_CHAIN_STEPS) {
+      showToast(`链式管道最多支持 ${MAX_CHAIN_STEPS} 步串联`, 'info');
+      return;
+    }
+    const nextStep = createPresetChainStep(presetKey, chainSteps.length + 1);
+    setChainSteps((prev) => [...prev, nextStep]);
+  };
+
+  const handleRemoveChainStep = (stepId: string) => {
+    setChainSteps((prev) => {
+      if (prev.length <= 1) return prev;
+      return prev
+        .filter((s) => s.id !== stepId)
+        .map((s, idx) =>
+          idx === 0
+            ? s
+            : {
+                ...s,
+                name: s.name.replace(/^Step\s+\d+/, `Step ${idx + 1}`),
+              },
+        );
+    });
+    setChainRuns((prev) => {
+      const next = { ...prev };
+      delete next[stepId];
+      return next;
+    });
+  };
+
+  const handleSwitchChainStepPreset = (stepId: string, presetKey: ChainStepPresetKey) => {
+    const preset =
+      CHAIN_STEP_PRESETS.find((p) => p.key === presetKey) ?? CHAIN_STEP_PRESETS[0];
+    setChainSteps((prev) =>
+      prev.map((step, idx) =>
+        step.id === stepId
+          ? {
+              ...step,
+              preset: preset.key,
+              name: `Step ${idx + 1} · ${preset.label}`,
+              template: preset.template,
+              temperature: preset.defaultTemperature,
+              enableThinking: preset.defaultThinking,
+            }
+          : step,
+      ),
+    );
+  };
+
+  const handleUpdateChainStep = (
+    stepId: string,
+    patch: Partial<Pick<PromptChainStepConfig, 'name' | 'template' | 'temperature' | 'enableThinking'>>,
+  ) => {
+    setChainSteps((prev) =>
+      prev.map((step) => (step.id === stepId ? { ...step, ...patch } : step)),
+    );
+  };
+
+  // 🔗 依次流式执行多步链式管道（Step 1 → Step 2 → Step 3）
+  const handleRunChainPipeline = async () => {
+    if (!prompt || chainRunning || chainSteps.length === 0) return;
+    if (!chainSteps[0].template.trim()) {
+      showToast('Step 1 模板内容为空，无法启动管道', 'error');
+      return;
+    }
+
+    chainAbortRef.current?.abort();
+    const controller = new AbortController();
+    chainAbortRef.current = controller;
+
+    setChainRunning(true);
+    setChainActiveStepId(null);
+
+    // 重置所有步骤运行状态
+    const initialRuns: Record<string, ChainStepRuntimeState> = {};
+    for (const step of chainSteps) {
+      initialRuns[step.id] = createEmptyChainRuntime();
+    }
+    setChainRuns(initialRuns);
+
+    recordPromptUsage(prompt.id).catch(() => {});
+    setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
+
+    const stepOutputs: Record<number, string> = {};
+    let prevOutput = '';
+    let halted = false;
+
+    try {
+      for (let i = 0; i < chainSteps.length; i += 1) {
+        if (controller.signal.aborted) break;
+        const step = chainSteps[i];
+        const stepNum = i + 1;
+        setChainActiveStepId(step.id);
+
+        const resolved = resolveChainStepPayload(i, step.template, {
+          prevOutput,
+          stepOutputs,
+          initialInput: labInput,
+          variables: varValues,
+        });
+
+        const startMs = performance.now();
+        setChainNowMs(startMs);
+        setChainRuns((prev) => ({
+          ...prev,
+          [step.id]: {
+            status: 'running',
+            thinking: '',
+            thinkingOpen: step.enableThinking,
+            output: '',
+            usage: null,
+            error: null,
+            startedAtMs: startMs,
+            firstTokenAtMs: null,
+            endedAtMs: null,
+          },
+        }));
+
+        let stepBuffer = '';
+        let stepFailed = false;
+        let firstTokenRecorded = false;
+        let textStarted = false;
+
+        try {
+          await streamPromptLab(
+            {
+              prompt: resolved.prompt,
+              input_text: resolved.inputText,
+              variables: {},
+              enable_thinking: step.enableThinking,
+              temperature: step.temperature,
+              max_tokens: 1800,
+            },
+            (event: PromptStreamEvent) => {
+              switch (event.type) {
+                case 'reasoning': {
+                  const now = performance.now();
+                  if (!firstTokenRecorded && event.content) firstTokenRecorded = true;
+                  setChainRuns((prev) => {
+                    const cur = prev[step.id] ?? createEmptyChainRuntime();
+                    return {
+                      ...prev,
+                      [step.id]: {
+                        ...cur,
+                        firstTokenAtMs: cur.firstTokenAtMs ?? (event.content ? now : null),
+                        thinking: cur.thinking + event.content,
+                      },
+                    };
+                  });
+                  break;
+                }
+                case 'text': {
+                  const now = performance.now();
+                  stepBuffer += event.content;
+                  const shouldCloseThinking = !textStarted;
+                  if (!textStarted) textStarted = true;
+                  if (!firstTokenRecorded && event.content) firstTokenRecorded = true;
+                  setChainRuns((prev) => {
+                    const cur = prev[step.id] ?? createEmptyChainRuntime();
+                    return {
+                      ...prev,
+                      [step.id]: {
+                        ...cur,
+                        firstTokenAtMs: cur.firstTokenAtMs ?? (event.content ? now : null),
+                        thinkingOpen: shouldCloseThinking ? false : cur.thinkingOpen,
+                        output: cur.output + event.content,
+                      },
+                    };
+                  });
+                  break;
+                }
+                case 'usage':
+                  setChainRuns((prev) => {
+                    const cur = prev[step.id] ?? createEmptyChainRuntime();
+                    return { ...prev, [step.id]: { ...cur, usage: event.usage } };
+                  });
+                  break;
+                case 'done':
+                  setChainRuns((prev) => {
+                    const cur = prev[step.id] ?? createEmptyChainRuntime();
+                    return {
+                      ...prev,
+                      [step.id]: {
+                        ...cur,
+                        usage: event.usage ?? cur.usage,
+                        endedAtMs: performance.now(),
+                      },
+                    };
+                  });
+                  break;
+                case 'error':
+                  stepFailed = true;
+                  setChainRuns((prev) => {
+                    const cur = prev[step.id] ?? createEmptyChainRuntime();
+                    return {
+                      ...prev,
+                      [step.id]: {
+                        ...cur,
+                        status: 'error',
+                        error: event.message,
+                        endedAtMs: performance.now(),
+                      },
+                    };
+                  });
+                  break;
+              }
+            },
+            controller.signal,
+          );
+        } catch (err: any) {
+          if (err?.name === 'AbortError') {
+            halted = true;
+            setChainRuns((prev) => {
+              const cur = prev[step.id] ?? createEmptyChainRuntime();
+              return {
+                ...prev,
+                [step.id]: {
+                  ...cur,
+                  status: cur.output ? 'done' : 'idle',
+                  endedAtMs: cur.endedAtMs ?? performance.now(),
+                },
+              };
+            });
+            break;
+          }
+          stepFailed = true;
+          const msg = errorText(err, `Step ${stepNum} 流式执行失败`);
+          setChainRuns((prev) => {
+            const cur = prev[step.id] ?? createEmptyChainRuntime();
+            return {
+              ...prev,
+              [step.id]: {
+                ...cur,
+                status: 'error',
+                error: msg,
+                endedAtMs: performance.now(),
+              },
+            };
+          });
+        }
+
+        const endMs = performance.now();
+        setChainNowMs(endMs);
+        if (stepFailed) {
+          halted = true;
+          showToast(`Step ${stepNum} 执行失败，已中断后续管道步骤`, 'error');
+          break;
+        }
+
+        setChainRuns((prev) => {
+          const cur = prev[step.id] ?? createEmptyChainRuntime();
+          return {
+            ...prev,
+            [step.id]: {
+              ...cur,
+              status: 'done',
+              endedAtMs: cur.endedAtMs ?? endMs,
+            },
+          };
+        });
+
+        stepOutputs[stepNum] = stepBuffer;
+        prevOutput = stepBuffer;
+      }
+
+      if (!halted && !controller.signal.aborted) {
+        showToast(`链式管道 ${chainSteps.length} 步全部执行完成`, 'success');
+      }
+    } finally {
+      setChainRunning(false);
+      setChainActiveStepId(null);
+      if (chainAbortRef.current === controller) {
+        chainAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleStopChainPipeline = () => {
+    chainAbortRef.current?.abort();
+    setChainRunning(false);
+    setChainActiveStepId(null);
+    showToast('已停止链式管道执行', 'info');
+  };
+
+  // 📊 批量变量测试集矩阵操作
+  const handleAddBatchCase = () => {
+    if (batchCases.length >= MAX_BATCH_CASES) {
+      showToast(`最多支持 ${MAX_BATCH_CASES} 组测试输入用例对比`, 'info');
+      return;
+    }
+    const nextIdx = batchCases.length + 1;
+    const emptyVars: Record<string, string> = {};
+    for (const v of variables) {
+      emptyVars[v.key] = '';
+    }
+    const newCase: BatchEvalCaseInput = {
+      id: `batch_case_${Date.now()}_${nextIdx}`,
+      label: `用例 ${nextIdx} · 对比场景`,
+      variables: emptyVars,
+      inputText: '',
+    };
+    setBatchCases((prev) => [...prev, newCase]);
+  };
+
+  const handleRemoveBatchCase = (caseId: string) => {
+    if (batchCases.length <= 2) {
+      showToast('批量测试矩阵至少保留 2 组用例用于对比', 'info');
+      return;
+    }
+    setBatchCases((prev) => prev.filter((c) => c.id !== caseId));
+    setBatchResults((prev) => {
+      const next = { ...prev };
+      delete next[caseId];
+      return next;
+    });
+  };
+
+  const handleUpdateBatchCaseLabel = (caseId: string, label: string) => {
+    setBatchCases((prev) => prev.map((c) => (c.id === caseId ? { ...c, label } : c)));
+  };
+
+  const handleUpdateBatchCaseVar = (caseId: string, varKey: string, val: string) => {
+    setBatchCases((prev) =>
+      prev.map((c) =>
+        c.id === caseId ? { ...c, variables: { ...c.variables, [varKey]: val } } : c,
+      ),
+    );
+  };
+
+  const handleUpdateBatchCaseInput = (caseId: string, inputText: string) => {
+    setBatchCases((prev) =>
+      prev.map((c) => (c.id === caseId ? { ...c, inputText: inputText.slice(0, 2000) } : c)),
+    );
+  };
+
+  const handleFillSampleBatchCases = () => {
+    const samples = buildSampleBatchCases(variables, varValues, 3);
+    setBatchCases(samples);
+    setBatchResults({});
+    showToast('已一键生成 3 组对比测试样例（常规 / 极端边界 / 容错）', 'success');
+  };
+
+  // 📊 顺序执行一组或多组 Batch Eval 用例
+  const runBatchCasesSequential = async (targetCases: BatchEvalCaseInput[]) => {
+    if (!prompt || batchRunning || targetCases.length === 0) return;
+    if (!normalizedContent.trim()) {
+      showToast('Prompt 模板为空，无法跑批', 'error');
+      return;
+    }
+
+    batchAbortRef.current?.abort();
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+
+    setBatchRunning(true);
+    setBatchActiveCaseId(null);
+
+    recordPromptUsage(prompt.id).catch(() => {});
+    setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
+
+    let completedCount = 0;
+
+    try {
+      for (const testCase of targetCases) {
+        if (controller.signal.aborted) break;
+        setBatchActiveCaseId(testCase.id);
+
+        const filledForCase = fillPromptTemplate(normalizedContent, testCase.variables);
+        const startMs = performance.now();
+        setBatchNowMs(startMs);
+        setBatchResults((prev) => ({
+          ...prev,
+          [testCase.id]: {
+            caseId: testCase.id,
+            status: 'running',
+            output: '',
+            thinking: '',
+            error: null,
+            startedAtMs: startMs,
+            firstTokenAtMs: null,
+            endedAtMs: null,
+            totalTokens: 0,
+          },
+        }));
+
+        let firstTokenRecorded = false;
+        let caseErrored = false;
+
+        try {
+          await streamPromptLab(
+            {
+              prompt: filledForCase,
+              input_text: testCase.inputText.trim() || undefined,
+              variables: {},
+              enable_thinking: batchEnableThinking,
+              temperature: batchTemperature,
+              max_tokens: 1500,
+            },
+            (event: PromptStreamEvent) => {
+              switch (event.type) {
+                case 'reasoning': {
+                  const now = performance.now();
+                  if (!firstTokenRecorded && event.content) firstTokenRecorded = true;
+                  setBatchResults((prev) => {
+                    const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+                    return {
+                      ...prev,
+                      [testCase.id]: {
+                        ...cur,
+                        firstTokenAtMs: cur.firstTokenAtMs ?? (event.content ? now : null),
+                        thinking: cur.thinking + event.content,
+                      },
+                    };
+                  });
+                  break;
+                }
+                case 'text': {
+                  const now = performance.now();
+                  if (!firstTokenRecorded && event.content) firstTokenRecorded = true;
+                  setBatchResults((prev) => {
+                    const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+                    return {
+                      ...prev,
+                      [testCase.id]: {
+                        ...cur,
+                        firstTokenAtMs: cur.firstTokenAtMs ?? (event.content ? now : null),
+                        output: cur.output + event.content,
+                      },
+                    };
+                  });
+                  break;
+                }
+                case 'usage':
+                  setBatchResults((prev) => {
+                    const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+                    return {
+                      ...prev,
+                      [testCase.id]: { ...cur, totalTokens: event.usage.total_tokens || cur.totalTokens },
+                    };
+                  });
+                  break;
+                case 'done':
+                  setBatchResults((prev) => {
+                    const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+                    return {
+                      ...prev,
+                      [testCase.id]: {
+                        ...cur,
+                        totalTokens: event.usage?.total_tokens ?? cur.totalTokens,
+                        endedAtMs: performance.now(),
+                      },
+                    };
+                  });
+                  break;
+                case 'error':
+                  caseErrored = true;
+                  setBatchResults((prev) => {
+                    const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+                    return {
+                      ...prev,
+                      [testCase.id]: {
+                        ...cur,
+                        status: 'error',
+                        error: event.message,
+                        endedAtMs: performance.now(),
+                      },
+                    };
+                  });
+                  break;
+              }
+            },
+            controller.signal,
+          );
+        } catch (err: any) {
+          if (err?.name === 'AbortError') {
+            setBatchResults((prev) => {
+              const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+              return {
+                ...prev,
+                [testCase.id]: {
+                  ...cur,
+                  status: cur.output ? 'done' : 'idle',
+                  endedAtMs: cur.endedAtMs ?? performance.now(),
+                },
+              };
+            });
+            break;
+          }
+          caseErrored = true;
+          const msg = errorText(err, `${testCase.label} 运行失败`);
+          setBatchResults((prev) => {
+            const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+            return {
+              ...prev,
+              [testCase.id]: {
+                ...cur,
+                status: 'error',
+                error: msg,
+                endedAtMs: performance.now(),
+              },
+            };
+          });
+        }
+
+        const endMs = performance.now();
+        setBatchNowMs(endMs);
+        if (!caseErrored) {
+          completedCount += 1;
+          setBatchResults((prev) => {
+            const cur = prev[testCase.id] ?? createEmptyBatchResult(testCase.id);
+            return {
+              ...prev,
+              [testCase.id]: {
+                ...cur,
+                status: 'done',
+                endedAtMs: cur.endedAtMs ?? endMs,
+              },
+            };
+          });
+        }
+      }
+
+      if (!controller.signal.aborted && completedCount > 0) {
+        showToast(`批量测试完成（成功 ${completedCount}/${targetCases.length} 组用例）`, 'success');
+      }
+    } finally {
+      setBatchRunning(false);
+      setBatchActiveCaseId(null);
+      if (batchAbortRef.current === controller) {
+        batchAbortRef.current = null;
+      }
+    }
+  };
+
+  const handleStopBatchEval = () => {
+    batchAbortRef.current?.abort();
+    setBatchRunning(false);
+    setBatchActiveCaseId(null);
+    showToast('已停止批量跑批', 'info');
+  };
+
   if (!Number.isFinite(promptId)) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-20 text-center space-y-4">
@@ -1133,6 +1843,23 @@ const PromptDetail: React.FC = () => {
                   {prompt.source}
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => setQualityPanelOpen((v) => !v)}
+                title="点击展开/收起 0ms 五维提示词工程结构诊断仪"
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-semibold tabular-nums border transition-colors ${
+                  qualityReport.totalScore >= 72
+                    ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-500/25'
+                    : qualityReport.totalScore >= 55
+                      ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-500/25'
+                      : 'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-500/25'
+                }`}
+              >
+                <ShieldCheck className="w-3 h-3" />
+                <span>
+                  工程分 {qualityReport.totalScore} · {qualityReport.grade}
+                </span>
+              </button>
             </div>
 
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white break-words">
@@ -1269,13 +1996,122 @@ const PromptDetail: React.FC = () => {
         </div>
       </header>
 
-      {/* ===== 工作台模式切换栏：标准实验室 vs ⚔️ A/B 竞技场 ===== */}
+      {/* ===== 0ms 五维提示词工程结构诊断仪 ===== */}
+      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+        <div className="px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-950/40">
+          <button
+            type="button"
+            onClick={() => setQualityPanelOpen((v) => !v)}
+            className="flex items-center gap-2 text-left min-w-0"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white truncate">
+              0ms 提示词工程结构诊断仪
+            </span>
+            <span
+              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-mono font-bold tabular-nums ${
+                qualityReport.totalScore >= 72
+                  ? 'bg-emerald-100/80 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                  : qualityReport.totalScore >= 55
+                    ? 'bg-amber-100/80 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                    : 'bg-rose-100/80 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {qualityReport.totalScore} / 100 · {qualityReport.grade}（{qualityReport.gradeLabel}）
+            </span>
+            {qualityPanelOpen ? (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            )}
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {qualityReport.totalScore < 90 && (
+              <button
+                type="button"
+                onClick={handleApplyQualitySuggestionsToOptimize}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-500/10 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 text-[11px] font-semibold transition-colors"
+              >
+                <Wand2 className="w-3 h-3" />
+                <span>按诊断建议 AI 润色</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {qualityPanelOpen && (
+          <div className="p-4 sm:p-5 border-t border-slate-200/70 dark:border-slate-800 space-y-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              {qualityReport.dimensions.map((dim) => {
+                const pct = Math.round((dim.score / dim.maxScore) * 100);
+                const barCls =
+                  dim.status === 'strong'
+                    ? 'bg-emerald-500'
+                    : dim.status === 'ok'
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500';
+                const scoreCls =
+                  dim.status === 'strong'
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : dim.status === 'ok'
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-rose-600 dark:text-rose-400';
+
+                return (
+                  <div
+                    key={dim.key}
+                    className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1.5 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {dim.shortLabel}
+                      </span>
+                      <span className={`text-xs font-mono font-bold tabular-nums ${scoreCls}`}>
+                        {dim.score}/{dim.maxScore}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all ${barCls}`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] leading-snug text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {dim.matchedSignals.length > 0
+                        ? `命中：${dim.matchedSignals.join(' · ')}`
+                        : dim.tip}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+
+            {qualityReport.topSuggestions.length > 0 && (
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-3.5 py-2.5 flex flex-col gap-1">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                  精炼改进提示
+                </span>
+                <ul className="space-y-0.5 text-xs text-slate-600 dark:text-slate-300">
+                  {qualityReport.topSuggestions.map((tip, idx) => (
+                    <li key={idx} className="leading-relaxed">
+                      • {tip}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* ===== 工作台 4.0 模式切换栏：标准实验室 / ⚔️ A/B 竞技场 / 🔗 链式管道 / 📊 批量测试集 ===== */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5">
-        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 max-w-full">
           <button
             type="button"
             onClick={() => setWorkspaceMode('standard')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               workspaceMode === 'standard'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -1287,7 +2123,7 @@ const PromptDetail: React.FC = () => {
           <button
             type="button"
             onClick={() => setWorkspaceMode('arena')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
               workspaceMode === 'arena'
                 ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
                 : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -1297,6 +2133,36 @@ const PromptDetail: React.FC = () => {
             <span>A/B 竞技场</span>
             <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-violet-100 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300">
               PRO
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('chain')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              workspaceMode === 'chain'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Workflow className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            <span>多步链式管道</span>
+            <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300">
+              {chainSteps.length}步
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('batch')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+              workspaceMode === 'batch'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <span>批量测试集</span>
+            <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300">
+              EVAL
             </span>
           </button>
         </div>
@@ -1311,15 +2177,882 @@ const PromptDetail: React.FC = () => {
               <span>已派生 {savedForkCount} 版</span>
             </Link>
           )}
-          <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden xl:inline">
             {workspaceMode === 'arena'
               ? '双路 SSE 并发盲测 · 实时 TTFT/吐字速率遥测 · 零依赖词级 Diff'
-              : '支持自动变量填槽、SSE 流式试跑、AI 一键润色与 4 语言 SDK 导出'}
+              : workspaceMode === 'chain'
+                ? '多步 {{prev_output}} 串联流式执行 · 实时传递链路 · 一键导出 JSON / Python 编排代码'
+                : workspaceMode === 'batch'
+                  ? '多组变量测试用例顺序跑批 · 横向输出稳定性对比 · 一键导出 Markdown 评测报告'
+                  : '支持自动变量填槽、SSE 流式试跑、AI 一键润色与 4 语言 SDK 导出'}
           </span>
         </div>
       </div>
 
-      {workspaceMode === 'arena' ? (
+      {workspaceMode === 'chain' ? (
+        /* ===== 🔗 多步链式 Agentic Pipeline（最多 3 步串联流式执行） ===== */
+        <div className="space-y-5">
+          {/* 1. 管道控制栏 + 变量注入 + 编排导出 */}
+          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Workflow className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  多步链式管道（Prompt Chain Pipeline）
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
+                  {chainSteps.length} / {MAX_CHAIN_STEPS} 步串联
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyText(chainExportJson, 'chainJson', '完整管道编排 JSON')
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                >
+                  {copiedMode === 'chainJson' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Code2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedMode === 'chainJson' ? 'JSON 已复制' : '复制编排 JSON'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopyText(chainExportPython, 'chainPy', 'Python 链式管道代码')
+                  }
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-sky-200/80 dark:border-sky-500/35 bg-sky-50/70 dark:bg-sky-500/10 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 transition-colors"
+                >
+                  {copiedMode === 'chainPy' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Terminal className="w-3.5 h-3.5" />
+                  )}
+                  <span>{copiedMode === 'chainPy' ? 'Python 已复制' : '复制 Python 代码'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setChainExportPreview((prev) =>
+                      prev === 'none' ? 'python' : prev === 'python' ? 'json' : 'none',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors"
+                >
+                  <span>
+                    {chainExportPreview === 'none'
+                      ? '预览代码'
+                      : chainExportPreview === 'python'
+                        ? '切换 JSON 预览'
+                        : '收起预览'}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {chainExportPreview !== 'none' && (
+              <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-950 text-slate-100 overflow-hidden">
+                <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
+                  <span>
+                    {chainExportPreview === 'python'
+                      ? 'prompt_chain_pipeline.py (AsyncOpenAI)'
+                      : 'prompt_chain_pipeline.json (devlog.prompt_chain.v1)'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setChainExportPreview('none')}
+                    className="text-slate-400 hover:text-white"
+                  >
+                    收起
+                  </button>
+                </div>
+                <pre className="p-3.5 text-xs font-mono leading-relaxed overflow-x-auto max-h-64 overflow-y-auto">
+                  <code>{chainExportPreview === 'python' ? chainExportPython : chainExportJson}</code>
+                </pre>
+              </div>
+            )}
+
+            {/* 共享变量填槽（透传至 Step 1 及引用变量的步骤） */}
+            {variables.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {variables.map((v) => (
+                  <div key={v.key} className="space-y-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                        {v.key}
+                      </label>
+                      <span className="text-[10.5px] font-mono text-slate-400 shrink-0">
+                        {v.rawToken}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={varValues[v.key] || ''}
+                      onChange={(e) =>
+                        setVarValues((prev) => ({ ...prev, [v.key]: e.target.value }))
+                      }
+                      disabled={chainRunning}
+                      placeholder={v.placeholder}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Step 1 初始输入 + 启动/停止按钮 */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className="lg:col-span-8 space-y-1">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Step 1 初始业务输入 / 待处理材料（可选，下游步骤可用 {'{{initial_input}}'} 再次引用）
+                </label>
+                <textarea
+                  value={labInput}
+                  onChange={(e) => setLabInput(e.target.value.slice(0, 4000))}
+                  rows={2}
+                  disabled={chainRunning}
+                  placeholder="粘贴初始需求、文章草稿或代码片段，Step 1 完成后自动通过 {{prev_output}} 串联到后续审查/精炼/代码步骤…"
+                  className="w-full p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 resize-y"
+                />
+              </div>
+
+              <div className="lg:col-span-4 flex flex-col gap-2">
+                {chainRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleStopChainPipeline}
+                    className="w-full h-10 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>停止链式管道</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleRunChainPipeline()}
+                    className="w-full h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>▶ 运行链式管道（{chainSteps.length} 步）</span>
+                  </button>
+                )}
+
+                {chainSteps.length < MAX_CHAIN_STEPS && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {CHAIN_STEP_PRESETS.map((preset) => (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        disabled={chainRunning}
+                        onClick={() => handleAddChainStep(preset.key)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-emerald-400 dark:hover:border-emerald-500/50 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50"
+                      >
+                        <Plus className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                        <span>
+                          {preset.badge} {preset.label.slice(0, 6)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 多步串联节点流水线卡片 */}
+          <div className="space-y-3">
+            {chainSteps.map((step, idx) => {
+              const stepNum = idx + 1;
+              const run = chainRuns[step.id] ?? createEmptyChainRuntime();
+              const prevStep = idx > 0 ? chainSteps[idx - 1] : null;
+              const prevRun = prevStep ? chainRuns[prevStep.id] : undefined;
+              const isActive = chainActiveStepId === step.id;
+              const telemetry = calculateStreamTelemetry({
+                startedAtMs: run.startedAtMs,
+                firstTokenAtMs: run.firstTokenAtMs,
+                endedAtMs: run.endedAtMs,
+                nowMs: chainNowMs,
+                outputChars: run.output.length,
+              });
+              const explicitRef = idx > 0 && hasChainOutputReference(step.template);
+
+              return (
+                <React.Fragment key={step.id}>
+                  {/* 节点间产物传递链路可视化连接器 */}
+                  {idx > 0 && (
+                    <div className="flex items-center justify-center py-0.5">
+                      <div className="inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1 rounded-full border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-[11px] font-mono text-emerald-700 dark:text-emerald-300">
+                        <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Step {stepNum - 1} 产物
+                          {prevRun?.output ? `（${prevRun.output.length} 字）` : ''}
+                        </span>
+                        <span className="opacity-60">──▶</span>
+                        <span className="px-1.5 py-0.2 rounded bg-white/80 dark:bg-slate-900/70">
+                          {explicitRef ? '{{prev_output}}' : '自动注入 input_text'}
+                        </span>
+                        <span className="opacity-60">──▶</span>
+                        <span>Step {stepNum}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  <section
+                    className={`rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden transition-colors ${
+                      isActive
+                        ? 'border-emerald-400 dark:border-emerald-500 ring-2 ring-emerald-500/15'
+                        : run.status === 'error'
+                          ? 'border-rose-300 dark:border-rose-500/40'
+                          : 'border-slate-200/80 dark:border-slate-800'
+                    }`}
+                  >
+                    {/* 步骤头 */}
+                    <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`inline-flex items-center justify-center w-6 h-6 rounded-lg text-xs font-mono font-bold shrink-0 ${
+                            run.status === 'done'
+                              ? 'bg-emerald-600 text-white'
+                              : isActive
+                                ? 'bg-sky-600 text-white'
+                                : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                          }`}
+                        >
+                          {stepNum}
+                        </span>
+                        <input
+                          type="text"
+                          value={step.name}
+                          disabled={chainRunning}
+                          onChange={(e) =>
+                            handleUpdateChainStep(step.id, { name: e.target.value.slice(0, 60) })
+                          }
+                          aria-label={`Step ${stepNum} 名称`}
+                          className="min-w-0 w-56 sm:w-72 bg-transparent text-xs sm:text-sm font-semibold text-slate-900 dark:text-white outline-none border-b border-transparent focus:border-emerald-500"
+                        />
+                        {run.status === 'running' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-medium bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>执行中</span>
+                          </span>
+                        )}
+                        {run.status === 'done' && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-mono tabular-nums bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                            <Check className="w-3 h-3" />
+                            <span>
+                              {telemetry.elapsedSeconds.toFixed(2)}s · {run.output.length} 字
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {/* 思考开关 + 温度选择 */}
+                        <button
+                          type="button"
+                          disabled={chainRunning}
+                          onClick={() =>
+                            handleUpdateChainStep(step.id, {
+                              enableThinking: !step.enableThinking,
+                            })
+                          }
+                          className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
+                            step.enableThinking
+                              ? 'border-sky-400 dark:border-sky-500 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                              : 'border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          <Brain className="w-3 h-3" />
+                          <span>思考 {step.enableThinking ? '开' : '关'}</span>
+                        </button>
+                        <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
+                          {TEMPERATURE_PRESETS.map((p) => (
+                            <button
+                              key={p.value}
+                              type="button"
+                              disabled={chainRunning}
+                              onClick={() =>
+                                handleUpdateChainStep(step.id, { temperature: p.value })
+                              }
+                              className={`px-1.5 py-0.5 rounded text-[10.5px] font-mono transition-colors ${
+                                step.temperature === p.value
+                                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                                  : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              {p.value}
+                            </button>
+                          ))}
+                        </div>
+                        {idx === 0 ? (
+                          <button
+                            type="button"
+                            disabled={chainRunning}
+                            onClick={() =>
+                              handleUpdateChainStep(step.id, { template: normalizedContent })
+                            }
+                            className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>同步主模板</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={chainRunning}
+                            onClick={() => handleRemoveChainStep(step.id)}
+                            title="移除该步骤"
+                            className="inline-flex items-center gap-1 h-7 px-2 rounded-lg border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 hover:text-rose-600 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>移除</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 下游步骤预设快捷切换条 */}
+                    {idx > 0 && (
+                      <div className="px-4 sm:px-5 py-2.5 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 bg-slate-50/30 dark:bg-slate-950/20">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 mr-1">
+                            步骤预设：
+                          </span>
+                          {CHAIN_STEP_PRESETS.map((preset) => {
+                            const selected = step.preset === preset.key;
+                            return (
+                              <button
+                                key={preset.key}
+                                type="button"
+                                disabled={chainRunning}
+                                onClick={() => handleSwitchChainStepPreset(step.id, preset.key)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors ${
+                                  selected
+                                    ? 'border-emerald-400 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                                }`}
+                              >
+                                <span>{preset.badge}</span>
+                                <span>{preset.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex items-center gap-1 text-[10.5px] font-mono">
+                          <button
+                            type="button"
+                            disabled={chainRunning}
+                            onClick={() =>
+                              handleUpdateChainStep(step.id, {
+                                template: `${step.template}\n{{prev_output}}`,
+                              })
+                            }
+                            className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-500/25 hover:bg-sky-100 dark:hover:bg-sky-500/20"
+                          >
+                            + {'{{prev_output}}'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={chainRunning}
+                            onClick={() =>
+                              handleUpdateChainStep(step.id, {
+                                template: `${step.template}\n{{step1_output}}`,
+                              })
+                            }
+                            className="px-1.5 py-0.5 rounded bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-200/70 dark:border-violet-500/25 hover:bg-violet-100 dark:hover:bg-violet-500/20"
+                          >
+                            + {'{{step1_output}}'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 步骤编辑器 + 流式产物双栏 */}
+                    <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
+                      <div className="lg:col-span-5 space-y-1.5 min-w-0">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                          <span>Step {stepNum} 指令模板</span>
+                          <span className="font-mono tabular-nums">{step.template.length} 字符</span>
+                        </div>
+                        <textarea
+                          value={step.template}
+                          disabled={chainRunning}
+                          onChange={(e) =>
+                            handleUpdateChainStep(step.id, { template: e.target.value })
+                          }
+                          rows={7}
+                          className="w-full p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs font-mono leading-relaxed text-slate-800 dark:text-slate-200 outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/15 resize-y"
+                        />
+                      </div>
+
+                      <div className="lg:col-span-7 flex flex-col rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/50 overflow-hidden min-w-0">
+                        <div className="px-3.5 py-2 border-b border-slate-200/70 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                            {run.status === 'running' && (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                            )}
+                            <span>Step {stepNum} 流式产物</span>
+                          </span>
+                          <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums">
+                            {telemetry.ttftMs !== null && <span>TTFT {telemetry.ttftMs}ms</span>}
+                            {run.startedAtMs !== null && (
+                              <span>{telemetry.elapsedSeconds.toFixed(2)}s</span>
+                            )}
+                            {run.output && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyText(
+                                    run.output,
+                                    `chainStep:${step.id}`,
+                                    `Step ${stepNum} 输出`,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                              >
+                                {copiedMode === `chainStep:${step.id}` ? (
+                                  <Check className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
+                                )}
+                                <span>{copiedMode === `chainStep:${step.id}` ? '已复制' : '复制'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {run.error && (
+                          <div className="mx-3.5 mt-3 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                            {run.error}
+                          </div>
+                        )}
+
+                        {run.thinking && (
+                          <div className="mx-3.5 mt-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setChainRuns((prev) => {
+                                  const cur = prev[step.id] ?? createEmptyChainRuntime();
+                                  return {
+                                    ...prev,
+                                    [step.id]: { ...cur, thinkingOpen: !cur.thinkingOpen },
+                                  };
+                                })
+                              }
+                              className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                            >
+                              <span className="inline-flex items-center gap-1">
+                                <Brain className="w-3 h-3 text-sky-500" />
+                                <span>思考过程（{run.thinking.length} 字）</span>
+                              </span>
+                              {run.thinkingOpen ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                            </button>
+                            {run.thinkingOpen && (
+                              <div className="px-3 pb-2.5 pt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 whitespace-pre-wrap break-words max-h-32 overflow-y-auto border-t border-slate-200/60 dark:border-slate-800/70">
+                                {run.thinking}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="p-3.5 min-h-[160px] max-h-[360px] overflow-y-auto text-sm flex-1">
+                          {run.output || run.status === 'running' ? (
+                            <Suspense
+                              fallback={
+                                <div className="text-xs text-slate-400 py-4">正在渲染 Markdown…</div>
+                              }
+                            >
+                              <MarkdownContent
+                                allowHtml={false}
+                                enableMermaid={false}
+                                compact
+                                variant="chat"
+                              >
+                                {run.output || '等待上一步产物与首字流式返回…'}
+                              </MarkdownContent>
+                            </Suspense>
+                          ) : (
+                            <div className="h-full min-h-[130px] flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500 gap-1">
+                              <Workflow className="w-4 h-4 opacity-50" />
+                              <span>
+                                {idx === 0
+                                  ? '点击上方「▶ 运行链式管道」开始 Step 1 初稿生成'
+                                  : `Step ${stepNum - 1} 完成后将自动注入 {{prev_output}} 并流式执行本步`}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </section>
+                </React.Fragment>
+              );
+            })}
+          </div>
+        </div>
+      ) : workspaceMode === 'batch' ? (
+        /* ===== 📊 批量变量测试集矩阵（Batch Eval Matrix） ===== */
+        <div className="space-y-5">
+          {/* 1. 控制台 + 稳定性统计 KPI 条 */}
+          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <Table2 className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  批量变量测试集矩阵（Batch Eval Matrix）
+                </h2>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono tabular-nums bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-500/25">
+                  {batchCases.length} 组测试输入 ·{' '}
+                  {variables.length > 0 ? `${variables.length} 个模板变量` : '对比测试输入模式'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={batchRunning}
+                  onClick={handleFillSampleBatchCases}
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-400 dark:hover:border-amber-500/50 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+                  <span>一键填 3 组对比样例</span>
+                </button>
+                {batchCases.length < MAX_BATCH_CASES && (
+                  <button
+                    type="button"
+                    disabled={batchRunning}
+                    onClick={handleAddBatchCase}
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors disabled:opacity-50"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>添加用例</span>
+                  </button>
+                )}
+                {batchSummary.completedCases > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        exportBatchEvalReportMarkdown(prompt.title, batchCases, batchResults),
+                        'batchReport',
+                        'Batch Eval Markdown 报告',
+                      )
+                    }
+                    className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                  >
+                    {copiedMode === 'batchReport' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <FileCode2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedMode === 'batchReport' ? '报告已复制' : '复制评测报告'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 跑批参数 + 启动按钮 */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={batchRunning}
+                  onClick={() => setBatchEnableThinking((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors ${
+                    batchEnableThinking
+                      ? 'border-sky-400 dark:border-sky-500 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                  <span>深度思考 {batchEnableThinking ? '开' : '关'}</span>
+                </button>
+
+                <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-0.5">
+                  {TEMPERATURE_PRESETS.map((p) => (
+                    <button
+                      key={p.value}
+                      type="button"
+                      disabled={batchRunning}
+                      onClick={() => setBatchTemperature(p.value)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                        batchTemperature === p.value
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                {batchRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleStopBatchEval}
+                    className="h-9 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>停止顺序跑批</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void runBatchCasesSequential(batchCases)}
+                    className="h-9 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>▶ 一键顺序跑批（{batchCases.length} 组用例）</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 稳定性评测 KPI 摘要条 */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">完成进度</div>
+                <div className="mt-0.5 text-sm font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                  {batchSummary.completedCases} / {batchSummary.totalCases}
+                  {batchSummary.failedCases > 0 ? `（${batchSummary.failedCases} 失败）` : ''}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">平均耗时</div>
+                <div className="mt-0.5 text-sm font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                  {batchSummary.completedCases > 0
+                    ? `${batchSummary.avgElapsedSeconds.toFixed(2)} s`
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">
+                  输出长度分布
+                </div>
+                <div className="mt-0.5 text-sm font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                  {batchSummary.completedCases > 0
+                    ? `${batchSummary.minChars} ~ ${batchSummary.maxChars} 字`
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5">
+                <div className="flex items-center gap-1 text-[10.5px] text-slate-400 dark:text-slate-500">
+                  <BarChart3 className="w-3 h-3 text-amber-500" />
+                  <span>输出稳定性评分</span>
+                </div>
+                <div
+                  className={`mt-0.5 text-sm font-mono font-bold tabular-nums ${
+                    batchSummary.stabilityScore !== null && batchSummary.stabilityScore >= 70
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : batchSummary.stabilityScore !== null
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {batchSummary.stabilityScore !== null
+                    ? `${batchSummary.stabilityScore}/100 · ${batchSummary.stabilityLabel}`
+                    : batchSummary.stabilityLabel}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 多组用例横向对比矩阵（2~4 列自适应） */}
+          <section
+            className={`grid grid-cols-1 gap-4 ${
+              batchCases.length >= 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-2'
+            }`}
+          >
+            {batchCases.map((testCase, idx) => {
+              const res = batchResults[testCase.id] ?? createEmptyBatchResult(testCase.id);
+              const isCaseActive = batchActiveCaseId === testCase.id;
+              const telemetry = calculateStreamTelemetry({
+                startedAtMs: res.startedAtMs,
+                firstTokenAtMs: res.firstTokenAtMs,
+                endedAtMs: res.endedAtMs,
+                nowMs: batchNowMs,
+                outputChars: res.output.length,
+              });
+
+              return (
+                <div
+                  key={testCase.id}
+                  className={`rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden flex flex-col min-w-0 ${
+                    isCaseActive
+                      ? 'border-amber-400 dark:border-amber-500 ring-2 ring-amber-500/15'
+                      : res.status === 'error'
+                        ? 'border-rose-300 dark:border-rose-500/40'
+                        : 'border-slate-200/80 dark:border-slate-800'
+                  }`}
+                >
+                  {/* 用例卡片头 */}
+                  <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-mono font-bold shrink-0">
+                        {idx + 1}
+                      </span>
+                      <input
+                        type="text"
+                        value={testCase.label}
+                        disabled={batchRunning}
+                        onChange={(e) =>
+                          handleUpdateBatchCaseLabel(testCase.id, e.target.value.slice(0, 48))
+                        }
+                        aria-label={`测试用例 ${idx + 1} 名称`}
+                        className="min-w-0 flex-1 bg-transparent text-xs font-semibold text-slate-900 dark:text-white outline-none border-b border-transparent focus:border-amber-500"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        disabled={batchRunning}
+                        onClick={() => void runBatchCasesSequential([testCase])}
+                        title="单独重跑此用例"
+                        className="p-1 rounded-md text-slate-500 hover:text-amber-600 dark:hover:text-amber-400 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-40"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                      </button>
+                      {batchCases.length > 2 && (
+                        <button
+                          type="button"
+                          disabled={batchRunning}
+                          onClick={() => handleRemoveBatchCase(testCase.id)}
+                          title="删除用例"
+                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-40"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* 变量输入表单区 */}
+                  <div className="p-3.5 border-b border-slate-100 dark:border-slate-800/80 space-y-2.5 bg-slate-50/30 dark:bg-slate-950/20">
+                    {variables.length > 0 && (
+                      <div className="space-y-2">
+                        {variables.map((v) => (
+                          <div key={v.key} className="space-y-0.5">
+                            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-300 flex items-center justify-between gap-1">
+                              <span className="truncate">{v.key}</span>
+                              <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                {v.rawToken}
+                              </span>
+                            </label>
+                            <input
+                              type="text"
+                              value={testCase.variables[v.key] || ''}
+                              disabled={batchRunning}
+                              onChange={(e) =>
+                                handleUpdateBatchCaseVar(testCase.id, v.key, e.target.value)
+                              }
+                              placeholder={`为用例 ${idx + 1} 填写「${v.key}」…`}
+                              className="w-full h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="space-y-0.5">
+                      <label className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        {variables.length > 0 ? '补充输入（可选）' : `测试输入样例 #${idx + 1}`}
+                      </label>
+                      <textarea
+                        value={testCase.inputText}
+                        disabled={batchRunning}
+                        onChange={(e) => handleUpdateBatchCaseInput(testCase.id, e.target.value)}
+                        rows={variables.length > 0 ? 1 : 2}
+                        placeholder={
+                          variables.length > 0
+                            ? '可选补充上下文…'
+                            : '填写不同输入样例横向对比输出稳定性…'
+                        }
+                        className="w-full p-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/15 resize-y"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 输出对比区 */}
+                  <div className="p-3.5 min-h-[210px] max-h-[420px] overflow-y-auto text-sm flex-1">
+                    {res.error && (
+                      <div className="mb-2.5 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                        {res.error}
+                      </div>
+                    )}
+                    {res.output || res.status === 'running' ? (
+                      <Suspense
+                        fallback={
+                          <div className="text-xs text-slate-400 py-4">正在渲染 Markdown…</div>
+                        }
+                      >
+                        <MarkdownContent
+                          allowHtml={false}
+                          enableMermaid={false}
+                          compact
+                          variant="chat"
+                        >
+                          {res.output || '流式生成中…'}
+                        </MarkdownContent>
+                      </Suspense>
+                    ) : (
+                      <div className="h-full min-h-[160px] flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500 gap-1">
+                        <Table2 className="w-4 h-4 opacity-50" />
+                        <span>等待顺序跑批输出</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 卡片底栏遥测 */}
+                  <div className="px-3.5 py-2 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-2.5">
+                      <span>
+                        {res.status === 'running'
+                          ? '运行中…'
+                          : res.startedAtMs !== null
+                            ? `${telemetry.elapsedSeconds.toFixed(2)}s`
+                            : '待运行'}
+                      </span>
+                      <span>{res.output.length} 字</span>
+                      {res.totalTokens > 0 && <span>{res.totalTokens} tok</span>}
+                    </div>
+                    {res.output && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyText(
+                            res.output,
+                            `batchCase:${testCase.id}`,
+                            `${testCase.label} 输出`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300"
+                      >
+                        {copiedMode === `batchCase:${testCase.id}` ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedMode === `batchCase:${testCase.id}` ? '已复制' : '复制'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      ) : workspaceMode === 'arena' ? (
         /* ===== ⚔️ 双路流式 A/B 对比竞技场 ===== */
         <div className="space-y-5">
           {/* 1. 共享变量填槽 + 补充输入 + 参数同步控制栏 */}
