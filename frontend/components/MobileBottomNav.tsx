@@ -66,8 +66,8 @@ const MobileBottomNav: React.FC = () => {
 
   return (
     <nav
-      aria-label="移动端底部导航"
-      className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/[0.97] dark:bg-slate-950/[0.97] border-t border-slate-200/80 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_3px_rgba(15,23,42,0.04)] dark:shadow-[0_-1px_3px_rgba(0,0,0,0.28)]"
+      aria-label="移动端主导航"
+      className="md:hidden fixed bottom-0 left-0 right-0 z-40 w-full max-w-full overflow-x-hidden bg-white/[0.97] dark:bg-slate-950/[0.97] border-t border-slate-200/80 dark:border-slate-800 pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_3px_rgba(15,23,42,0.04)] dark:shadow-[0_-1px_3px_rgba(0,0,0,0.28)] no-print print:hidden"
     >
       <div className="grid grid-cols-5 items-stretch max-w-lg mx-auto px-1">
         {BOTTOM_NAV_TABS.map((tab) => {
@@ -87,7 +87,7 @@ const MobileBottomNav: React.FC = () => {
               onMouseEnter={handlePrefetch}
               onFocus={handlePrefetch}
               aria-current={active ? 'page' : undefined}
-              className={`relative min-w-0 min-h-[52px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-colors duration-150 no-underline hover:no-underline active:scale-[0.97] ${
+              className={`relative min-w-0 min-h-[52px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-colors duration-150 no-underline hover:no-underline active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/40 ${
                 active
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -104,7 +104,7 @@ const MobileBottomNav: React.FC = () => {
                   active ? 'bg-primary-50/90 dark:bg-primary-500/15 text-primary-600 dark:text-primary-400' : ''
                 }`}
               >
-                <Icon className="w-[18px] h-[18px]" />
+                <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
               </span>
               <span
                 className={`text-[10.5px] leading-tight truncate max-w-full ${
