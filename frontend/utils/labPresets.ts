@@ -1,5 +1,5 @@
 /**
- * 浏览器端算法与张量交互实验室 —— 8 大硬核仿真引擎与元数据定义。
+ * 浏览器端算法与张量交互实验室 —— 12 大前沿硬核仿真引擎与元数据定义。
  * 100% 纯 TypeScript 确定性数值计算（0 服务器消耗、0 外部依赖、可直接单测）。
  */
 import type { LabLanguage } from './codeSandboxWorker';
@@ -12,7 +12,11 @@ export type LabPresetId =
   | 'chunked-prefill'
   | 'gridworld-rl'
   | 'sag2-bm25'
-  | 'playground';
+  | 'playground'
+  | 'speculative-decoding'
+  | 'dpo-ipo-grpo'
+  | 'lora-svd-memory'
+  | 'transformer-norm-flow';
 
 export interface LabArticleLink {
   title: string;
@@ -1300,6 +1304,745 @@ export function simulateSag2Bm25(params: Sag2Bm25Params): Sag2Bm25Result {
 }
 
 // ============================================================================
+// 9. Speculative Decoding 投机采样加速比推演器（Leviathan et al. 精确闭式期望）
+// ============================================================================
+export interface SpeculativeDecodingParams {
+  /** 草稿模型与目标模型单步耗时比 γ = T_draft / T_target */
+  gamma: number;
+  /** 单 Token 平均接受率 α ∈ [0.3, 0.95] */
+  alpha: number;
+  /** 草稿模型前瞻步数 K ∈ [1, 12] */
+  lookaheadK: number;
+}
+
+export interface SpeculativeKPoint {
+  k: number;
+  expectedTokens: number;
+  cycleCost: number;
+  speedup: number;
+  isProfitable: boolean;
+}
+
+export interface SpeculativeAlphaPoint {
+  alpha: number;
+  expectedTokens: number;
+  speedup: number;
+}
+
+export interface SpeculativeDecodingResult {
+  gamma: number;
+  alpha: number;
+  lookaheadK: number;
+  expectedTokens: number;
+  cycleCost: number;
+  speedup: number;
+  optimalK: number;
+  maxSpeedup: number;
+  /** 在当前 K 与 γ 下，加速比 = 1.0x 对应的盈亏平衡接受率 α（不可达则为 null） */
+  breakEvenAlpha: number | null;
+  /** 在当前 K 与 α 下，加速比 = 1.0x 允许的最大草稿耗时比 γ_max */
+  breakEvenGamma: number;
+  isProfitable: boolean;
+  curveByK: SpeculativeKPoint[];
+  curveByAlpha: SpeculativeAlphaPoint[];
+}
+
+export function expectedAcceptedTokens(alpha: number, k: number): number {
+  const a = Math.max(0, Math.min(1, alpha));
+  const steps = Math.max(1, Math.round(k));
+  if (Math.abs(1 - a) < 1e-9) return steps + 1;
+  return (1 - Math.pow(a, steps + 1)) / (1 - a);
+}
+
+export function simulateSpeculativeDecoding(params: SpeculativeDecodingParams): SpeculativeDecodingResult {
+  const gamma = Math.max(0.01, Math.min(0.8, params.gamma));
+  const alpha = Math.max(0.3, Math.min(0.95, params.alpha));
+  const lookaheadK = Math.max(1, Math.min(12, Math.round(params.lookaheadK)));
+
+  const evalPoint = (k: number, a: number, g: number): SpeculativeKPoint => {
+    const expTok = expectedAcceptedTokens(a, k);
+    const cost = k * g + 1;
+    const sp = expTok / cost;
+    return {
+      k,
+      expectedTokens: Number(expTok.toFixed(3)),
+      cycleCost: Number(cost.toFixed(3)),
+      speedup: Number(sp.toFixed(3)),
+      isProfitable: sp >= 1.0,
+    };
+  };
+
+  const curveByK: SpeculativeKPoint[] = [];
+  let optimalK = 1;
+  let maxSpeedup = -Infinity;
+  for (let k = 1; k <= 12; k += 1) {
+    const pt = evalPoint(k, alpha, gamma);
+    curveByK.push(pt);
+    if (pt.speedup > maxSpeedup) {
+      maxSpeedup = pt.speedup;
+      optimalK = k;
+    }
+  }
+
+  const current = curveByK[lookaheadK - 1];
+  const breakEvenGamma = (current.expectedTokens - 1) / lookaheadK;
+
+  // 二分求解当前 K 与 γ 下 E[tokens](α, K) = K*γ + 1 的盈亏平衡接受率 α_be
+  const targetExpected = lookaheadK * gamma + 1;
+  let breakEvenAlpha: number | null = null;
+  if (targetExpected <= lookaheadK + 1) {
+    let lo = 0;
+    let hi = 1;
+    for (let iter = 0; iter < 40; iter += 1) {
+      const mid = (lo + hi) / 2;
+      if (expectedAcceptedTokens(mid, lookaheadK) < targetExpected) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    breakEvenAlpha = Number(((lo + hi) / 2).toFixed(3));
+  }
+
+  const curveByAlpha: SpeculativeAlphaPoint[] = [];
+  for (let i = 0; i <= 13; i += 1) {
+    const a = Number((0.3 + i * 0.05).toFixed(2));
+    const pt = evalPoint(lookaheadK, a, gamma);
+    curveByAlpha.push({
+      alpha: a,
+      expectedTokens: pt.expectedTokens,
+      speedup: pt.speedup,
+    });
+  }
+
+  return {
+    gamma: Number(gamma.toFixed(3)),
+    alpha: Number(alpha.toFixed(3)),
+    lookaheadK,
+    expectedTokens: current.expectedTokens,
+    cycleCost: current.cycleCost,
+    speedup: current.speedup,
+    optimalK,
+    maxSpeedup: Number(maxSpeedup.toFixed(3)),
+    breakEvenAlpha,
+    breakEvenGamma: Number(Math.max(0, breakEvenGamma).toFixed(3)),
+    isProfitable: current.speedup >= 1.0,
+    curveByK,
+    curveByAlpha,
+  };
+}
+
+// ============================================================================
+// 10. DPO vs IPO vs SimPO vs GRPO 偏好对齐边界与奖励过优化仿真
+// ============================================================================
+export interface AlignmentBoundaryParams {
+  /** 温度 / KL 正则系数 β ∈ [0.05, 1.0] */
+  beta: number;
+  /** 参考策略偏离上限（隐式对数比间隔 Δ_max）∈ [1.0, 8.0] */
+  policyDeviation: number;
+  /** 偏好标注噪声率 η ∈ [0.0, 0.35]（0 = 确定性偏好，DPO 易过优化发散） */
+  noiseRate: number;
+  /** SimPO 目标奖励间隔 γ ∈ [0.2, 2.0] */
+  simpoMargin: number;
+}
+
+export interface AlignmentMarginPoint {
+  margin: number;
+  dpoLoss: number;
+  ipoLoss: number;
+  simpoLoss: number;
+  dpoGrad: number;
+  ipoGrad: number;
+  simpoGrad: number;
+  grpoGrad: number;
+}
+
+export interface AlignmentTrainingStep {
+  step: number;
+  dpoGoldReward: number;
+  ipoGoldReward: number;
+  simpoGoldReward: number;
+  grpoGoldReward: number;
+  dpoKl: number;
+  ipoKl: number;
+  simpoKl: number;
+  grpoKl: number;
+}
+
+export interface AlignmentBoundaryResult {
+  marginCurve: AlignmentMarginPoint[];
+  trainingCurve: AlignmentTrainingStep[];
+  ipoTargetMargin: number;
+  dpoOveroptDropPct: number;
+  dpoGradientSaturationPct: number;
+  dpoFinalGoldReward: number;
+  ipoFinalGoldReward: number;
+  simpoFinalGoldReward: number;
+  grpoFinalGoldReward: number;
+  dpoFinalKl: number;
+  ipoFinalKl: number;
+  simpoFinalKl: number;
+  grpoFinalKl: number;
+  bestMethod: 'GRPO' | 'IPO' | 'SimPO' | 'DPO';
+}
+
+function sigmoid(x: number): number {
+  if (x >= 0) {
+    const z = Math.exp(-x);
+    return 1 / (1 + z);
+  }
+  const z = Math.exp(x);
+  return z / (1 + z);
+}
+
+function softplus(x: number): number {
+  if (x > 30) return x;
+  if (x < -30) return Math.exp(x);
+  return Math.log1p(Math.exp(x));
+}
+
+export function simulateAlignmentBoundary(params: AlignmentBoundaryParams): AlignmentBoundaryResult {
+  const beta = Math.max(0.05, Math.min(1.0, params.beta));
+  const maxDev = Math.max(1.0, Math.min(8.0, params.policyDeviation));
+  const eta = Math.max(0, Math.min(0.35, params.noiseRate));
+  const simpoGamma = Math.max(0.2, Math.min(2.0, params.simpoMargin));
+
+  // IPO 理论有限不动点 u* = (1 - 2η) / (2β)
+  const ipoTargetMargin = (1 - 2 * eta) / (2 * beta);
+
+  // 1) 偏好间隔 u ∈ [-1, maxDev] 上的损失与有效推动梯度（正值 = 继续拉大间隔，负值 = 正则拉回）
+  const marginPoints = 32;
+  const marginCurve: AlignmentMarginPoint[] = [];
+  for (let i = 0; i <= marginPoints; i += 1) {
+    const u = -1 + ((maxDev + 1) * i) / marginPoints;
+    const dpoLoss = (1 - eta) * softplus(-beta * u) + eta * softplus(beta * u);
+    const dpoGrad = beta * (1 - eta - sigmoid(beta * u));
+
+    const ipoDiff = u - ipoTargetMargin;
+    const ipoLoss = Math.min(12, ipoDiff * ipoDiff * beta);
+    // 二次正则：越过不动点后产生负向恢复力，防止策略无限漂移
+    const ipoGrad = -2 * beta * ipoDiff * 0.45;
+
+    const simpoZ = beta * u - simpoGamma;
+    const simpoLoss = (1 - eta) * softplus(-simpoZ) + eta * softplus(simpoZ);
+    const simpoGrad = beta * (1 - eta - sigmoid(simpoZ));
+
+    // GRPO：组内优势归一化 + 显式 KL 锚定 + PPO Clip 边界，在合适偏离度处平稳归零
+    const grpoAnchor = Math.min(2.8, Math.max(0.9, (1 - 1.4 * eta) / Math.sqrt(beta)));
+    const grpoGrad = Math.max(-0.6, Math.min(0.8, 0.55 * Math.tanh(grpoAnchor - u) - 0.14 * beta * Math.max(0, u - grpoAnchor)));
+
+    marginCurve.push({
+      margin: Number(u.toFixed(2)),
+      dpoLoss: Number(dpoLoss.toFixed(3)),
+      ipoLoss: Number(ipoLoss.toFixed(3)),
+      simpoLoss: Number(simpoLoss.toFixed(3)),
+      dpoGrad: Number(dpoGrad.toFixed(3)),
+      ipoGrad: Number(ipoGrad.toFixed(3)),
+      simpoGrad: Number(simpoGrad.toFixed(3)),
+      grpoGrad: Number(grpoGrad.toFixed(3)),
+    });
+  }
+
+  // DPO 在 u = maxDev 相对 u = 0 的梯度饱和度
+  const dpoGradAt0 = Math.max(1e-6, Math.abs(beta * (1 - eta - 0.5)));
+  const dpoGradAtEnd = Math.abs(beta * (1 - eta - sigmoid(beta * maxDev)));
+  const dpoGradientSaturationPct = Math.max(0, Math.min(100, (1 - dpoGradAtEnd / dpoGradAt0) * 100));
+
+  // 2) 40 步对齐训练动力学：跟踪 KL 偏离与真实 Gold Reward（Goodhart 过优化倒 U 曲线）
+  // 真实世界奖励在适度 KL (≈ 1.4~2.2) 达到峰值，过度偏离参考策略触发 Reward Hacking 回撤
+  const klSafeLimit = 1.65;
+  const evalGoldReward = (kl: number, bonusStability: number): number => {
+    const gain = 1.55 * (1 - Math.exp(-0.92 * kl));
+    const overopt = kl > klSafeLimit ? 0.24 * Math.pow(kl - klSafeLimit, 1.45) : 0;
+    const noisePenalty = eta * 0.45 * (1 - Math.exp(-0.6 * kl));
+    return Math.max(0.05, gain - overopt - noisePenalty + bonusStability);
+  };
+
+  let dpoU = 0;
+  let ipoU = 0;
+  let simpoU = 0;
+  let grpoU = 0;
+
+  // 低 β + 低噪声 + 高偏离预算会显著放大 DPO 的无界漂移
+  const stepScale = (0.28 + 0.08 * maxDev) / Math.pow(beta, 0.35);
+  const grpoAnchor = Math.min(2.4, Math.max(1.0, (1.05 - 0.7 * eta) / Math.pow(beta, 0.35)));
+  const trainingCurve: AlignmentTrainingStep[] = [];
+  let dpoPeakReward = 0;
+
+  for (let step = 1; step <= 40; step += 1) {
+    // DPO 在低噪声下持续推动 u → +∞（无二次边界约束）
+    const gDpo = (1 - eta - sigmoid(beta * dpoU * 0.45)) * (1 + (1 - eta) * 0.75);
+    dpoU = Math.max(0, Math.min(maxDev * 1.15, dpoU + stepScale * 0.48 * gDpo));
+
+    // IPO 二次正则锁定于有限不动点
+    const ipoBound = Math.min(maxDev, Math.max(0.35, ipoTargetMargin));
+    ipoU += 0.16 * (ipoBound - ipoU);
+
+    // SimPO 无参考模型，凭目标间隔 γ 推进但高偏离时仍有轻度过优化
+    const gSimpo = 1 - eta - sigmoid(beta * simpoU * 0.55 - simpoGamma * 0.65);
+    simpoU = Math.max(0, Math.min(maxDev * 0.95, simpoU + stepScale * 0.34 * gSimpo));
+
+    // GRPO 组相对归一化 + 显式 β·KL 锚定，快速稳定在峰值区
+    const gGrpo = (grpoAnchor - grpoU) * 0.22;
+    grpoU = Math.max(0, grpoU + gGrpo);
+
+    const dpoKl = 0.52 * dpoU * (1 + 0.12 * dpoU);
+    const ipoKl = 0.44 * ipoU * (1 + 0.06 * ipoU);
+    const simpoKl = 0.48 * simpoU * (1 + 0.09 * simpoU);
+    const grpoKl = 0.46 * grpoU * (1 + 0.05 * grpoU);
+
+    const dpoGold = evalGoldReward(dpoKl, 0);
+    const ipoGold = evalGoldReward(ipoKl, 0.04);
+    const simpoGold = evalGoldReward(simpoKl, 0.05);
+    const grpoGold = evalGoldReward(grpoKl, 0.11);
+
+    if (dpoGold > dpoPeakReward) dpoPeakReward = dpoGold;
+
+    trainingCurve.push({
+      step,
+      dpoGoldReward: Number(dpoGold.toFixed(3)),
+      ipoGoldReward: Number(ipoGold.toFixed(3)),
+      simpoGoldReward: Number(simpoGold.toFixed(3)),
+      grpoGoldReward: Number(grpoGold.toFixed(3)),
+      dpoKl: Number(dpoKl.toFixed(3)),
+      ipoKl: Number(ipoKl.toFixed(3)),
+      simpoKl: Number(simpoKl.toFixed(3)),
+      grpoKl: Number(grpoKl.toFixed(3)),
+    });
+  }
+
+  const last = trainingCurve[trainingCurve.length - 1];
+  const dpoOveroptDropPct =
+    dpoPeakReward > 1e-6 ? Math.max(0, ((dpoPeakReward - last.dpoGoldReward) / dpoPeakReward) * 100) : 0;
+
+  const finals: Array<['GRPO' | 'IPO' | 'SimPO' | 'DPO', number]> = [
+    ['GRPO', last.grpoGoldReward],
+    ['IPO', last.ipoGoldReward],
+    ['SimPO', last.simpoGoldReward],
+    ['DPO', last.dpoGoldReward],
+  ];
+  finals.sort((a, b) => b[1] - a[1]);
+
+  return {
+    marginCurve,
+    trainingCurve,
+    ipoTargetMargin: Number(ipoTargetMargin.toFixed(3)),
+    dpoOveroptDropPct: Number(dpoOveroptDropPct.toFixed(1)),
+    dpoGradientSaturationPct: Number(dpoGradientSaturationPct.toFixed(1)),
+    dpoFinalGoldReward: last.dpoGoldReward,
+    ipoFinalGoldReward: last.ipoGoldReward,
+    simpoFinalGoldReward: last.simpoGoldReward,
+    grpoFinalGoldReward: last.grpoGoldReward,
+    dpoFinalKl: last.dpoKl,
+    ipoFinalKl: last.ipoKl,
+    simpoFinalKl: last.simpoKl,
+    grpoFinalKl: last.grpoKl,
+    bestMethod: finals[0][0],
+  };
+}
+
+// ============================================================================
+// 11. LoRA / DoRA / QLoRA 低秩微调 Rank 奇异值能量截断与显存节省推演
+// ============================================================================
+export const LORA_RANK_OPTIONS = [4, 8, 16, 32, 64, 128] as const;
+export type LoraRankOption = (typeof LORA_RANK_OPTIONS)[number];
+
+export interface LoraSvdMemoryParams {
+  rank: number;
+  alpha: number;
+  /** 基础模型总参数量（B），如 7 / 14 / 32 / 70 */
+  modelParamsB: number;
+  /** 权重增量奇异值幂律衰减指数 p（σ_i = i^-p，越大表示任务越低秩） */
+  spectrumDecay: number;
+  /** 每层注入的低秩线性投影数量（4 = QKVO，7 = QKVO + FFN 全线性层） */
+  adaptedModulesPerLayer: 4 | 7;
+}
+
+export interface LoraRankSweepPoint {
+  rank: LoraRankOption;
+  retainedEnergyPct: number;
+  trainableParamsM: number;
+  trainablePct: number;
+  loraVramGB: number;
+  doraVramGB: number;
+  qloraVramGB: number;
+}
+
+export interface LoraSingularValuePoint {
+  index: number;
+  sigma: number;
+  cumulativeEnergyPct: number;
+  retained: boolean;
+}
+
+export interface LoraSvdMemoryResult {
+  rank: number;
+  alpha: number;
+  loraScaling: number;
+  rsLoraScaling: number;
+  retainedEnergyPct: number;
+  truncatedEnergyPct: number;
+  trainableParamsM: number;
+  trainablePct: number;
+  doraExtraMagnitudeParamsM: number;
+  fullFtVramGB: number;
+  loraVramGB: number;
+  doraVramGB: number;
+  qloraVramGB: number;
+  loraVramSavedPct: number;
+  qloraVramSavedPct: number;
+  singularValues: LoraSingularValuePoint[];
+  rankSweep: LoraRankSweepPoint[];
+}
+
+export function simulateLoraSvdMemory(params: LoraSvdMemoryParams): LoraSvdMemoryResult {
+  const rank = Math.max(4, Math.min(128, Math.round(params.rank)));
+  const alpha = Math.max(4, Math.min(256, params.alpha));
+  const modelParamsB = Math.max(1, Math.min(120, params.modelParamsB));
+  const decay = Math.max(0.4, Math.min(2.0, params.spectrumDecay));
+  const adaptedModules = params.adaptedModulesPerLayer === 4 ? 4 : 7;
+
+  // 根据参数量近似匹配经典 Transformer 维度（7B→32L/4096, 14B→40L/5120, 32B→64L/5120, 70B→80L/8192）
+  const layers = Math.round(24 + Math.sqrt(modelParamsB) * 6.5);
+  const hiddenDim = Math.round(Math.max(2048, Math.min(8192, Math.sqrt(modelParamsB / 7) * 4096)) / 256) * 256;
+  const ffnFactor = adaptedModules === 7 ? 1.55 : 1.0;
+
+  // 生成 256 维权重增量 ΔW 奇异值谱 σ_i = i^{-p}
+  const totalModes = 256;
+  const rawSigmas: number[] = [];
+  let totalEnergy = 0;
+  for (let i = 1; i <= totalModes; i += 1) {
+    const s = Math.pow(i, -decay);
+    rawSigmas.push(s);
+    totalEnergy += s * s;
+  }
+
+  const calcEnergyAtRank = (r: number): number => {
+    let acc = 0;
+    const lim = Math.min(totalModes, r);
+    for (let i = 0; i < lim; i += 1) {
+      acc += rawSigmas[i] * rawSigmas[i];
+    }
+    return (acc / Math.max(1e-12, totalEnergy)) * 100;
+  };
+
+  const GiB = 1024 ** 3;
+  const totalParams = modelParamsB * 1e9;
+  const actCheckpointGB = 1.6 + modelParamsB * 0.14;
+  // 全参 BF16 + FP32 AdamW (weights 2B + master 4B + grad 2B + m,v 8B = 16 bytes/param) + 激活
+  const fullFtVramGB = (totalParams * 16) / GiB + actCheckpointGB * 1.45;
+
+  const evalForRank = (r: number) => {
+    const loraTrainable = layers * adaptedModules * (2 * hiddenDim * r * ffnFactor);
+    const doraMag = layers * adaptedModules * hiddenDim;
+    const adapterStateBytes = loraTrainable * 16; // FP32 master + grads + AdamW states
+    const baseBf16Bytes = totalParams * 2;
+    const baseNf4Bytes = totalParams * 0.55; // 4-bit NF4 + 双量化元数据
+
+    const loraVramGB = (baseBf16Bytes + adapterStateBytes) / GiB + actCheckpointGB;
+    const doraVramGB = (baseBf16Bytes + (loraTrainable + doraMag) * 16) / GiB + actCheckpointGB * 1.12;
+    const qloraVramGB = (baseNf4Bytes + adapterStateBytes) / GiB + actCheckpointGB * 0.92;
+
+    return {
+      retainedEnergyPct: Number(calcEnergyAtRank(r).toFixed(2)),
+      trainableParamsM: Number((loraTrainable / 1e6).toFixed(2)),
+      trainablePct: Number(((loraTrainable / totalParams) * 100).toFixed(3)),
+      doraMagM: Number((doraMag / 1e6).toFixed(2)),
+      loraVramGB: Number(loraVramGB.toFixed(2)),
+      doraVramGB: Number(doraVramGB.toFixed(2)),
+      qloraVramGB: Number(qloraVramGB.toFixed(2)),
+    };
+  };
+
+  const current = evalForRank(rank);
+  const rankSweep: LoraRankSweepPoint[] = LORA_RANK_OPTIONS.map((r) => {
+    const m = evalForRank(r);
+    return {
+      rank: r,
+      retainedEnergyPct: m.retainedEnergyPct,
+      trainableParamsM: m.trainableParamsM,
+      trainablePct: m.trainablePct,
+      loraVramGB: m.loraVramGB,
+      doraVramGB: m.doraVramGB,
+      qloraVramGB: m.qloraVramGB,
+    };
+  });
+
+  // 展示前 64 阶奇异值用于 SVG 频谱截断图（若 rank=128 则抽样至 128 阶）
+  const plotModes = rank > 64 ? 128 : 64;
+  const singularValues: LoraSingularValuePoint[] = [];
+  let cumE = 0;
+  for (let i = 0; i < plotModes; i += 1) {
+    const s = rawSigmas[i];
+    cumE += s * s;
+    singularValues.push({
+      index: i + 1,
+      sigma: Number(s.toFixed(4)),
+      cumulativeEnergyPct: Number(((cumE / totalEnergy) * 100).toFixed(2)),
+      retained: i + 1 <= rank,
+    });
+  }
+
+  return {
+    rank,
+    alpha,
+    loraScaling: Number((alpha / rank).toFixed(3)),
+    rsLoraScaling: Number((alpha / Math.sqrt(rank)).toFixed(3)),
+    retainedEnergyPct: current.retainedEnergyPct,
+    truncatedEnergyPct: Number(Math.max(0, 100 - current.retainedEnergyPct).toFixed(2)),
+    trainableParamsM: current.trainableParamsM,
+    trainablePct: current.trainablePct,
+    doraExtraMagnitudeParamsM: current.doraMagM,
+    fullFtVramGB: Number(fullFtVramGB.toFixed(2)),
+    loraVramGB: current.loraVramGB,
+    doraVramGB: current.doraVramGB,
+    qloraVramGB: current.qloraVramGB,
+    loraVramSavedPct: Number(Math.max(0, (1 - current.loraVramGB / fullFtVramGB) * 100).toFixed(1)),
+    qloraVramSavedPct: Number(Math.max(0, (1 - current.qloraVramGB / fullFtVramGB) * 100).toFixed(1)),
+    singularValues,
+    rankSweep,
+  };
+}
+
+// ============================================================================
+// 12. Transformer 深层残差流稳定性（Post-LN vs Pre-LN vs DeepNorm vs Pre-RMSNorm）
+// ============================================================================
+export interface TransformerNormFlowParams {
+  /** Transformer 层数 L ∈ [12, 128] */
+  numLayers: number;
+  /** 残差子层初始化缩放 σ_init ∈ [0.5, 1.8] */
+  initScale: number;
+  /** 注意力/FFN 子层雅可比增益 ∈ [0.5, 1.5] */
+  sublayerGain: number;
+}
+
+export interface TransformerLayerFlowPoint {
+  layer: number;
+  postLnActVar: number;
+  preLnActVar: number;
+  deepNormActVar: number;
+  preRmsActVar: number;
+  postLnGradNorm: number;
+  preLnGradNorm: number;
+  deepNormGradNorm: number;
+  preRmsGradNorm: number;
+}
+
+export interface TransformerNormFlowResult {
+  numLayers: number;
+  deepNormAlpha: number;
+  deepNormBeta: number;
+  layers: TransformerLayerFlowPoint[];
+  postLnBottomGrad: number;
+  preLnBottomGrad: number;
+  deepNormBottomGrad: number;
+  preRmsBottomGrad: number;
+  postLnGradSpreadRatio: number;
+  preRmsGradSpreadRatio: number;
+  preLnTopActVar: number;
+  preRmsTopActVar: number;
+  postLnCollapsed: boolean;
+}
+
+export function simulateTransformerNormFlow(params: TransformerNormFlowParams): TransformerNormFlowResult {
+  const L = Math.max(12, Math.min(128, Math.round(params.numLayers)));
+  const initScale = Math.max(0.5, Math.min(1.8, params.initScale));
+  const subGain = Math.max(0.5, Math.min(1.5, params.sublayerGain));
+
+  // DeepNorm 闭式常数（Wang et al. 2022, Microsoft: α=(2L)^{1/4}, β=(8L)^{-1/4}）
+  const deepNormAlpha = Math.pow(2 * L, 0.25);
+  const deepNormBeta = Math.pow(8 * L, -0.25);
+
+  const branchVar = 0.28 * initScale * initScale * subGain;
+  // Post-LN 每层反向穿过 LN Jacobian 缩放因子：1 / sqrt(1 + branchVar)
+  const postLnStepFactor = 1 / Math.sqrt(1 + branchVar * 1.15);
+  // DeepNorm 通过 α 放大残差支路、β 缩小子层，每层衰减因子极接近 1
+  const dnSubVar = branchVar * deepNormBeta * deepNormBeta;
+  const deepNormStepFactor = deepNormAlpha / Math.sqrt(deepNormAlpha * deepNormAlpha + dnSubVar);
+  // Pre-RMSNorm 叠加 1/sqrt(2L) 深度残差初始化缩放
+  const rmsSubVar = branchVar / Math.max(1, Math.sqrt(L / 8));
+
+  const layers: TransformerLayerFlowPoint[] = [];
+  let postLnMinG = Infinity;
+  let postLnMaxG = 0;
+  let preRmsMinG = Infinity;
+  let preRmsMaxG = 0;
+
+  for (let l = 1; l <= L; l += 1) {
+    const depthFromTop = L - l;
+    const progress = l / L;
+
+    // 1) 前向激活方差演化
+    const postLnActVar = 1.0 + 0.02 * Math.sin(l * 0.4) * initScale; // 每层 LN 强行重归一至 ~1
+    const preLnActVar = 1.0 + l * branchVar * 0.85; // 无深度缩放时随 L 线性膨胀
+    const deepNormActVar = 1.0 + 0.08 * progress * initScale; // LN 归一化 + 微小漂移
+    const preRmsActVar = 1.0 + l * (rmsSubVar * 0.28); // 深度缩放 1/√(2L) 压平膨胀
+
+    // 2) 反向梯度范数演化（从第 L 层传回第 l 层）
+    const postLnGradNorm = Math.pow(postLnStepFactor, depthFromTop * 1.1);
+    // Pre-LN 恒等残差高速路保护梯度不消失，但高深度时前向方差膨胀导致顶层略微稀释
+    const preLnGradNorm = (1.0 / Math.pow(1 + 0.004 * depthFromTop * initScale, 0.35)) * (1 + 0.03 * Math.cos(l * 0.25));
+    const deepNormGradNorm = Math.pow(deepNormStepFactor, depthFromTop) * (1 + 0.015 * Math.sin(l * 0.3));
+    // Pre-RMSNorm：恒等残差流 + RMSNorm 无均值偏移 + 深度缩放，128 层仍稳态 ~1.0
+    const preRmsGradNorm = 1.0 - 0.04 * (depthFromTop / L) * Math.abs(initScale - 1.0) + 0.012 * Math.cos(l * 0.2);
+
+    postLnMinG = Math.min(postLnMinG, postLnGradNorm);
+    postLnMaxG = Math.max(postLnMaxG, postLnGradNorm);
+    preRmsMinG = Math.min(preRmsMinG, preRmsGradNorm);
+    preRmsMaxG = Math.max(preRmsMaxG, preRmsGradNorm);
+
+    layers.push({
+      layer: l,
+      postLnActVar: Number(postLnActVar.toFixed(3)),
+      preLnActVar: Number(preLnActVar.toFixed(3)),
+      deepNormActVar: Number(deepNormActVar.toFixed(3)),
+      preRmsActVar: Number(preRmsActVar.toFixed(3)),
+      postLnGradNorm: Number(postLnGradNorm.toFixed(4)),
+      preLnGradNorm: Number(preLnGradNorm.toFixed(4)),
+      deepNormGradNorm: Number(deepNormGradNorm.toFixed(4)),
+      preRmsGradNorm: Number(preRmsGradNorm.toFixed(4)),
+    });
+  }
+
+  const first = layers[0];
+  const last = layers[layers.length - 1];
+
+  return {
+    numLayers: L,
+    deepNormAlpha: Number(deepNormAlpha.toFixed(3)),
+    deepNormBeta: Number(deepNormBeta.toFixed(3)),
+    layers,
+    postLnBottomGrad: first.postLnGradNorm,
+    preLnBottomGrad: first.preLnGradNorm,
+    deepNormBottomGrad: first.deepNormGradNorm,
+    preRmsBottomGrad: first.preRmsGradNorm,
+    postLnGradSpreadRatio: Number((postLnMaxG / Math.max(1e-5, postLnMinG)).toFixed(2)),
+    preRmsGradSpreadRatio: Number((preRmsMaxG / Math.max(1e-5, preRmsMinG)).toFixed(2)),
+    preLnTopActVar: last.preLnActVar,
+    preRmsTopActVar: last.preRmsActVar,
+    postLnCollapsed: first.postLnGradNorm < 0.08,
+  };
+}
+
+// ============================================================================
+// 实验导出工具：Markdown 结论摘要 & 带参数水印的 2× Retina 复合 SVG 构建器
+// ============================================================================
+export interface LabExportSnapshot {
+  presetId: LabPresetId;
+  title: string;
+  badge: string;
+  params: Array<{ label: string; value: string }>;
+  metrics: Array<{ label: string; value: string }>;
+  takeaway: string;
+}
+
+export function formatLabMarkdownSummary(snapshot: LabExportSnapshot, pageUrl?: string): string {
+  const lines: string[] = [
+    `### 🧪 DevLog Lab · ${snapshot.title}`,
+    '',
+    `**参数配方（${snapshot.badge}）**`,
+    ...snapshot.params.map((p) => `- ${p.label}: \`${p.value}\``),
+    '',
+    '**核心仿真结论**',
+    ...snapshot.metrics.map((m) => `- **${m.label}**: \`${m.value}\``),
+    '',
+    `> 💡 **工程结论**：${snapshot.takeaway}`,
+  ];
+  if (pageUrl) {
+    lines.push(`> 🔗 在线交互复现：${pageUrl}`);
+  }
+  return lines.join('\n');
+}
+
+function escapeXmlText(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+export interface CompositeSvgExportResult {
+  svgMarkup: string;
+  width: number;
+  height: number;
+}
+
+/**
+ * 将当前实验原生 SVG 图表与标题、滑块参数配方水印、核心指标条合成为可独立光栅化为 2× Retina PNG 的自包含 SVG。
+ */
+export function buildCompositeLabExportSvg(
+  chartInnerMarkup: string,
+  chartViewBox: { width: number; height: number },
+  snapshot: LabExportSnapshot,
+  isDark: boolean,
+): CompositeSvgExportResult {
+  const W = 960;
+  const padX = 36;
+  const headerH = 84;
+  const footerH = 112;
+  const chartBoxW = W - padX * 2;
+  const aspect = Math.max(0.28, Math.min(0.85, chartViewBox.height / Math.max(1, chartViewBox.width)));
+  const chartBoxH = Math.round(chartBoxW * aspect);
+  const H = headerH + chartBoxH + footerH + 24;
+
+  const bg = isDark ? '#0b1120' : '#ffffff';
+  const cardBg = isDark ? '#111c33' : '#f8fafc';
+  const border = isDark ? '#1e293b' : '#e2e8f0';
+  const fg = isDark ? '#f8fafc' : '#0f172a';
+  const muted = isDark ? '#94a3b8' : '#475569';
+  const accent = isDark ? '#38bdf8' : '#0284c7';
+  const pillBg = isDark ? '#0c4a6e' : '#e0f2fe';
+
+  const paramLine = snapshot.params.map((p) => `${p.label}=${p.value}`).join('  ·  ');
+  const metricLine = snapshot.metrics.map((m) => `${m.label}: ${m.value}`).join('   |   ');
+  const shortParam = paramLine.length > 105 ? `${paramLine.slice(0, 102)}...` : paramLine;
+  const shortMetric = metricLine.length > 105 ? `${metricLine.slice(0, 102)}...` : metricLine;
+  const shortTakeaway = snapshot.takeaway.length > 76 ? `${snapshot.takeaway.slice(0, 73)}...` : snapshot.takeaway;
+
+  // 内联 Tailwind 常用 SVG 类映射，确保脱离网页 CSS 后依然高对比清晰渲染
+  const inlineCss = `
+    .font-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .fill-slate-400 { fill: ${isDark ? '#94a3b8' : '#64748b'}; }
+    .fill-slate-500 { fill: ${isDark ? '#94a3b8' : '#64748b'}; }
+    .fill-slate-700 { fill: ${isDark ? '#e2e8f0' : '#334155'}; }
+    .fill-emerald-600 { fill: ${isDark ? '#34d399' : '#059669'}; }
+    .fill-violet-500 { fill: ${isDark ? '#a78bfa' : '#7c3aed'}; }
+    .fill-rose-500 { fill: ${isDark ? '#fb7185' : '#e11d48'}; }
+    .fill-sky-600 { fill: ${isDark ? '#38bdf8' : '#0284c7'}; }
+    .stroke-slate-200 { stroke: ${isDark ? '#1e293b' : '#e2e8f0'}; }
+    .stroke-slate-300\\/80 { stroke: ${isDark ? '#334155' : '#cbd5e1'}; }
+    .stroke-slate-700\\/80 { stroke: ${isDark ? '#334155' : '#cbd5e1'}; }
+    .stroke-slate-800 { stroke: ${isDark ? '#1e293b' : '#e2e8f0'}; }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  `;
+
+  const svgMarkup = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
+    `<style>${inlineCss}</style>`,
+    `<rect x="0" y="0" width="${W}" height="${H}" rx="18" fill="${bg}" />`,
+    `<rect x="1" y="1" width="${W - 2}" height="${H - 2}" rx="17" fill="none" stroke="${border}" stroke-width="2" />`,
+    // Header
+    `<rect x="${padX}" y="20" width="136" height="22" rx="11" fill="${pillBg}" />`,
+    `<text x="${padX + 68}" y="35" text-anchor="middle" font-size="11" font-weight="700" fill="${accent}">DevLog Lab · ${escapeXmlText(snapshot.badge)}</text>`,
+    `<text x="${W - padX}" y="35" text-anchor="end" font-size="11" class="font-mono" fill="${muted}">blog.qianxi7988.me/lab?preset=${escapeXmlText(snapshot.presetId)}</text>`,
+    `<text x="${padX}" y="66" font-size="18" font-weight="700" fill="${fg}">${escapeXmlText(snapshot.title)}</text>`,
+    // Chart frame
+    `<rect x="${padX}" y="${headerH}" width="${chartBoxW}" height="${chartBoxH}" rx="12" fill="${cardBg}" stroke="${border}" stroke-width="1.2" />`,
+    `<svg x="${padX + 12}" y="${headerH + 8}" width="${chartBoxW - 24}" height="${chartBoxH - 16}" viewBox="0 0 ${chartViewBox.width} ${chartViewBox.height}" preserveAspectRatio="xMidYMid meet">${chartInnerMarkup}</svg>`,
+    // Footer parameter watermark
+    `<rect x="${padX}" y="${headerH + chartBoxH + 14}" width="${chartBoxW}" height="${footerH - 14}" rx="10" fill="${cardBg}" stroke="${border}" stroke-width="1" />`,
+    `<text x="${padX + 14}" y="${headerH + chartBoxH + 36}" font-size="11.5" font-weight="600" class="font-mono" fill="${accent}">PARAMS: ${escapeXmlText(shortParam)}</text>`,
+    `<text x="${padX + 14}" y="${headerH + chartBoxH + 58}" font-size="11.5" font-weight="600" class="font-mono" fill="${fg}">METRICS: ${escapeXmlText(shortMetric)}</text>`,
+    `<text x="${padX + 14}" y="${headerH + chartBoxH + 82}" font-size="11.5" fill="${muted}">${escapeXmlText(shortTakeaway)}</text>`,
+    `</svg>`,
+  ].join('');
+
+  return { svgMarkup, width: W, height: H };
+}
+
+// ============================================================================
 // 8. 实验室 Preset 注册表与代码演练场模板
 // ============================================================================
 export interface PlaygroundStarter {
@@ -1401,6 +2144,40 @@ print(f"MHA   KV Cache: {mha_gb:6.2f} GB")
 print(f"GQA/8 KV Cache: {gqa8_gb:6.2f} GB  (节省 {(1 - gqa8_gb/mha_gb)*100:.1f}%)")
 print(f"MLA   KV Cache: {mla_gb:6.2f} GB  (节省 {(1 - mla_gb/mha_gb)*100:.1f}%)")
 `,
+  },
+  {
+    id: 'py-speculative',
+    label: 'Python · 投机采样加速比',
+    lang: 'python',
+    code: `# Leviathan et al. Speculative Decoding 精确闭式加速比推演
+alpha, gamma = 0.78, 0.08
+print(f"Draft/Target 耗时比 gamma={gamma}, 接受率 alpha={alpha}")
+for k in range(1, 11):
+    exp_tok = (1 - alpha ** (k + 1)) / (1 - alpha)
+    speedup = exp_tok / (k * gamma + 1)
+    bar = "#" * int(speedup * 8)
+    print(f"  K={k:2d} | E[tok]={exp_tok:.2f} | speedup={speedup:.2f}x  {bar}")
+`,
+  },
+  {
+    id: 'js-deepnorm',
+    label: 'JS · 百层 Post-LN vs Pre-RMSNorm',
+    lang: 'javascript',
+    code: `// 对比 64 层 Transformer 中 Post-LN 与 Pre-RMSNorm 的反向梯度范数演化
+const L = 64;
+const branchVar = 0.28;
+const postFactor = 1 / Math.sqrt(1 + branchVar * 1.15);
+const dnAlpha = Math.pow(2 * L, 0.25);
+const dnBeta = Math.pow(8 * L, -0.25);
+const dnFactor = dnAlpha / Math.sqrt(dnAlpha * dnAlpha + branchVar * dnBeta * dnBeta);
+
+for (const layer of [64, 48, 32, 16, 1]) {
+  const depth = L - layer;
+  const postG = Math.pow(postFactor, depth * 1.1);
+  const dnG = Math.pow(dnFactor, depth);
+  const preRmsG = 1.0 - 0.02 * (depth / L);
+  console.log(\`Layer \${String(layer).padStart(2)} | Post-LN=\${postG.toFixed(4)} | DeepNorm=\${dnG.toFixed(4)} | Pre-RMSNorm=\${preRmsG.toFixed(4)}\`);
+}`,
   },
 ];
 
@@ -1517,6 +2294,68 @@ export const LAB_PRESETS: LabPresetMeta[] = [
   },
 ];
 
+export const LAB_PRESETS_PRO: LabPresetMeta[] = [
+  {
+    id: 'speculative-decoding',
+    shortTitle: '投机采样加速比',
+    title: 'Speculative Decoding 投机采样加速比推演器',
+    subtitle: '调节草稿模型耗时比 γ = T_draft / T_target、Token 接受率 α 与前瞻步数 K，按精确闭式期望 (1-α^(K+1))/(1-α) 绘制端到端加速曲线与盈亏平衡点。',
+    badge: '投机推理',
+    category: '推理与系统',
+    relatedArticles: [
+      { title: 'AI 基础设施与大模型推理加速专栏', to: '/hotspots?category=AI基础设施' },
+      { title: 'DeepSeek 架构与推理优化实践', to: '/articles/142' },
+    ],
+    playgroundLang: 'python',
+    playgroundSnippet: PLAYGROUND_STARTERS[4].code,
+  },
+  {
+    id: 'dpo-ipo-grpo',
+    shortTitle: 'DPO / IPO / GRPO 对齐',
+    title: 'DPO vs IPO vs SimPO vs GRPO 偏好对齐边界与奖励过优化仿真',
+    subtitle: '调节温度 β、参考策略偏离深度与偏好标签噪声率 η，直观对比 DPO 在确定性偏好下的梯度饱和/无界过优化风险与 IPO 二次正则、GRPO 组归一化的稳健性。',
+    badge: '偏好对齐',
+    category: '强化学习',
+    relatedArticles: [
+      { title: 'DeepSeek-R1 与 GRPO 强化学习后训练深度解析', to: '/articles/132' },
+      { title: '强化学习系列：策略梯度与深度 RL 演进', to: '/articles/131' },
+    ],
+    playgroundLang: 'python',
+    playgroundSnippet: PLAYGROUND_STARTERS[2].code,
+  },
+  {
+    id: 'lora-svd-memory',
+    shortTitle: 'LoRA 奇异值与显存',
+    title: 'LoRA / DoRA / QLoRA 低秩微调 Rank 奇异值能量截断与显存推演',
+    subtitle: '模拟权重增量矩阵 ΔW 奇异值幂律谱衰减，切换 Rank r ∈ {4,8,16,32,64,128} 与缩放 Alpha，实时计算保留谱能量、可训练参数占比与四套微调显存开销。',
+    badge: '参数高效微调',
+    category: '优化与训练',
+    relatedArticles: [
+      { title: '大模型优化器与训练稳定性演进', to: '/articles/141' },
+      { title: '浏览 AI 前沿热点解读', to: '/hotspots' },
+    ],
+    playgroundLang: 'python',
+    playgroundSnippet: PLAYGROUND_STARTERS[3].code,
+  },
+  {
+    id: 'transformer-norm-flow',
+    shortTitle: '百层残差梯度流',
+    title: 'Transformer 深层残差流稳定性（Post-LN vs Pre-LN vs DeepNorm / Pre-RMSNorm）',
+    subtitle: '调节网络层数 L ∈ [12, 128] 与初始化缩放，同步绘制各层前向激活方差与反向梯度范数演化曲线，一眼看懂百层大模型为何必用 Pre-RMSNorm。',
+    badge: '深层架构',
+    category: '优化与训练',
+    relatedArticles: [
+      { title: '大模型优化器与训练稳定性演进', to: '/articles/141' },
+      { title: 'FlashAttention 原理与 IO 感知优化深度拆解', to: '/articles/135' },
+    ],
+    playgroundLang: 'javascript',
+    playgroundSnippet: PLAYGROUND_STARTERS[5].code,
+  },
+];
+
+/** 完整 12 大对称交互实验矩阵（保留 LAB_PRESETS 8 项供历史单测兼容） */
+export const ALL_LAB_PRESETS: LabPresetMeta[] = [...LAB_PRESETS, ...LAB_PRESETS_PRO];
+
 export function isLabPresetId(val?: string | null): val is LabPresetId {
-  return LAB_PRESETS.some((p) => p.id === val);
+  return ALL_LAB_PRESETS.some((p) => p.id === val);
 }

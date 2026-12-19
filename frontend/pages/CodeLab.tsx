@@ -4,18 +4,24 @@ import {
   Activity,
   ArrowRight,
   BookOpen,
+  Camera,
   Check,
+  ClipboardList,
   Code2,
   Copy,
   Cpu,
   FlaskConical,
+  Gauge,
+  GitBranch,
   Grid3X3,
   Layers,
   Play,
   RotateCcw,
+  Scale,
   Search,
   Share2,
   ShieldCheck,
+  Sliders,
   Sparkles,
   Square,
   Terminal,
@@ -36,25 +42,38 @@ import {
   runJavaScriptInWorker,
 } from '../utils/codeSandboxWorker';
 import {
+  ALL_LAB_PRESETS,
   DEFAULT_SAG2_DOCS,
   GPU_PRESETS,
   GridCellType,
-  LAB_PRESETS,
   LLM_MODEL_PRESETS,
+  LORA_RANK_OPTIONS,
+  LabExportSnapshot,
   LabPresetId,
+  LoraRankOption,
   PLAYGROUND_STARTERS,
   Sag2CorpusDoc,
   WeightPrecision,
+  buildCompositeLabExportSvg,
   computeLlmInferenceMetrics,
   createDefaultGridWorld,
+  formatLabMarkdownSummary,
   isLabPresetId,
+  simulateAlignmentBoundary,
   simulateChunkedPrefill,
   simulateFlashAttention,
   simulateGridWorldRL,
   simulateGrpoVsPpo,
+  simulateLoraSvdMemory,
   simulateMuonVsAdamW,
   simulateSag2Bm25,
+  simulateSpeculativeDecoding,
+  simulateTransformerNormFlow,
 } from '../utils/labPresets';
+
+interface LabPanelSnapshotProps {
+  snapshotRef: React.MutableRefObject<LabExportSnapshot | null>;
+}
 
 // ============================================================================
 // 共享轻量控件（滑块、指标卡、通用 SVG 折线图）
@@ -142,7 +161,9 @@ const MiniLineChart: React.FC<{
   thresholdY?: number;
   thresholdLabel?: string;
   height?: number;
-}> = ({ title, yUnit = '', series, thresholdY, thresholdLabel, height = 180 }) => {
+  xStartLabel?: string;
+  xEndLabel?: string;
+}> = ({ title, yUnit = '', series, thresholdY, thresholdLabel, height = 180, xStartLabel, xEndLabel }) => {
   const width = 520;
   const padL = 44;
   const padR = 14;
@@ -177,7 +198,13 @@ const MiniLineChart: React.FC<{
           ))}
         </div>
       </div>
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto overflow-visible" role="img" aria-label={title}>
+      <svg
+        data-lab-chart="1"
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-auto overflow-visible"
+        role="img"
+        aria-label={title}
+      >
         {[0, 0.5, 1].map((t) => {
           const y = padT + plotH * (1 - t);
           const v = minVal + span * t;
@@ -247,10 +274,10 @@ const MiniLineChart: React.FC<{
         })}
 
         <text x={padL} y={height - 6} className="fill-slate-400 text-[10px] font-mono">
-          Step 1
+          {xStartLabel ?? 'Step 1'}
         </text>
         <text x={width - padR} y={height - 6} textAnchor="end" className="fill-slate-400 text-[10px] font-mono">
-          Step {count}
+          {xEndLabel ?? `Step ${count}`}
         </text>
       </svg>
     </div>
@@ -260,7 +287,7 @@ const MiniLineChart: React.FC<{
 // ============================================================================
 // 实验 1：Muon Newton-Schulz vs AdamW
 // ============================================================================
-const MuonLabPanel: React.FC = () => {
+const MuonLabPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [lr, setLr] = useState(0.14);
   const [momentum, setMomentum] = useState(0.9);
   const [nsSteps, setNsSteps] = useState(5);
@@ -271,6 +298,28 @@ const MuonLabPanel: React.FC = () => {
     () => simulateMuonVsAdamW({ lr, momentum, nsSteps, conditionNumber, steps }),
     [lr, momentum, nsSteps, conditionNumber, steps],
   );
+
+  useEffect(() => {
+    const endRatio = result.nsSpectrum[result.nsSpectrum.length - 1]?.ratio ?? 1;
+    snapshotRef.current = {
+      presetId: 'muon-vs-adamw',
+      title: 'Muon Newton-Schulz 正交化 vs AdamW 优化器轨迹对比',
+      badge: '优化动力学',
+      params: [
+        { label: '学习率 η', value: lr.toFixed(2) },
+        { label: '动量 β', value: momentum.toFixed(2) },
+        { label: 'NS 步数 K', value: `${nsSteps}` },
+        { label: '条件数 κ', value: `${conditionNumber}` },
+        { label: '迭代步数', value: `${steps}` },
+      ],
+      metrics: [
+        { label: 'Muon 终态 Loss', value: result.finalMuonLoss.toFixed(4) },
+        { label: 'AdamW 终态 Loss', value: result.finalAdamwLoss.toFixed(4) },
+        { label: `NS-${nsSteps} 奇异值比`, value: `${endRatio}×` },
+      ],
+      takeaway: `条件数 κ=${conditionNumber} 下，${nsSteps} 步 Newton-Schulz 将梯度奇异值比压至 ${endRatio}×，Muon 终态 Loss=${result.finalMuonLoss.toFixed(4)}（AdamW=${result.finalAdamwLoss.toFixed(4)}）。`,
+    };
+  }, [snapshotRef, lr, momentum, nsSteps, conditionNumber, steps, result]);
 
   // 将 (x, y) ∈ [-3.2, 3.2] 映射到 480x300 损失等高线画布
   const W = 480;
@@ -377,7 +426,7 @@ const MuonLabPanel: React.FC = () => {
                 </span>
               </div>
             </div>
-            <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto rounded-lg bg-slate-50/80 dark:bg-slate-900/60" role="img" aria-label="Muon 与 AdamW 损失等高线轨迹对比">
+            <svg data-lab-chart="1" viewBox={`0 0 ${W} ${H}`} className="w-full h-auto rounded-lg bg-slate-50/80 dark:bg-slate-900/60" role="img" aria-label="Muon 与 AdamW 损失等高线轨迹对比">
               <g transform={`translate(${W / 2}, ${H / 2}) rotate(${angleDeg})`}>
                 {contourLevels.map((lvl) => {
                   const rx = (Math.sqrt(2 * lvl) / 3.3) * (W * 0.44);
@@ -468,7 +517,7 @@ const MuonLabPanel: React.FC = () => {
 // ============================================================================
 // 实验 2：GRPO vs PPO
 // ============================================================================
-const GrpoLabPanel: React.FC = () => {
+const GrpoLabPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [groupSize, setGroupSize] = useState(8);
   const [rewardNoise, setRewardNoise] = useState(0.45);
   const [betaKl, setBetaKl] = useState(0.04);
@@ -479,6 +528,26 @@ const GrpoLabPanel: React.FC = () => {
     () => simulateGrpoVsPpo({ groupSize, rewardNoise, betaKl, lengthBias, steps }),
     [groupSize, rewardNoise, betaKl, lengthBias, steps],
   );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'grpo-vs-ppo',
+      title: 'GRPO 无 Critic 组内相对优势 vs PPO 奖励方差与 KL 仿真',
+      badge: '后训练 RL',
+      params: [
+        { label: 'Group Size G', value: `${groupSize}` },
+        { label: '奖励噪声 σ_r', value: rewardNoise.toFixed(2) },
+        { label: 'KL 系数 β_KL', value: betaKl.toFixed(2) },
+        { label: '长度偏置', value: lengthBias.toFixed(2) },
+      ],
+      metrics: [
+        { label: 'GRPO 终态奖励', value: result.finalGrpoReward.toFixed(3) },
+        { label: 'GRPO / PPO 方差', value: `${result.avgGrpoVariance.toFixed(3)} vs ${result.avgPpoVariance.toFixed(3)}` },
+        { label: '省去 Critic 显存', value: `-${result.criticVramSavedPct}%` },
+      ],
+      takeaway: `G=${groupSize} 组内相对归一化省去 50% Critic 显存，均值梯度方差 ${result.avgGrpoVariance.toFixed(3)}（PPO=${result.avgPpoVariance.toFixed(3)}），终态 KL=${result.finalGrpoKl.toFixed(3)}。`,
+    };
+  }, [snapshotRef, groupSize, rewardNoise, betaKl, lengthBias, steps, result]);
 
   return (
     <div className="space-y-4">
@@ -578,7 +647,7 @@ const GrpoLabPanel: React.FC = () => {
 // ============================================================================
 // 实验 3：LLM 推理显存与吞吐工程计算器（MHA / GQA / MLA + Roofline）
 // ============================================================================
-const LlmMemoryRooflinePanel: React.FC = () => {
+const LlmMemoryRooflinePanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [paramsB, setParamsB] = useState(70.6);
   const [activeParamsB, setActiveParamsB] = useState(70.6);
   const [layers, setLayers] = useState(80);
@@ -613,6 +682,26 @@ const LlmMemoryRooflinePanel: React.FC = () => {
       }),
     [paramsB, activeParamsB, layers, hiddenDim, numHeads, kvHeads, mlaLatentDim, contextLen, batchSize, precision, activeGpu, gpuTflops],
   );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'llm-memory-roofline',
+      title: 'LLM 推理显存与吞吐工程计算器（MHA / GQA / DeepSeek MLA）',
+      badge: '系统工程',
+      params: [
+        { label: '参数量', value: `${paramsB}B (激活 ${activeParamsB}B)` },
+        { label: '精度 / GPU', value: `${precision} / ${activeGpu.label}` },
+        { label: 'Context × Batch', value: `${Math.round(contextLen / 1024)}K × ${batchSize}` },
+        { label: 'MLA 潜维', value: `${mlaLatentDim}` },
+      ],
+      metrics: [
+        { label: 'MLA KV 压缩率', value: `省 ${metrics.mla.compressionVsMhaPct}% (${metrics.mla.kvCacheGB}GB)` },
+        { label: 'Prefill TTFT', value: `${metrics.prefillTtftMs}ms (${metrics.prefillBottleneck})` },
+        { label: 'MLA Decode TPOT', value: `${metrics.mla.decodeTpotMs}ms (${metrics.mla.decodeThroughputToks} tok/s)` },
+      ],
+      takeaway: `在 ${activeGpu.label} (${precision}) 上，MLA 将 KV Cache 压缩 ${metrics.mla.compressionVsMhaPct}% 至 ${metrics.mla.kvCacheGB} GB，Decode 算术强度 ${metrics.mla.decodeArithmeticIntensity} FLOPs/B（拐点 ${metrics.ridgePointFlopsPerByte}）。`,
+    };
+  }, [snapshotRef, paramsB, activeParamsB, precision, activeGpu, contextLen, batchSize, mlaLatentDim, metrics]);
 
   const applyModelPreset = (id: string) => {
     const p = LLM_MODEL_PRESETS.find((m) => m.id === id);
@@ -776,7 +865,7 @@ const LlmMemoryRooflinePanel: React.FC = () => {
                 <span className="text-emerald-600 dark:text-emerald-400 font-mono">● MLA Decode AI={metrics.mla.decodeArithmeticIntensity}</span>
               </div>
             </div>
-            <svg viewBox={`0 0 ${rw} ${rh}`} className="w-full h-auto" role="img" aria-label="LLM 推理 Roofline 曲线">
+            <svg data-lab-chart="1" viewBox={`0 0 ${rw} ${rh}`} className="w-full h-auto" role="img" aria-label="LLM 推理 Roofline 曲线">
               {/* 带宽斜坡 + 算力天花板 */}
               <polyline
                 points={`${mapRx(0.5)},${mapRy(achievedPerf(0.5))} ${mapRx(metrics.ridgePointFlopsPerByte)},${mapRy(gpuTflops)} ${mapRx(2000)},${mapRy(gpuTflops)}`}
@@ -839,7 +928,7 @@ const LlmMemoryRooflinePanel: React.FC = () => {
 // ============================================================================
 // 实验 4：FlashAttention 分块 Online-Softmax 与 HBM IO 推演
 // ============================================================================
-const FlashAttentionPanel: React.FC = () => {
+const FlashAttentionPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [seqLen, setSeqLen] = useState(4096);
   const [headDim, setHeadDim] = useState(128);
   const [sramKB, setSramKB] = useState(192);
@@ -850,6 +939,26 @@ const FlashAttentionPanel: React.FC = () => {
     () => simulateFlashAttention({ seqLen, headDim, sramKB, logitScale, tileStep }),
     [seqLen, headDim, sramKB, logitScale, tileStep],
   );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'flash-attention',
+      title: 'FlashAttention 分块 Online-Softmax 数值稳定与 HBM IO 推演',
+      badge: 'IO 感知算子',
+      params: [
+        { label: '序列长度 N', value: `${seqLen}` },
+        { label: '头维度 d', value: `${headDim}` },
+        { label: 'SRAM 容量', value: `${sramKB} KB` },
+        { label: 'Logit 幅度', value: `${logitScale}` },
+      ],
+      metrics: [
+        { label: 'HBM 读写节省', value: `${result.hbmReductionFactor}× (${result.flashHbmMB} vs ${result.standardHbmMB} MB)` },
+        { label: 'SRAM 分块 Br×Bc', value: `${result.blockSizeBr} × ${result.blockSizeBc}` },
+        { label: 'Online-Softmax 误差', value: result.maxAbsError.toExponential(1) },
+      ],
+      takeaway: `N=${seqLen}、SRAM=${sramKB}KB 时 HBM 读写降低 ${result.hbmReductionFactor}×；即使 Logit 幅度达 ${logitScale} 触发朴素溢出，Online-Softmax 误差仍为 ${result.maxAbsError.toExponential(1)}。`,
+    };
+  }, [snapshotRef, seqLen, headDim, sramKB, logitScale, result]);
 
   return (
     <div className="space-y-4">
@@ -959,7 +1068,7 @@ const FlashAttentionPanel: React.FC = () => {
 // ============================================================================
 // 实验 5：Chunked Prefill 切片插队双池调度
 // ============================================================================
-const ChunkedPrefillPanel: React.FC = () => {
+const ChunkedPrefillPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [chunkSize, setChunkSize] = useState(512);
   const [promptLen, setPromptLen] = useState(4096);
   const [activeDecodes, setActiveDecodes] = useState(16);
@@ -970,6 +1079,26 @@ const ChunkedPrefillPanel: React.FC = () => {
     () => simulateChunkedPrefill({ chunkSize, promptLen, activeDecodes, arrivalRate, tokenBudgetPerStep }),
     [chunkSize, promptLen, activeDecodes, arrivalRate, tokenBudgetPerStep],
   );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'chunked-prefill',
+      title: 'Chunked Prefill 切片插队双池调度 TTFT / P99 吐字抖动模拟',
+      badge: '推理调度',
+      params: [
+        { label: 'Chunk 切片', value: `${chunkSize} tok` },
+        { label: 'Prompt 长度', value: `${promptLen} tok` },
+        { label: '并发 Decode', value: `${activeDecodes} 路` },
+        { label: '单步预算', value: `${tokenBudgetPerStep} tok` },
+      ],
+      metrics: [
+        { label: 'P99 抖动降低', value: `-${result.p99JitterReductionPct}%` },
+        { label: 'Chunked vs 基线 P99', value: `${result.chunkedP99ItlMs}ms vs ${result.baselineP99ItlMs}ms` },
+        { label: '超 100ms 卡顿', value: `${result.chunkedStallCount} 次 (基线 ${result.baselineStallCount} 次)` },
+      ],
+      takeaway: `切片 ${chunkSize} tok 将并发 Decode P99 延迟从 ${result.baselineP99ItlMs}ms 降至 ${result.chunkedP99ItlMs}ms（降幅 ${result.p99JitterReductionPct}%），新请求 TTFT 为 ${result.chunkedTtftMs}ms。`,
+    };
+  }, [snapshotRef, chunkSize, promptLen, activeDecodes, arrivalRate, tokenBudgetPerStep, result]);
 
   return (
     <div className="space-y-4">
@@ -1047,7 +1176,7 @@ const ARROW_GLYPH: Record<string, string> = {
   R: '→',
 };
 
-const GridWorldLabPanel: React.FC = () => {
+const GridWorldLabPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [algorithm, setAlgorithm] = useState<'value-iteration' | 'q-learning'>('value-iteration');
   const [gamma, setGamma] = useState(0.9);
   const [slipProb, setSlipProb] = useState(0.15);
@@ -1059,6 +1188,26 @@ const GridWorldLabPanel: React.FC = () => {
     () => simulateGridWorldRL({ algorithm, gamma, slipProb, stepPenalty, iterations, customGrid: grid }),
     [algorithm, gamma, slipProb, stepPenalty, iterations, grid],
   );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'gridworld-rl',
+      title: '强化学习 GridWorld 贝尔曼最优方程 Value Iteration / Q-Learning',
+      badge: 'MDP 动态规划',
+      params: [
+        { label: '算法', value: algorithm },
+        { label: '折扣因子 γ', value: gamma.toFixed(2) },
+        { label: '滑移率 p_slip', value: `${Math.round(slipProb * 100)}%` },
+        { label: '迭代轮数', value: `${iterations}` },
+      ],
+      metrics: [
+        { label: '起点价值 V(S0)', value: result.startValue.toFixed(3) },
+        { label: '贝尔曼残差 Δ', value: result.convergedDelta.toFixed(4) },
+        { label: '最优路径步数', value: `${Math.max(0, result.greedyPath.length - 1)} 步` },
+      ],
+      takeaway: `在滑移率 ${Math.round(slipProb * 100)}% 与 γ=${gamma.toFixed(2)} 下，${algorithm} 经 ${iterations} 轮后起点价值 V(S0)=${result.startValue.toFixed(3)}，最优路径需 ${Math.max(0, result.greedyPath.length - 1)} 步。`,
+    };
+  }, [snapshotRef, algorithm, gamma, slipProb, stepPenalty, iterations, result]);
 
   const pathSet = useMemo(() => new Set(result.greedyPath.map(([r, c]) => `${r},${c}`)), [result.greedyPath]);
 
@@ -1210,7 +1359,7 @@ const SAG2_SAMPLE_QUERIES = [
   'Muon Newton-Schulz 正交化',
 ];
 
-const Sag2Bm25Panel: React.FC = () => {
+const Sag2Bm25Panel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
   const [query, setQuery] = useState(SAG2_SAMPLE_QUERIES[0]);
   const [k1, setK1] = useState(1.5);
   const [b, setB] = useState(0.75);
@@ -1224,6 +1373,27 @@ const Sag2Bm25Panel: React.FC = () => {
     () => simulateSag2Bm25({ query, k1, b, enableMultiHop, bridgeWeight, docs }),
     [query, k1, b, enableMultiHop, bridgeWeight, docs],
   );
+
+  useEffect(() => {
+    const top1 = result.rankedDocs[0];
+    const newlyCount = result.rankedDocs.filter((d) => d.newlyRecalled).length;
+    snapshotRef.current = {
+      presetId: 'sag2-bm25',
+      title: 'Agentic-SAG2 BM25 + 共现桥接词多跳召回打分沙盒',
+      badge: '零向量检索',
+      params: [
+        { label: 'Query', value: query || '(空)' },
+        { label: 'k1 / b', value: `${k1.toFixed(1)} / ${b.toFixed(2)}` },
+        { label: '多跳桥接', value: enableMultiHop ? `开启 (λ=${bridgeWeight.toFixed(2)})` : '关闭' },
+      ],
+      metrics: [
+        { label: 'Top-1 命中', value: top1 ? `${top1.title.slice(0, 18)} (${top1.hop2Score.toFixed(2)})` : '无' },
+        { label: '提取桥接词', value: `${result.bridgeTerms.length} 个` },
+        { label: 'Hop-2 新召回', value: `${newlyCount} 篇` },
+      ],
+      takeaway: `零向量 BM25 + 超图共现桥接词扩展出 ${result.bridgeTerms.length} 个桥接项，Top-1 文档得分 ${top1 ? top1.hop2Score.toFixed(2) : '0'}，新增多跳召回 ${newlyCount} 篇。`,
+    };
+  }, [snapshotRef, query, k1, b, enableMultiHop, bridgeWeight, result]);
 
   const maxScore = Math.max(0.1, ...result.rankedDocs.map((d) => Math.max(d.hop1Score, d.hop2Score)));
 
@@ -1678,7 +1848,886 @@ const PlaygroundPanel: React.FC<PlaygroundPanelProps> = ({
 };
 
 // ============================================================================
-// 主页面：CodeLab (/lab)
+// 实验 9：Speculative Decoding 投机采样加速比推演器
+// ============================================================================
+const SpeculativeDecodingPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
+  const [gamma, setGamma] = useState(0.1);
+  const [alpha, setAlpha] = useState(0.75);
+  const [lookaheadK, setLookaheadK] = useState(5);
+
+  const result = useMemo(
+    () => simulateSpeculativeDecoding({ gamma, alpha, lookaheadK }),
+    [gamma, alpha, lookaheadK],
+  );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'speculative-decoding',
+      title: 'Speculative Decoding 投机采样加速比推演器',
+      badge: '投机推理',
+      params: [
+        { label: '草稿耗时比 γ', value: gamma.toFixed(2) },
+        { label: '接受率 α', value: alpha.toFixed(2) },
+        { label: '前瞻步数 K', value: `${lookaheadK}` },
+      ],
+      metrics: [
+        { label: '端到端加速比', value: `${result.speedup.toFixed(2)}×` },
+        { label: '单轮期望 Token', value: `${result.expectedTokens.toFixed(2)} tok` },
+        { label: '最优前瞻 K*', value: `K=${result.optimalK} (${result.maxSpeedup.toFixed(2)}×)` },
+        { label: '盈亏平衡 α_be', value: result.breakEvenAlpha !== null ? result.breakEvenAlpha.toFixed(2) : '不可达' },
+      ],
+      takeaway: `当 γ=${gamma.toFixed(2)}、α=${alpha.toFixed(2)} 时，K=${lookaheadK} 单轮期望输出 ${result.expectedTokens.toFixed(2)} token，端到端加速 ${result.speedup.toFixed(2)}×（最优 K*=${result.optimalK} 可达 ${result.maxSpeedup.toFixed(2)}×）。`,
+    };
+  }, [snapshotRef, gamma, alpha, lookaheadK, result]);
+
+  // 加速比 vs 前瞻步数 K SVG 画布
+  const W = 520;
+  const H = 220;
+  const padL = 46;
+  const padR = 20;
+  const padT = 22;
+  const padB = 30;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const maxY = Math.max(2.0, Math.ceil((result.maxSpeedup + 0.4) * 2) / 2);
+  const mapX = (k: number) => padL + ((k - 1) / 11) * plotW;
+  const mapY = (sp: number) => padT + plotH - (Math.max(0, Math.min(maxY, sp)) / maxY) * plotH;
+
+  const speedupPath = result.curveByK
+    .map((pt, idx) => `${idx === 0 ? 'M' : 'L'}${mapX(pt.k).toFixed(1)},${mapY(pt.speedup).toFixed(1)}`)
+    .join(' ');
+  const breakEvenY = mapY(1.0);
+  const curPt = result.curveByK[lookaheadK - 1];
+  const optPt = result.curveByK[result.optimalK - 1];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">投机采样参数</h3>
+            <button
+              type="button"
+              onClick={() => {
+                setGamma(0.1);
+                setAlpha(0.75);
+                setLookaheadK(5);
+              }}
+              className="text-xs text-slate-500 hover:text-primary-600 dark:hover:text-primary-400 inline-flex items-center gap-1"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              重置
+            </button>
+          </div>
+          <SliderControl
+            label="草稿/目标耗时比 γ = T_draft/T_target"
+            value={gamma}
+            min={0.02}
+            max={0.5}
+            step={0.01}
+            displayValue={gamma.toFixed(2)}
+            hint="草稿模型越小（如 0.5B 辅佐 70B），γ 越低，允许更大的前瞻步数 K"
+            onChange={setGamma}
+          />
+          <SliderControl
+            label="Token 平均接受率 α"
+            value={alpha}
+            min={0.3}
+            max={0.95}
+            step={0.01}
+            displayValue={`${(alpha * 100).toFixed(0)}%`}
+            hint="决定单轮期望接受长度 E[tokens] = (1 - α^(K+1)) / (1 - α)"
+            onChange={setAlpha}
+          />
+          <SliderControl
+            label="前瞻草稿步数 K"
+            value={lookaheadK}
+            min={1}
+            max={12}
+            step={1}
+            displayValue={`K = ${lookaheadK}`}
+            hint="K 过小浪费目标模型并行验证带宽；K 过大导致草稿串行成本超过收益"
+            onChange={setLookaheadK}
+          />
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-3 text-[11px] font-mono text-slate-600 dark:text-slate-300 space-y-1">
+            <div>E[tokens] = (1 - α^(K+1)) / (1 - α) = {result.expectedTokens.toFixed(3)}</div>
+            <div>Cycle Cost = K·γ + 1 = {result.cycleCost.toFixed(3)} T_target</div>
+            <div>Speedup = E[tokens] / (K·γ + 1) = {result.speedup.toFixed(3)}×</div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <MetricTile
+              label="端到端真实加速比"
+              value={`${result.speedup.toFixed(2)}×`}
+              sub={result.isProfitable ? '超过 1.0× 盈利线' : '低于 1.0× 负优化'}
+              tone={result.isProfitable ? 'emerald' : 'rose'}
+            />
+            <MetricTile
+              label="期望产出 Token / 轮"
+              value={`${result.expectedTokens.toFixed(2)}`}
+              sub={`单轮总耗时 ${result.cycleCost.toFixed(2)}×`}
+              tone="sky"
+            />
+            <MetricTile
+              label="理论最优前瞻 K*"
+              value={`K = ${result.optimalK}`}
+              sub={`峰值加速 ${result.maxSpeedup.toFixed(2)}×`}
+              tone="violet"
+            />
+            <MetricTile
+              label="盈亏平衡接受率 α_be"
+              value={result.breakEvenAlpha !== null ? `${(result.breakEvenAlpha * 100).toFixed(1)}%` : '不可达'}
+              sub={`γ 上限 ≤ ${result.breakEvenGamma.toFixed(2)}`}
+              tone={result.breakEvenAlpha !== null && alpha >= result.breakEvenAlpha ? 'emerald' : 'amber'}
+            />
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/60 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                不同前瞻步数 K ∈ [1, 12] 端到端加速比与 1.0× 盈亏平衡线
+              </span>
+              <div className="flex items-center gap-3 text-[11px] font-mono">
+                <span className="text-sky-600 dark:text-sky-400">● 当前 K={lookaheadK} ({curPt.speedup.toFixed(2)}×)</span>
+                <span className="text-emerald-600 dark:text-emerald-400">★ 最优 K*={result.optimalK} ({optPt.speedup.toFixed(2)}×)</span>
+              </div>
+            </div>
+            <svg data-lab-chart="1" viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="投机采样加速比随前瞻步数 K 演化曲线">
+              {/* 盈利阴影区 (> 1.0x) */}
+              <rect
+                x={padL}
+                y={padT}
+                width={plotW}
+                height={Math.max(0, breakEvenY - padT)}
+                fill="#10b981"
+                opacity="0.06"
+              />
+              {[0, 0.5, 1].map((frac) => {
+                const v = maxY * frac;
+                const y = mapY(v);
+                return (
+                  <g key={frac}>
+                    <line x1={padL} y1={y} x2={W - padR} y2={y} className="stroke-slate-200 dark:stroke-slate-800" strokeDasharray="3 3" />
+                    <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-slate-400 text-[10px] font-mono">
+                      {v.toFixed(1)}×
+                    </text>
+                  </g>
+                );
+              })}
+              {/* 1.0x 盈亏平衡线 */}
+              <line x1={padL} y1={breakEvenY} x2={W - padR} y2={breakEvenY} stroke="#f43f5e" strokeWidth="1.4" strokeDasharray="5 4" />
+              <text x={W - padR} y={breakEvenY - 5} textAnchor="end" className="fill-rose-500 text-[10px] font-mono">
+                1.0× 盈亏平衡线（无加速）
+              </text>
+
+              {/* 加速比主曲线 */}
+              <path d={speedupPath} fill="none" stroke="#0ea5e9" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+
+              {result.curveByK.map((pt) => (
+                <g key={pt.k}>
+                  <circle
+                    cx={mapX(pt.k)}
+                    cy={mapY(pt.speedup)}
+                    r={pt.k === lookaheadK ? 5.5 : pt.k === result.optimalK ? 5 : 3}
+                    fill={pt.k === lookaheadK ? '#0ea5e9' : pt.k === result.optimalK ? '#10b981' : '#64748b'}
+                  />
+                  <text x={mapX(pt.k)} y={H - 8} textAnchor="middle" className="fill-slate-400 text-[10px] font-mono">
+                    {pt.k}
+                  </text>
+                </g>
+              ))}
+              <text x={mapX(optPt.k)} y={Math.max(14, mapY(optPt.speedup) - 9)} textAnchor="middle" className="fill-emerald-600 text-[10px] font-mono">
+                K*={optPt.k} ({optPt.speedup.toFixed(2)}×)
+              </text>
+            </svg>
+          </div>
+
+          <MiniLineChart
+            title={`接受率 α ∈ [0.30, 0.95] 下的加速比与单轮期望 Token（K=${lookaheadK}, γ=${gamma.toFixed(2)}）`}
+            thresholdY={1.0}
+            thresholdLabel="1.0× 盈亏平衡"
+            xStartLabel="α = 0.30"
+            xEndLabel="α = 0.95"
+            series={[
+              { label: '端到端加速比 (×)', color: '#0ea5e9', values: result.curveByAlpha.map((p) => p.speedup) },
+              { label: '期望输出 Token', color: '#8b5cf6', values: result.curveByAlpha.map((p) => p.expectedTokens), dashed: true },
+            ]}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 实验 10：DPO vs IPO vs SimPO vs GRPO 偏好对齐边界与奖励过优化仿真
+// ============================================================================
+const AlignmentBoundaryPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
+  const [beta, setBeta] = useState(0.2);
+  const [policyDeviation, setPolicyDeviation] = useState(5.0);
+  const [noiseRate, setNoiseRate] = useState(0.04);
+  const [simpoMargin, setSimpoMargin] = useState(1.0);
+
+  const result = useMemo(
+    () => simulateAlignmentBoundary({ beta, policyDeviation, noiseRate, simpoMargin }),
+    [beta, policyDeviation, noiseRate, simpoMargin],
+  );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'dpo-ipo-grpo',
+      title: 'DPO vs IPO vs SimPO vs GRPO 偏好对齐边界与奖励过优化仿真',
+      badge: '偏好对齐',
+      params: [
+        { label: '温度 β', value: beta.toFixed(2) },
+        { label: '策略偏离上限 Δ', value: policyDeviation.toFixed(1) },
+        { label: '标签噪声率 η', value: `${(noiseRate * 100).toFixed(0)}%` },
+        { label: 'SimPO 间隔 γ', value: simpoMargin.toFixed(1) },
+      ],
+      metrics: [
+        { label: '最优稳健策略', value: `${result.bestMethod} (Gold=${result.grpoFinalGoldReward.toFixed(2)})` },
+        { label: 'DPO 过优化回撤', value: `-${result.dpoOveroptDropPct}% (KL=${result.dpoFinalKl.toFixed(2)})` },
+        { label: 'IPO 理论不动点', value: `u*=${result.ipoTargetMargin.toFixed(2)}` },
+        { label: 'DPO 尾部梯度饱和', value: `${result.dpoGradientSaturationPct}%` },
+      ],
+      takeaway: `在低噪声 η=${(noiseRate * 100).toFixed(0)}% 下，DPO 因无有限不动点产生 ${result.dpoOveroptDropPct}% 奖励过优化回撤；IPO 借二次正则锁定 u*=${result.ipoTargetMargin.toFixed(2)}，GRPO 保持最高真实奖励 ${result.grpoFinalGoldReward.toFixed(2)}。`,
+    };
+  }, [snapshotRef, beta, policyDeviation, noiseRate, simpoMargin, result]);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">偏好对齐动力学参数</h3>
+            <button
+              type="button"
+              onClick={() => {
+                setBeta(0.2);
+                setPolicyDeviation(5.0);
+                setNoiseRate(0.04);
+                setSimpoMargin(1.0);
+              }}
+              className="text-xs text-slate-500 hover:text-primary-600 dark:hover:text-primary-400 inline-flex items-center gap-1"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              重置
+            </button>
+          </div>
+          <SliderControl
+            label="KL / 隐式奖励温度 β"
+            value={beta}
+            min={0.05}
+            max={0.8}
+            step={0.05}
+            displayValue={beta.toFixed(2)}
+            hint="β 越小，策略偏离参考模型越激进，越易触发 Goodhart 过优化"
+            onChange={setBeta}
+          />
+          <SliderControl
+            label="参考策略偏离预算 Δ_max"
+            value={policyDeviation}
+            min={1.5}
+            max={8.0}
+            step={0.5}
+            displayValue={`Δ = ${policyDeviation.toFixed(1)}`}
+            onChange={setPolicyDeviation}
+          />
+          <SliderControl
+            label="偏好标签噪声率 η"
+            value={noiseRate}
+            min={0}
+            max={0.35}
+            step={0.01}
+            displayValue={`${(noiseRate * 100).toFixed(0)}%`}
+            hint="η=0（确定性偏好）时 DPO 最优解推向 +∞，过优化回撤最剧烈"
+            onChange={setNoiseRate}
+          />
+          <SliderControl
+            label="SimPO 目标奖励间隔 γ"
+            value={simpoMargin}
+            min={0.2}
+            max={2.0}
+            step={0.1}
+            displayValue={simpoMargin.toFixed(1)}
+            hint="SimPO 省去参考模型显存，依靠 γ 显式拉开胜负回复间隔"
+            onChange={setSimpoMargin}
+          />
+        </div>
+
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <MetricTile
+              label="DPO 过优化回撤"
+              value={`-${result.dpoOveroptDropPct}%`}
+              sub={`终态 Gold ${result.dpoFinalGoldReward.toFixed(2)}`}
+              tone={result.dpoOveroptDropPct >= 8 ? 'rose' : 'amber'}
+            />
+            <MetricTile
+              label="IPO 有限不动点 u*"
+              value={result.ipoTargetMargin.toFixed(2)}
+              sub={`终态 Gold ${result.ipoFinalGoldReward.toFixed(2)}`}
+              tone="emerald"
+            />
+            <MetricTile
+              label="GRPO 终态真实奖励"
+              value={result.grpoFinalGoldReward.toFixed(2)}
+              sub={`KL ${result.grpoFinalKl.toFixed(2)} · 最稳健`}
+              tone="sky"
+            />
+            <MetricTile
+              label="DPO 尾部梯度饱和"
+              value={`${result.dpoGradientSaturationPct}%`}
+              sub={`SimPO Gold ${result.simpoFinalGoldReward.toFixed(2)}`}
+              tone="violet"
+            />
+          </div>
+
+          <MiniLineChart
+            title="40 步对齐训练真实 Gold Reward 演化（观察 DPO 倒 U 过优化 vs IPO / GRPO 稳健高原）"
+            height={210}
+            xStartLabel="Step 1"
+            xEndLabel="Step 40"
+            series={[
+              { label: 'GRPO (组归一化+KL)', color: '#0ea5e9', values: result.trainingCurve.map((s) => s.grpoGoldReward) },
+              { label: 'IPO (二次正则)', color: '#10b981', values: result.trainingCurve.map((s) => s.ipoGoldReward) },
+              { label: 'SimPO (无参考模型)', color: '#8b5cf6', values: result.trainingCurve.map((s) => s.simpoGoldReward), dashed: true },
+              { label: 'DPO (确定性偏好易过优化)', color: '#f43f5e', values: result.trainingCurve.map((s) => s.dpoGoldReward), dashed: true },
+            ]}
+          />
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <MiniLineChart
+              title="有效更新梯度随偏好间隔 u 演化（负值 = 正则拉回）"
+              thresholdY={0}
+              thresholdLabel="零梯度平衡线"
+              xStartLabel="u = -1.0"
+              xEndLabel={`u = ${policyDeviation.toFixed(1)}`}
+              series={[
+                { label: 'DPO 梯度', color: '#f43f5e', values: result.marginCurve.map((p) => p.dpoGrad) },
+                { label: 'IPO 二次恢复梯度', color: '#10b981', values: result.marginCurve.map((p) => p.ipoGrad) },
+                { label: 'GRPO 锚定梯度', color: '#0ea5e9', values: result.marginCurve.map((p) => p.grpoGrad), dashed: true },
+              ]}
+            />
+            <MiniLineChart
+              title="策略 KL 散度漂移轨迹（越低越不易偏离基座）"
+              xStartLabel="Step 1"
+              xEndLabel="Step 40"
+              series={[
+                { label: 'DPO KL', color: '#f43f5e', values: result.trainingCurve.map((s) => s.dpoKl), dashed: true },
+                { label: 'SimPO KL', color: '#8b5cf6', values: result.trainingCurve.map((s) => s.simpoKl), dashed: true },
+                { label: 'IPO KL', color: '#10b981', values: result.trainingCurve.map((s) => s.ipoKl) },
+                { label: 'GRPO KL', color: '#0ea5e9', values: result.trainingCurve.map((s) => s.grpoKl) },
+              ]}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 实验 11：LoRA / DoRA / QLoRA 低秩微调 Rank 奇异值能量截断与显存推演
+// ============================================================================
+const LORA_MODEL_SIZES = [7, 14, 32, 70] as const;
+
+const LoraSvdMemoryPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
+  const [rank, setRank] = useState<LoraRankOption>(16);
+  const [alpha, setAlpha] = useState(32);
+  const [modelParamsB, setModelParamsB] = useState<number>(14);
+  const [spectrumDecay, setSpectrumDecay] = useState(1.05);
+  const [adaptedModulesPerLayer, setAdaptedModulesPerLayer] = useState<4 | 7>(7);
+
+  const result = useMemo(
+    () => simulateLoraSvdMemory({ rank, alpha, modelParamsB, spectrumDecay, adaptedModulesPerLayer }),
+    [rank, alpha, modelParamsB, spectrumDecay, adaptedModulesPerLayer],
+  );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'lora-svd-memory',
+      title: 'LoRA / DoRA / QLoRA 低秩微调 Rank 奇异值能量截断与显存推演',
+      badge: '参数高效微调',
+      params: [
+        { label: '模型规模', value: `${modelParamsB}B` },
+        { label: 'Rank r / Alpha', value: `r=${rank} / α=${alpha} (scale=${result.loraScaling})` },
+        { label: '谱衰减指数 p', value: spectrumDecay.toFixed(2) },
+        { label: '注入模块', value: adaptedModulesPerLayer === 7 ? 'All-Linear (7)' : 'Attention (4)' },
+      ],
+      metrics: [
+        { label: '保留奇异值谱能量', value: `${result.retainedEnergyPct}%` },
+        { label: '可训练参数占比', value: `${result.trainablePct}% (${result.trainableParamsM}M)` },
+        { label: 'QLoRA vs 全参显存', value: `${result.qloraVramGB} GB vs ${result.fullFtVramGB} GB (省 ${result.qloraVramSavedPct}%)` },
+      ],
+      takeaway: `${modelParamsB}B 模型在 Rank r=${rank} 下仅微调 ${result.trainablePct}% 参数即可保留 ${result.retainedEnergyPct}% 奇异值谱能量，QLoRA 显存 ${result.qloraVramGB} GB（较全参节省 ${result.qloraVramSavedPct}%）。`,
+    };
+  }, [snapshotRef, rank, alpha, modelParamsB, spectrumDecay, adaptedModulesPerLayer, result]);
+
+  // 奇异值谱截断 SVG
+  const W = 520;
+  const H = 215;
+  const padL = 44;
+  const padR = 44;
+  const padT = 20;
+  const padB = 28;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const count = result.singularValues.length;
+  const barW = Math.max(2, plotW / count - 1.2);
+  const cutoffX = padL + (Math.min(rank, count) / count) * plotW;
+
+  const cumEnergyPath = result.singularValues
+    .map((pt, idx) => {
+      const x = padL + ((idx + 0.5) / count) * plotW;
+      const y = padT + plotH * (1 - pt.cumulativeEnergyPct / 100);
+      return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  const vramBars = [
+    { label: 'Full FT (BF16+AdamW)', gb: result.fullFtVramGB, color: 'bg-rose-500', note: '16 B/param' },
+    { label: `DoRA (r=${rank}, BF16)`, gb: result.doraVramGB, color: 'bg-violet-500', note: `+${result.doraExtraMagnitudeParamsM}M 幅度向量` },
+    { label: `LoRA (r=${rank}, BF16)`, gb: result.loraVramGB, color: 'bg-sky-500', note: `省 ${result.loraVramSavedPct}%` },
+    { label: `QLoRA (r=${rank}, NF4)`, gb: result.qloraVramGB, color: 'bg-emerald-500', note: `省 ${result.qloraVramSavedPct}%` },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-4">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-white">低秩分解与模型配置</h3>
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">低秩维度 Rank r</span>
+            <div className="grid grid-cols-3 gap-1.5">
+              {LORA_RANK_OPTIONS.map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRank(r)}
+                  className={`py-1.5 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                    rank === r
+                      ? 'bg-primary-600 text-white border-primary-600'
+                      : 'bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-primary-400'
+                  }`}
+                >
+                  r = {r}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-slate-700 dark:text-slate-300">基座模型规模</span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {LORA_MODEL_SIZES.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => setModelParamsB(b)}
+                  className={`py-1 rounded-lg text-xs font-mono font-semibold border transition-colors ${
+                    modelParamsB === b
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {b}B
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <SliderControl
+            label="缩放因子 Alpha (α)"
+            value={alpha}
+            min={4}
+            max={256}
+            step={4}
+            displayValue={`α = ${alpha}`}
+            hint={`标准 LoRA α/r = ${result.loraScaling} · rsLoRA α/√r = ${result.rsLoraScaling}`}
+            onChange={setAlpha}
+          />
+          <SliderControl
+            label="ΔW 奇异值谱衰减指数 p"
+            value={spectrumDecay}
+            min={0.45}
+            max={1.8}
+            step={0.05}
+            displayValue={`σ_i ∝ i^-${spectrumDecay.toFixed(2)}`}
+            hint="p 越大表示任务固有秩越低（指令风格微调）；p 越小表示领域知识注入需更高 r"
+            onChange={setSpectrumDecay}
+          />
+
+          <div className="grid grid-cols-2 gap-1.5 pt-1">
+            {([
+              [4, '仅 Attention (4 矩阵)'],
+              [7, 'All-Linear (7 矩阵)'],
+            ] as const).map(([cnt, lbl]) => (
+              <button
+                key={cnt}
+                type="button"
+                onClick={() => setAdaptedModulesPerLayer(cnt)}
+                className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                  adaptedModulesPerLayer === cnt
+                    ? 'bg-primary-50 dark:bg-primary-950/50 border-primary-400 text-primary-700 dark:text-primary-300'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <MetricTile
+              label="保留谱能量 (Frobenius²)"
+              value={`${result.retainedEnergyPct}%`}
+              sub={`截断尾损 ${result.truncatedEnergyPct}%`}
+              tone="emerald"
+            />
+            <MetricTile
+              label="可训练参数占比"
+              value={`${result.trainablePct}%`}
+              sub={`${result.trainableParamsM}M / ${modelParamsB}B`}
+              tone="sky"
+            />
+            <MetricTile
+              label="QLoRA 总微调显存"
+              value={`${result.qloraVramGB} GB`}
+              sub={`较全参省 ${result.qloraVramSavedPct}%`}
+              tone="emerald"
+            />
+            <MetricTile
+              label="LoRA 有效缩放 α/r"
+              value={`${result.loraScaling}×`}
+              sub={`rsLoRA α/√r = ${result.rsLoraScaling}`}
+              tone="violet"
+            />
+          </div>
+
+          {/* 奇异值谱衰减与 Rank r 截断图 */}
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/60 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                权重增量 ΔW 奇异值谱截断（绿柱 = Rank r={rank} 保留，灰柱 = 低秩截断尾，蓝线 = 累计能量 %）
+              </span>
+              <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                保留 {result.retainedEnergyPct}%
+              </span>
+            </div>
+            <svg data-lab-chart="1" viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img" aria-label="LoRA 奇异值谱能量截断图">
+              {[0, 0.5, 1].map((t) => {
+                const y = padT + plotH * (1 - t);
+                return (
+                  <g key={t}>
+                    <line x1={padL} y1={y} x2={W - padR} y2={y} className="stroke-slate-200 dark:stroke-slate-800" strokeDasharray="3 3" />
+                    <text x={padL - 6} y={y + 3} textAnchor="end" className="fill-slate-400 text-[10px] font-mono">
+                      {t.toFixed(1)}
+                    </text>
+                    <text x={W - padR + 6} y={y + 3} textAnchor="start" className="fill-sky-600 text-[10px] font-mono">
+                      {Math.round(t * 100)}%
+                    </text>
+                  </g>
+                );
+              })}
+
+              {result.singularValues.map((pt, idx) => {
+                const x = padL + (idx / count) * plotW;
+                const h = Math.max(1.5, pt.sigma * plotH);
+                return (
+                  <rect
+                    key={pt.index}
+                    x={x}
+                    y={padT + plotH - h}
+                    width={barW}
+                    height={h}
+                    rx={1}
+                    fill={pt.retained ? '#10b981' : '#94a3b8'}
+                    opacity={pt.retained ? 0.85 : 0.35}
+                  />
+                );
+              })}
+
+              {/* 累计谱能量曲线 */}
+              <path d={cumEnergyPath} fill="none" stroke="#0ea5e9" strokeWidth="2.2" />
+
+              {/* Rank r 截断竖线 */}
+              <line x1={cutoffX} y1={padT} x2={cutoffX} y2={padT + plotH} stroke="#f43f5e" strokeWidth="1.5" strokeDasharray="4 3" />
+              <text
+                x={Math.min(W - padR - 6, cutoffX + 4)}
+                y={padT + 12}
+                className="fill-rose-500 text-[10px] font-mono"
+              >
+                Rank r={rank}
+              </text>
+
+              <text x={padL} y={H - 7} className="fill-slate-400 text-[10px] font-mono">σ₁</text>
+              <text x={W - padR} y={H - 7} textAnchor="end" className="fill-slate-400 text-[10px] font-mono">σ_{count}</text>
+            </svg>
+          </div>
+
+          {/* 4 方案显存横向对比 */}
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/60 p-4 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Full FT vs DoRA vs LoRA vs QLoRA 总微调显存占用（{modelParamsB}B 基座，r={rank}）
+            </div>
+            {vramBars.map((bar) => (
+              <div key={bar.label} className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-200">{bar.label}</span>
+                  <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {bar.gb.toFixed(1)} GB <span className="text-[11px] text-slate-400">({bar.note})</span>
+                  </span>
+                </div>
+                <div className="h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${bar.color}`}
+                    style={{ width: `${Math.min(100, (bar.gb / Math.max(1, result.fullFtVramGB)) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 实验 12：Transformer 深层残差流稳定性（Post-LN vs Pre-LN vs DeepNorm / Pre-RMSNorm）
+// ============================================================================
+const TransformerNormFlowPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
+  const [numLayers, setNumLayers] = useState(64);
+  const [initScale, setInitScale] = useState(1.0);
+  const [sublayerGain, setSublayerGain] = useState(1.0);
+
+  const result = useMemo(
+    () => simulateTransformerNormFlow({ numLayers, initScale, sublayerGain }),
+    [numLayers, initScale, sublayerGain],
+  );
+
+  useEffect(() => {
+    snapshotRef.current = {
+      presetId: 'transformer-norm-flow',
+      title: 'Transformer 深层残差流稳定性（Post-LN vs Pre-LN vs DeepNorm / Pre-RMSNorm）',
+      badge: '深层架构',
+      params: [
+        { label: '网络层数 L', value: `${numLayers} 层` },
+        { label: '初始化缩放 σ_init', value: initScale.toFixed(2) },
+        { label: '子层增益', value: sublayerGain.toFixed(2) },
+      ],
+      metrics: [
+        { label: 'Post-LN 第 1 层梯度', value: `${result.postLnBottomGrad.toFixed(4)} (${result.postLnCollapsed ? '已梯度消失' : '尚存'})` },
+        { label: 'Pre-RMSNorm 第 1 层梯度', value: `${result.preRmsBottomGrad.toFixed(4)} (跨层比 ${result.preRmsGradSpreadRatio}×)` },
+        { label: 'Pre-LN vs Pre-RMS 顶层方差', value: `${result.preLnTopActVar.toFixed(1)} vs ${result.preRmsTopActVar.toFixed(2)}` },
+      ],
+      takeaway: `L=${numLayers} 层深网中，Post-LN 底层梯度衰减至 ${result.postLnBottomGrad.toFixed(4)}（跨层比 ${result.postLnGradSpreadRatio}×）；Pre-RMSNorm 叠加深度残差缩放将梯度稳在 ${result.preRmsBottomGrad.toFixed(3)} 且顶层激活方差受控于 ${result.preRmsTopActVar.toFixed(2)}。`,
+    };
+  }, [snapshotRef, numLayers, initScale, sublayerGain, result]);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-4 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-4 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">深层残差流参数</h3>
+            <button
+              type="button"
+              onClick={() => {
+                setNumLayers(64);
+                setInitScale(1.0);
+                setSublayerGain(1.0);
+              }}
+              className="text-xs text-slate-500 hover:text-primary-600 dark:hover:text-primary-400 inline-flex items-center gap-1"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              重置
+            </button>
+          </div>
+          <SliderControl
+            label="Transformer 网络层数 L"
+            value={numLayers}
+            min={12}
+            max={128}
+            step={4}
+            displayValue={`${numLayers} 层`}
+            hint="L≥48 时 Post-LN 底层梯度呈指数坍缩；Llama-3 70B=80 层，百层大模型必用 Pre-RMSNorm"
+            onChange={setNumLayers}
+          />
+          <SliderControl
+            label="子层初始化缩放 σ_init"
+            value={initScale}
+            min={0.5}
+            max={1.8}
+            step={0.05}
+            displayValue={initScale.toFixed(2)}
+            hint="增大初始化方差会加剧 Post-LN 雅可比衰减与 Pre-LN 顶层激活膨胀"
+            onChange={setInitScale}
+          />
+          <SliderControl
+            label="Attention / FFN 残差支路增益"
+            value={sublayerGain}
+            min={0.5}
+            max={1.5}
+            step={0.05}
+            displayValue={sublayerGain.toFixed(2)}
+            onChange={setSublayerGain}
+          />
+          <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-3 text-[11px] font-mono text-slate-600 dark:text-slate-300 space-y-1">
+            <div>DeepNorm α = (2L)^(1/4) = {result.deepNormAlpha}</div>
+            <div>DeepNorm β = (8L)^(-1/4) = {result.deepNormBeta}</div>
+            <div>Post-LN 底层状态: {result.postLnCollapsed ? '⚠️ 梯度消失 (<0.08)' : '正常传播'}</div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-8 space-y-4 min-w-0">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <MetricTile
+              label="Post-LN 第 1 层梯度"
+              value={result.postLnBottomGrad.toFixed(4)}
+              sub={`跨层衰减 ${result.postLnGradSpreadRatio}×`}
+              tone={result.postLnCollapsed ? 'rose' : 'amber'}
+            />
+            <MetricTile
+              label="Pre-RMSNorm 底层梯度"
+              value={result.preRmsBottomGrad.toFixed(3)}
+              sub={`跨层波动仅 ${result.preRmsGradSpreadRatio}×`}
+              tone="emerald"
+            />
+            <MetricTile
+              label="DeepNorm 底层梯度"
+              value={result.deepNormBottomGrad.toFixed(3)}
+              sub={`α=${result.deepNormAlpha} / β=${result.deepNormBeta}`}
+              tone="violet"
+            />
+            <MetricTile
+              label="顶层激活方差 (Pre-RMS)"
+              value={result.preRmsTopActVar.toFixed(2)}
+              sub={`朴素 Pre-LN: ${result.preLnTopActVar.toFixed(1)}`}
+              tone="sky"
+            />
+          </div>
+
+          <MiniLineChart
+            title={`反向梯度范数 ‖∂L/∂h_ℓ‖ 层深演化（Layer 1 → Layer ${numLayers}，越平直越易训练）`}
+            height={210}
+            thresholdY={0.1}
+            thresholdLabel="0.1 梯度消失警戒线"
+            xStartLabel="Layer 1 (底层)"
+            xEndLabel={`Layer ${numLayers} (顶层)`}
+            series={[
+              { label: 'Pre-RMSNorm (+1/√2L)', color: '#10b981', values: result.layers.map((p) => p.preRmsGradNorm) },
+              { label: 'DeepNorm (α, β)', color: '#8b5cf6', values: result.layers.map((p) => p.deepNormGradNorm) },
+              { label: 'Pre-LN', color: '#0ea5e9', values: result.layers.map((p) => p.preLnGradNorm), dashed: true },
+              { label: 'Post-LN (底层坍缩)', color: '#f43f5e', values: result.layers.map((p) => p.postLnGradNorm), dashed: true },
+            ]}
+          />
+
+          <MiniLineChart
+            title={`前向残差流激活方差 Var(h_ℓ) 层深演化（观察 Pre-LN 线性膨胀 vs Pre-RMSNorm 受控增长）`}
+            height={185}
+            xStartLabel="Layer 1"
+            xEndLabel={`Layer ${numLayers}`}
+            series={[
+              { label: 'Pre-LN (无深度缩放)', color: '#f59e0b', values: result.layers.map((p) => p.preLnActVar), dashed: true },
+              { label: 'Pre-RMSNorm (深度缩放)', color: '#10b981', values: result.layers.map((p) => p.preRmsActVar) },
+              { label: 'DeepNorm', color: '#8b5cf6', values: result.layers.map((p) => p.deepNormActVar) },
+              { label: 'Post-LN', color: '#64748b', values: result.layers.map((p) => p.postLnActVar), dashed: true },
+            ]}
+          />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// 实验图表 2× Retina PNG 导出器（原生 SVG + 参数水印 → Canvas 2x → PNG）
+// ============================================================================
+function buildFallbackMetricsSvg(snapshot: LabExportSnapshot): { innerMarkup: string; width: number; height: number } {
+  const width = 520;
+  const height = 190;
+  const rows = snapshot.metrics.slice(0, 4);
+  const bars = rows
+    .map((m, i) => {
+      const y = 30 + i * 38;
+      const safeLabel = m.label.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      const safeVal = m.value.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      return `<rect x="20" y="${y}" width="480" height="28" rx="6" fill="#0ea5e9" opacity="0.12" />
+        <text x="32" y="${y + 18}" font-size="12" font-weight="600" class="fill-slate-700">${safeLabel}</text>
+        <text x="488" y="${y + 18}" text-anchor="end" font-size="12" font-weight="700" class="font-mono fill-sky-600">${safeVal}</text>`;
+    })
+    .join('');
+  return { innerMarkup: bars, width, height };
+}
+
+async function exportLabChartAsRetinaPng(
+  containerEl: HTMLElement | null,
+  snapshot: LabExportSnapshot,
+): Promise<boolean> {
+  const isDark = document.documentElement.classList.contains('dark');
+  const chartSvg = containerEl?.querySelector('svg[data-lab-chart="1"]') as SVGSVGElement | null;
+
+  let innerMarkup: string;
+  let vb = { width: 520, height: 220 };
+
+  if (chartSvg) {
+    const vbAttr = chartSvg.getAttribute('viewBox');
+    if (vbAttr) {
+      const parts = vbAttr.trim().split(/[\s,]+/).map(Number);
+      if (parts.length === 4 && parts[2] > 0 && parts[3] > 0) {
+        vb = { width: parts[2], height: parts[3] };
+      }
+    }
+    innerMarkup = chartSvg.innerHTML;
+  } else {
+    const fallback = buildFallbackMetricsSvg(snapshot);
+    innerMarkup = fallback.innerMarkup;
+    vb = { width: fallback.width, height: fallback.height };
+  }
+
+  const { svgMarkup, width, height } = buildCompositeLabExportSvg(innerMarkup, vb, snapshot, isDark);
+  const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(svgBlob);
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('SVG 光栅化失败'));
+      el.src = blobUrl;
+    });
+
+    const scale = 2; // 2× Retina 高清导出
+    const canvas = document.createElement('canvas');
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
+    ctx.scale(scale, scale);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const pngUrl = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = pngUrl;
+    a.download = `devlog-lab-${snapshot.presetId}-2x.png`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
+}
+
+// ============================================================================
+// 主页面：CodeLab (/lab) —— 12 大前沿仿真 4×3 满格矩阵
 // ============================================================================
 const PRESET_ICONS: Record<LabPresetId, React.ReactNode> = {
   'muon-vs-adamw': <Activity className="w-4 h-4" />,
@@ -1689,9 +2738,21 @@ const PRESET_ICONS: Record<LabPresetId, React.ReactNode> = {
   'gridworld-rl': <Grid3X3 className="w-4 h-4" />,
   'sag2-bm25': <Search className="w-4 h-4" />,
   playground: <Terminal className="w-4 h-4" />,
+  'speculative-decoding': <Gauge className="w-4 h-4" />,
+  'dpo-ipo-grpo': <Scale className="w-4 h-4" />,
+  'lora-svd-memory': <Sliders className="w-4 h-4" />,
+  'transformer-norm-flow': <GitBranch className="w-4 h-4" />,
 };
 
+const NEW_PRO_IDS = new Set<LabPresetId>([
+  'speculative-decoding',
+  'dpo-ipo-grpo',
+  'lora-svd-memory',
+  'transformer-norm-flow',
+]);
+
 const CodeLab: React.FC = () => {
+  const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const initialPreset = useMemo<LabPresetId>(() => {
@@ -1707,6 +2768,11 @@ const CodeLab: React.FC = () => {
   const [pgLang, setPgLang] = useState<LabLanguage>('javascript');
   const [pgCode, setPgCode] = useState<string>(PLAYGROUND_STARTERS[0].code);
   const [sourceLabel, setSourceLabel] = useState<string | undefined>(undefined);
+  const [exportingPng, setExportingPng] = useState(false);
+  const [copiedSummary, setCopiedSummary] = useState(false);
+
+  const panelContainerRef = useRef<HTMLDivElement | null>(null);
+  const snapshotRef = useRef<LabExportSnapshot | null>(null);
 
   useEffect(() => {
     document.title = '交互科学实验室 · DevLog';
@@ -1767,7 +2833,7 @@ const CodeLab: React.FC = () => {
   );
 
   const currentMeta = useMemo(
-    () => LAB_PRESETS.find((p) => p.id === activePreset) ?? LAB_PRESETS[0],
+    () => ALL_LAB_PRESETS.find((p) => p.id === activePreset) ?? ALL_LAB_PRESETS[0],
     [activePreset],
   );
 
@@ -1778,9 +2844,51 @@ const CodeLab: React.FC = () => {
     selectPreset('playground');
   };
 
+  const getActiveSnapshot = useCallback((): LabExportSnapshot => {
+    if (snapshotRef.current && snapshotRef.current.presetId === activePreset) {
+      return snapshotRef.current;
+    }
+    return {
+      presetId: currentMeta.id,
+      title: currentMeta.title,
+      badge: currentMeta.badge,
+      params: [{ label: '模式', value: currentMeta.category }],
+      metrics: [{ label: '实验', value: currentMeta.shortTitle }],
+      takeaway: currentMeta.subtitle,
+    };
+  }, [activePreset, currentMeta]);
+
+  const handleExportPng = async () => {
+    if (exportingPng) return;
+    setExportingPng(true);
+    try {
+      const ok = await exportLabChartAsRetinaPng(panelContainerRef.current, getActiveSnapshot());
+      if (ok) {
+        showToast('已导出 2× Retina 高清实验图表 PNG', 'success');
+      } else {
+        showToast('当前环境不支持 Canvas 导出', 'error');
+      }
+    } catch {
+      showToast('导出实验图表失败，请重试', 'error');
+    } finally {
+      setExportingPng(false);
+    }
+  };
+
+  const handleCopyMarkdown = async () => {
+    const pageUrl = typeof window !== 'undefined' ? window.location.href : undefined;
+    const md = formatLabMarkdownSummary(getActiveSnapshot(), pageUrl);
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      setCopiedSummary(true);
+      showToast('已复制当前实验结论摘要（Markdown）', 'success');
+      window.setTimeout(() => setCopiedSummary(false), 1800);
+    }
+  };
+
   return (
     <div className="min-h-screen overflow-x-hidden pb-16">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-6">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-5">
         {/* 顶部极简实验室标题栏 */}
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 sm:p-6">
           <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
@@ -1788,18 +2896,18 @@ const CodeLab: React.FC = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/70">
                   <FlaskConical className="w-3.5 h-3.5" />
-                  AI / 系统科学交互实验室
+                  AI / 系统科学交互实验室 2.0
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
                   <ShieldCheck className="w-3 h-3" />
-                  100% 浏览器端隔离 · 0 服务器算力
+                  12 大对称仿真 · 100% 浏览器端隔离
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                 DevLog Interactive Lab
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-                把论文公式与推理系统工程搬进浏览器：8 组可实时调参的算法/显存仿真沙盒 + 双引擎 Web Worker 代码演练场（JS 秒开，Python 按需加载 Pyodide WASM）。
+                把 2026 前沿论文公式与推理系统工程搬进浏览器：12 组满格对称实时仿真沙盒（覆盖投机采样、DPO/IPO/GRPO 对齐、LoRA 奇异值谱、百层残差梯度流、Muon/FlashAttention/MLA）+ 2× PNG 快照导出与双引擎 Web Worker 代码演练场。
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1822,47 +2930,33 @@ const CodeLab: React.FC = () => {
           </div>
         </section>
 
-        {/* 移动端横向可滚动实验切换条 (<lg) */}
-        <nav aria-label="实验室切换" className="lg:hidden -mx-4 px-4 overflow-x-auto pb-1">
-          <div className="flex items-center gap-2 w-max">
-            {LAB_PRESETS.map((preset) => {
-              const active = preset.id === activePreset;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => selectPreset(preset.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap border transition-colors ${
-                    active
-                      ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
-                      : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  {PRESET_ICONS[preset.id]}
-                  <span>{preset.shortTitle}</span>
-                </button>
-              );
-            })}
+        {/* 12 大前沿实验 4×3 / 3×4 / 2×6 零缺角满格对称矩阵 */}
+        <nav aria-label="12 大交互实验矩阵" className="space-y-2">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              12 大前沿动力学仿真（4×3 满格对称矩阵）
+            </span>
+            <span className="text-[11px] font-mono text-slate-400">
+              当前 #{ALL_LAB_PRESETS.findIndex((p) => p.id === activePreset) + 1} / {ALL_LAB_PRESETS.length}
+            </span>
           </div>
-        </nav>
-
-        {/* 桌面端左侧实验导航 + 右侧交互工作台 */}
-        <div className="grid grid-cols-1 lg:grid-cols-[248px_minmax(0,1fr)] gap-6 items-start">
-          <aside className="hidden lg:block sticky top-20 space-y-2">
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-2 pb-1">
-              8 大交互实验
-            </div>
-            {LAB_PRESETS.map((preset, idx) => {
+          <div
+            data-lab-grid="12"
+            className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5"
+          >
+            {ALL_LAB_PRESETS.map((preset, idx) => {
               const active = preset.id === activePreset;
+              const isNew = NEW_PRO_IDS.has(preset.id);
               return (
                 <button
                   key={preset.id}
                   type="button"
+                  data-lab-preset={preset.id}
                   onClick={() => selectPreset(preset.id)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all flex items-start gap-2.5 ${
+                  className={`text-left px-3 py-2.5 rounded-xl border transition-all flex items-start gap-2.5 min-w-0 ${
                     active
-                      ? 'bg-primary-50/90 dark:bg-primary-950/50 border-primary-300 dark:border-primary-700/80 text-primary-900 dark:text-primary-100 shadow-sm'
-                      : 'bg-white dark:bg-slate-900/50 border-slate-200/70 dark:border-slate-800/80 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                      ? 'bg-primary-50/90 dark:bg-primary-950/50 border-primary-400 dark:border-primary-600 text-primary-900 dark:text-primary-100 shadow-sm ring-1 ring-primary-400/30'
+                      : 'bg-white dark:bg-slate-900/60 border-slate-200/80 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
                   <span
@@ -1872,9 +2966,17 @@ const CodeLab: React.FC = () => {
                   >
                     {PRESET_ICONS[preset.id]}
                   </span>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">
-                      {idx + 1}. {preset.shortTitle}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {String(idx + 1).padStart(2, '0')}
+                      </span>
+                      <span className="text-xs font-semibold truncate">{preset.shortTitle}</span>
+                      {isNew && (
+                        <span className="px-1 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 shrink-0">
+                          2026
+                        </span>
+                      )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
                       {preset.badge} · {preset.category}
@@ -1883,48 +2985,81 @@ const CodeLab: React.FC = () => {
                 </button>
               );
             })}
-          </aside>
+          </div>
+        </nav>
 
-          <main className="min-w-0 space-y-5">
-            {/* 当前实验头 */}
-            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4">
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                      {currentMeta.category}
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-950/40">
-                      {currentMeta.badge}
-                    </span>
-                  </div>
-                  <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-                    {currentMeta.title}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                    {currentMeta.subtitle}
-                  </p>
+        {/* 全宽交互仿真工作台 */}
+        <main className="min-w-0 space-y-5">
+          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    {currentMeta.category}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md text-[11px] font-mono text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-950/40">
+                    {currentMeta.badge}
+                  </span>
                 </div>
-                {activePreset !== 'playground' && (
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                  {currentMeta.title}
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {currentMeta.subtitle}
+                </p>
+              </div>
+
+              {/* 可视化面板右上角：2× Retina PNG 导出 + Markdown 结论复制 + 沙箱手写 */}
+              {activePreset !== 'playground' && (
+                <div className="flex flex-wrap items-center gap-2 shrink-0 self-start">
+                  <button
+                    type="button"
+                    data-lab-export-png="1"
+                    disabled={exportingPng}
+                    onClick={handleExportPng}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-primary-600 hover:bg-primary-500 disabled:opacity-60 text-white shadow-sm transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    {exportingPng ? '渲染 2× PNG...' : '📸 导出实验图表 PNG'}
+                  </button>
+                  <button
+                    type="button"
+                    data-lab-copy-md="1"
+                    onClick={handleCopyMarkdown}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                  >
+                    {copiedSummary ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <ClipboardList className="w-3.5 h-3.5" />
+                    )}
+                    {copiedSummary ? '已复制 Markdown' : '📋 复制当前实验结论摘要（Markdown）'}
+                  </button>
                   <button
                     type="button"
                     onClick={openCurrentInPlayground}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors shrink-0 self-start"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
                   >
                     <Code2 className="w-3.5 h-3.5" />
                     在沙箱手写代码
                   </button>
-                )}
-              </div>
+                </div>
+              )}
+            </div>
 
-              {/* 实验主体 */}
-              {activePreset === 'muon-vs-adamw' && <MuonLabPanel />}
-              {activePreset === 'grpo-vs-ppo' && <GrpoLabPanel />}
-              {activePreset === 'llm-memory-roofline' && <LlmMemoryRooflinePanel />}
-              {activePreset === 'flash-attention' && <FlashAttentionPanel />}
-              {activePreset === 'chunked-prefill' && <ChunkedPrefillPanel />}
-              {activePreset === 'gridworld-rl' && <GridWorldLabPanel />}
-              {activePreset === 'sag2-bm25' && <Sag2Bm25Panel />}
+            {/* 实验主体 */}
+            <div ref={panelContainerRef}>
+              {activePreset === 'muon-vs-adamw' && <MuonLabPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'grpo-vs-ppo' && <GrpoLabPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'llm-memory-roofline' && <LlmMemoryRooflinePanel snapshotRef={snapshotRef} />}
+              {activePreset === 'flash-attention' && <FlashAttentionPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'chunked-prefill' && <ChunkedPrefillPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'gridworld-rl' && <GridWorldLabPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'sag2-bm25' && <Sag2Bm25Panel snapshotRef={snapshotRef} />}
+              {activePreset === 'speculative-decoding' && <SpeculativeDecodingPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'dpo-ipo-grpo' && <AlignmentBoundaryPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'lora-svd-memory' && <LoraSvdMemoryPanel snapshotRef={snapshotRef} />}
+              {activePreset === 'transformer-norm-flow' && <TransformerNormFlowPanel snapshotRef={snapshotRef} />}
               {activePreset === 'playground' && (
                 <PlaygroundPanel
                   code={pgCode}
@@ -1934,29 +3069,29 @@ const CodeLab: React.FC = () => {
                   onLangChange={setPgLang}
                 />
               )}
-
-              {/* 关联站内深度文章直达 */}
-              {currentMeta.relatedArticles.length > 0 && (
-                <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
-                    <BookOpen className="w-3.5 h-3.5" />
-                    关联站内深度文章:
-                  </span>
-                  {currentMeta.relatedArticles.map((art) => (
-                    <Link
-                      key={art.to}
-                      to={art.to}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
-                    >
-                      <span>{art.title}</span>
-                      <ArrowRight className="w-3 h-3" />
-                    </Link>
-                  ))}
-                </div>
-              )}
             </div>
-          </main>
-        </div>
+
+            {/* 关联站内深度文章直达 */}
+            {currentMeta.relatedArticles.length > 0 && (
+              <div className="pt-4 border-t border-slate-200/70 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 inline-flex items-center gap-1">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  关联站内深度文章:
+                </span>
+                {currentMeta.relatedArticles.map((art) => (
+                  <Link
+                    key={art.to}
+                    to={art.to}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-primary-50 dark:hover:bg-primary-950/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                  >
+                    <span>{art.title}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
+        </main>
       </div>
     </div>
   );
