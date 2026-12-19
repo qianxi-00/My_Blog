@@ -67,6 +67,7 @@ from ...services.hot_topic_service import (
     hide_hot_topic,
     list_hot_jobs,
     list_hot_topics,
+    load_topic_tag_names_map,
     publish_hot_topic,
     resolve_related_hotspots,
     update_hot_topic,
@@ -216,30 +217,41 @@ def _parse_tags_json(raw: Any) -> list[str]:
     return []
 
 
-def _merged_topic_tags(topic) -> list[str]:
+def _merged_topic_tags(topic, extra_tags: Optional[Iterable[str]] = None) -> list[str]:
     candidates: list[str] = []
-    # 1. ORM M2M tags
-    for t in getattr(topic, "tags", None) or []:
-        name = getattr(t, "name", None)
+    # 0. Explicit direct SQL hot_topic_tags lookup (immune to ORM refresh/identity-map staleness)
+    for name in extra_tags or []:
+        if name:
+            candidates.append(str(name).strip())
+    # 1. ORM M2M tags (prefer already-loaded __dict__ entry to never trigger async lazy-load)
+    topic_dict = getattr(topic, "__dict__", {})
+    orm_tags = topic_dict["tags"] if "tags" in topic_dict else getattr(topic, "tags", None)
+    for t in orm_tags or []:
+        name = getattr(t, "name", None) if not isinstance(t, str) else t
         if name:
             candidates.append(str(name).strip())
     # 2. Optional tags_json column/attribute (JSON list)
     candidates.extend(_parse_tags_json(getattr(topic, "tags_json", None)))
-    # 3. Already-loaded key_points_json["tags"] (avoid triggering lazy load)
-    kp = getattr(topic, "__dict__", {}).get("key_points_json")
-    if isinstance(kp, dict) and kp.get("tags"):
-        candidates.extend(_parse_tags_json(kp.get("tags")))
+    # 3. Already-loaded key_points_json["tags"] / ["keywords"] (avoid triggering lazy load)
+    kp = topic_dict.get("key_points_json")
+    if isinstance(kp, dict):
+        if kp.get("tags"):
+            candidates.extend(_parse_tags_json(kp.get("tags")))
+        if kp.get("keywords"):
+            candidates.extend(_parse_tags_json(kp.get("keywords")))
     # 4. Normalized LLM topic_tag
     topic_tag = getattr(topic, "topic_tag", None)
     if topic_tag:
         candidates.append(str(topic_tag).strip())
 
+    placeholders = {"无", "无标签", "暂无标签", "-", "none", "null", "n/a"}
+
     # Deduplicate (case-insensitive) and drop empty placeholders
     seen_lower: set[str] = set()
     merged: list[str] = []
     for item in candidates:
-        cleaned = (item or "").strip()
-        if not cleaned or cleaned in {"无", "无标签", "-", "none", "null"}:
+        cleaned = (item or "").strip().lstrip("#").strip()
+        if not cleaned or cleaned.lower() in placeholders:
             continue
         key = cleaned.lower()
         if key in seen_lower:
@@ -252,6 +264,12 @@ def _merged_topic_tags(topic) -> list[str]:
         filtered = [t for t in merged if t.lower() != "ai"]
         if filtered:
             merged = filtered
+
+    # 5. Final graceful fallback when a hotspot has primary_category but no tags yet
+    if not merged:
+        fallback_cat = (getattr(topic, "primary_category", None) or "").strip()
+        if fallback_cat and fallback_cat.lower() not in placeholders:
+            merged.append(fallback_cat)
     return merged
 
 
@@ -284,7 +302,11 @@ async def _get_hotspot_comment_counts(db: AsyncSession, topic_ids: Iterable[int]
     return {int(target_id): int(count) for target_id, count in result.all()}
 
 
-def _to_list_item(topic, comment_count: int = 0) -> HotTopicListItem:
+def _to_list_item(
+    topic,
+    comment_count: int = 0,
+    explicit_tags: Optional[Iterable[str]] = None,
+) -> HotTopicListItem:
     sources = topic.sources or []
     source_domains = _normalized_source_domains(sources)
     source_types = _normalized_source_types(sources, domains=source_domains)
@@ -307,7 +329,7 @@ def _to_list_item(topic, comment_count: int = 0) -> HotTopicListItem:
         article_id=topic.article_id,
         comment_count=comment_count,
         source_count=len(sources),
-        tags=_merged_topic_tags(topic),
+        tags=_merged_topic_tags(topic, extra_tags=explicit_tags),
         source_type=source_types[0] if source_types else None,
         source_types=source_types,
         source_domains=source_domains,
@@ -332,6 +354,7 @@ def _to_detail(
     series_info: Optional[dict[str, Any]] = None,
     related_hotspots: Optional[list[dict[str, Any]]] = None,
     omit_md_if_rendered: bool = False,
+    explicit_tags: Optional[Iterable[str]] = None,
 ) -> HotTopicDetailResponse:
     sources = topic.sources or []
     source_domains = _normalized_source_domains(sources)
@@ -370,7 +393,7 @@ def _to_detail(
         source_type=source_types[0] if source_types else None,
         source_types=source_types,
         source_domains=source_domains,
-        tags=_merged_topic_tags(topic),
+        tags=_merged_topic_tags(topic, extra_tags=explicit_tags),
         sources=[HotTopicSourceResponse.model_validate(s) for s in sources],
         rendered_html=rendered_html,
         toc=toc,
@@ -450,7 +473,7 @@ async def get_hotspots(
         set_private_no_store(response)
     else:
         cache_key = _cache_key(
-            "list",
+            "list_v2",
             page=page,
             page_size=page_size,
             status=status_filter,
@@ -494,10 +517,19 @@ async def get_hotspots(
         sort_order=resolved_sort_order,
         admin_mode=admin_mode,
     )
-    comment_counts = await _get_hotspot_comment_counts(db, [i.id for i in items])
+    item_ids = [i.id for i in items]
+    comment_counts = await _get_hotspot_comment_counts(db, item_ids)
+    tag_map = await load_topic_tag_names_map(db, item_ids)
 
     resp = PaginatedResponse(
-        data=[_to_list_item(i, comment_count=comment_counts.get(i.id, 0)) for i in items],
+        data=[
+            _to_list_item(
+                i,
+                comment_count=comment_counts.get(i.id, 0),
+                explicit_tags=tag_map.get(i.id),
+            )
+            for i in items
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -700,7 +732,7 @@ async def get_hotspots_featured(
     limit: int = Query(3, ge=1, le=10),
     db: AsyncSession = Depends(get_db),
 ):
-    cache_key = _cache_key("featured", limit=limit)
+    cache_key = _cache_key("featured_v2", limit=limit)
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
         return build_public_json_response(request, hit[0], hit[1])
@@ -712,8 +744,17 @@ async def get_hotspots_featured(
         sort="hottest",
         admin_mode=False,
     )
-    comment_counts = await _get_hotspot_comment_counts(db, [i.id for i in items])
-    resp = [_to_list_item(i, comment_count=comment_counts.get(i.id, 0)).model_dump(mode="json") for i in items]
+    item_ids = [i.id for i in items]
+    comment_counts = await _get_hotspot_comment_counts(db, item_ids)
+    tag_map = await load_topic_tag_names_map(db, item_ids)
+    resp = [
+        _to_list_item(
+            i,
+            comment_count=comment_counts.get(i.id, 0),
+            explicit_tags=tag_map.get(i.id),
+        ).model_dump(mode="json")
+        for i in items
+    ]
     raw_bytes, etag = await cache_set_bytes(cache_key, resp, ttl=HOTSPOT_FEATURED_CACHE_TTL)
     return build_public_json_response(request, raw_bytes, etag)
 
@@ -973,7 +1014,7 @@ async def get_hotspot_detail(
     if admin_mode:
         set_private_no_store(response)
     else:
-        cache_key = _cache_key("detail_v3", topic_id=topic_id, include_md=include_md or None)
+        cache_key = _cache_key("detail_v4", topic_id=topic_id, include_md=include_md or None)
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])
@@ -985,6 +1026,7 @@ async def get_hotspot_detail(
     body = await get_hot_topic_body(db, topic.id)
     prev_item, next_item = await get_adjacent_hot_topics(db, topic)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
+    tag_map = await load_topic_tag_names_map(db, [topic.id])
     series_info = await build_series_info(db, topic)
     related_hotspots = await resolve_related_hotspots(db, topic)
     resp = _to_detail(
@@ -996,6 +1038,7 @@ async def get_hotspot_detail(
         series_info=series_info,
         related_hotspots=related_hotspots,
         omit_md_if_rendered=(not admin_mode and not include_md),
+        explicit_tags=tag_map.get(topic.id),
     )
     if not admin_mode and cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_DETAIL_CACHE_TTL)
@@ -1054,7 +1097,8 @@ async def create_hotspot_item(
     schedule_purge(purge_hotspot(topic.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, topic.id)
     comment_counts = await _get_hotspot_comment_counts(db, [topic.id])
-    return _to_detail(topic, comment_count=comment_counts.get(topic.id, 0), body=body)
+    tag_map = await load_topic_tag_names_map(db, [topic.id])
+    return _to_detail(topic, comment_count=comment_counts.get(topic.id, 0), body=body, explicit_tags=tag_map.get(topic.id))
 
 
 @router.post("/tasks/run", response_model=HotTopicTaskRunResponse)
@@ -1132,7 +1176,8 @@ async def edit_hotspot(
     schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
+    tag_map = await load_topic_tag_names_map(db, [updated.id])
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body, explicit_tags=tag_map.get(updated.id))
 
 
 @router.post("/{topic_id}/publish", response_model=HotTopicDetailResponse)
@@ -1155,7 +1200,8 @@ async def publish_hotspot_item(
     schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
+    tag_map = await load_topic_tag_names_map(db, [updated.id])
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body, explicit_tags=tag_map.get(updated.id))
 
 
 @router.post("/{topic_id}/hide", response_model=HotTopicDetailResponse)
@@ -1177,7 +1223,8 @@ async def hide_hotspot_item(
     schedule_purge(purge_hotspot(updated.id, extra_topic_ids=sibs))
     body = await get_hot_topic_body(db, updated.id)
     comment_counts = await _get_hotspot_comment_counts(db, [updated.id])
-    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body)
+    tag_map = await load_topic_tag_names_map(db, [updated.id])
+    return _to_detail(updated, comment_count=comment_counts.get(updated.id, 0), body=body, explicit_tags=tag_map.get(updated.id))
 
 
 @router.delete("/{topic_id}")

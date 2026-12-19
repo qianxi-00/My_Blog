@@ -9,7 +9,7 @@ import os
 import re
 from pathlib import Path
 from datetime import datetime, date, time, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
@@ -1200,6 +1200,40 @@ async def get_hot_topic_body(db: AsyncSession, topic_id: int) -> Optional[HotTop
     """按主键读取垂直正文表 hot_topic_bodies（未回填时返回 None）。"""
     result = await db.execute(select(HotTopicBody).where(HotTopicBody.topic_id == topic_id))
     return result.scalar_one_or_none()
+
+
+async def load_topic_tag_names_map(
+    db: AsyncSession,
+    topic_ids: Iterable[int],
+) -> Dict[int, List[str]]:
+    """批量直接查询 hot_topic_tags -> tags 关联名映射，彻底规避异步 ORM 缓存/refresh 漏载标签。"""
+    ids = list(dict.fromkeys(int(tid) for tid in topic_ids if tid is not None))
+    if not ids:
+        return {}
+
+    rows = (
+        await db.execute(
+            select(HotTopicTag.topic_id, Tag.name)
+            .select_from(HotTopicTag)
+            .join(Tag, Tag.id == HotTopicTag.tag_id)
+            .where(HotTopicTag.topic_id.in_(ids))
+            .order_by(HotTopicTag.topic_id.asc(), Tag.id.asc())
+        )
+    ).all()
+
+    tag_map: Dict[int, List[str]] = {tid: [] for tid in ids}
+    seen_per_topic: Dict[int, set[str]] = {tid: set() for tid in ids}
+    for tid, name in rows:
+        tid_int = int(tid)
+        cleaned = (str(name) if name is not None else "").strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen_per_topic[tid_int]:
+            continue
+        seen_per_topic[tid_int].add(key)
+        tag_map[tid_int].append(cleaned)
+    return tag_map
 
 
 async def get_adjacent_hot_topics(

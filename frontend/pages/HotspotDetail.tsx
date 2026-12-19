@@ -7,6 +7,8 @@ import HotspotFloatingToolbar from '../components/HotspotFloatingToolbar';
 import HotspotSeriesDirectory from '../components/HotspotSeriesDirectory';
 import ReactionBar from '../components/ReactionBar';
 import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
+import ReaderStudioBar, { getReaderThemeClasses } from '../components/ReaderStudioBar';
+import ArticleNotebookDrawer from '../components/ArticleNotebookDrawer';
 import ReadingOutline, {
   ReadingOutlineMobileDrawer,
   ReadingOutlineTrigger,
@@ -18,6 +20,16 @@ import {
 } from '../utils/headings';
 import { formatCompactNumber } from '../utils/helpers';
 import { recordRecentVisit } from '../utils/commandHistory';
+import {
+  buildForumDiscussionUrl,
+  isLabRelevantTopic,
+  readDocNotes,
+  ReaderNoteItem,
+  ReaderPreferences,
+  readReaderPrefs,
+  resolveDisplayHotspotTags,
+  writeReaderPrefs,
+} from '../utils/readerNotes';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { sendViewBeacon } from '../api/stats';
 import {
@@ -66,11 +78,60 @@ const HotspotDetail: React.FC = () => {
   const [showMobileTOC, setShowMobileTOC] = useState(false);
   const [commentsReady, setCommentsReady] = useState(false);
   const [tldrOpen, setTldrOpen] = useState(true);
+  const [readerPrefs, setReaderPrefs] = useState<ReaderPreferences>(() => readReaderPrefs());
+  const [zenMode, setZenMode] = useState(false);
+  const [notebookOpen, setNotebookOpen] = useState(false);
+  const [notes, setNotes] = useState<ReaderNoteItem[]>([]);
+  const [dockReceded, setDockReceded] = useState(false);
+  const lastScrollYRef = useRef(0);
   const proseContainerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setTldrOpen(true);
   }, [hotspot?.id]);
+
+  useEffect(() => {
+    if (hotspot?.id) {
+      setNotes(readDocNotes('hotspot', hotspot.id));
+    } else {
+      setNotes([]);
+    }
+  }, [hotspot?.id]);
+
+  // 向下滚动阅读时自动半透明贴底避让，上滑或抵达底部评论区时归位
+  useEffect(() => {
+    const handleDockScroll = () => {
+      const y = window.scrollY || 0;
+      const lastY = lastScrollYRef.current;
+      const commentsEl = document.getElementById('hotspot-comments');
+      const nearComments = Boolean(
+        commentsEl && commentsEl.getBoundingClientRect().top <= window.innerHeight + 80,
+      );
+      const nearBottom =
+        window.innerHeight + y >= document.documentElement.scrollHeight - 220;
+
+      if (y <= 180 || nearComments || nearBottom) {
+        setDockReceded(false);
+      } else if (y > lastY + 10 && y > 240) {
+        setDockReceded(true);
+      } else if (y < lastY - 8) {
+        setDockReceded(false);
+      }
+      lastScrollYRef.current = y;
+    };
+
+    handleDockScroll();
+    window.addEventListener('scroll', handleDockScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleDockScroll);
+  }, [hotspot?.id]);
+
+  const handleChangePrefs = useCallback((next: ReaderPreferences) => {
+    setReaderPrefs(writeReaderPrefs(next));
+  }, []);
+
+  const handleToggleZen = useCallback(() => {
+    setZenMode((prev) => !prev);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -265,6 +326,27 @@ const HotspotDetail: React.FC = () => {
       .slice(0, 6);
   }, [hotspot?.key_points_json]);
 
+  const displayTags = useMemo(
+    () => (hotspot ? resolveDisplayHotspotTags(hotspot) : []),
+    [hotspot],
+  );
+
+  const labRelevant = useMemo(
+    () =>
+      hotspot
+        ? isLabRelevantTopic({
+            title: hotspot.title,
+            category: hotspot.primary_category,
+            topicTag: hotspot.topic_tag,
+            tags: displayTags,
+            summary: hotspot.summary,
+          })
+        : false,
+    [displayTags, hotspot],
+  );
+
+  const themeClasses = useMemo(() => getReaderThemeClasses(readerPrefs), [readerPrefs]);
+
   const handleQuoteToComment = useCallback((selectedText: string) => {
     setCommentsReady(true);
     const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
@@ -339,14 +421,16 @@ const HotspotDetail: React.FC = () => {
           <div>
             <div className="text-xs text-slate-400 dark:text-slate-500 mb-1.5">标签</div>
             <div className="flex flex-wrap gap-1.5">
-              {(hotspot.tags || []).length > 0 ? (
-                hotspot.tags.map((tag) => (
-                  <span
+              {displayTags.length > 0 ? (
+                displayTags.map((tag) => (
+                  <Link
                     key={tag}
-                    className="text-xs px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300"
+                    to={`/hotspots?search=${encodeURIComponent(tag)}`}
+                    title={`按标签搜索：${tag}`}
+                    className="text-xs px-2.5 py-1 rounded-md bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 hover:bg-primary-50/60 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
                   >
                     #{tag}
-                  </span>
+                  </Link>
                 ))
               ) : (
                 <span className="text-xs text-slate-500 dark:text-slate-400">暂无标签</span>
@@ -486,31 +570,50 @@ const HotspotDetail: React.FC = () => {
     </div>
   );
 
+  const canonicalUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/hotspots/${hotspot.id}` : `/hotspots/${hotspot.id}`;
+  const forumDiscussionUrl = buildForumDiscussionUrl('hotspot', hotspot.id, hotspot.title);
+
   return (
-    <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300 pb-36 md:pb-24 xl:pb-0">
+    <div
+      data-zen-mode={zenMode ? 'true' : 'false'}
+      data-paper-theme={readerPrefs.paperTheme}
+      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-36 md:pb-24 xl:pb-0`}
+    >
       <ReadingProgressBar />
 
-      <HotspotFloatingToolbar
-        title={hotspot.title}
-        category={hotspot.primary_category}
-        onBackToList={() => navigate('/hotspots')}
-        onScrollToTop={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-        onScrollToComments={() => document.getElementById('hotspot-comments')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-        onCopyLink={copyLink}
-        previousItem={previousItem ? {
-          label: previousItem.title,
-          title: previousItem.title,
-          onClick: () => navigate(`/hotspots/${previousItem.id}`),
-        } : null}
-        nextItem={nextItem ? {
-          label: nextItem.title,
-          title: nextItem.title,
-          onClick: () => navigate(`/hotspots/${nextItem.id}`),
-        } : null}
-      />
+      <div
+        data-floating-dock-state={zenMode ? 'hidden' : dockReceded ? 'receded' : 'active'}
+        className={
+          zenMode
+            ? 'hidden'
+            : dockReceded
+              ? '[&_.fixed]:opacity-25 [&_.fixed]:hover:opacity-100 [&_.fixed]:focus-within:opacity-100 [&_.fixed]:scale-95 [&_.fixed]:hover:scale-100 [&_.fixed]:transition-all [&_.fixed]:duration-300'
+              : '[&_.fixed]:opacity-100 [&_.fixed]:scale-100 [&_.fixed]:transition-all [&_.fixed]:duration-300'
+        }
+      >
+        <HotspotFloatingToolbar
+          title={hotspot.title}
+          category={hotspot.primary_category}
+          onBackToList={() => navigate('/hotspots')}
+          onScrollToTop={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          onScrollToComments={() => document.getElementById('hotspot-comments')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          onCopyLink={copyLink}
+          previousItem={previousItem ? {
+            label: previousItem.title,
+            title: previousItem.title,
+            onClick: () => navigate(`/hotspots/${previousItem.id}`),
+          } : null}
+          nextItem={nextItem ? {
+            label: nextItem.title,
+            title: nextItem.title,
+            onClick: () => navigate(`/hotspots/${nextItem.id}`),
+          } : null}
+        />
+      </div>
 
       <div className="max-w-screen-2xl mx-auto flex gap-0">
-        {headingItems.length > 1 && (
+        {!zenMode && headingItems.length > 1 && (
           <ReadingOutline
             headings={headingItems}
             activeId={activeHeading}
@@ -519,7 +622,7 @@ const HotspotDetail: React.FC = () => {
         )}
 
         <main className="flex-1 min-w-0">
-          <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 relative">
+          <div className={`${zenMode ? 'max-w-[860px]' : 'max-w-4xl'} mx-auto px-3.5 sm:px-6 py-5 sm:py-8 relative transition-all duration-300`}>
             <div className="flex items-center justify-between gap-2 sm:gap-3 mb-4 sm:mb-5">
               <Link
                 to="/hotspots"
@@ -529,7 +632,7 @@ const HotspotDetail: React.FC = () => {
                 返回热点列表
               </Link>
 
-              {headingItems.length > 1 && (
+              {!zenMode && headingItems.length > 1 && (
                 <ReadingOutlineTrigger
                   count={headingItems.length}
                   activeIndex={activeHeadingIndex}
@@ -538,8 +641,8 @@ const HotspotDetail: React.FC = () => {
               )}
             </div>
 
-            <article className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 min-w-0 overflow-x-clip">
-              <header className="px-4 sm:px-8 md:px-10 pt-5 sm:pt-7 md:pt-9 pb-5 sm:pb-6 border-b border-slate-200/80 dark:border-slate-800">
+            <article className={`rounded-2xl border ${themeClasses.cardClass} min-w-0 overflow-x-clip transition-colors duration-300`}>
+              <header className={`px-4 sm:px-8 md:px-10 pt-5 sm:pt-7 md:pt-9 pb-5 sm:pb-6 border-b ${themeClasses.headerBorderClass}`}>
                 {hotspot.series_key && (
                   <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
                     <Link
@@ -618,9 +721,35 @@ const HotspotDetail: React.FC = () => {
                     <span aria-live="polite" className="inline-block min-w-[3.5em] text-left">{copied ? '已复制' : '复制链接'}</span>
                   </button>
                 </div>
+
+                {displayTags.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    {displayTags.slice(0, 6).map((tag) => (
+                      <Link
+                        key={tag}
+                        to={`/hotspots?search=${encodeURIComponent(tag)}`}
+                        className="inline-flex items-center rounded-md bg-slate-100/80 dark:bg-slate-800/80 border border-slate-200/75 dark:border-slate-700/75 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
+                      >
+                        #{tag}
+                      </Link>
+                    ))}
+                  </div>
+                )}
               </header>
 
-              <div className="px-4 sm:px-8 md:px-10 py-5 sm:py-6 md:py-8 space-y-7 min-w-0">
+              <div className="px-4 sm:px-8 md:px-10 py-5 sm:py-6 md:py-8 space-y-6 min-w-0">
+                <ReaderStudioBar
+                  docKey={`hotspot:${hotspot.id}`}
+                  title={hotspot.title}
+                  proseContainerRef={proseContainerRef}
+                  fallbackMarkdown={hotspot.analysis_md || hotspot.summary || ''}
+                  prefs={readerPrefs}
+                  onChangePrefs={handleChangePrefs}
+                  zenMode={zenMode}
+                  onToggleZen={handleToggleZen}
+                  noteCount={notes.length}
+                  onOpenNotebook={() => setNotebookOpen(true)}
+                />
                 {tldrPoints.length > 0 && (
                   <section
                     aria-label="30秒核心结论速览"
@@ -685,16 +814,16 @@ const HotspotDetail: React.FC = () => {
                   </section>
                 )}
 
-                <section ref={proseContainerRef} className="min-w-0">
+                <section ref={proseContainerRef} className={`min-w-0 ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}>
                   {hasPreRendered ? (
                     <PreRenderedArticle
                       html={hotspot.rendered_html as string}
-                      className="prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
+                      className={`prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl ${themeClasses.proseThemeClass}`}
                     />
                   ) : articleMarkdown ? (
                     <Suspense fallback={<div className="py-8 text-center text-sm text-slate-400">正在渲染内容...</div>}>
                       <LazyMarkdownContent
-                        className="prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl"
+                        className={`prose prose-slate dark:prose-invert max-w-none prose-headings:font-bold prose-headings:tracking-tight prose-h1:text-2xl prose-h1:sm:text-3xl prose-h1:md:text-4xl prose-h2:text-xl prose-h2:sm:text-2xl prose-h2:md:text-[1.65rem] prose-p:text-[15px] md:prose-p:text-base prose-p:leading-8 prose-li:leading-8 prose-ul:my-5 prose-ol:my-5 prose-pre:rounded-xl prose-img:rounded-xl ${themeClasses.proseThemeClass}`}
                       >
                         {articleMarkdown}
                       </LazyMarkdownContent>
@@ -708,17 +837,56 @@ const HotspotDetail: React.FC = () => {
 
                 <ReactionBar targetType="hotspot" targetId={hotspot.id} />
 
+                {/* 社区思辨与算法实验室联动入口 */}
+                <div
+                  data-quote-ignore="true"
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/50 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      继续深度思辨与交互验证
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {labRelevant
+                        ? '本文涉及 RL / 优化器 / 推理架构核心机制，欢迎前往社区展开思辨或进实验室亲手调参'
+                        : '对本文观点有不同见解或工程复现经验？一键发起极客社区专题思辨'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Link
+                      to={forumDiscussionUrl}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-primary-600 hover:bg-slate-800 dark:hover:bg-primary-500 text-white px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline"
+                    >
+                      <span aria-hidden="true">💬</span>
+                      <span>在极客论坛发起本文专题思辨</span>
+                    </Link>
+                    <Link
+                      to="/lab"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline ${
+                        labRelevant
+                          ? 'border-indigo-300/90 dark:border-indigo-500/45 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25'
+                          : 'border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
+                      }`}
+                    >
+                      <span aria-hidden="true">🧪</span>
+                      <span>打开算法实验室</span>
+                    </Link>
+                  </div>
+                </div>
+
                 <SelectionQuoteToolbar
                   containerRef={proseContainerRef}
                   title={hotspot.title}
-                  url={typeof window !== 'undefined' ? `${window.location.origin}/hotspots/${hotspot.id}` : undefined}
+                  url={canonicalUrl}
                   onQuoteToComment={handleQuoteToComment}
                 />
 
                 {/* <1280px 屏下收进主栏底部，保证正文阅读宽度舒适 */}
-                <div className="xl:hidden pt-6 border-t border-slate-200/80 dark:border-slate-800 min-w-0">
-                  {auxiliaryPanel}
-                </div>
+                {!zenMode && (
+                  <div className="xl:hidden pt-6 border-t border-slate-200/80 dark:border-slate-800 min-w-0">
+                    {auxiliaryPanel}
+                  </div>
+                )}
 
                 {commentsReady && (
                   <Suspense fallback={<div id="hotspot-comments" className="py-8 text-center text-sm text-slate-400">正在加载评论区...</div>}>
@@ -730,13 +898,31 @@ const HotspotDetail: React.FC = () => {
           </div>
         </main>
 
-        {/* 右侧辅助面板（仅信息/来源/导航，无重复目录） */}
-        <aside className="hidden xl:block w-72 flex-shrink-0 pt-8 pr-6">
-          <div className="sticky top-24">
-            {auxiliaryPanel}
-          </div>
-        </aside>
+        {/* 右侧辅助面板（仅信息/来源/导航，无重复目录；Zen 模式下隐藏） */}
+        {!zenMode && (
+          <aside className="hidden xl:block w-72 flex-shrink-0 pt-8 pr-6">
+            <div className="sticky top-24">
+              {auxiliaryPanel}
+            </div>
+          </aside>
+        )}
       </div>
+
+      <ArticleNotebookDrawer
+        open={notebookOpen}
+        onClose={() => setNotebookOpen(false)}
+        docType="hotspot"
+        docId={hotspot.id}
+        title={hotspot.title}
+        url={canonicalUrl}
+        category={hotspot.primary_category}
+        tags={displayTags}
+        summary={hotspot.summary}
+        activeHeading={activeHeading}
+        proseContainerRef={proseContainerRef}
+        notes={notes}
+        onNotesChange={setNotes}
+      />
 
       <ReadingOutlineMobileDrawer
         open={showMobileTOC}

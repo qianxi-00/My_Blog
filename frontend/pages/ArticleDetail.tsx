@@ -6,6 +6,8 @@ import { Button } from '../components/Shared';
 import PreRenderedArticle from '../components/PreRenderedArticle';
 import ReactionBar from '../components/ReactionBar';
 import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
+import ReaderStudioBar, { getReaderThemeClasses } from '../components/ReaderStudioBar';
+import ArticleNotebookDrawer from '../components/ArticleNotebookDrawer';
 import { useToast } from '../components/Toast';
 import {
   AdjacentArticleItem,
@@ -34,6 +36,15 @@ import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { recordRecentVisit } from '../utils/commandHistory';
+import {
+  buildForumDiscussionUrl,
+  isLabRelevantTopic,
+  readDocNotes,
+  ReaderNoteItem,
+  ReaderPreferences,
+  readReaderPrefs,
+  writeReaderPrefs,
+} from '../utils/readerNotes';
 
 // 仅在缺失预渲染 rendered_html 或存在 Markdown 评论时按需加载，ArticleDetail chunk 零静态依赖 remark/mermaid
 const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
@@ -137,6 +148,44 @@ const ArticleDetail: React.FC = () => {
   const [articleLikeCount, setArticleLikeCount] = useState(cachedInitial?.like_count || 0);
   const [expandedReplies, setExpandedReplies] = useState<Record<number, boolean>>({});
   const [showMobileTOC, setShowMobileTOC] = useState(false);
+  const [readerPrefs, setReaderPrefs] = useState<ReaderPreferences>(() => readReaderPrefs());
+  const [zenMode, setZenMode] = useState(false);
+  const [notebookOpen, setNotebookOpen] = useState(false);
+  const [notes, setNotes] = useState<ReaderNoteItem[]>([]);
+
+  useEffect(() => {
+    if (article?.id) {
+      setNotes(readDocNotes('article', article.id));
+    } else {
+      setNotes([]);
+    }
+  }, [article?.id]);
+
+  const handleChangePrefs = useCallback((next: ReaderPreferences) => {
+    setReaderPrefs(writeReaderPrefs(next));
+  }, []);
+
+  const handleToggleZen = useCallback(() => {
+    setZenMode((prev) => !prev);
+  }, []);
+
+  const themeClasses = useMemo(() => getReaderThemeClasses(readerPrefs), [readerPrefs]);
+  const articleTagNames = useMemo(
+    () => (article?.tags || []).map((t) => t.name).filter(Boolean),
+    [article?.tags],
+  );
+  const labRelevant = useMemo(
+    () =>
+      article
+        ? isLabRelevantTopic({
+            title: article.title,
+            category: article.category,
+            tags: articleTagNames,
+            summary: article.summary,
+          })
+        : false,
+    [article, articleTagNames],
+  );
 
   // 优先使用预渲染产出的 data.toc，缺失时再回退到轻量正则提取
   const headings = useMemo(() => {
@@ -724,13 +773,21 @@ const ArticleDetail: React.FC = () => {
     }, 60);
   }, []);
 
+  const canonicalUrl =
+    typeof window !== 'undefined' ? `${window.location.origin}/articles/${article.id}` : `/articles/${article.id}`;
+  const forumDiscussionUrl = buildForumDiscussionUrl('article', article.id, article.title);
+
   return (
-    <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300 pb-12 xl:pb-0">
+    <div
+      data-zen-mode={zenMode ? 'true' : 'false'}
+      data-paper-theme={readerPrefs.paperTheme}
+      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-12 xl:pb-0`}
+    >
       <ReadingProgressBar />
 
       <div className="max-w-screen-2xl mx-auto flex gap-0">
         {/* 侧边栏目录 */}
-        {headings.length > 1 && (
+        {!zenMode && headings.length > 1 && (
           <ReadingOutline
             headings={headings}
             activeId={activeHeading}
@@ -740,7 +797,7 @@ const ArticleDetail: React.FC = () => {
 
         {/* 主要内容 */}
         <main className="flex-1 min-w-0">
-          <div className="max-w-4xl mx-auto px-3.5 sm:px-6 py-5 sm:py-8 relative">
+          <div className={`${zenMode ? 'max-w-[860px]' : 'max-w-4xl'} mx-auto px-3.5 sm:px-6 py-5 sm:py-8 relative transition-all duration-300`}>
 
             {/* 面包屑与文章头 */}
             <div className="mb-5 sm:mb-6">
@@ -754,7 +811,7 @@ const ArticleDetail: React.FC = () => {
                   返回
                 </button>
 
-                {headings.length > 1 && (
+                {!zenMode && headings.length > 1 && (
                   <ReadingOutlineTrigger
                     count={headings.length}
                     activeIndex={activeHeadingIndex}
@@ -803,7 +860,21 @@ const ArticleDetail: React.FC = () => {
             </div>
 
             {/* 文章内容 */}
-            <div className="bg-white dark:bg-slate-900/90 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-8 md:p-10 mb-6 sm:mb-8 min-w-0 overflow-x-clip transition-colors">
+            <div className={`${themeClasses.cardClass} rounded-2xl border p-4 sm:p-8 md:p-10 mb-6 sm:mb-8 min-w-0 overflow-x-clip transition-colors duration-300`}>
+              <div className="mb-5 sm:mb-6">
+                <ReaderStudioBar
+                  docKey={`article:${article.id}`}
+                  title={article.title}
+                  proseContainerRef={proseContainerRef}
+                  fallbackMarkdown={article.content_md || article.summary || ''}
+                  prefs={readerPrefs}
+                  onChangePrefs={handleChangePrefs}
+                  zenMode={zenMode}
+                  onToggleZen={handleToggleZen}
+                  noteCount={notes.length}
+                  onOpenNotebook={() => setNotebookOpen(true)}
+                />
+              </div>
               {(() => {
                 let intro: { summary?: string; questions?: string[] } | null = null;
                 try {
@@ -904,13 +975,13 @@ const ArticleDetail: React.FC = () => {
 
               <article
                 ref={proseContainerRef}
-                className="prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors"
+                className={`prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}
               >
                 {hasPreRendered ? (
-                  <PreRenderedArticle html={article.rendered_html as string} className="!max-w-none" />
+                  <PreRenderedArticle html={article.rendered_html as string} className={`!max-w-none ${themeClasses.proseThemeClass}`} />
                 ) : article.content_md ? (
                   <Suspense fallback={<div className="py-8 text-center text-sm text-slate-400">正在渲染文章内容...</div>}>
-                    <LazyMarkdownContent allowHtml className="!max-w-none">{article.content_md}</LazyMarkdownContent>
+                    <LazyMarkdownContent allowHtml className={`!max-w-none ${themeClasses.proseThemeClass}`}>{article.content_md}</LazyMarkdownContent>
                   </Suspense>
                 ) : (
                   <p className="text-slate-400 dark:text-slate-500 text-center py-8 transition-colors">暂无内容</p>
@@ -920,13 +991,50 @@ const ArticleDetail: React.FC = () => {
               <SelectionQuoteToolbar
                 containerRef={proseContainerRef}
                 title={article.title}
-                url={typeof window !== 'undefined' ? `${window.location.origin}/articles/${article.id}` : undefined}
+                url={canonicalUrl}
                 onQuoteToComment={handleQuoteToComment}
               />
             </div>
 
             {/* 极客微互动表情反应条 */}
-            <ReactionBar targetType="article" targetId={article.id} className="mb-6" />
+            <ReactionBar targetType="article" targetId={article.id} className="mb-4" />
+
+            {/* 社区思辨与算法实验室联动入口 */}
+            <div
+              data-quote-ignore="true"
+              className="mb-6 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 transition-colors"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  延伸思辨与代码验证
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {labRelevant
+                    ? '本文涉及 RL / 优化器 / 推理架构核心原理，欢迎发起论坛思辨或前往算法实验室直观调参'
+                    : '有不同观点、反例或实践补充？一键带入极客社区发起专题讨论'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Link
+                  to={forumDiscussionUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-primary-600 hover:bg-slate-800 dark:hover:bg-primary-500 text-white px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline"
+                >
+                  <span aria-hidden="true">💬</span>
+                  <span>在极客论坛发起本文专题思辨</span>
+                </Link>
+                <Link
+                  to="/lab"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline ${
+                    labRelevant
+                      ? 'border-indigo-300/90 dark:border-indigo-500/45 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25'
+                      : 'border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
+                  }`}
+                >
+                  <span aria-hidden="true">🧪</span>
+                  <span>打开算法实验室</span>
+                </Link>
+              </div>
+            </div>
 
             {/* 文章底部标签与分享 */}
             <div className="border-t border-slate-200/80 dark:border-slate-800 pt-5 sm:pt-6 mb-6 sm:mb-8 transition-colors">
@@ -1055,19 +1163,40 @@ const ArticleDetail: React.FC = () => {
           </div>
         </main>
 
-        {/* 右侧边栏 */}
-        <div className="pt-8">
-          <ArticleSidebar article={article} relatedArticles={relatedArticles} />
-        </div>
+        {/* 右侧边栏（Zen 模式下隐藏） */}
+        {!zenMode && (
+          <div className="pt-8">
+            <ArticleSidebar article={article} relatedArticles={relatedArticles} />
+          </div>
+        )}
       </div>
 
-      {/* 悬浮操作栏 */}
-      <FloatingActions
-        likeCount={articleLikeCount}
-        liked={articleLiked}
-        commentCount={comments.length}
-        onLike={handleArticleLike}
-        onScrollToComments={handleScrollToComments}
+      {/* 悬浮操作栏（Zen 模式下隐藏） */}
+      {!zenMode && (
+        <FloatingActions
+          likeCount={articleLikeCount}
+          liked={articleLiked}
+          commentCount={comments.length}
+          onLike={handleArticleLike}
+          onScrollToComments={handleScrollToComments}
+        />
+      )}
+
+      {/* 科研随文笔记抽屉 */}
+      <ArticleNotebookDrawer
+        open={notebookOpen}
+        onClose={() => setNotebookOpen(false)}
+        docType="article"
+        docId={article.id}
+        title={article.title}
+        url={canonicalUrl}
+        category={article.category}
+        tags={articleTagNames}
+        summary={article.summary}
+        activeHeading={activeHeading}
+        proseContainerRef={proseContainerRef}
+        notes={notes}
+        onNotesChange={setNotes}
       />
 
       {/* 移动端目录抽屉 */}
