@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
+  Award,
   BookOpen,
   Bot,
   Brain,
   CheckCircle2,
+  Clock,
   Download,
   Flame,
   Keyboard,
@@ -16,10 +18,13 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   Sparkles,
+  Target,
   Trash2,
   Trophy,
   X,
+  XCircle,
 } from 'lucide-react';
 import api from '../api/config';
 import MarkdownContent from '../components/MarkdownContent';
@@ -28,6 +33,7 @@ import { useToast } from '../components/Toast';
 import {
   CardDifficulty,
   FlashcardItem,
+  QuizQuestion,
   SrsDailyStats,
   SrsProgressMap,
   SrsRating,
@@ -37,6 +43,7 @@ import {
   exportDeckToAnkiTsv,
   exportDeckToObsidianMarkdown,
   formatIntervalLabel,
+  generateQuizRound,
   getCardStatus,
   isCardDue,
   previewNextIntervals,
@@ -156,6 +163,52 @@ const RATING_CONFIG: {
   },
 ];
 
+const QUIZ_ROUND_SIZE = 10;
+
+const VALID_FILTER_KEYS = new Set<DeckFilterKey>(FILTER_TABS.map((t) => t.key));
+
+interface QuizAttemptRecord {
+  question: QuizQuestion;
+  selectedIndex: number;
+  isCorrect: boolean;
+}
+
+function formatElapsedDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function getQuizTier(accuracyPct: number): { label: string; cls: string; quote: string } {
+  if (accuracyPct >= 90) {
+    return {
+      label: '架构师级满贯',
+      cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60',
+      quote: '核心原理已成肌肉记忆，可以挑战更硬核的论文源码与工程边界。',
+    };
+  }
+  if (accuracyPct >= 70) {
+    return {
+      label: '资深极客稳固',
+      cls: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-800/60',
+      quote: '知识骨架扎实，复盘几道错题即可冲刺满贯掌握。',
+    };
+  }
+  if (accuracyPct >= 50) {
+    return {
+      label: '渐入佳境',
+      cls: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60',
+      quote: '薄弱概念已自动排入 SM-2 今日重来队列，趁记忆热乎再来一轮。',
+    };
+  }
+  return {
+    label: '重点攻坚期',
+    cls: 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800/60',
+    quote: '答错是暴露盲区最高效的途径，对照正解与原文直觉逐一击破。',
+  };
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -182,12 +235,22 @@ function matchesDeckFilter(
 }
 
 const KnowledgeDeck: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const { showToast } = useToast();
   usePageMeta({
     title: '间隔重复知识闪卡',
     description:
       '基于 SM-2 间隔重复算法的 AI 硬核知识闪卡系统，涵盖大模型基石公式、强化学习、具身智能与 Agent 工程，支持 Anki/Obsidian 导出。',
   });
+
+  const urlModeParam = searchParams.get('mode');
+  const urlFilterParam = searchParams.get('filter') as DeckFilterKey | null;
+  const initialFilter: DeckFilterKey =
+    urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam)
+      ? urlFilterParam
+      : urlModeParam === 'quiz'
+        ? 'all'
+        : 'due';
 
   const [serverCards, setServerCards] = useState<FlashcardItem[]>([]);
   const [customCards, setCustomCards] = useState<FlashcardItem[]>(() => readCustomCards());
@@ -197,12 +260,30 @@ const KnowledgeDeck: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  const [activeFilter, setActiveFilter] = useState<DeckFilterKey>('due');
+  const [activeFilter, setActiveFilter] = useState<DeckFilterKey>(initialFilter);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'study' | 'browse'>('study');
+  const [viewMode, setViewMode] = useState<'study' | 'browse' | 'quiz'>(
+    urlModeParam === 'quiz' ? 'quiz' : 'study',
+  );
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
   const [sessionReviewedCount, setSessionReviewedCount] = useState<number>(0);
+
+  // 极速四选一闯关测验状态（Quiz Arena）
+  const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const [quizIndex, setQuizIndex] = useState<number>(0);
+  const [quizSelectedIndex, setQuizSelectedIndex] = useState<number | null>(null);
+  const [quizStreak, setQuizStreak] = useState<number>(0);
+  const [quizMaxStreak, setQuizMaxStreak] = useState<number>(0);
+  const [quizAttempts, setQuizAttempts] = useState<QuizAttemptRecord[]>([]);
+  const [quizFinished, setQuizFinished] = useState<boolean>(false);
+  const [quizStartedAt, setQuizStartedAt] = useState<number>(() => Date.now());
+  const [quizFinishedAt, setQuizFinishedAt] = useState<number | null>(null);
+  const [quizElapsedSec, setQuizElapsedSec] = useState<number>(0);
+  const [quizRoundSeq, setQuizRoundSeq] = useState<number>(1);
+  const [quizPoolLabel, setQuizPoolLabel] = useState<string>('全部卡组');
+  const quizAutoStartedRef = useRef<boolean>(false);
+  const lastSearchSigRef = useRef<string>(`${urlModeParam || ''}|${urlFilterParam || ''}`);
 
   // 新建自建闪卡弹窗状态
   const [creatorOpen, setCreatorOpen] = useState<boolean>(false);
@@ -345,11 +426,127 @@ const KnowledgeDeck: React.FC = () => {
     [currentProgress, nowTick],
   );
 
+  const startQuizRound = useCallback(
+    (
+      preferredPool?: FlashcardItem[],
+      labelOverride?: string,
+      roundSeqOverride?: number,
+    ) => {
+      const seq = roundSeqOverride ?? quizRoundSeq;
+      const basePool =
+        preferredPool && preferredPool.length > 0
+          ? preferredPool
+          : filteredCards.length >= 2
+            ? filteredCards
+            : allCards;
+      const sourcePool = basePool.length >= 2 ? basePool : allCards;
+      const questions = generateQuizRound(sourcePool, QUIZ_ROUND_SIZE, `quiz-round-${seq}`, allCards);
+      const resolvedLabel =
+        labelOverride ||
+        FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel ||
+        '全部卡组';
+      const now = Date.now();
+      setQuizQuestions(questions);
+      setQuizIndex(0);
+      setQuizSelectedIndex(null);
+      setQuizStreak(0);
+      setQuizMaxStreak(0);
+      setQuizAttempts([]);
+      setQuizFinished(false);
+      setQuizStartedAt(now);
+      setQuizFinishedAt(null);
+      setQuizElapsedSec(0);
+      setQuizPoolLabel(resolvedLabel);
+      setQuizRoundSeq(seq + 1);
+      setIsFlipped(false);
+      setViewMode('quiz');
+    },
+    [activeFilter, allCards, filteredCards, quizRoundSeq],
+  );
+
+  // 响应 URL 参数变化（如从 /glossary 点击「随机抽考本领域核心概念」跳转至 /deck?mode=quiz&filter=...）
+  useEffect(() => {
+    const sig = `${urlModeParam || ''}|${urlFilterParam || ''}`;
+    if (sig === lastSearchSigRef.current) return;
+    lastSearchSigRef.current = sig;
+    if (urlModeParam === 'quiz') {
+      const targetFilter: DeckFilterKey =
+        urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam) ? urlFilterParam : 'all';
+      setActiveFilter(targetFilter);
+      setViewMode('quiz');
+      setQuizQuestions([]);
+      setQuizFinished(false);
+      quizAutoStartedRef.current = false;
+    }
+  }, [urlModeParam, urlFilterParam]);
+
+  // 卡片加载完成后，如 URL 指定 ?mode=quiz 则自动开考
+  useEffect(() => {
+    if (viewMode !== 'quiz' || quizAutoStartedRef.current || loading) return;
+    if (quizQuestions.length > 0 || quizFinished) {
+      quizAutoStartedRef.current = true;
+      return;
+    }
+    if (allCards.length >= 2) {
+      quizAutoStartedRef.current = true;
+      const pool = filteredCards.length >= 2 ? filteredCards : allCards;
+      const label =
+        FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组';
+      startQuizRound(pool, label, quizRoundSeq);
+    }
+  }, [
+    viewMode,
+    loading,
+    allCards,
+    filteredCards,
+    activeFilter,
+    quizQuestions.length,
+    quizFinished,
+    quizRoundSeq,
+    startQuizRound,
+  ]);
+
+  // 测验进行中实时计时
+  useEffect(() => {
+    if (viewMode !== 'quiz' || quizFinished || quizQuestions.length === 0) return;
+    const timer = window.setInterval(() => {
+      setQuizElapsedSec(Math.max(0, Math.floor((Date.now() - quizStartedAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [viewMode, quizFinished, quizQuestions.length, quizStartedAt]);
+
+  const currentQuiz = quizQuestions[quizIndex] ?? null;
+
   const handleSelectFilter = (next: DeckFilterKey) => {
+    const now = Date.now();
     setActiveFilter(next);
     setCurrentIndex(0);
     setIsFlipped(false);
-    setNowTick(Date.now());
+    setNowTick(now);
+    if (viewMode === 'quiz') {
+      const kw = searchQuery.trim().toLowerCase();
+      const nextList = allCards.filter((card) => {
+        if (!matchesDeckFilter(card, next, progressMap, now)) return false;
+        if (!kw) return true;
+        return [
+          card.question,
+          card.answer,
+          card.key_insight,
+          card.source_title,
+          ...(card.tags || []),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(kw);
+      });
+      const label = FILTER_TABS.find((t) => t.key === next)?.shortLabel || '全部卡组';
+      const pool = nextList.length >= 2 ? nextList : allCards;
+      if (nextList.length < 2 && allCards.length >= 2) {
+        showToast(`「${label}」当前卡片不足 2 张，已自动扩展至全部卡组出题`, 'info');
+      }
+      quizAutoStartedRef.current = true;
+      startQuizRound(pool, nextList.length >= 2 ? label : '全部卡组');
+    }
   };
 
   const handlePrev = useCallback(() => {
@@ -394,12 +591,134 @@ const KnowledgeDeck: React.FC = () => {
     [activeFilter, currentCard, filteredCards.length, showToast],
   );
 
-  // 全键盘流：Space/Enter 翻面、1/2/3/4 打分、←/→ 浏览
+  const handleAnswerQuiz = useCallback(
+    (optionIndex: number) => {
+      if (!currentQuiz || quizSelectedIndex !== null || quizFinished) return;
+      const option = currentQuiz.options[optionIndex];
+      if (!option) return;
+
+      const isCorrect = optionIndex === currentQuiz.correctIndex;
+      const now = Date.now();
+      const sm2Rating: SrsRating = isCorrect ? 3 : 1;
+      const { progress, updated, stats } = reviewCard(currentQuiz.card.id, sm2Rating, now);
+
+      setProgressMap(progress);
+      setDailyStats(stats);
+      setNowTick(now);
+      setSessionReviewedCount((c) => c + 1);
+      setQuizSelectedIndex(optionIndex);
+      setQuizAttempts((prev) => [...prev, { question: currentQuiz, selectedIndex: optionIndex, isCorrect }]);
+
+      if (isCorrect) {
+        const nextStreak = quizStreak + 1;
+        setQuizStreak(nextStreak);
+        setQuizMaxStreak((m) => Math.max(m, nextStreak));
+        showToast(
+          `答对！${nextStreak >= 2 ? `🔥 ${nextStreak} 连击 · ` : ''}已按掌握更新（${formatIntervalLabel(updated.intervalDays)}后复习）`,
+          'success',
+        );
+      } else {
+        setQuizStreak(0);
+        showToast('答错 · SM-2 已标记为「重来」并推入今日重点复习队列', 'info');
+      }
+    },
+    [currentQuiz, quizFinished, quizSelectedIndex, quizStreak, showToast],
+  );
+
+  const handleNextQuizQuestion = useCallback(() => {
+    if (quizQuestions.length === 0 || quizSelectedIndex === null) return;
+    if (quizIndex + 1 >= quizQuestions.length) {
+      const finishedAt = Date.now();
+      setQuizFinished(true);
+      setQuizFinishedAt(finishedAt);
+      setQuizElapsedSec(Math.max(1, Math.round((finishedAt - quizStartedAt) / 1000)));
+      return;
+    }
+    setQuizIndex((prev) => prev + 1);
+    setQuizSelectedIndex(null);
+  }, [quizIndex, quizQuestions.length, quizSelectedIndex, quizStartedAt]);
+
+  const quizSummary = useMemo(() => {
+    const total = quizAttempts.length;
+    const correctCount = quizAttempts.filter((a) => a.isCorrect).length;
+    const wrongItems = quizAttempts.filter((a) => !a.isCorrect);
+    const accuracyPct = total > 0 ? Math.round((correctCount / total) * 100) : 0;
+    const elapsedSec =
+      quizFinishedAt !== null
+        ? Math.max(1, Math.round((quizFinishedAt - quizStartedAt) / 1000))
+        : quizElapsedSec;
+    return {
+      total,
+      correctCount,
+      wrongItems,
+      accuracyPct,
+      elapsedSec,
+      tier: getQuizTier(accuracyPct),
+    };
+  }, [quizAttempts, quizElapsedSec, quizFinishedAt, quizStartedAt]);
+
+  const handleOpenQuizPoster = useCallback(() => {
+    const tags = Array.from(
+      new Set(
+        quizAttempts
+          .flatMap((a) => [a.question.card.deck_track_label || '', ...(a.question.card.tags || [])])
+          .map((t) => t.trim())
+          .filter(Boolean),
+      ),
+    ).slice(0, 4);
+    const formattedTime = formatElapsedDuration(quizSummary.elapsedSec);
+    const posterUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.origin}/deck?mode=quiz`
+        : 'https://blog.qianxi7988.me/deck?mode=quiz';
+
+    window.dispatchEvent(
+      new CustomEvent('devlog:open-share-poster', {
+        detail: {
+          title: `极客认知测验战报 · 正确率 ${quizSummary.accuracyPct}%`,
+          subtitle: `${quizSummary.tier.label} · ${quizPoolLabel} · 用时 ${formattedTime}`,
+          quote: quizSummary.tier.quote,
+          category: 'SM-2 极速闯关测验',
+          tags: tags.length > 0 ? tags : ['主动回忆', 'SM-2', 'DevLog'],
+          url: posterUrl,
+          metrics: [
+            { label: '正确率', value: `${quizSummary.accuracyPct}%` },
+            { label: '最高连击', value: `${quizMaxStreak} 连击` },
+            { label: '本轮用时', value: formattedTime },
+            { label: '答对题数', value: `${quizSummary.correctCount}/${quizSummary.total}` },
+          ],
+          theme: quizSummary.accuracyPct >= 80 ? 'academic' : 'midnight',
+        },
+      }),
+    );
+    showToast('已生成测验成就海报预览', 'success');
+  }, [quizAttempts, quizMaxStreak, quizPoolLabel, quizSummary, showToast]);
+
+  // 全键盘流：学习模式 Space/Enter 翻面、1/2/3/4 打分、←/→ 浏览；测验模式 1/2/3/4 秒选、Enter/Space 下一题
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (creatorOpen || viewMode !== 'study' || !currentCard) return;
+      if (creatorOpen) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
+
+      if (viewMode === 'quiz') {
+        if (quizFinished || !currentQuiz) return;
+        if (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4') {
+          const idx = Number(e.key) - 1;
+          if (quizSelectedIndex === null && idx < currentQuiz.options.length) {
+            e.preventDefault();
+            handleAnswerQuiz(idx);
+          }
+          return;
+        }
+        if ((e.key === 'Enter' || e.code === 'Space') && quizSelectedIndex !== null) {
+          e.preventDefault();
+          handleNextQuizQuestion();
+        }
+        return;
+      }
+
+      if (viewMode !== 'study' || !currentCard) return;
 
       if (e.code === 'Space' || e.key === 'Enter') {
         e.preventDefault();
@@ -432,7 +751,20 @@ const KnowledgeDeck: React.FC = () => {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [creatorOpen, viewMode, currentCard, isFlipped, handlePrev, handleNext, handleRate]);
+  }, [
+    creatorOpen,
+    viewMode,
+    currentCard,
+    isFlipped,
+    handlePrev,
+    handleNext,
+    handleRate,
+    quizFinished,
+    currentQuiz,
+    quizSelectedIndex,
+    handleAnswerQuiz,
+    handleNextQuizQuestion,
+  ]);
 
   // 费曼学习法：唤起小魄罗举例追问
   const handleAskPoro = (card: FlashcardItem) => {
@@ -578,6 +910,40 @@ const KnowledgeDeck: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="quiz-mode-toggle"
+                onClick={() => {
+                  if (viewMode === 'quiz') {
+                    setViewMode('study');
+                  } else {
+                    quizAutoStartedRef.current = true;
+                    const pool = filteredCards.length >= 2 ? filteredCards : allCards;
+                    const label =
+                      filteredCards.length >= 2
+                        ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
+                        : '全部卡组';
+                    startQuizRound(pool, label);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold shadow-sm transition-colors ${
+                  viewMode === 'quiz'
+                    ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white'
+                    : 'bg-amber-500 hover:bg-amber-600 text-white'
+                }`}
+              >
+                {viewMode === 'quiz' ? (
+                  <>
+                    <Layers className="w-3.5 h-3.5" />
+                    3D 翻转记忆卡
+                  </>
+                ) : (
+                  <>
+                    <Target className="w-3.5 h-3.5" />
+                    🎯 10 题极速闯关测验
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setCreatorOpen(true)}
@@ -782,7 +1148,7 @@ const KnowledgeDeck: React.FC = () => {
           </div>
         )}
 
-        {/* 主内容区：加载态 / 沉浸 3D 训练台 / 列表总览 */}
+        {/* 主内容区：加载态 / 极速四选一闯关 / 沉浸 3D 训练台 / 列表总览 */}
         {loading && allCards.length === 0 ? (
           <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
             <Skeleton className="h-5 w-40" />
@@ -795,6 +1161,420 @@ const KnowledgeDeck: React.FC = () => {
               <Skeleton className="h-14 w-full" />
             </div>
           </div>
+        ) : viewMode === 'quiz' ? (
+          /* 极速四选一闯关测验模式（Active Quiz Arena） */
+          quizQuestions.length === 0 ? (
+            <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-8 sm:p-12 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+                <Target className="w-6 h-6" />
+              </div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                当前卡库卡片不足以生成四选一测验
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                至少需要 2 张具备不同核心结论的闪卡才能开启闯关测验。你可以重试拉取站内卡库，或新建个人闪卡。
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => void loadDeckCards()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-slate-900 text-white dark:bg-primary-500 dark:text-slate-950 hover:opacity-90 transition-opacity"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  重试拉取卡库
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('study')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
+                >
+                  返回 3D 记忆卡
+                </button>
+              </div>
+            </div>
+          ) : quizFinished ? (
+            /* 本轮极客认知测验战报卡 */
+            <section
+              data-testid="quiz-report-card"
+              className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-6 sm:p-8 shadow-sm space-y-6"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                      <Award className="w-3.5 h-3.5" />
+                      本轮极客认知测验战报卡
+                    </span>
+                    <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${quizSummary.tier.cls}`}>
+                      {quizSummary.tier.label}
+                    </span>
+                  </div>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+                    🏆 闯关完成：{quizSummary.correctCount} / {quizSummary.total} 题命中
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-400">
+                    {quizSummary.tier.quote}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    data-testid="quiz-share-poster-btn"
+                    onClick={handleOpenQuizPoster}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-primary-500 dark:hover:bg-primary-400 dark:text-slate-950 shadow-sm transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    生成测验成就海报
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startQuizRound(filteredCards.length >= 2 ? filteredCards : allCards, quizPoolLabel)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    再来一轮
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('study')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    返回 3D 记忆卡
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">正确率</div>
+                  <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {quizSummary.accuracyPct}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {quizSummary.correctCount} 对 / {quizSummary.wrongItems.length} 错
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">最高连击</div>
+                  <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                    🔥 {quizMaxStreak}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    连续答对峰值
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">闯关用时</div>
+                  <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                    {formatElapsedDuration(quizSummary.elapsedSec)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    平均 {quizSummary.total > 0 ? Math.max(1, Math.round(quizSummary.elapsedSec / quizSummary.total)) : 0} 秒/题
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                  <div className="text-xs text-slate-500 dark:text-slate-400">弱项待巩固</div>
+                  <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                    {quizSummary.wrongItems.length}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    已自动入 SM-2 重来队列
+                  </div>
+                </div>
+              </div>
+
+              {quizSummary.wrongItems.length > 0 ? (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Flame className="w-4 h-4 text-rose-500" />
+                    薄弱概念复盘与原文直达（已标记 SM-2 Again）
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {quizSummary.wrongItems.map((attempt) => (
+                      <article
+                        key={attempt.question.card.id}
+                        className="rounded-xl border border-rose-200/80 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20 p-4 space-y-2.5 flex flex-col justify-between"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300">
+                              {attempt.question.card.deck_track_label || SOURCE_LABELS[attempt.question.card.source_type]}
+                            </span>
+                            <span className="text-[11px] font-mono text-rose-600 dark:text-rose-400">
+                              重来 &lt;10m
+                            </span>
+                          </div>
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white leading-snug">
+                            {attempt.question.prompt}
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">正解：</span>
+                            {attempt.question.correctText}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-rose-200/60 dark:border-rose-900/40">
+                          {attempt.question.card.source_url && (
+                            <Link
+                              to={attempt.question.card.source_url}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                            >
+                              <BookOpen className="w-3 h-3" />
+                              直达原文精读
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleAskPoro(attempt.question.card)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-violet-50 dark:bg-violet-950/50 border border-violet-200 dark:border-violet-800/60 text-violet-700 dark:text-violet-300 hover:bg-violet-100 transition-colors"
+                          >
+                            <Bot className="w-3 h-3" />
+                            让小魄罗剖析
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 p-5 text-center space-y-1">
+                  <div className="text-sm font-bold text-emerald-800 dark:text-emerald-300">
+                    全题 100% 精准命中！零薄弱概念 🎉
+                  </div>
+                  <p className="text-xs text-emerald-700/80 dark:text-emerald-400/80">
+                    本轮全部卡片已自动按 SM-2「掌握 (Good)」拉长复习间隔，生成海报分享你的战绩吧。
+                  </p>
+                </div>
+              )}
+            </section>
+          ) : (
+            /* 闯关答题主舞台 */
+            currentQuiz && (
+              <section className="space-y-4" data-testid="quiz-arena-stage">
+                {/* 顶部进度与实时连击 HUD */}
+                <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                        <Target className="w-3.5 h-3.5" />
+                        极速四选一 · {quizPoolLabel}
+                      </span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                        第 {quizIndex + 1} / {quizQuestions.length} 题
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-mono tabular-nums">
+                      <span
+                        data-testid="quiz-streak-badge"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors ${
+                          quizStreak >= 2
+                            ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                            : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                        }`}
+                      >
+                        <Flame className="w-3.5 h-3.5" />
+                        连击 {quizStreak}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        最高 {quizMaxStreak}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                        <Clock className="w-3.5 h-3.5" />
+                        {formatElapsedDuration(quizElapsedSec)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => startQuizRound(filteredCards.length >= 2 ? filteredCards : allCards, quizPoolLabel)}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-400 font-sans transition-colors"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        换卷重开
+                      </button>
+                    </div>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-all duration-300"
+                      style={{
+                        width: `${Math.round(
+                          ((quizIndex + (quizSelectedIndex !== null ? 1 : 0)) / quizQuestions.length) * 100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* 题目卡 + 四选一选项 */}
+                <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 shadow-sm space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200/70 dark:bg-primary-950/50 dark:text-primary-300 dark:border-primary-800/60">
+                        {currentQuiz.card.deck_track_label || SOURCE_LABELS[currentQuiz.card.source_type]}
+                      </span>
+                      {currentQuiz.card.difficulty && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                            DIFFICULTY_META[currentQuiz.card.difficulty].cls
+                          }`}
+                        >
+                          {DIFFICULTY_META[currentQuiz.card.difficulty].label}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                      按数字键 1 / 2 / 3 / 4 秒选
+                    </span>
+                  </div>
+
+                  <div className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-snug break-words">
+                    <MarkdownContent compact enableMermaid={false} allowHtml={false}>
+                      {currentQuiz.prompt}
+                    </MarkdownContent>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="radiogroup" aria-label="测验选项">
+                    {currentQuiz.options.map((opt, idx) => {
+                      const answered = quizSelectedIndex !== null;
+                      const isSelected = quizSelectedIndex === idx;
+                      const isRightOption = opt.isCorrect;
+
+                      let optionCls =
+                        'border-slate-200/90 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-primary-400 dark:hover:border-primary-500 hover:bg-primary-50/40 dark:hover:bg-primary-950/20 text-slate-800 dark:text-slate-100';
+                      let badgeCls =
+                        'bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200';
+
+                      if (answered) {
+                        if (isRightOption) {
+                          optionCls =
+                            'border-emerald-500 bg-emerald-50/90 dark:bg-emerald-950/40 text-emerald-950 dark:text-emerald-100 ring-1 ring-emerald-500/30';
+                          badgeCls = 'bg-emerald-600 text-white border border-emerald-600';
+                        } else if (isSelected && !isRightOption) {
+                          optionCls =
+                            'border-rose-500 bg-rose-50/90 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100 ring-1 ring-rose-500/30';
+                          badgeCls = 'bg-rose-600 text-white border border-rose-600';
+                        } else {
+                          optionCls =
+                            'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/40 dark:bg-slate-950/20 text-slate-400 dark:text-slate-500 opacity-70';
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={`${currentQuiz.card.id}-${opt.label}`}
+                          type="button"
+                          role="radio"
+                          aria-checked={isSelected}
+                          disabled={answered}
+                          data-testid={`quiz-option-${idx}`}
+                          data-correct={opt.isCorrect ? 'true' : 'false'}
+                          onClick={() => handleAnswerQuiz(idx)}
+                          className={`group flex items-start gap-3 p-4 rounded-xl border text-left transition-all ${optionCls} ${
+                            answered ? 'cursor-default' : 'cursor-pointer'
+                          }`}
+                        >
+                          <span
+                            className={`shrink-0 w-7 h-7 rounded-lg font-mono text-xs font-bold inline-flex items-center justify-center transition-colors ${badgeCls}`}
+                          >
+                            {opt.label}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-xs sm:text-sm leading-relaxed break-words">
+                              {opt.text}
+                            </p>
+                          </div>
+                          <div className="shrink-0 flex items-center gap-1 pt-0.5">
+                            {answered && isRightOption && (
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                            )}
+                            {answered && isSelected && !isRightOption && (
+                              <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                            )}
+                            {!answered && (
+                              <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] font-mono text-slate-400">
+                                {idx + 1}
+                              </kbd>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 即时反馈与详细正解辨析 */}
+                  {quizSelectedIndex !== null && (
+                    <div
+                      data-testid="quiz-feedback-panel"
+                      className={`rounded-xl border p-4 sm:p-5 space-y-3 ${
+                        quizSelectedIndex === currentQuiz.correctIndex
+                          ? 'border-emerald-200/90 dark:border-emerald-900/70 bg-emerald-50/70 dark:bg-emerald-950/30'
+                          : 'border-rose-200/90 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-bold">
+                          {quizSelectedIndex === currentQuiz.correctIndex ? (
+                            <>
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                              <span className="text-emerald-800 dark:text-emerald-300">
+                                回答正确！SM-2 已自动按「掌握 (Good)」更新熟练度
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+                              <span className="text-rose-800 dark:text-rose-300">
+                                回答有误 · 正确答案 {currentQuiz.options[currentQuiz.correctIndex]?.label}，已推入 SM-2 今日重来队列
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg bg-white/85 dark:bg-slate-900/75 border border-slate-200/70 dark:border-slate-800 p-3.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed overflow-x-auto">
+                        <MarkdownContent compact enableMermaid={false} allowHtml={false}>
+                          {currentQuiz.explanation}
+                        </MarkdownContent>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {currentQuiz.card.source_url && (
+                            <Link
+                              to={currentQuiz.card.source_url}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              回到原文深读
+                            </Link>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleAskPoro(currentQuiz.card)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-violet-200 dark:border-violet-800/70 bg-violet-50/90 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 hover:bg-violet-100 transition-colors"
+                          >
+                            <Bot className="w-3.5 h-3.5" />
+                            让小魄罗举例追问
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="quiz-next-btn"
+                          onClick={handleNextQuizQuestion}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-primary-500 dark:hover:bg-primary-400 dark:text-slate-950 transition-colors shrink-0"
+                        >
+                          {quizIndex + 1 >= quizQuestions.length ? '查看本轮战报' : '下一题'}
+                          <ArrowRight className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </section>
+            )
+          )
         ) : filteredCards.length === 0 ? (
           <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 p-8 sm:p-12 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto">
