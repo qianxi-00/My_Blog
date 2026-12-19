@@ -3,6 +3,7 @@ import { useInRouterContext, useNavigate } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { copyToClipboard } from '../utils/helpers';
 import { buildCodeLabUrl, normalizeLabLanguage } from '../utils/codeSandboxWorker';
+import { enhanceCodeBlockFolding, enhanceTablesInContainer } from '../utils/tableEnhancer';
 import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 
 export interface PreRenderedArticleProps {
@@ -130,7 +131,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       const runnableLang = language !== 'mermaid' ? normalizeLabLanguage(language) : null;
 
       // 如果服务端已经输出了带复制按钮的外壳，在复制按钮旁优雅插入「🧪 实验」按钮
-      const existingWrapper = pre.closest('.code-block-wrapper, .prerender-code-block');
+      const existingWrapper = pre.closest<HTMLElement>('.code-block-wrapper, .prerender-code-block');
       const existingCopyBtn = existingWrapper?.querySelector<HTMLElement>('[data-code-copy], [data-copy-code], .code-copy-btn');
       if (existingWrapper && existingCopyBtn) {
         if (runnableLang && !existingWrapper.querySelector('[data-code-lab]')) {
@@ -141,6 +142,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
           actions.append(labBtn, existingCopyBtn);
         }
         pre.dataset.codeEnhanced = '1';
+        enhanceCodeBlockFolding(existingWrapper, pre, codeEl);
         return;
       }
 
@@ -180,7 +182,11 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       pre.dataset.codeEnhanced = '1';
       pre.parentNode?.insertBefore(wrapper, pre);
       wrapper.append(header, pre);
+      enhanceCodeBlockFolding(wrapper, pre, codeEl);
     });
+
+    // 3.5) 零侵入增强全站实验对比表格（智能数值/百分比/单位列排序 + 一键复制 CSV）
+    enhanceTablesInContainer(rootEl);
 
     // 4) 仅当存在 .mermaid-fallback[data-mermaid] 时才按需动态加载 MermaidChart
     const fallbackNodes = Array.from(
