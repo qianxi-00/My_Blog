@@ -1,0 +1,60 @@
+{
+  "id": "/",
+  "name": "千禧的个人博客 — DevLog AI 与大模型实战笔记",
+  "short_name": "DevLog",
+  "description": "千禧的 AI / 大模型原理拆解、56 讲系统教学专栏、前沿论文精读与离线飞行阅读仓。",
+  "start_url": "/?source=pwa",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "lang": "zh-CN",
+  "background_color": "#0f172a",
+  "theme_color": "#0ea5e9",
+  "categories": ["education", "productivity", "developer tools"],
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "原创深度长文",
+      "short_name": "文章",
+      "url": "/articles",
+      "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "前沿热点与 56 讲专栏",
+      "short_name": "热点专栏",
+      "url": "/hotspots",
+      "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "AI 日报",
+      "short_name": "日报",
+      "url": "/ai-daily",
+      "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "知识归档",
+      "short_name": "归档",
+      "url": "/archives",
+      "icons": [{ "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
+  ]
+}

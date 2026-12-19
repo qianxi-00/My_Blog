@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="32" y1="24" x2="480" y2="488" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111c36"/>
+    </linearGradient>
+    <linearGradient id="neon" x1="96" y1="88" x2="416" y2="424" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+  </defs>
+  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#bg)"/>
+  <rect x="30" y="30" width="452" height="452" rx="106" stroke="url(#neon)" stroke-width="10" stroke-opacity="0.45"/>
+  <path d="M256 108L382 180V324L256 396L130 324V180L256 108Z" stroke="url(#neon)" stroke-width="28" stroke-linejoin="round"/>
+  <path d="M256 174L324 213V291L256 330L188 291V213L256 174Z" stroke="#38bdf8" stroke-width="14" stroke-opacity="0.55" stroke-linejoin="round"/>
+  <path d="M286 284L388 386" stroke="url(#neon)" stroke-width="32" stroke-linecap="round"/>
+  <circle cx="256" cy="252" r="24" fill="#38bdf8"/>
+  <circle cx="388" cy="386" r="18" fill="#818cf8"/>
+</svg>

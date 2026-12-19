@@ -15,9 +15,18 @@
   <meta property="og:locale" content="zh_CN" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:image" content="https://blog.qianxi7988.me/logo.png" />
+  <meta name="theme-color" content="#0ea5e9" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f172a" media="(prefers-color-scheme: dark)" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="DevLog" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="alternate" type="application/rss+xml" title="QianXi DevLog RSS" href="/feed.xml" />
   <link rel="alternate" type="application/feed+json" title="QianXi DevLog JSON Feed" href="/feed.json" />
-  <link rel="icon" href="/logo.png" type="image/png" />
+  <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+  <link rel="alternate icon" href="/logo.png" type="image/png" />
+  <link rel="apple-touch-icon" href="/logo.png" />
   <link rel="stylesheet" href="/index.css">
 
   <!-- 五十三期：主题引导脚本。必须在样式之前执行，避免暗色用户先看到一帧白底。
@@ -150,6 +159,23 @@
       var el = document.getElementById('boot-splash');
       if (el && !document.body.classList.contains('app-ready')) el.classList.add('is-slow');
     }, 12000);
+
+    // Wave 5 PWA：仅在生产 HTTPS 环境（跳过 localhost/开发态与 /admin 后台）安全注册零陈旧风险 Service Worker
+    (function () {
+      try {
+        if (!('serviceWorker' in navigator)) return;
+        var loc = window.location;
+        var host = loc.hostname;
+        var isLocal = host === 'localhost' || host === '127.0.0.1' || host === '0.0.0.0' || host === '::1' || host.endsWith('.local');
+        if (isLocal || loc.protocol !== 'https:') return;
+        if (loc.pathname === '/admin' || loc.pathname.indexOf('/admin/') === 0) return;
+        window.addEventListener('load', function () {
+          navigator.serviceWorker
+            .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+            .catch(function () { /* 降级忽略，绝不阻塞主站运行 */ });
+        });
+      } catch (e) { /* ignore */ }
+    })();
   </script>
 
   <script type="module" src="/index.tsx"></script>
