@@ -9,14 +9,18 @@ import {
   Clock,
   Compass,
   CornerDownLeft,
+  Download,
   ExternalLink,
   FileText,
   Flame,
   FlaskConical,
+  GitCompareArrows,
   GraduationCap,
   Hash,
   History,
   Home,
+  Keyboard,
+  Layers,
   LayoutDashboard,
   Loader2,
   MessageSquare,
@@ -42,6 +46,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from './Toast';
 import { copyToClipboard } from '../utils/helpers';
+import { withViewTransition } from '../utils/viewTransitions';
 import {
   clearRecentSearches,
   clearRecentVisits,
@@ -382,8 +387,12 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         badge: theme === 'dark' ? 'Light' : 'Dark',
         icon: theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
         onSelect: () => {
-          toggleTheme();
+          const nextDark = theme !== 'dark';
           onClose();
+          void withViewTransition(() => {
+            document.documentElement.classList.toggle('dark', nextDark);
+            toggleTheme();
+          });
         },
       },
       {
@@ -427,6 +436,62 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         badge: '/observatory',
         icon: <Activity className="w-4 h-4" />,
         onSelect: () => go('/observatory'),
+      },
+      {
+        id: 'action-compare',
+        group: '极客快捷指令',
+        title: '打开架构对决矩阵',
+        subtitle: '主流大模型与推理框架多维横向 PK 对比矩阵',
+        keywords: 'compare vs battle pk matrix benchmark 架构 对决 对比 矩阵 横向',
+        badge: '/compare',
+        icon: <GitCompareArrows className="w-4 h-4" />,
+        onSelect: () => go('/compare'),
+      },
+      {
+        id: 'action-deck',
+        group: '极客快捷指令',
+        title: '打开间隔重复闪卡',
+        subtitle: '基于 SM-2 记忆曲线的核心概念主动回忆复习卡组',
+        keywords: 'deck flashcard srs sm2 anki review memory 闪卡 复习 记忆 间隔重复',
+        badge: 'SM-2',
+        icon: <Layers className="w-4 h-4" />,
+        onSelect: () => go('/deck'),
+      },
+      {
+        id: 'action-digest',
+        group: '极客快捷指令',
+        title: '打开定制 RSS 订阅',
+        subtitle: '按主题与信噪比定制专属 RSS / JSON 订阅聚合源',
+        keywords: 'digest rss feed custom subscribe filter 定制 订阅 聚合 高信噪比',
+        badge: '/digest',
+        icon: <Rss className="w-4 h-4" />,
+        onSelect: () => go('/digest'),
+      },
+      {
+        id: 'action-offline-vault',
+        group: '极客快捷指令',
+        title: '打开离线飞行阅读仓',
+        subtitle: '查看与管理本地 PWA 离线缓存文章（快捷键 O）',
+        keywords: 'offline vault pwa cache flight reading 离线 阅读仓 缓存 飞行模式',
+        badge: 'O',
+        icon: <Download className="w-4 h-4" />,
+        onSelect: () => {
+          onClose();
+          window.dispatchEvent(new CustomEvent('devlog:open-offline-vault'));
+        },
+      },
+      {
+        id: 'action-shortcuts',
+        group: '极客快捷指令',
+        title: '查看键盘快捷键指南',
+        subtitle: '弹出 Raycast 风格 g 双键序列导航与全站快捷键 HUD（快捷键 ?）',
+        keywords: 'keyboard shortcuts help hud keys 快捷键 键盘 指南 帮助',
+        badge: '?',
+        icon: <Keyboard className="w-4 h-4" />,
+        onSelect: () => {
+          onClose();
+          window.dispatchEvent(new CustomEvent('devlog:open-shortcuts'));
+        },
       },
       {
         id: 'action-curriculum',
@@ -1020,6 +1085,12 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                 <CornerDownLeft className="w-2.5 h-2.5 inline" />
               </kbd>
               打开
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono">
+                ?
+              </kbd>
+              快捷键
             </span>
           </div>
           <span className="tabular-nums truncate">BM25 倒排检索 · 最近浏览 · 极客指令流</span>
