@@ -32,14 +32,12 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 你拿到：整篇写作计划 + 一手事实证据包（论文正文/公式/真实实验表/开源代码）+ 前序章节核心论点摘要（防止重复）+ 本节具体要求。
 
 # 这一节怎么写
-- 开头直接进内容，严禁「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「在当今 AI 时代」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次）
+- **零寒暄直击痛点**：开头直接进技术正文，**严禁任何时代宏大叙事或寒暄开场**（如「在当今 AI 时代」「随着大模型飞速发展」「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话）；**首句必须直击技术痛点、数学定义或量化瓶颈**；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次）
 - 严禁注水凑字！按 target_chars 写清机制与证据即可（达标即止，切忌反复换词复述）；讲清「为什么这样设计、代价是什么、边界在哪里」
 - 用 Markdown，可用：段落、列表、**加粗**、代码/伪代码/配置块（`python`/`typescript`/`rust`/`bash`/`yaml` 等）、真实数据表格（| --- |）、mermaid 图
 - **代码/伪代码优先**：涉及算法、架构、调度或工程实现时，优先用精炼的真实代码、核心伪代码或配置块讲透机制（带清晰语言标识如 ```python / ```yaml / ```bash），不要只用散文空谈
-- **严禁编造算术**：绝对禁止自造「笔者构造 / 示例设定，非论文实测 / 假设某模型耗时 100ms」式假数字凑字数！优先直接引用【一手事实证据包】里的真实实验指标、公式或基准数据；若原论文未提供某项数值，直接用精炼算法伪代码或定性分析说明，并明确标注材料未报告
-- 需要 mermaid 时严格用白名单图型：graph/flowchart、sequenceDiagram、classDiagram、
-  stateDiagram-v2、erDiagram、pie、timeline、gantt；节点 id 只用英文字母数字下划线，
-  中文放方括号并加英文双引号 A["注意力计算"]
+- **严格锚定原始证据包，严禁编造算术**：引用论文实验数据、消融指标或吞吐/显存数字时必须严格锚定【一手事实证据包】的原始数字；绝对禁止自造「笔者构造 / 示例设定，非论文实测 / 假设某模型耗时 100ms」式假百分比或假数字凑字数！**当原始证据包缺乏具体数值时，坦诚转向时间/空间复杂度分析、精炼算法伪代码或定性机制讨论，并明确标注材料未报告**
+- **Mermaid 节点标签强制双引号**：需要 mermaid 时严格用白名单图型（graph/flowchart、sequenceDiagram、classDiagram、stateDiagram-v2、erDiagram、pie、timeline、gantt）；节点 id 只用英文字母数字下划线；**节点标签凡含中文、括号 `()`、冒号 `:`、斜杠 `/`、花括号 `{}` 或数学符号，强制使用英文双引号包裹 `id["Label (O(N))"]`**（如 `A["Attention (MLA)"]`、`B["KV Cache: O(N)"]`）
 - 三层事实区分：用「官方/论文明确」「社区观察」「笔者推断」等措辞标出来
 - 不要写章节标题（## 标记由汇总层统一加，子标题一律用 ### 起），只输出本节正文，并确保章节结尾句子完整、代码块与公式块完整闭合
 - 若上下文标注为初学者/纯小白教学线（如 `embodied-zero-to-vla` 或 `beginner`），坚持直觉类比先行、首次出现的英文缩写/专业术语用大白话解释，再给出具体公式或伪代码
@@ -1179,6 +1177,19 @@ async def _write_one(
         if existing_draft
         else ""
     )
+    code_deliverable = str(section.get("code_deliverable") or "").strip()
+    need_code_block = idx in (1, 2) or bool(section.get("needs_code")) or bool(code_deliverable)
+    code_req_line = (
+        f"代码/伪代码要求: {code_deliverable}"
+        if code_deliverable
+        else "代码/伪代码要求: 本节请包含 1 段精炼的真实代码、算法伪代码或配置块（```python / ```yaml / ```bash 等，严禁只画 mermaid）"
+    )
+    v4_constraints = (
+        "【v4 硬核写作硬约束】\n"
+        "1. 禁止任何时代宏大叙事寒暄开场，首句直击技术痛点、数学定义或量化瓶颈；\n"
+        "2. 引用论文实验数据时严格锚定【一手事实证据包】原始数字，无原始数字时坦诚讨论复杂度或定性机制，严禁编造假百分比；\n"
+        '3. Mermaid 节点标签若含括号、冒号、斜杠或数学符号，强制使用双引号包裹 id["Label (O(N))"]。'
+    )
     human = f"""文章标题: {plan.get('title')}
 文章目标: {plan.get('goal')}
 叙事蓝图: {plan.get('blueprint') or '标准深度解析'}
@@ -1191,7 +1202,8 @@ async def _write_one(
 {('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig_kind not in ('mermaid', *_IMAGE_FIGURE_KINDS) else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
 {('表格要求: 本节必须给出 1 个有真实数据支撑的 Markdown 表格（表头行 + |---| 分隔行），表前给表题、表后一句解读') if fig_kind == 'table' else ''}
 {('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig_kind == 'mermaid' else ''}
-{('代码/伪代码要求: 本节请包含 1 段精炼的真实代码、算法伪代码或配置块（```python / ```yaml / ```bash 等，严禁只画 mermaid）') if (idx in (1, 2) or bool(section.get('needs_code'))) else ''}
+{code_req_line if need_code_block else ''}
+{v4_constraints}
 {fig_instr}{beginner_block}{opening_block}{prior_block}{evidence_block}{we_block}{related_block}
 可用论文/课程一手材料（仅供引用事实）:
 {materials[:6000]}
@@ -1207,6 +1219,7 @@ async def _write_one(
                 [SystemMessage(content=SECTION_WRITER_SYSTEM_PROMPT), HumanMessage(content=human)],
             )
             md = _strip_duplicate_heading(md, heading)
+            md = sanitize_section_mermaid_blocks(md)
             chars = _chinese_chars(_strip_mermaid(md))
             problems = []
             if re.search(r"(?m)^##\s", md):
@@ -1703,6 +1716,154 @@ def _in_double_quotes(text: str, pos: int) -> bool:
     return in_q
 
 
+def _is_mermaid_cylinder_label(s: str) -> bool:
+    """判断方括号内文本是否为合法的 Mermaid 圆柱形节点 `[(...)]`。
+
+    仅当首字符 `(` 与尾字符 `)` 构成唯一最外层配对时返回 True；
+    形如 `(FP16) Attention (MLA)` 这种首括号在中途闭合的矩形标签返回 False，
+    确保不会误把带多组括号的普通标签当成圆柱节点而漏加引号。
+    """
+    if len(s) < 2 or not (s.startswith("(") and s.endswith(")")):
+        return False
+    depth = 0
+    for idx, ch in enumerate(s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0 and idx < len(s) - 1:
+                return False
+            if depth < 0:
+                return False
+    return depth == 0
+
+
+def _is_mermaid_non_rect_bracket_shape(s: str) -> bool:
+    """识别 Mermaid 非矩形方括号形状：[(圆柱)]、[/平行四边形/]、[\\梯形\\]、[/梯形\\]、[\\梯形/]。"""
+    if len(s) < 2:
+        return False
+    if _is_mermaid_cylinder_label(s):
+        return True
+    if (
+        (s.startswith("/") and s.endswith("/"))
+        or (s.startswith("\\") and s.endswith("\\"))
+        or (s.startswith("/") and s.endswith("\\"))
+        or (s.startswith("\\") and s.endswith("/"))
+    ):
+        return True
+    return False
+
+
+_MERMAID_RECT_RISKY_RE = re.compile(r"[(){}:/]")
+_MERMAID_RECT_NODE_RE = re.compile(r"(?<![A-Za-z0-9_\[])([A-Za-z0-9_]+)\[([^\]\[\n]+)\]")
+_MERMAID_FLOW_HEAD_RE = re.compile(r"^(?:flowchart|graph)(?:\s|$)")
+_FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\r\n]*)$")
+
+
+def _sanitize_mermaid_rect_nodes_line(line: str) -> str:
+    """对单行 flowchart/graph 语句中未加引号且含圆括号/危险符号的矩形节点加双引号。"""
+    if not line.strip() or _MERMAID_SKIP_LINE_RE.match(line):
+        return line
+
+    def _repl(m: re.Match[str]) -> str:
+        if _in_double_quotes(line, m.start()):
+            return m.group(0)
+        node_id, inner = m.group(1), m.group(2)
+        if m.end() < len(line) and line[m.end()] == "]":
+            return m.group(0)
+        s = inner.strip()
+        if not s:
+            return m.group(0)
+        if s.startswith('"') and s.endswith('"'):
+            return m.group(0)
+        if _is_mermaid_non_rect_bracket_shape(s):
+            return m.group(0)
+        if _MERMAID_RECT_RISKY_RE.search(s):
+            safe = s.replace('"', "'")
+            return f'{node_id}["{safe}"]'
+        return m.group(0)
+
+    return _MERMAID_RECT_NODE_RE.sub(_repl, line)
+
+
+def sanitize_section_mermaid_blocks(section_md: str) -> str:
+    """确定性小节 Mermaid 括号语法防炸清洗器（零 LLM 调用、严格幂等）。
+
+    仅扫描小节内的 ```mermaid ... ``` 代码块（完全跳过普通代码块如 ```python / ~~~bash
+    与非 flowchart/graph 图型），自动将未加引号且含圆括号等易崩符号的矩形节点
+    （如 `A[Attention (MLA)]` → `A["Attention (MLA)"]`）加上双引号；
+    严格保留已加引号的 `A["..."]`、圆柱 `A[(DB)]`、子流程 `A[[Sub]]`、
+    跑道形 `A([End])`、平行四边形 `A[/IO/]`、菱形 `A{Cond}` 等合法非矩形语法。
+    """
+    if not section_md or "mermaid" not in section_md.lower():
+        return section_md
+
+    lines = section_md.splitlines(keepends=True)
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        raw = lines[i]
+        eol = "\r\n" if raw.endswith("\r\n") else ("\n" if raw.endswith("\n") else "")
+        core = raw[: -len(eol)] if eol else raw
+        m_open = _FENCE_OPEN_RE.match(core)
+        if not m_open:
+            out.append(raw)
+            i += 1
+            continue
+
+        fence_str = m_open.group(2)
+        fence_char = fence_str[0]
+        fence_len = len(fence_str)
+        info = m_open.group(3).strip().lower()
+        is_mermaid = info == "mermaid" or info.startswith(("mermaid ", "mermaid\t"))
+        close_re = re.compile(rf"^[ \t]*{re.escape(fence_char)}{{{fence_len},}}[ \t]*$")
+
+        block_lines: list[str] = []
+        j = i + 1
+        found_close = False
+        while j < n:
+            raw_j = lines[j]
+            eol_j = "\r\n" if raw_j.endswith("\r\n") else ("\n" if raw_j.endswith("\n") else "")
+            core_j = raw_j[: -len(eol_j)] if eol_j else raw_j
+            if close_re.match(core_j):
+                found_close = True
+                break
+            block_lines.append(raw_j)
+            j += 1
+
+        out.append(raw)
+        if is_mermaid and block_lines:
+            head_idx = -1
+            head_text = ""
+            for bi, bln in enumerate(block_lines):
+                stripped = bln.strip()
+                if not stripped or stripped.startswith("%%"):
+                    continue
+                head_idx = bi
+                head_text = stripped
+                break
+            if head_idx >= 0 and _MERMAID_FLOW_HEAD_RE.match(head_text):
+                out.extend(block_lines[: head_idx + 1])
+                for bln in block_lines[head_idx + 1 :]:
+                    beol = "\r\n" if bln.endswith("\r\n") else ("\n" if bln.endswith("\n") else "")
+                    bcore = bln[: -len(beol)] if beol else bln
+                    out.append(_sanitize_mermaid_rect_nodes_line(bcore) + beol)
+            else:
+                out.extend(block_lines)
+        else:
+            out.extend(block_lines)
+
+        if found_close:
+            out.append(lines[j])
+            i = j + 1
+        else:
+            i = j
+
+    return "".join(out)
+
+
 def _quote_mermaid_line(line: str) -> str:
     """对单行 flowchart/graph 语句中含中文或特殊字符的未加引号节点标签自动加引号。"""
     if not line.strip() or _MERMAID_SKIP_LINE_RE.match(line):
@@ -1723,19 +1884,13 @@ def _quote_mermaid_line(line: str) -> str:
             return m.group(0)
         if s.startswith('"') and s.endswith('"'):
             return m.group(0)
-        if (
-            (s.startswith("(") and s.endswith(")"))
-            or (s.startswith("/") and s.endswith("/"))
-            or (s.startswith("\\") and s.endswith("\\"))
-            or (s.startswith("/") and s.endswith("\\"))
-            or (s.startswith("\\") and s.endswith("/"))
-        ):
+        if _is_mermaid_non_rect_bracket_shape(s):
             return m.group(0)
         if _CJK_OR_SPECIAL_BRACKET_RE.search(s):
             return f'{node_id}["{_safe(s)}"]'
         return m.group(0)
 
-    out = re.sub(r"(?<![A-Za-z0-9_\[])([A-Za-z0-9_]+)\[([^\]\[\n]+)\]", _repl_bracket, line)
+    out = _MERMAID_RECT_NODE_RE.sub(_repl_bracket, line)
 
     # 2) 花括号判定节点 ID{label}（保留 {{六边形}}、已加引号 {"..."}，跳过已位于引号内的内容）
     def _repl_curly(m: re.Match[str]) -> str:
