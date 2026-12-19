@@ -1,6 +1,6 @@
 # 开发历程
 
-这个项目不是一次性设计出来的——每一代架构升级都被真实事故、瓶颈与体验痛点倒逼而成。下面按时间线记录从早期安全夯实到 **DevLog v6 Research OS** 的完整演进史。
+这个项目不是一次性设计出来的——每一代架构升级都被真实事故、瓶颈与体验痛点倒逼而成。下面按时间线记录从早期安全夯实到 **DevLog v6 Research OS 终态（Wave 1 ~ Wave 22）** 的完整演进史。
 
 ## 事故驱动的安全底线（2026-09）
 
@@ -13,10 +13,10 @@
 
 ## 静默 Bug 引出的契约测试与 CI/CD（2026-09 ~ 2026-10）
 
-早期为后台助手编写 REST 封装技能时，连续踩中三个**不抛异常、只是结果不对**的静默 Bug（如路由声明 `search` 而技能传 `keyword`，被 FastAPI 静默忽略）。随后建立两项长期工程资产：
+早期为后台助手编写 REST 封装技能时，连续踩中三个**不抛异常、只是结果不对**的静默 Bug。随后建立两项长期工程资产：
 
 1. **零依赖契约自检进 CI**：将安全与接口契约写入 `backend/scripts/selfcheck_skills.py`，每次 `push` 必跑；
-2. **GitHub Actions 自动发布**：淘汰手工构建上传，做到「检查失败炸在部署前，健康检查不过自动回滚」；前端构建彻底移出低内存宿主机，确立**服务器零构建红线**。
+2. **GitHub Actions 自动发布**：淘汰手工构建上传，做到「检查失败炸在部署前，健康检查不过自动回滚」；前端构建彻底移出低内存宿主机（`<生产服务器>`），确立**服务器零构建红线**。
 
 同月通过删表重启对照实验修复了 `create_all` 挂在 `DEBUG` 下的隐患，并上线真 SSE 单通道、QA 一级精确缓存与证据警示门。
 
@@ -47,27 +47,39 @@
 - **跨进程锁实时增量 SAG2 + 统一 BM25 搜索**：全站写入口接入 `sync_hook.py` 与 `.sag2_write.lock`（`fcntl.flock`），维持 `PRAGMA journal_mode=DELETE` 与 `a+rX`，每日 `03:45` 对账压紧；新增 `GET /api/v1/search` 将命令面板 4 路并发合为 1 次倒排请求；
 - **移动端 390px 与流畅度加速**：上线 5 Tab 底部导航栏与顶栏小魄罗按钮消除浮球遮挡，落地 `.cv-auto` 与论坛列表缓存复合索引，并新增 DeepSeek 风格 5 档 AI 会话时间分组与批量删除。
 
-## DevLog v6 Research OS 大演进（Wave 1 ~ Wave 10，2026-12）
+## DevLog v6 Research OS 二十二波次全景演进（Wave 1 ~ Wave 22，2026-12）
 
-在 v5 稳固基石之上，通过 **十大波次（Wave 1 ~ Wave 10）** 并行工程战役，项目完成从「技术博客」到 **个人 AI 研究操作系统（Research OS）** 的代际跃迁：
+在 v5 基石之上，通过 **二十二个并行工程波次（Wave 1 ~ Wave 22）** 全面升级，将项目锻造为 **个人 AI 研究操作系统（Research OS）** 终态，并同步完成 **600+ 篇存量热点外科手术式重写（总翻新 840+ 篇，覆盖全站 66%+）**：
 
 | 波次 | 主题 | 核心里程碑 |
 | --- | --- | --- |
 | **Wave 1** | 渲染与排版攻坚 | 修复 frontmatter 泄露、KaTeX 报错与滚动条异常、TOC 去重与详情页阅读体验打磨 |
 | **Wave 2** | Linear 编辑风与社区重构 | 邮箱 OTP 鉴权、混合社区论坛、流水线监控台、AIHOT 聚合中枢与全站 RSS/Atom/JSON/Sitemap/`llms.txt` 开放协议 |
 | **Wave 3** | 星图、观测台与互动层 | 上线神经知识星图（`/constellation`）与 56 讲打卡、透明观测台（`/observatory`）、极客表情反应、划线引用条与 30s TL;DR 卡片 |
-| **Wave 4** | 实验室、竞技场与 Anti-Slop | 上线浏览器端算法/显存实验室（`/lab`，Web Worker JS + 按需 Pyodide WASM）、Prompt A/B 竞技场与 SDK 代码生成、Anti-Slop v3 循证产文与后台质量雷达 |
-| **Wave 5** | 对比、闪卡、PWA 与常数级 ORM | 上线架构对决（`/compare`）、SM-2 间隔重复闪卡（`/deck`）、定制 RSS（`/digest`）、Network-First 智能 PWA 与离线飞行阅读仓、`g`-chord 快捷键壳；后端消除 `selectin` N+1 锁定 **`O(1)` `≤4` SQL** |
-| **Wave 6** | 雷达、拆解台、词典与瘦身 | 上线 AI 技术雷达（`/radar`）、0ms 反 Slop 体检 + 四棱镜论文拆解台（`/deconstruct`）、66+ 术语概念词典与行内透镜（`/glossary`）、Retina 分享海报与动态 SEO；三大重型容器完成模块化拆解（`<450` / `<450` / `<400` 行测试锁定） |
-| **Wave 7** | 帕累托榜、路线图与 8192 LRU | 上线大模型帕累托与显卡匹配器（`/benchmarks`）、六大通关路线图与 `.ics` 课表（`/roadmaps`）、Mermaid/KaTeX 工坊（`/studio`）、`Cmd+K` 0.2ms 瞬时概念卡、打印 PDF 与 WCAG 焦点增强；限流器加固为 **`MAX_BUCKETS = 8192` LRU** 并拆分 `admin_ops`/`forum` 服务 |
-| **Wave 8** | 论文库、集群计算器与专著书架 | 上线论文与代码探索器（`/papers`）、分布式训练/NCCL/SAG2 vs HNSW TCO 系统计算器（`/calculators`）、9 部数字技术专著书架（`/collections`）、热点实时阅读仪表盘与 `chat_lab_service` 抽离 |
-| **Wave 9** | 20 模块统一壳、16 宫格与显微镜 | 上线个人科研工作台（`/workspace`）、LLM 内部机制显微镜（`/inspector`）、AI 工程精读周刊（`/briefings`）与系统架构展厅（`/about`）；首页重构为 **4×4=16 满格可折叠生态矩阵**、散点防重叠与 PNG 导出、`prompts` 缓存/ETag 提速与 `users` 级联清理 |
-| **Wave 10** | 深度能力与文档升华 | 推进 `.bib` 综述篮、`/lab` 扩展至 12 大仿真、`/deck` 闯关测验与词典联动、小魄罗路由感知追问、后台一键静态缓存同步控制台，以及全面重写 `README.md`、`backend/README.md`、`frontend/README.md` 与整套 VitePress 技术文档（清理全部历史脚手架残留） |
+| **Wave 4** | 实验室、竞技场与 Anti-Slop | 上线浏览器端实验室（`/lab`，Web Worker JS + 按需 Pyodide WASM）、Prompt A/B 竞技场、Anti-Slop v3 循证产文与后台质量雷达 |
+| **Wave 5** | 对比、闪卡、PWA 与常数级 ORM | 上线架构对决（`/compare`）、SM-2 闪卡（`/deck`）、定制 RSS（`/digest`）、Network-First PWA 与离线仓；消除 `selectin` 锁定 **`O(1)` `≤4` SQL** |
+| **Wave 6** | 雷达、拆解台、词典与瘦身 | 上线技术雷达（`/radar`）、论文拆解台（`/deconstruct`）、概念词典（`/glossary`）、Retina 海报；三大重型容器拆解瘦身（`<450` / `<450` / `<400` 行） |
+| **Wave 7** | 帕累托榜、路线图与 8192 LRU | 上线 2026 模型帕累托榜（`/benchmarks`）、六大路线图与 `.ics`（`/roadmaps`）、Mermaid/KaTeX 工坊（`/studio`）、`Cmd+K` 0.2ms 概念卡；限流升级 **`MAX_BUCKETS = 8192` LRU** |
+| **Wave 8** | 论文库、集群计算器与专著书架 | 上线论文探索器（`/papers`）、ZeRO+Muon/NCCL/SAG2 TCO 计算器（`/calculators`）、9 部数字技术专著书架（`/collections`）与 `chat_lab_service` 抽离 |
+| **Wave 9** | 20 模块统一壳、16 宫格与显微镜 | 上线科研工作台（`/workspace`）、LLM 显微镜（`/inspector`）、精读周刊（`/briefings`）、架构展厅（`/about`）；首页重构为 **4×4=16 可折叠对称矩阵** |
+| **Wave 10** | 深度能力与首轮文档升级 | 推进 `.bib` 综述篮、`/lab` 12 大仿真、`/deck` 闯关测验、小魄罗路由感知追问、后台静态缓存同步控制台与全仓文档重构 |
+| **Wave 11** | Prompt 链、8 矩阵与在线并发计算 | `/prompts` **`{{prev_output}}` 多步链式执行**、`/inspector` **Causal·MLA 注意力热力图**、`/calculators` vLLM 并发与盈亏平衡、`/compare` **`2×4=8` 矩阵**与分面搜索 |
+| **Wave 12** | PyTorch 双生、BFS 星图与审稿 Diff | `/studio` **12 模板 + PyTorch 公式双生**、`/constellation` **BFS 知识寻路**、`/deconstruct` 审稿 Diff、`/roadmaps` 掌握度追踪与 404 智能恢复 |
+| **Wave 13** | 80 词条词典、22 模型比武与 ADR | `/glossary` 扩容至 **80 词条**、`/benchmarks` **22 模型帕累托 + 六维雷达比武台 + Prompt Cache 月度账单模拟器**、`/radar` **团队技术栈 ADR 评估器**与首批 ETag 化 |
+| **Wave 14** | 认证统考、LRU 保险箱与零 `alert()` | `/deck?mode=exam` **五大专栏 12 题限时统考 + `DL-2026-XXXX` 防伪证书**、`/lab` & `/studio` 本地 LRU 保险箱与 `?share=` 直链、`.bib`/`.ris`/`booktabs` 导出、全仓 **0 原生 `alert()` 守卫** |
+| **Wave 15** | PD 分离、量化损益与离线电子书 | `/calculators` **Prefill-Decode 分离与全精度量化损益**、`/inspector` **FP8·BF16 位级翻转 + PagedAttention·Radix + MTP·EAGLE 投机解码**、`/collections` **离线 `.html` 电子书编译**、`/workspace` 学术护照、公开接口 ETag 扫荡 |
+| **Wave 16** | Prompt 编译器与 DAG 周度排期 | `/prompts` **5 维 Linter 与 `SKILL.md`/`.mdc`/`AGENTS.md`/`mcp-prompt.json` 编译器**、`/roadmaps` **161 节点 DAG 先修高亮与周度冲刺排期**、`/constellation` `1-Hop/2-Hop` 邻域聚焦、`/papers` & `/compare` ETag |
+| **Wave 17** | 全站 304 缓存与流水线图表面板 | 开放协议与基准/路线图 **Weak ETag `304` 全覆盖**、`pipeline_charts` 图表面板、定制 RSS Webhook、`/archives` 深度分析与规范路由统一 |
+| **Wave 18** | AI-Native 协议与学术引用生态 | 新增 **`/llms-full.txt`** 与 **`/api/v1/feeds/ai-manifest.json`**（100% `304` 零拷贝缓存）、预渲染模块化、CSL/RIS 引用生态、交互 Mermaid 增强与文章编辑器 HUD |
+| **Wave 19** | 纵深安全不变量与预渲染 Mermaid | **Anti-Slop v4 流水线模块化拆分**（`harness.py` / `quality_gates.py`）、OpenAPI 安全不变量单测、Nginx/FastAPI 双层安全头、预渲染透传 `data-mermaid-source` 与 404 模糊导航 |
+| **Wave 20** | 24 节点 SVG 脑图与血缘浮层 | 文章目录一键展开 **24 节点贝塞尔 SVG 逻辑脑图**（`.opml`/Markmap）、`ConceptGlossaryPopover` **零跳出概念血缘连跳 + SM-2 闪卡锻造**、Peer-Review 3.0 评论与 `writer`/`planner` v4 |
+| **Wave 21** | 代码块直通沙箱与专名 FTS5 加固 | 全站 Python/JS 代码块一键送入 `/lab?share=...` 沙箱、SAG2 FTS5 **连字符/arXiv 冒号专名零误判 + 多跳容错**、`paper_tools` 防碎列与官方代码仓提取、专栏直通统考 CTA、页脚 80px 防遮挡 |
+| **Wave 22** | v6 终态立传与终极 CI 守卫 | 补齐 `/hotspots/series` → `/collections` 与 `/exam` → `/deck` 路由重定向、密码熵值安全仪与通知铃快筛、`verify_articles.py` `?mode=ro` 遥测、**首页 `4×4=16` 与首屏懒加载终极守卫**、**600+ 篇存量深度重写（总翻新 840+ 篇，66%+）**、同步 `README.md` 与整套 VitePress 官方文档站 |
 
-**v6 收官关键基准**：冷查 `<35ms` 单次扫描 SAG2 FTS5 · **6/6 安全响应头（含 CSP）** · 24 组 `g`-chord 快捷键 · 三大历史前端上帝文件清零 `<450` 行 · **400+ 自动化测试门禁**（29 个后端 `pytest` + 33 个前端 `vitest` + 只读安全契约）。
+**DevLog v6 终态核心基准**：`<35ms` 专名零误判 SAG2 FTS5 · **公开 API 与 AI-Native 开放协议 100% Weak ETag `304` 零拷贝缓存** · **4 层物理只读沙箱** · **6/6 边缘安全头（兼容 Pyodide CSP）** · **双 AST 静态防线（61 页 Hook + 0 `alert()`）** · **1,180+ 项前后端自动化测试全绿** · **840+ 篇存量热点翻新（66%+）**。
 
 ## 贯穿始终的三条工程纪律
 
-1. **安全靠物理边界，不靠口头约束**：从默认禁 HTML 到 4 层物理只读沙箱与 6/6 安全响应头，把安全写进容器、文件系统与 CI 断言。
-2. **证据优先、契约挡人肉**：性能行预算、ORM 查询数、LRU 淘汰与零写库红线全部固化为自动化门禁，没有真实命令输出就不算完成。
+1. **安全靠物理边界，不靠口头约束**：从默认禁 HTML 到 4 层物理只读沙箱、6/6 安全响应头与双 AST 静态守卫，把安全写进容器、文件系统与 CI 断言。
+2. **证据优先、契约挡人肉**：性能行预算、ORM 查询数、LRU 淘汰、ETag `304` 与零写库红线全部固化为自动化门禁，没有真实命令输出就不算完成。
 3. **失败要能自己回家**：后端与沙箱双容器自检切换 + 自动回滚、前端 Runner 零服务器构建 + 保留 3 天旧 chunk + SEO 壳同步——让故障止步于部署前，线上始终稳态运行。
