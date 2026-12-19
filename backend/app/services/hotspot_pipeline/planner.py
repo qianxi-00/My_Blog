@@ -461,6 +461,7 @@ async def _plan_once(
         raise ValueError(f"规划层未产出合法计划（{last_err or '工具循环超限'}）")
 
     plan["_paper_material"] = paper_digest
+    plan = ensure_blueprint_visual_and_code_quotas(plan)
     return plan
 
 
@@ -648,6 +649,219 @@ def trim_figures(plan: dict[str, Any], max_mermaid: int = 4) -> dict[str, Any]:
 
 
 
+_MERMAID_SEMANTIC_KWS: tuple[str, ...] = (
+    "架构", "机理", "机制", "原理", "流程", "数据流", "管道", "流水线", "拓扑",
+    "调度", "路由", "状态", "闭环", "组件", "模块", "链路", "系统", "设计",
+    "核心", "感知", "规划", "控制", "框架", "模型",
+    "architecture", "mechanism", "pipeline", "dataflow", "flow", "routing",
+    "topology", "system", "design", "overview", "framework",
+)
+
+_TABLE_SEMANTIC_KWS: tuple[str, ...] = (
+    "实验", "评测", "消融", "对比", "横评", "横向", "权衡", "代价", "成本",
+    "性能", "吞吐", "延迟", "显存", "参数", "口径", "基准", "选型", "指标",
+    "边界", "局限", "风险", "取舍",
+    "benchmark", "ablation", "comparison", "eval", "tradeoff", "latency",
+    "memory", "throughput", "metric",
+)
+
+_CODE_SEMANTIC_KWS: tuple[str, ...] = (
+    "实现", "算法", "方法", "算子", "内核", "代码", "伪代码", "工程", "部署",
+    "配置", "调参", "推演", "走查", "编码", "路由", "调度", "训练", "推理",
+    "implementation", "algorithm", "method", "kernel", "triton", "cuda",
+    "code", "config", "deployment", "walkthrough",
+)
+
+_INTRO_CLOSING_KWS: tuple[str, ...] = (
+    "导语", "引言", "背景", "结论", "总结", "展望", "速查", "自检", "延伸", "参考资料", "核心判断", "工程边界",
+)
+
+_CODE_DELIVERABLE_RE = re.compile(
+    r"代码块|伪代码|配置块|核心代码|算法代码|可运行代码|code\s*block|pseudocode",
+    re.I,
+)
+
+
+def _count_kw_hits(text: str, keywords: tuple[str, ...]) -> int:
+    low = text.lower()
+    return sum(1 for kw in keywords if kw in low)
+
+
+def _section_has_code_slot(section: dict[str, Any]) -> bool:
+    if bool(section.get("needs_code")):
+        return True
+    if str(section.get("code_deliverable") or "").strip():
+        return True
+    kps = section.get("key_points")
+    if isinstance(kps, list):
+        for kp in kps:
+            if _CODE_DELIVERABLE_RE.search(str(kp or "")):
+                return True
+    return False
+
+
+def ensure_blueprint_visual_and_code_quotas(plan: dict[str, Any]) -> dict[str, Any]:
+    """蓝图结构配额强制分配器（纯函数、保留全部字段、严格幂等）。
+
+    在规划产物出口自动审查 `sections` 列表：
+    - 全篇 Mermaid 架构/数据流图槽位不足 2 处 → 按架构/机理语义补齐；
+    - 全篇对比/消融 GFM 表格槽位不足 2 处 → 按实验/评测/工程权衡语义补齐；
+    - 全篇工程实现/伪代码块槽位不足 1 处 → 按方法/算法/工程实现语义补齐。
+    已达标的维度不冗余叠加，绝不覆盖已有 paper/diagram/mermaid/table 配图。
+    """
+    if not isinstance(plan, dict):
+        return plan
+
+    out: dict[str, Any] = dict(plan)
+    raw_secs = plan.get("sections")
+    if not isinstance(raw_secs, list) or not raw_secs:
+        return out
+
+    secs: list[Any] = []
+    for item in raw_secs:
+        if isinstance(item, dict):
+            sec_copy = dict(item)
+            if isinstance(item.get("figure"), dict):
+                sec_copy["figure"] = dict(item["figure"])
+            if isinstance(item.get("key_points"), list):
+                sec_copy["key_points"] = list(item["key_points"])
+            secs.append(sec_copy)
+        else:
+            secs.append(item)
+    out["sections"] = secs
+
+    dict_indices = [i for i, s in enumerate(secs) if isinstance(s, dict)]
+    if not dict_indices:
+        return out
+
+    def _fig_kind(idx: int) -> str:
+        fig = secs[idx].get("figure")
+        return str((fig if isinstance(fig, dict) else {}).get("kind") or "none").strip().lower()
+
+    def _sec_text(idx: int) -> str:
+        s = secs[idx]
+        return f"{s.get('heading') or ''} {s.get('purpose') or ''}"
+
+    def _is_intro_or_closing(idx: int) -> bool:
+        hd = str(secs[idx].get("heading") or "").strip()
+        return any(k in hd for k in _INTRO_CLOSING_KWS)
+
+    def _append_deliverable_kp(sec: dict[str, Any], directive: str, check_re: str) -> None:
+        kps = sec.get("key_points")
+        if not isinstance(kps, list):
+            kps = []
+        if not any(re.search(check_re, str(x or ""), re.I) for x in kps):
+            kps.append(directive)
+        sec["key_points"] = kps
+
+    def _assign_mermaid(idx: int) -> None:
+        sec = secs[idx]
+        short_h = str(sec.get("heading") or f"第{idx + 1}节").strip()[:24]
+        sec["figure"] = {
+            "kind": "mermaid",
+            "caption": f"{short_h}架构与数据流图",
+            "mermaid_draft": (
+                f'flowchart TD: 围绕「{short_h}」绘制核心组件与数据流转，'
+                '节点标签含括号/冒号/斜杠/数学符号时必须用双引号包裹如 A["Label (O(N))"]'
+            ),
+        }
+        _append_deliverable_kp(
+            sec,
+            "交付 1 张 Mermaid 架构/数据流图（节点含括号或符号时强制双引号包裹，厘清核心组件与张量/状态流向）",
+            r"mermaid|架构图|数据流图|流程图",
+        )
+
+    def _assign_table(idx: int) -> None:
+        sec = secs[idx]
+        short_h = str(sec.get("heading") or f"第{idx + 1}节").strip()[:24]
+        sec["figure"] = {
+            "kind": "table",
+            "caption": f"{short_h}定量对比与消融表",
+            "mermaid_draft": "",
+        }
+        _append_deliverable_kp(
+            sec,
+            "交付 1 张 GFM 定量对比/消融表格（严格锚定原始证据包指标，列出基线、核心指标与工程代价）",
+            r"表格|对比表|消融表|gfm",
+        )
+
+    def _assign_code(idx: int) -> None:
+        sec = secs[idx]
+        short_h = str(sec.get("heading") or f"第{idx + 1}节").strip()[:24]
+        sec["needs_code"] = True
+        if not str(sec.get("code_deliverable") or "").strip():
+            sec["code_deliverable"] = (
+                f"围绕「{short_h}」给出 1 段精炼的核心算法代码、伪代码或工程配置块"
+                "（带清晰语言标识如 ```python / ```yaml / ```bash，禁止空壳占位）"
+            )
+        _append_deliverable_kp(
+            sec,
+            "交付 1 段核心算法代码/伪代码或工程配置块（标注语言类型，聚焦关键数据结构、核心循环或生产配置）",
+            r"代码块|伪代码|配置块|算法代码|核心代码|code\s*block|pseudocode",
+        )
+
+    def _pick_none_slot(kind: str) -> int | None:
+        free = [i for i in dict_indices if _fig_kind(i) in ("", "none")]
+        if not free:
+            return None
+        if kind == "mermaid":
+            free.sort(
+                key=lambda i: (
+                    1 if _is_intro_or_closing(i) else 0,
+                    -(_count_kw_hits(_sec_text(i), _MERMAID_SEMANTIC_KWS) * 2 - _count_kw_hits(_sec_text(i), _TABLE_SEMANTIC_KWS)),
+                    -_count_kw_hits(_sec_text(i), _MERMAID_SEMANTIC_KWS),
+                    i,
+                )
+            )
+        else:
+            free.sort(
+                key=lambda i: (
+                    1 if _is_intro_or_closing(i) else 0,
+                    -(_count_kw_hits(_sec_text(i), _TABLE_SEMANTIC_KWS) * 2 - _count_kw_hits(_sec_text(i), _MERMAID_SEMANTIC_KWS)),
+                    -_count_kw_hits(_sec_text(i), _TABLE_SEMANTIC_KWS),
+                    i,
+                )
+            )
+        return free[0]
+
+    # 1) 交替按语义补齐 Mermaid (>=2) 与 GFM 表格 (>=2)，避免某一维度抢占另一维度最匹配的章节
+    need_mermaid = max(0, 2 - sum(1 for i in dict_indices if _fig_kind(i) == "mermaid"))
+    need_table = max(0, 2 - sum(1 for i in dict_indices if _fig_kind(i) == "table"))
+    while need_mermaid > 0 or need_table > 0:
+        progressed = False
+        if need_mermaid > 0:
+            slot = _pick_none_slot("mermaid")
+            if slot is not None:
+                _assign_mermaid(slot)
+                need_mermaid -= 1
+                progressed = True
+        if need_table > 0:
+            slot = _pick_none_slot("table")
+            if slot is not None:
+                _assign_table(slot)
+                need_table -= 1
+                progressed = True
+        if not progressed:
+            break
+
+    # 2) 补齐工程实现/伪代码块槽位 (>=1)，与 figure.kind 正交，优先分配给方法/算法/实现节
+    have_code = sum(1 for i in dict_indices if _section_has_code_slot(secs[i]))
+    if have_code < 1:
+        code_cands = list(dict_indices)
+        code_cands.sort(
+            key=lambda i: (
+                1 if _is_intro_or_closing(i) else 0,
+                1 if _fig_kind(i) == "table" else 0,
+                -(_count_kw_hits(_sec_text(i), _CODE_SEMANTIC_KWS) * 2 + _count_kw_hits(_sec_text(i), _MERMAID_SEMANTIC_KWS)),
+                -_count_kw_hits(_sec_text(i), _CODE_SEMANTIC_KWS),
+                i,
+            )
+        )
+        _assign_code(code_cands[0])
+
+    return out
+
+
 def ensure_table_quota(plan: dict[str, Any], minimum: int = 1) -> dict[str, Any]:
     """四十四期：规划层常只给 1 个（甚至 0 个）table 节，结构闸却要求 ≥2 个真表格。
 
@@ -727,7 +941,7 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
                 "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
             })
         plan["sections"] = secs
-        return plan
+        return ensure_blueprint_visual_and_code_quotas(plan)
 
     # 兼容旧版 regular 模式（无 blueprint 字段）
     heads = [str((s or {}).get("heading") or "") for s in secs]
@@ -790,4 +1004,4 @@ def normalize_structure(plan: dict[str, Any]) -> dict[str, Any]:
             ],
             "figure": {"kind": "none", "caption": "", "mermaid_draft": ""},
         })
-    return plan
+    return ensure_blueprint_visual_and_code_quotas(plan)
