@@ -2,8 +2,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { copyToClipboard } from '../utils/helpers';
-import { buildCodeLabUrl, normalizeLabLanguage } from '../utils/codeSandboxWorker';
-import { enhanceCodeBlockFolding, enhanceTablesInContainer } from '../utils/tableEnhancer';
+import { LabLanguage, normalizeLabLanguage } from '../utils/codeSandboxWorker';
+import { buildLabShareLink, MAX_SHARE_ENCODED_LEN } from '../utils/personalSnippets';
+import { countCodeLines, enhanceCodeBlockFolding, enhanceTablesInContainer } from '../utils/tableEnhancer';
 import { mountFormulaInspector } from '../utils/formulaEnhancer';
 import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 
@@ -11,6 +12,8 @@ export interface PreRenderedArticleProps {
   /** 发布期经服务端预渲染并严格消毒的静态 HTML（含 KaTeX / 代码高亮 / 内联 Mermaid SVG） */
   html: string;
   className?: string;
+  /** 可选文章标题上下文（未传时自动从页面 H1 / document.title 推断） */
+  articleTitle?: string;
 }
 
 /** 服务端预渲染 Mermaid 页内多档缩放预设（与 Wave 18 MermaidChart 100% 对齐） */
@@ -272,7 +275,7 @@ function triggerSvgFileDownload(svgText: string, filename: string): boolean {
   anchor.click();
   anchor.remove();
   window.setTimeout(() => {
-    if (typeof URL.revokeObjectURL === 'function') {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       URL.revokeObjectURL(url);
     }
   }, 1500);
@@ -499,17 +502,252 @@ function buildPreRenderedMermaidToolbar(
   return toolbar;
 }
 
-const LANGUAGE_BADGES: Record<string, string> = {
-  python: '🐍',
-  py: '🐍',
-  javascript: '📜',
-  js: '📜',
-  typescript: '📘',
-  ts: '📘',
-  bash: '🖥️',
-  sh: '🖥️',
-  shell: '🖥️',
+export interface CodeLanguageMeta {
+  label: string;
+  ext: string;
+  mime: string;
+  slug: string;
+}
+
+export interface CodeBlockLabBridge {
+  url: string;
+  lang: LabLanguage;
+  encoded: string | null;
+  tooLong: boolean;
+  title: string;
+}
+
+export interface CodeBlockDownloadMeta {
+  filename: string;
+  ext: string;
+  mime: string;
+  label: string;
+}
+
+const CODE_LANGUAGE_META_MAP: Record<string, CodeLanguageMeta> = {
+  python: { label: 'PYTHON', ext: '.py', mime: 'text/x-python;charset=utf-8', slug: 'python' },
+  py: { label: 'PYTHON', ext: '.py', mime: 'text/x-python;charset=utf-8', slug: 'python' },
+  py3: { label: 'PYTHON', ext: '.py', mime: 'text/x-python;charset=utf-8', slug: 'python' },
+  python3: { label: 'PYTHON', ext: '.py', mime: 'text/x-python;charset=utf-8', slug: 'python' },
+  javascript: { label: 'JAVASCRIPT', ext: '.js', mime: 'text/javascript;charset=utf-8', slug: 'javascript' },
+  js: { label: 'JAVASCRIPT', ext: '.js', mime: 'text/javascript;charset=utf-8', slug: 'javascript' },
+  mjs: { label: 'JAVASCRIPT', ext: '.js', mime: 'text/javascript;charset=utf-8', slug: 'javascript' },
+  cjs: { label: 'JAVASCRIPT', ext: '.js', mime: 'text/javascript;charset=utf-8', slug: 'javascript' },
+  jsx: { label: 'JSX', ext: '.jsx', mime: 'text/javascript;charset=utf-8', slug: 'jsx' },
+  typescript: { label: 'TYPESCRIPT', ext: '.ts', mime: 'text/typescript;charset=utf-8', slug: 'typescript' },
+  ts: { label: 'TYPESCRIPT', ext: '.ts', mime: 'text/typescript;charset=utf-8', slug: 'typescript' },
+  tsx: { label: 'TSX', ext: '.tsx', mime: 'text/typescript;charset=utf-8', slug: 'tsx' },
+  bash: { label: 'BASH', ext: '.sh', mime: 'text/x-shellscript;charset=utf-8', slug: 'shell' },
+  sh: { label: 'SH', ext: '.sh', mime: 'text/x-shellscript;charset=utf-8', slug: 'shell' },
+  shell: { label: 'SHELL', ext: '.sh', mime: 'text/x-shellscript;charset=utf-8', slug: 'shell' },
+  zsh: { label: 'ZSH', ext: '.sh', mime: 'text/x-shellscript;charset=utf-8', slug: 'shell' },
+  sql: { label: 'SQL', ext: '.sql', mime: 'application/sql;charset=utf-8', slug: 'query' },
+  sqlite: { label: 'SQL', ext: '.sql', mime: 'application/sql;charset=utf-8', slug: 'query' },
+  postgres: { label: 'SQL', ext: '.sql', mime: 'application/sql;charset=utf-8', slug: 'query' },
+  postgresql: { label: 'SQL', ext: '.sql', mime: 'application/sql;charset=utf-8', slug: 'query' },
+  mysql: { label: 'SQL', ext: '.sql', mime: 'application/sql;charset=utf-8', slug: 'query' },
+  json: { label: 'JSON', ext: '.json', mime: 'application/json;charset=utf-8', slug: 'data' },
+  jsonc: { label: 'JSON', ext: '.json', mime: 'application/json;charset=utf-8', slug: 'data' },
+  jsonl: { label: 'JSONL', ext: '.jsonl', mime: 'application/json;charset=utf-8', slug: 'data' },
+  yaml: { label: 'YAML', ext: '.yaml', mime: 'text/yaml;charset=utf-8', slug: 'config' },
+  yml: { label: 'YAML', ext: '.yaml', mime: 'text/yaml;charset=utf-8', slug: 'config' },
+  rust: { label: 'RUST', ext: '.rs', mime: 'text/x-rust;charset=utf-8', slug: 'rust' },
+  rs: { label: 'RUST', ext: '.rs', mime: 'text/x-rust;charset=utf-8', slug: 'rust' },
+  cpp: { label: 'CPP', ext: '.cpp', mime: 'text/x-c++src;charset=utf-8', slug: 'cpp' },
+  'c++': { label: 'CPP', ext: '.cpp', mime: 'text/x-c++src;charset=utf-8', slug: 'cpp' },
+  cc: { label: 'CPP', ext: '.cpp', mime: 'text/x-c++src;charset=utf-8', slug: 'cpp' },
+  cxx: { label: 'CPP', ext: '.cpp', mime: 'text/x-c++src;charset=utf-8', slug: 'cpp' },
+  c: { label: 'C', ext: '.c', mime: 'text/x-csrc;charset=utf-8', slug: 'c' },
+  cuda: { label: 'CUDA', ext: '.cu', mime: 'text/plain;charset=utf-8', slug: 'cuda' },
+  cu: { label: 'CUDA', ext: '.cu', mime: 'text/plain;charset=utf-8', slug: 'cuda' },
+  go: { label: 'GO', ext: '.go', mime: 'text/x-go;charset=utf-8', slug: 'go' },
+  golang: { label: 'GO', ext: '.go', mime: 'text/x-go;charset=utf-8', slug: 'go' },
+  java: { label: 'JAVA', ext: '.java', mime: 'text/x-java-source;charset=utf-8', slug: 'java' },
+  html: { label: 'HTML', ext: '.html', mime: 'text/html;charset=utf-8', slug: 'page' },
+  css: { label: 'CSS', ext: '.css', mime: 'text/css;charset=utf-8', slug: 'styles' },
+  xml: { label: 'XML', ext: '.xml', mime: 'application/xml;charset=utf-8', slug: 'data' },
+  markdown: { label: 'MARKDOWN', ext: '.md', mime: 'text/markdown;charset=utf-8', slug: 'doc' },
+  md: { label: 'MARKDOWN', ext: '.md', mime: 'text/markdown;charset=utf-8', slug: 'doc' },
+  toml: { label: 'TOML', ext: '.toml', mime: 'text/plain;charset=utf-8', slug: 'config' },
+  ini: { label: 'INI', ext: '.ini', mime: 'text/plain;charset=utf-8', slug: 'config' },
+  nginx: { label: 'NGINX', ext: '.conf', mime: 'text/plain;charset=utf-8', slug: 'nginx' },
+  conf: { label: 'CONF', ext: '.conf', mime: 'text/plain;charset=utf-8', slug: 'config' },
+  dockerfile: { label: 'DOCKERFILE', ext: '.dockerfile', mime: 'text/plain;charset=utf-8', slug: 'docker' },
+  docker: { label: 'DOCKERFILE', ext: '.dockerfile', mime: 'text/plain;charset=utf-8', slug: 'docker' },
+  powershell: { label: 'POWERSHELL', ext: '.ps1', mime: 'text/plain;charset=utf-8', slug: 'script' },
+  pwsh: { label: 'POWERSHELL', ext: '.ps1', mime: 'text/plain;charset=utf-8', slug: 'script' },
+  ps1: { label: 'POWERSHELL', ext: '.ps1', mime: 'text/plain;charset=utf-8', slug: 'script' },
+  diff: { label: 'DIFF', ext: '.patch', mime: 'text/x-diff;charset=utf-8', slug: 'changes' },
+  patch: { label: 'PATCH', ext: '.patch', mime: 'text/x-diff;charset=utf-8', slug: 'changes' },
 };
+
+export function resolveCodeLanguageMeta(rawLang?: string | null): CodeLanguageMeta {
+  const cleaned = String(rawLang || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^language-/, '');
+  if (cleaned && CODE_LANGUAGE_META_MAP[cleaned]) {
+    return CODE_LANGUAGE_META_MAP[cleaned];
+  }
+  const fallbackLabel = cleaned && cleaned !== 'text' && cleaned !== 'plaintext' ? cleaned.toUpperCase() : 'CODE';
+  return {
+    label: fallbackLabel,
+    ext: '.txt',
+    mime: 'text/plain;charset=utf-8',
+    slug: 'snippet',
+  };
+}
+
+export function detectCodeBlockLanguage(codeEl?: Element | null, preEl?: Element | null): string {
+  const candidates = [
+    codeEl?.getAttribute('class') || '',
+    preEl?.getAttribute('class') || '',
+    codeEl?.getAttribute('data-lang') || '',
+    preEl?.getAttribute('data-lang') || '',
+  ];
+  for (const raw of candidates) {
+    const match = /\blanguage-([\w+#.-]+)/i.exec(raw);
+    if (match) {
+      return match[1].toLowerCase();
+    }
+  }
+  const attrLang = (codeEl?.getAttribute('data-lang') || preEl?.getAttribute('data-lang') || '').trim().toLowerCase();
+  return attrLang || 'text';
+}
+
+export function formatCodeMetaBadge(rawLang: string | null | undefined, lineCount: number): string {
+  const meta = resolveCodeLanguageMeta(rawLang);
+  const safeCount = Math.max(0, Math.floor(lineCount));
+  const unit = safeCount === 1 ? 'LINE' : 'LINES';
+  return `${meta.label} · ${safeCount} ${unit}`;
+}
+
+export function resolveArticleContextTitle(rootEl?: HTMLElement | null, explicitTitle?: string): string {
+  const direct = (explicitTitle || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (direct) return direct.slice(0, 100);
+  if (rootEl) {
+    const localH1 = (rootEl.querySelector('h1')?.textContent || '').replace(/\s+/g, ' ').trim();
+    if (localH1) return localH1.slice(0, 100);
+  }
+  if (typeof document !== 'undefined') {
+    const pageH1 = (document.querySelector('article h1, main h1, h1')?.textContent || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (pageH1) return pageH1.slice(0, 100);
+    const docTitle = (document.title || '')
+      .replace(/\s*[·|–—-]\s*DevLog.*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (docTitle && docTitle.toLowerCase() !== 'devlog') {
+      return docTitle.slice(0, 100);
+    }
+  }
+  return '';
+}
+
+/**
+ * 复用 Wave 14 `buildLabShareLink` 将文章代码块源码与文章标题上下文编码为 `/lab?share=v1...` 直链：
+ * - 非 Python/JS/TS 或空代码返回 `null`；
+ * - 超出 `MAX_SHARE_ENCODED_LEN` 上限时标记 `tooLong: true` 并回退 `/lab?preset=playground&lang=...`（点击时自动复制源码再打开）。
+ */
+export function buildCodeBlockLabBridge(
+  rawCode: string,
+  rawLang?: string | null,
+  articleTitle?: string,
+): CodeBlockLabBridge | null {
+  const lang = normalizeLabLanguage(rawLang);
+  if (!lang) return null;
+  const code = (rawCode || '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+  if (!code.trim()) return null;
+
+  const cleanTitle = (articleTitle || '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const langTitleTag = lang === 'python' ? 'Python' : 'JS';
+  const snippetTitle = cleanTitle
+    ? `${cleanTitle} (${langTitleTag})`.slice(0, 120)
+    : `文章 ${langTitleTag} 代码复现`;
+  const fallbackUrl = `/lab?preset=playground&lang=${lang}`;
+
+  if (code.length > MAX_SHARE_ENCODED_LEN) {
+    return {
+      url: fallbackUrl,
+      lang,
+      encoded: null,
+      tooLong: true,
+      title: snippetTitle,
+    };
+  }
+
+  const share = buildLabShareLink('', {
+    lang,
+    code,
+    title: snippetTitle,
+    tags: ['文章复现', lang],
+    note: cleanTitle ? `来自文章：${cleanTitle}` : '来自 DevLog 文章代码块',
+  });
+
+  if (!share || share.encoded.length > MAX_SHARE_ENCODED_LEN) {
+    return {
+      url: fallbackUrl,
+      lang,
+      encoded: null,
+      tooLong: true,
+      title: snippetTitle,
+    };
+  }
+
+  return {
+    url: share.url,
+    lang,
+    encoded: share.encoded,
+    tooLong: false,
+    title: snippetTitle,
+  };
+}
+
+export function buildCodeDownloadMeta(
+  rawLang: string | null | undefined,
+  codeText: string,
+): CodeBlockDownloadMeta {
+  const meta = resolveCodeLanguageMeta(rawLang);
+  const hash = hashPreRenderedShortHex(codeText || meta.slug);
+  return {
+    filename: `devlog-${meta.slug}-${hash}${meta.ext}`,
+    ext: meta.ext,
+    mime: meta.mime,
+    label: meta.label,
+  };
+}
+
+export function triggerCodeFileDownload(
+  codeText: string,
+  filename: string,
+  mime = 'text/plain;charset=utf-8',
+): boolean {
+  if (
+    !codeText ||
+    typeof document === 'undefined' ||
+    typeof Blob === 'undefined' ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return false;
+  }
+  const blob = new Blob([codeText], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(url);
+    }
+  }, 1500);
+  return true;
+}
 
 const createZoomButton = (kind: 'img' | 'svg', label: string): HTMLButtonElement => {
   const btn = document.createElement('button');
@@ -522,17 +760,52 @@ const createZoomButton = (kind: 'img' | 'svg', label: string): HTMLButtonElement
   return btn;
 };
 
-const createLabButton = (labLang: string): HTMLButtonElement => {
+const createLabButton = (bridge: CodeBlockLabBridge): HTMLButtonElement => {
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className =
-    'code-lab-btn px-2.5 py-1 rounded-md text-[11px] font-medium border border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-white transition-colors';
+    'code-lab-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-white transition-colors whitespace-nowrap cursor-pointer';
   btn.setAttribute('data-code-lab', '1');
-  btn.setAttribute('data-lab-lang', labLang);
-  btn.setAttribute('aria-label', '送入交互实验室运行代码');
-  btn.setAttribute('title', '在交互实验室沙箱中编辑并运行这段代码');
-  btn.textContent = '🧪 实验';
+  btn.setAttribute('data-lab-lang', bridge.lang);
+  btn.setAttribute('data-lab-url', bridge.url);
+  btn.setAttribute('data-lab-too-long', String(bridge.tooLong));
+  btn.setAttribute('data-testid', 'codeblock-open-lab');
+  btn.setAttribute('aria-label', '送入实验室运行代码');
+  btn.setAttribute(
+    'title',
+    bridge.tooLong
+      ? '代码超出 URL 长度上限：将自动复制源码并打开 /lab 交互实验室'
+      : '携带当前源码在 /lab 交互实验室沙箱中改参运行',
+  );
+  btn.textContent = '🧪 送入实验室运行';
   return btn;
+};
+
+const createDownloadButton = (language: string, codeText: string): HTMLButtonElement => {
+  const meta = buildCodeDownloadMeta(language, codeText);
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className =
+    'code-download-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-slate-700/80 bg-slate-800/80 text-slate-300 hover:bg-slate-700 hover:text-white transition-colors whitespace-nowrap cursor-pointer';
+  btn.setAttribute('data-code-download', '1');
+  btn.setAttribute('data-download-lang', language);
+  btn.setAttribute('data-download-ext', meta.ext);
+  btn.setAttribute('data-testid', 'codeblock-download');
+  btn.setAttribute('aria-label', `下载 ${meta.label} 脚本 (${meta.ext})`);
+  btn.setAttribute('title', `下载为 ${meta.filename}`);
+  btn.textContent = '⬇ 下载';
+  return btn;
+};
+
+const createMetaBadge = (language: string, lineCount: number): HTMLSpanElement => {
+  const badge = document.createElement('span');
+  badge.className = 'font-medium uppercase tracking-wider text-[11px] text-slate-300 select-none';
+  badge.setAttribute('data-code-meta-badge', '1');
+  badge.setAttribute('data-testid', 'codeblock-meta-badge');
+  badge.setAttribute('data-code-lang', language);
+  badge.setAttribute('data-code-lines', String(lineCount));
+  badge.textContent = formatCodeMetaBadge(language, lineCount);
+  return badge;
 };
 
 const RouterNavigateBridge: React.FC<{ navRef: React.MutableRefObject<((to: string) => void) | null> }> = ({
@@ -551,9 +824,11 @@ const RouterNavigateBridge: React.FC<{ navRef: React.MutableRefObject<((to: stri
  * - 仅当 HTML 中确实存在 `.mermaid-fallback[data-mermaid]` 兜底节点时，
  *   才按需动态 import MermaidChart 渲染该图表。
  */
-const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className = '' }) => {
+const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className = '', articleTitle }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const navRef = useRef<((to: string) => void) | null>(null);
+  const articleTitleRef = useRef<string | undefined>(articleTitle);
+  articleTitleRef.current = articleTitle;
   const inRouter = useInRouterContext();
   const [lightboxItem, setLightboxItem] = useState<MediaLightboxItem | null>(null);
 
@@ -811,60 +1086,111 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       });
     });
 
-    // 3) 为代码块注入「🧪 实验」按钮（python/js/ts）及缺失的轻量顶部栏（复制与跳转走下方事件委托）
+    // 3) 为代码块注入语言+行数徽章、「🧪 送入实验室运行」（python/js/ts）与「⬇ 下载」（严格跳过 .mermaid-chart-container，幂等防重复注入）
+    const contextTitle = resolveArticleContextTitle(rootEl, articleTitleRef.current);
     const preBlocks = rootEl.querySelectorAll<HTMLPreElement>('pre');
     preBlocks.forEach((pre) => {
-      if (pre.dataset.codeEnhanced === '1') return;
+      if (
+        pre.dataset.codeEnhanced === '1' ||
+        pre.closest('.mermaid-chart-container') ||
+        pre.closest('.mermaid-fallback') ||
+        pre.classList.contains('mermaid-source')
+      ) {
+        return;
+      }
       const codeEl = pre.querySelector('code');
-      if (!codeEl) return;
+      if (!codeEl || codeEl.classList.contains('mermaid-source')) return;
 
-      const langMatch = /language-([\w-]+)/.exec(codeEl.className || '');
-      const language = (langMatch ? langMatch[1] : 'code').toLowerCase();
-      const runnableLang = language !== 'mermaid' ? normalizeLabLanguage(language) : null;
+      const language = detectCodeBlockLanguage(codeEl, pre);
+      if (language === 'mermaid') return;
 
-      // 如果服务端已经输出了带复制按钮的外壳，在复制按钮旁优雅插入「🧪 实验」按钮
+      const codeText = (codeEl.textContent || '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+      const hasNonEmptyCode = codeText.trim().length > 0;
+      const lineCount = countCodeLines(codeText);
+      const labBridge = hasNonEmptyCode
+        ? buildCodeBlockLabBridge(codeText, language, contextTitle)
+        : null;
+
+      // 如果服务端已经输出了带复制按钮的外壳，在顶栏优雅补齐语言+行数徽章、实验室演练与脚本下载按钮
       const existingWrapper = pre.closest<HTMLElement>('.code-block-wrapper, .prerender-code-block');
       const existingCopyBtn = existingWrapper?.querySelector<HTMLElement>('[data-code-copy], [data-copy-code], .code-copy-btn');
       if (existingWrapper && existingCopyBtn) {
-        if (runnableLang && !existingWrapper.querySelector('[data-code-lab]')) {
-          const actions = document.createElement('div');
-          actions.className = 'flex items-center gap-1.5';
-          const labBtn = createLabButton(runnableLang);
-          existingCopyBtn.parentNode?.insertBefore(actions, existingCopyBtn);
-          actions.append(labBtn, existingCopyBtn);
+        const headerBar =
+          existingCopyBtn.closest<HTMLElement>('[data-code-toolbar="1"]') ||
+          existingCopyBtn.parentElement?.closest<HTMLElement>('.code-block-wrapper > div, .prerender-code-block > div') ||
+          existingCopyBtn.parentElement;
+
+        if (headerBar && headerBar !== existingWrapper) {
+          headerBar.setAttribute('data-code-toolbar', '1');
+          headerBar.setAttribute('data-quote-ignore', 'true');
+          headerBar.classList.add('no-print', 'print:hidden', 'flex', 'flex-wrap', 'items-center', 'justify-between', 'gap-2');
+
+          let metaBadge = headerBar.querySelector<HTMLElement>('[data-code-meta-badge="1"]');
+          if (!metaBadge) {
+            const directSpan = Array.from(headerBar.children).find(
+              (child): child is HTMLSpanElement => child.tagName === 'SPAN',
+            );
+            if (directSpan) {
+              directSpan.setAttribute('data-code-meta-badge', '1');
+              directSpan.setAttribute('data-testid', 'codeblock-meta-badge');
+              directSpan.setAttribute('data-code-lang', language);
+              directSpan.setAttribute('data-code-lines', String(lineCount));
+              directSpan.textContent = formatCodeMetaBadge(language, lineCount);
+              metaBadge = directSpan;
+            } else {
+              metaBadge = createMetaBadge(language, lineCount);
+              headerBar.insertBefore(metaBadge, headerBar.firstChild);
+            }
+          }
         }
+
+        let actions = existingWrapper.querySelector<HTMLElement>('[data-code-actions="1"]');
+        if (!actions) {
+          actions = document.createElement('div');
+          actions.className = 'flex flex-wrap items-center gap-1.5';
+          actions.setAttribute('data-code-actions', '1');
+          existingCopyBtn.parentNode?.insertBefore(actions, existingCopyBtn);
+          actions.appendChild(existingCopyBtn);
+        }
+
+        if (labBridge && !existingWrapper.querySelector('[data-code-lab]')) {
+          actions.insertBefore(createLabButton(labBridge), existingCopyBtn);
+        }
+        if (hasNonEmptyCode && !existingWrapper.querySelector('[data-code-download]')) {
+          actions.insertBefore(createDownloadButton(language, codeText), existingCopyBtn);
+        }
+
         pre.dataset.codeEnhanced = '1';
         enhanceCodeBlockFolding(existingWrapper, pre, codeEl);
         return;
       }
 
-      const badge = LANGUAGE_BADGES[language] || '💻';
-
       const wrapper = document.createElement('div');
       wrapper.className = 'code-block-wrapper prerender-code-block my-6 rounded-xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-700';
 
       const header = document.createElement('div');
-      header.className = 'bg-slate-800 dark:bg-slate-900 text-slate-300 px-4 py-2.5 text-xs font-mono flex items-center justify-between gap-2';
+      header.setAttribute('data-code-toolbar', '1');
+      header.setAttribute('data-quote-ignore', 'true');
+      header.className =
+        'no-print print:hidden bg-slate-800 dark:bg-slate-900 text-slate-300 px-4 py-2.5 text-xs font-mono flex flex-wrap items-center justify-between gap-2 select-none';
 
       const left = document.createElement('div');
-      left.className = 'flex items-center gap-2.5';
-      const langSpan = document.createElement('span');
-      langSpan.className = 'font-bold uppercase text-slate-400';
-      langSpan.textContent = language;
-      const badgeSpan = document.createElement('span');
-      badgeSpan.className = 'text-[10px] px-2 py-0.5 bg-slate-700 dark:bg-slate-800 rounded text-slate-300';
-      badgeSpan.textContent = badge;
-      left.append(langSpan, badgeSpan);
+      left.className = 'flex items-center gap-2 min-w-0';
+      left.append(createMetaBadge(language, lineCount));
 
       const actions = document.createElement('div');
-      actions.className = 'flex items-center gap-1.5';
-      if (runnableLang) {
-        actions.append(createLabButton(runnableLang));
+      actions.className = 'flex flex-wrap items-center gap-1.5';
+      actions.setAttribute('data-code-actions', '1');
+      if (labBridge) {
+        actions.append(createLabButton(labBridge));
+      }
+      if (hasNonEmptyCode) {
+        actions.append(createDownloadButton(language, codeText));
       }
 
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'code-copy-btn px-3 py-1 rounded text-xs font-semibold transition-all bg-slate-700 dark:bg-slate-800 text-slate-300 hover:bg-slate-600 dark:hover:bg-slate-700';
+      copyBtn.className = 'code-copy-btn px-3 py-1 rounded text-xs font-semibold transition-all bg-slate-700 dark:bg-slate-800 text-slate-300 hover:bg-slate-600 dark:hover:bg-slate-700 cursor-pointer';
       copyBtn.setAttribute('data-code-copy', '1');
       copyBtn.textContent = '📋 复制';
       actions.append(copyBtn);
@@ -963,14 +1289,56 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       event.stopPropagation();
       const block = labBtn.closest('.code-block-wrapper, .prerender-code-block') || labBtn.parentElement?.parentElement?.parentElement;
       const codeEl = block?.querySelector('pre code') || block?.querySelector('code');
-      const codeText = (codeEl?.textContent || '').replace(/\n$/, '');
-      if (!codeText) return;
+      const codeText = (codeEl?.textContent || '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+      if (!codeText.trim()) return;
       const lang = labBtn.getAttribute('data-lab-lang') || 'javascript';
-      const labUrl = buildCodeLabUrl(codeText, lang);
-      if (navRef.current) {
-        navRef.current(labUrl);
-      } else {
-        window.location.assign(labUrl);
+      const ctxTitle = resolveArticleContextTitle(containerRef.current, articleTitleRef.current);
+      const bridge = buildCodeBlockLabBridge(codeText, lang, ctxTitle);
+      if (!bridge) return;
+
+      labBtn.setAttribute('data-lab-url', bridge.url);
+      labBtn.setAttribute('data-lab-too-long', String(bridge.tooLong));
+
+      if (bridge.tooLong) {
+        await copyToClipboard(codeText);
+        const origLabel = labBtn.dataset.originalLabel || labBtn.textContent || '🧪 送入实验室运行';
+        labBtn.dataset.originalLabel = origLabel;
+        labBtn.textContent = '✓ 已复制源码，打开 /lab';
+        window.setTimeout(() => {
+          labBtn.textContent = origLabel;
+        }, 2200);
+      }
+
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(bridge.url, '_blank', 'noopener,noreferrer');
+      } else if (navRef.current) {
+        navRef.current(bridge.url);
+      } else if (typeof window !== 'undefined') {
+        window.location.assign(bridge.url);
+      }
+      return;
+    }
+
+    const downloadBtn = target.closest<HTMLButtonElement>('[data-code-download]');
+    if (downloadBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const block = downloadBtn.closest('.code-block-wrapper, .prerender-code-block') || downloadBtn.parentElement?.parentElement?.parentElement;
+      const codeEl = block?.querySelector('pre code') || block?.querySelector('code');
+      const codeText = (codeEl?.textContent || '').replace(/\r\n/g, '\n').replace(/\n$/, '');
+      if (!codeText.trim()) return;
+      const lang = downloadBtn.getAttribute('data-download-lang') || detectCodeBlockLanguage(codeEl);
+      const meta = buildCodeDownloadMeta(lang, codeText);
+      const ok = triggerCodeFileDownload(codeText, meta.filename, meta.mime);
+      if (ok) {
+        const originalText = downloadBtn.dataset.originalLabel || downloadBtn.textContent || '⬇ 下载';
+        downloadBtn.dataset.originalLabel = originalText;
+        downloadBtn.textContent = '✓ 已下载';
+        downloadBtn.classList.add('!bg-emerald-600', '!text-white');
+        window.setTimeout(() => {
+          downloadBtn.textContent = originalText;
+          downloadBtn.classList.remove('!bg-emerald-600', '!text-white');
+        }, 1600);
       }
       return;
     }
@@ -978,6 +1346,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
     const copyBtn = target.closest<HTMLButtonElement>('[data-code-copy], [data-copy-code], .code-copy-btn');
     if (copyBtn) {
       event.preventDefault();
+      event.stopPropagation();
       let codeText = copyBtn.getAttribute('data-copy-code') || '';
       if (!codeText) {
         const block = copyBtn.closest('.code-block-wrapper, .prerender-code-block') || copyBtn.parentElement?.parentElement;
@@ -997,6 +1366,11 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
           copyBtn.classList.remove('!bg-emerald-600', '!text-white');
         }, 1600);
       }
+      return;
+    }
+
+    if (target.closest('[data-code-toolbar="1"]')) {
+      event.stopPropagation();
       return;
     }
 

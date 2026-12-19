@@ -1,8 +1,18 @@
-import React, { ReactNode, Suspense, useState } from 'react';
+import React, { ReactNode, Suspense, useEffect, useRef, useState } from 'react';
 import XmindViewer from './XmindViewer';
 import { Icons } from './Icons';
 import MediaLightbox from './MediaLightbox';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { copyToClipboard } from '../utils/helpers';
+import { countCodeLines } from '../utils/tableEnhancer';
+import {
+  buildCodeBlockLabBridge,
+  buildCodeDownloadMeta,
+  formatCodeMetaBadge,
+  resolveArticleContextTitle,
+  resolveCodeLanguageMeta,
+  triggerCodeFileDownload,
+} from './PreRenderedArticle';
 import {
   buildHeadingIdFromText,
   createHeadingIdGenerator,
@@ -64,16 +74,37 @@ const ZoomableMarkdownImage: React.FC<{ src?: string; alt?: string; imgProps: Re
 /** 十三期：代码块复制按钮（带"已复制"反馈，Linear 风格纯 Lucide 图标） */
 const CodeCopyButton = ({ text }: { text: string }) => {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
   return (
     <button
       type="button"
-      onClick={() => {
-        navigator.clipboard.writeText(text).then(() => {
+      data-code-copy="1"
+      onClick={async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!text) return;
+        const ok = await copyToClipboard(text);
+        if (ok) {
           setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
-        });
+          if (timerRef.current !== null) {
+            window.clearTimeout(timerRef.current);
+          }
+          timerRef.current = window.setTimeout(() => {
+            setCopied(false);
+            timerRef.current = null;
+          }, 1600);
+        }
       }}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border ${
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border cursor-pointer ${
         copied
           ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
           : 'bg-slate-800 text-slate-300 border-slate-700/80 hover:bg-slate-700 hover:text-white'
@@ -91,6 +122,150 @@ const CodeCopyButton = ({ text }: { text: string }) => {
         </>
       )}
     </button>
+  );
+};
+
+/** Wave 21：客户端 Markdown 实时渲染代码块（语言+行数徽章、/lab?share 带源码直达与按语言脚本直下） */
+export const MarkdownCodeBlock: React.FC<{
+  language: string;
+  codeText: string;
+  articleTitle?: string;
+  children?: ReactNode;
+}> = ({ language, codeText, articleTitle, children }) => {
+  const [downloaded, setDownloaded] = useState(false);
+  const [labFeedback, setLabFeedback] = useState<string | null>(null);
+  const downloadTimerRef = useRef<number | null>(null);
+  const labTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+      if (labTimerRef.current !== null) {
+        window.clearTimeout(labTimerRef.current);
+      }
+    };
+  }, []);
+
+  const lineCount = countCodeLines(codeText);
+  const hasNonEmptyCode = codeText.trim().length > 0;
+  const langMeta = resolveCodeLanguageMeta(language);
+  const metaBadgeText = formatCodeMetaBadge(language, lineCount);
+  const ctxTitle = resolveArticleContextTitle(null, articleTitle);
+  const labBridge = hasNonEmptyCode ? buildCodeBlockLabBridge(codeText, language, ctxTitle) : null;
+  const downloadMeta = buildCodeDownloadMeta(language, codeText);
+
+  const handleOpenLab = async (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!labBridge) return;
+
+    if (labBridge.tooLong) {
+      await copyToClipboard(codeText);
+      setLabFeedback('✓ 已复制源码，打开 /lab');
+      if (labTimerRef.current !== null) {
+        window.clearTimeout(labTimerRef.current);
+      }
+      labTimerRef.current = window.setTimeout(() => {
+        setLabFeedback(null);
+        labTimerRef.current = null;
+      }, 2200);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(labBridge.url, '_blank', 'noopener,noreferrer');
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(labBridge.url);
+    }
+  };
+
+  const handleDownload = (e: React.MouseEvent<HTMLButtonElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!hasNonEmptyCode) return;
+    const ok = triggerCodeFileDownload(codeText, downloadMeta.filename, downloadMeta.mime);
+    if (ok) {
+      setDownloaded(true);
+      if (downloadTimerRef.current !== null) {
+        window.clearTimeout(downloadTimerRef.current);
+      }
+      downloadTimerRef.current = window.setTimeout(() => {
+        setDownloaded(false);
+        downloadTimerRef.current = null;
+      }, 1600);
+    }
+  };
+
+  return (
+    <div className="my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 dark:bg-[#0a0e1a] code-block-wrapper">
+      <div
+        data-code-toolbar="1"
+        data-quote-ignore="true"
+        onClick={(e) => e.stopPropagation()}
+        className="no-print print:hidden bg-slate-900/95 dark:bg-slate-950 border-b border-slate-800 text-slate-400 px-4 py-2.5 text-xs font-mono flex flex-wrap items-center justify-between gap-2 select-none"
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            data-code-meta-badge="1"
+            data-testid="codeblock-meta-badge"
+            data-code-lang={language}
+            data-code-lines={String(lineCount)}
+            className="font-medium uppercase tracking-wider text-[11px] text-slate-300"
+          >
+            {metaBadgeText}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5" data-code-actions="1">
+          {labBridge && (
+            <button
+              type="button"
+              data-code-lab="1"
+              data-lab-lang={labBridge.lang}
+              data-lab-url={labBridge.url}
+              data-lab-too-long={String(labBridge.tooLong)}
+              data-testid="codeblock-open-lab"
+              aria-label="送入实验室运行代码"
+              title={
+                labBridge.tooLong
+                  ? '代码超出 URL 长度上限：将自动复制源码并打开 /lab 交互实验室'
+                  : '携带当前源码在 /lab 交互实验室沙箱中改参运行'
+              }
+              onClick={handleOpenLab}
+              className="code-lab-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {labFeedback ?? '🧪 送入实验室运行'}
+            </button>
+          )}
+          {hasNonEmptyCode && (
+            <button
+              type="button"
+              data-code-download="1"
+              data-download-lang={language}
+              data-download-ext={downloadMeta.ext}
+              data-testid="codeblock-download"
+              aria-label={`下载 ${langMeta.label} 脚本 (${downloadMeta.ext})`}
+              title={`下载为 ${downloadMeta.filename}`}
+              onClick={handleDownload}
+              className={`code-download-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors border whitespace-nowrap cursor-pointer ${
+                downloaded
+                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                  : 'bg-slate-800 text-slate-300 border-slate-700/80 hover:bg-slate-700 hover:text-white'
+              }`}
+            >
+              {downloaded ? '✓ 已下载' : '⬇ 下载'}
+            </button>
+          )}
+          <CodeCopyButton text={codeText} />
+        </div>
+      </div>
+      {/* 摘掉原 hover:bg-slate-950：选代码时整块变暗是反直觉的 */}
+      <pre className="bg-slate-900 dark:bg-[#0a0e1a] text-slate-100 p-4 overflow-x-auto">
+        <code className={`language-${language} text-sm leading-relaxed whitespace-pre`}>
+          {children}
+        </code>
+      </pre>
+    </div>
   );
 };
 
@@ -207,12 +382,12 @@ export const createMarkdownComponents = () => {
         );
       }
 
-      const match = /language-([\w-]+)/.exec(className || '');
+      const match = /language-([\w+#.-]+)/i.exec(className || '');
       const language = match ? match[1].toLowerCase() : 'text';
       // 十三期 P0 修复：rehype-highlight 先于组件运行，children 已是 hljs span 数组——
       // 原 String(children) 得 "[object Object]"（全站代码块乱码+复制乱码+高亮全丢）。
       // 纯文本只用于复制/mermaid（flattenMarkdownText 递归 span），渲染必须用 {children}。
-      const codeText = flattenMarkdownText(children).replace(/\n$/, '');
+      const codeText = flattenMarkdownText(children).replace(/\r\n/g, '\n').replace(/\n$/, '');
 
       if (language == 'mermaid') {
         return (
@@ -223,18 +398,9 @@ export const createMarkdownComponents = () => {
       }
 
       return (
-        <div className="my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 dark:bg-[#0a0e1a]">
-          <div className="bg-slate-900/95 dark:bg-slate-950 border-b border-slate-800 text-slate-400 px-4 py-2.5 text-xs font-mono flex items-center justify-between">
-            <span className="font-medium uppercase tracking-wider text-slate-400">{language}</span>
-            <CodeCopyButton text={codeText} />
-          </div>
-          {/* 摘掉原 hover:bg-slate-950：选代码时整块变暗是反直觉的 */}
-          <pre className="bg-slate-900 dark:bg-[#0a0e1a] text-slate-100 p-4 overflow-x-auto">
-            <code className={`language-${language} text-sm leading-relaxed whitespace-pre`}>
-              {children}
-            </code>
-          </pre>
-        </div>
+        <MarkdownCodeBlock language={language} codeText={codeText}>
+          {children}
+        </MarkdownCodeBlock>
       );
     },
 
