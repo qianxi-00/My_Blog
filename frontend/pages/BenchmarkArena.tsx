@@ -7,6 +7,7 @@ import {
   Award,
   BookOpen,
   Bot,
+  Calculator,
   Check,
   Cpu,
   Flame,
@@ -15,12 +16,16 @@ import {
   HardDrive,
   Layers,
   Lock,
+  Plus,
   Search,
   Server,
   Share2,
   Sparkles,
+  Swords,
   TrendingUp,
+  Trophy,
   Unlock,
+  X,
   Zap,
 } from 'lucide-react';
 import api from '../api/config';
@@ -28,15 +33,23 @@ import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 import {
+  API_WORKLOAD_PRESETS,
+  ApiWorkloadPreset,
   BenchmarkMatrixPayload,
   BenchmarkModel,
   CONTEXT_PRESETS_K,
   ContextPresetK,
+  DEFAULT_DUEL_MODEL_IDS,
+  DUEL_MAX_MODELS,
+  DUEL_MIN_MODELS,
+  DUEL_PRESETS,
+  DUEL_SERIES_PALETTE,
   FALLBACK_BENCHMARK_MODELS,
   HARDWARE_PROFILES,
   HardwareEvaluation,
   HardwareProfile,
   LicenseType,
+  ModelRadarProfile,
   PARETO_X_OPTIONS,
   PARETO_Y_OPTIONS,
   ParetoFrontierResult,
@@ -45,13 +58,18 @@ import {
   ParetoYAxis,
   QUANTIZATION_SPECS,
   QuantizationMode,
+  RADAR_DIMENSIONS,
   ScatterLabelPlacement,
   buildBenchmarkPoroPrompt,
+  buildDuelPoroPrompt,
   buildLabSandboxUrl,
+  computeModelRadarProfile,
   computeParetoFrontier,
+  computeRadarVertices,
   evaluateModelOnHardware,
   getHardwareById,
   resolveScatterLabelLayout,
+  simulateMonthlyApiBills,
 } from '../utils/hardwareMatcher';
 
 // ============================================================================
@@ -460,6 +478,192 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
 };
 
 // ============================================================================
+// 1b. 原生 SVG 2~4 款基座模型六维能力叠加雷达图（零第三方图表库）
+// ============================================================================
+
+interface DuelRadarSvgProps {
+  profiles: ReadonlyArray<ModelRadarProfile>;
+  hoveredModelId: string | null;
+  onHover: (id: string | null) => void;
+}
+
+const RADAR_W = 420;
+const RADAR_H = 350;
+const RADAR_CX = 210;
+const RADAR_CY = 176;
+const RADAR_R = 114;
+const RADAR_RINGS = [20, 40, 60, 80, 100] as const;
+
+function formatUsd(amount: number): string {
+  const abs = Math.abs(amount);
+  const formatted =
+    abs >= 1000
+      ? abs.toLocaleString('en-US', { maximumFractionDigits: 0 })
+      : abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${amount < 0 ? '-' : ''}$${formatted}`;
+}
+
+function formatContextWindow(k: number): string {
+  return k >= 1000 ? `${(k / 1000).toFixed(k % 1000 === 0 ? 0 : 1)}M` : `${k}K`;
+}
+
+const DuelRadarSvg: React.FC<DuelRadarSvgProps> = ({ profiles, hoveredModelId, onHover }) => {
+  const axisTips = useMemo(
+    () =>
+      computeRadarVertices(
+        RADAR_DIMENSIONS.map(() => 100),
+        RADAR_CX,
+        RADAR_CY,
+        RADAR_R,
+      ),
+    [],
+  );
+
+  const ringPolygons = useMemo(
+    () =>
+      RADAR_RINGS.map((ring) => {
+        const pts = computeRadarVertices(
+          RADAR_DIMENSIONS.map(() => ring),
+          RADAR_CX,
+          RADAR_CY,
+          RADAR_R,
+        );
+        return {
+          ring,
+          pointsStr: pts.map((p) => `${p.x},${p.y}`).join(' '),
+        };
+      }),
+    [],
+  );
+
+  const seriesGeometries = useMemo(
+    () =>
+      profiles.map((profile, idx) => {
+        const values = RADAR_DIMENSIONS.map((d) => profile.dimensions[d.key]);
+        const vertices = computeRadarVertices(values, RADAR_CX, RADAR_CY, RADAR_R);
+        const palette = DUEL_SERIES_PALETTE[idx % DUEL_SERIES_PALETTE.length];
+        return {
+          profile,
+          palette,
+          vertices,
+          pointsStr: vertices.map((v) => `${v.x},${v.y}`).join(' '),
+        };
+      }),
+    [profiles],
+  );
+
+  return (
+    <div className="relative w-full">
+      <svg
+        data-radar-duel-svg="1"
+        viewBox={`0 0 ${RADAR_W} ${RADAR_H}`}
+        className="w-full h-auto select-none"
+        role="img"
+        aria-label={`基座模型六维能力对比雷达图：${profiles.map((p) => p.model.name).join(' vs ')}`}
+      >
+        {/* 同心六边形网格环 */}
+        {ringPolygons.map(({ ring, pointsStr }) => (
+          <polygon
+            key={`ring-${ring}`}
+            points={pointsStr}
+            fill="none"
+            className={
+              ring === 100
+                ? 'stroke-slate-300 dark:stroke-slate-700'
+                : 'stroke-slate-200/80 dark:stroke-slate-800'
+            }
+            strokeWidth={ring === 100 ? 1.2 : 0.9}
+            strokeDasharray={ring === 100 ? undefined : '3 3'}
+          />
+        ))}
+
+        {/* 6 条径向坐标轴与外圈维度标签 */}
+        {RADAR_DIMENSIONS.map((dim, idx) => {
+          const tip = axisTips[idx];
+          const labelR = RADAR_R + 22;
+          const lx = RADAR_CX + Math.cos(tip.angle) * labelR;
+          const ly = RADAR_CY + Math.sin(tip.angle) * labelR;
+          const cos = Math.cos(tip.angle);
+          const anchor = Math.abs(cos) < 0.2 ? 'middle' : cos > 0 ? 'start' : 'end';
+          const dy = Math.sin(tip.angle) < -0.6 ? -3 : Math.sin(tip.angle) > 0.6 ? 11 : 4;
+          return (
+            <g key={dim.key}>
+              <line
+                x1={RADAR_CX}
+                y1={RADAR_CY}
+                x2={tip.x}
+                y2={tip.y}
+                className="stroke-slate-200/90 dark:stroke-slate-800"
+                strokeWidth="1"
+              />
+              <text
+                x={lx}
+                y={ly + dy}
+                textAnchor={anchor}
+                className="fill-slate-700 dark:fill-slate-200 text-[11px] font-semibold"
+              >
+                {dim.shortLabel}
+                <title>{dim.description}</title>
+              </text>
+            </g>
+          );
+        })}
+
+        {/* 同心环刻度值（沿顶部轴显示） */}
+        {[40, 60, 80, 100].map((val) => (
+          <text
+            key={`scale-${val}`}
+            x={RADAR_CX + 5}
+            y={RADAR_CY - (RADAR_R * val) / 100 + 3}
+            className="fill-slate-400 dark:fill-slate-500 text-[9px] font-mono tabular-nums"
+          >
+            {val}
+          </text>
+        ))}
+
+        {/* 2~4 款模型叠加多边形 */}
+        {seriesGeometries.map(({ profile, palette, vertices, pointsStr }) => {
+          const isHovered = hoveredModelId === profile.model.id;
+          const isDimmed = hoveredModelId !== null && !isHovered;
+          return (
+            <g
+              key={`radar-${profile.model.id}`}
+              data-radar-series={profile.model.id}
+              className="cursor-pointer transition-opacity duration-150"
+              style={{ opacity: isDimmed ? 0.22 : 1 }}
+              onMouseEnter={() => onHover(profile.model.id)}
+              onMouseLeave={() => onHover(null)}
+            >
+              <polygon
+                data-radar-polygon={profile.model.id}
+                points={pointsStr}
+                fill={palette.fill}
+                stroke={palette.stroke}
+                strokeWidth={isHovered ? 2.8 : 2.1}
+                strokeLinejoin="round"
+              />
+              {vertices.map((v, vIdx) => (
+                <circle
+                  key={`v-${profile.model.id}-${vIdx}`}
+                  cx={v.x}
+                  cy={v.y}
+                  r={isHovered ? 4.2 : 3.2}
+                  fill={palette.stroke}
+                  className="stroke-white dark:stroke-slate-950"
+                  strokeWidth="1.4"
+                >
+                  <title>{`${profile.model.name} · ${RADAR_DIMENSIONS[vIdx].label}: ${v.value}`}</title>
+                </circle>
+              ))}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
+
+// ============================================================================
 // 2. 主页面：BenchmarkArena (/benchmarks)
 // ============================================================================
 
@@ -520,6 +724,35 @@ const BenchmarkArena: React.FC = () => {
   const [tableSortKey, setTableSortKey] = useState<TableSortKey>('overall');
   const [tableSortDesc, setTableSortDesc] = useState<boolean>(true);
   const [copiedShare, setCopiedShare] = useState<boolean>(false);
+
+  // Wave 13：2~4 款基座模型六维雷达比武台状态（严格位于顶层，无早返回前条件 Hook）
+  const [duelModelIds, setDuelModelIds] = useState<string[]>(() => {
+    const raw = searchParams.get('duel');
+    if (raw) {
+      const validIds = Array.from(
+        new Set(
+          raw
+            .split(',')
+            .map((s) => s.trim())
+            .filter((id) => FALLBACK_BENCHMARK_MODELS.some((m) => m.id === id)),
+        ),
+      ).slice(0, DUEL_MAX_MODELS);
+      if (validIds.length >= DUEL_MIN_MODELS) {
+        return validIds;
+      }
+    }
+    return [...DEFAULT_DUEL_MODEL_IDS];
+  });
+  const [hoveredDuelId, setHoveredDuelId] = useState<string | null>(null);
+  const [duelPickerId, setDuelPickerId] = useState<string>('');
+
+  // Wave 13：真实 Agent 业务流量月度 API 账单与 Prompt Cache 节省模拟器状态
+  const [dailyRequests, setDailyRequests] = useState<number>(5000);
+  const [avgInputTokens, setAvgInputTokens] = useState<number>(6000);
+  const [cacheHitRatioPct, setCacheHitRatioPct] = useState<number>(60);
+  const [avgOutputTokens, setAvgOutputTokens] = useState<number>(800);
+  const [billBaselineId, setBillBaselineId] = useState<string>('claude-sonnet-4-5');
+  const [billHighTierOnly, setBillHighTierOnly] = useState<boolean>(false);
 
   // 拉取后端实时矩阵（带站内原创深文与高分精读关联）
   useEffect(() => {
@@ -770,6 +1003,133 @@ const BenchmarkArena: React.FC = () => {
     },
     [tableSortKey],
   );
+
+  // Wave 13：六维雷达比武档案计算与勾选操作
+  const duelIdSet = useMemo(() => new Set(duelModelIds), [duelModelIds]);
+
+  const duelProfiles = useMemo<ModelRadarProfile[]>(() => {
+    const picked = duelModelIds
+      .map((id) => allModels.find((m) => m.id === id))
+      .filter((m): m is BenchmarkModel => Boolean(m));
+    const effective =
+      picked.length >= DUEL_MIN_MODELS ? picked : allModels.slice(0, Math.min(3, allModels.length));
+    return effective.map((model) => computeModelRadarProfile(model));
+  }, [allModels, duelModelIds]);
+
+  const duelAddableModels = useMemo(
+    () => allModels.filter((m) => !duelIdSet.has(m.id)),
+    [allModels, duelIdSet],
+  );
+
+  const duelRowWinners = useMemo(() => {
+    const maxByDim = {} as Record<(typeof RADAR_DIMENSIONS)[number]['key'], number>;
+    for (const dim of RADAR_DIMENSIONS) {
+      maxByDim[dim.key] = Math.max(...duelProfiles.map((p) => p.dimensions[dim.key]));
+    }
+    const maxOverall = Math.max(...duelProfiles.map((p) => p.model.scores.overall));
+    const maxAverage = Math.max(...duelProfiles.map((p) => p.averageScore));
+    const maxContextK = Math.max(...duelProfiles.map((p) => p.model.context_window_k));
+    const minBlendedUsd = Math.min(...duelProfiles.map((p) => p.model.pricing.blended_per_m_usd));
+    const openVrams = duelProfiles
+      .map((p) => p.model.fp8_vram_gb)
+      .filter((v): v is number => typeof v === 'number' && v > 0);
+    const minFp8Vram = openVrams.length > 0 ? Math.min(...openVrams) : null;
+    return { maxByDim, maxOverall, maxAverage, maxContextK, minBlendedUsd, minFp8Vram };
+  }, [duelProfiles]);
+
+  const handleToggleDuelModel = useCallback(
+    (modelId: string) => {
+      if (duelModelIds.includes(modelId)) {
+        if (duelModelIds.length <= DUEL_MIN_MODELS) {
+          showToast(`至少保留 ${DUEL_MIN_MODELS} 款模型进行同屏六维雷达比武`, 'info');
+          return;
+        }
+        setDuelModelIds((prev) =>
+          prev.length <= DUEL_MIN_MODELS ? prev : prev.filter((id) => id !== modelId),
+        );
+        return;
+      }
+      if (duelModelIds.length >= DUEL_MAX_MODELS) {
+        showToast(`最多支持 ${DUEL_MAX_MODELS} 款模型同屏比武，请先移出 1 款`, 'info');
+        return;
+      }
+      setDuelModelIds((prev) =>
+        prev.includes(modelId) || prev.length >= DUEL_MAX_MODELS ? prev : [...prev, modelId],
+      );
+    },
+    [duelModelIds, showToast],
+  );
+
+  const handleApplyDuelPreset = useCallback(
+    (modelIds: ReadonlyArray<string>, label: string) => {
+      const valid = modelIds
+        .filter((id) => allModels.some((m) => m.id === id))
+        .slice(0, DUEL_MAX_MODELS);
+      if (valid.length >= DUEL_MIN_MODELS) {
+        setDuelModelIds(valid);
+        showToast(`已载入「${label}」雷达比武组合`, 'success');
+      }
+    },
+    [allModels, showToast],
+  );
+
+  const handleAskPoroDuel = useCallback(() => {
+    const question = buildDuelPoroPrompt(duelProfiles);
+    window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+    showToast(`已将 ${duelProfiles.length} 款比武模型对比发给小魄罗`, 'success');
+  }, [duelProfiles, showToast]);
+
+  // Wave 13：全表 22 款模型月度 API 账单与 Prompt Cache 节省模拟
+  const billSimulation = useMemo(
+    () =>
+      simulateMonthlyApiBills(
+        allModels,
+        {
+          dailyRequests,
+          avgInputTokens,
+          cacheHitRatioPct,
+          avgOutputTokens,
+          daysPerMonth: 30,
+        },
+        billBaselineId,
+      ),
+    [allModels, dailyRequests, avgInputTokens, cacheHitRatioPct, avgOutputTokens, billBaselineId],
+  );
+
+  const visibleBills = useMemo(
+    () =>
+      billHighTierOnly
+        ? billSimulation.rankedBills.filter((b) => b.model.scores.overall >= 88)
+        : billSimulation.rankedBills,
+    [billSimulation.rankedBills, billHighTierOnly],
+  );
+
+  const maxVisibleMonthlyBill = useMemo(
+    () => Math.max(0.01, ...visibleBills.map((b) => b.monthlyTotalUsd)),
+    [visibleBills],
+  );
+
+  const handleApplyWorkloadPreset = useCallback(
+    (preset: ApiWorkloadPreset) => {
+      setDailyRequests(preset.workload.dailyRequests);
+      setAvgInputTokens(preset.workload.avgInputTokens);
+      setCacheHitRatioPct(preset.workload.cacheHitRatioPct);
+      setAvgOutputTokens(preset.workload.avgOutputTokens);
+      showToast(`已切换业务流量预设：${preset.label}`, 'success');
+    },
+    [showToast],
+  );
+
+  const handleDuelBaselineVsRecommended = useCallback(() => {
+    const baseId = billSimulation.baselineBill.model.id;
+    const recId = billSimulation.bestValueHighTierBill.model.id;
+    const ids = Array.from(new Set([baseId, recId, 'deepseek-v4-1'])).slice(0, 3);
+    if (ids.length >= DUEL_MIN_MODELS) {
+      setDuelModelIds(ids);
+      showToast('已将基线与高性价比推荐模型送入六维雷达比武台', 'success');
+      document.getElementById('radar-duel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [billSimulation, showToast]);
 
   const summary = payload?.summary;
 
@@ -1104,6 +1464,21 @@ const BenchmarkArena: React.FC = () => {
                   </p>
                 </div>
               </div>
+              <button
+                type="button"
+                onClick={() => handleToggleDuelModel(selectedModel.id)}
+                data-inspector-duel-toggle="1"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                  duelIdSet.has(selectedModel.id)
+                    ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-400 text-emerald-700 dark:text-emerald-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-400'
+                }`}
+              >
+                <Swords className="w-3 h-3" />
+                {duelIdSet.has(selectedModel.id)
+                  ? `已在比武台 (${duelModelIds.length}/${DUEL_MAX_MODELS})`
+                  : '加入六维比武'}
+              </button>
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {selectedModel.highlight}
               </p>
@@ -1288,6 +1663,805 @@ const BenchmarkArena: React.FC = () => {
               )}
             </div>
           </aside>
+        </section>
+
+        {/* ================================================================ */}
+        {/* 模块 A2（Wave 13）：2~4 款基座模型同屏六维能力雷达比武台 */}
+        {/* ================================================================ */}
+        <section
+          id="radar-duel"
+          data-radar-duel="1"
+          className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-6 space-y-5"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4">
+            <div className="space-y-1 min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-600 dark:text-violet-400">
+                <Swords className="w-4 h-4" />
+                2~4 款基座模型同屏多边形雷达比武台
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                ⚔️ 六维能力叠加雷达 &amp; 关键规格差异高亮
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                在下方规格总表或硬件卡片勾选 2~4 款模型，同屏叠加「编码工程 · 数学推理 · Agent 编排 · 长上下文性价比 · 开源部署友好度 · KV 显存效率」六维轮廓并自动高亮每行胜出项。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-duel-poro-ask="1"
+                onClick={handleAskPoroDuel}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                问小魄罗裁决这 {duelProfiles.length} 款
+              </button>
+            </div>
+          </div>
+
+          {/* 预设组合 + 已选模型胶囊 + 快速增补下拉 */}
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold text-slate-400 mr-1">快捷对决预设:</span>
+              {DUEL_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-duel-preset={preset.id}
+                  onClick={() => handleApplyDuelPreset(preset.modelIds, preset.label)}
+                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-300 hover:border-violet-400 dark:hover:border-violet-500 transition-colors"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {duelProfiles.map((profile, idx) => {
+                const palette = DUEL_SERIES_PALETTE[idx % DUEL_SERIES_PALETTE.length];
+                return (
+                  <div
+                    key={`chip-${profile.model.id}`}
+                    data-duel-chip={profile.model.id}
+                    onMouseEnter={() => setHoveredDuelId(profile.model.id)}
+                    onMouseLeave={() => setHoveredDuelId(null)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-xs font-semibold transition-all ${palette.badgeClass}`}
+                  >
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${palette.dotClass}`} />
+                    <span>{profile.model.name}</span>
+                    <span className="font-mono text-[10.5px] opacity-80">均 {profile.averageScore}</span>
+                    <button
+                      type="button"
+                      aria-label={`移出 ${profile.model.name}`}
+                      data-duel-remove={profile.model.id}
+                      onClick={() => handleToggleDuelModel(profile.model.id)}
+                      className="ml-0.5 rounded-full p-0.5 hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {duelModelIds.length < DUEL_MAX_MODELS && duelAddableModels.length > 0 && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    aria-label="添加模型到雷达比武台"
+                    data-duel-add-select="1"
+                    value={duelPickerId}
+                    onChange={(e) => {
+                      const chosen = e.target.value;
+                      if (chosen) {
+                        handleToggleDuelModel(chosen);
+                        setDuelPickerId('');
+                      }
+                    }}
+                    className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 text-xs text-slate-600 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                  >
+                    <option value="">+ 加入第 {duelModelIds.length + 1} 款模型（最多 {DUEL_MAX_MODELS} 款）</option>
+                    {duelAddableModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}（综合 {m.scores.overall} · ${m.pricing.blended_per_m_usd}/1M）
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 左侧原生 SVG 叠加雷达图 + 右侧并排规格差异高亮矩阵 */}
+          <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            <div className="xl:col-span-5 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/50 p-3 sm:p-4 space-y-3 min-w-0">
+              <DuelRadarSvg
+                profiles={duelProfiles}
+                hoveredModelId={hoveredDuelId}
+                onHover={setHoveredDuelId}
+              />
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                {duelProfiles.map((profile, idx) => {
+                  const palette = DUEL_SERIES_PALETTE[idx % DUEL_SERIES_PALETTE.length];
+                  return (
+                    <button
+                      key={`legend-${profile.model.id}`}
+                      type="button"
+                      onMouseEnter={() => setHoveredDuelId(profile.model.id)}
+                      onMouseLeave={() => setHoveredDuelId(null)}
+                      onClick={() => handleSelectModel(profile.model.id)}
+                      className="text-left rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-2.5 py-1.5 hover:border-slate-400 transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${palette.dotClass}`} />
+                        <span className="truncate">{profile.model.name.replace(/\s*\([^)]*\)$/, '')}</span>
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                        六维均分 {profile.averageScore} · ${profile.model.pricing.blended_per_m_usd}/1M
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="xl:col-span-7 min-w-0">
+              <div className="overflow-x-auto rounded-xl border border-slate-200/70 dark:border-slate-800">
+                <table
+                  data-duel-spec-table="1"
+                  className="w-full min-w-[520px] text-left border-collapse text-xs"
+                >
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
+                      <th className="py-2.5 px-3 text-[11px] font-semibold text-slate-500 dark:text-slate-400 w-36">
+                        对比维度 / 工程规格
+                      </th>
+                      {duelProfiles.map((profile, idx) => {
+                        const palette = DUEL_SERIES_PALETTE[idx % DUEL_SERIES_PALETTE.length];
+                        return (
+                          <th
+                            key={`col-${profile.model.id}`}
+                            className="py-2.5 px-3 font-bold text-slate-900 dark:text-white"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${palette.dotClass}`} />
+                              <span className="truncate">
+                                {profile.model.name.replace(/\s*\([^)]*\)$/, '')}
+                              </span>
+                            </div>
+                            <div className="text-[10px] font-normal text-slate-400 mt-0.5">
+                              {profile.model.provider} · {profile.model.license_label}
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {/* 综合工程得分 */}
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        综合工程得分
+                      </td>
+                      {duelProfiles.map((p) => {
+                        const isBest = p.model.scores.overall >= duelRowWinners.maxOverall - 1e-6;
+                        const delta = Number((p.model.scores.overall - duelRowWinners.maxOverall).toFixed(1));
+                        return (
+                          <td
+                            key={`overall-${p.model.id}`}
+                            data-duel-winner={isBest ? '1' : '0'}
+                            className={`py-2 px-3 font-mono tabular-nums ${
+                              isBest
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            <span>{p.model.scores.overall.toFixed(1)}</span>
+                            {isBest ? (
+                              <span className="ml-1 inline-flex items-center text-[10px]">
+                                <Trophy className="w-3 h-3 inline mr-0.5" />
+                                最优
+                              </span>
+                            ) : (
+                              <span className="ml-1 text-[10px] text-slate-400">{delta}</span>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* 六维能力逐行对比 */}
+                    {RADAR_DIMENSIONS.map((dim) => {
+                      const best = duelRowWinners.maxByDim[dim.key];
+                      return (
+                        <tr key={`dim-row-${dim.key}`}>
+                          <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                            {dim.label}
+                          </td>
+                          {duelProfiles.map((p) => {
+                            const val = p.dimensions[dim.key];
+                            const isBest = val >= best - 1e-6;
+                            const delta = Number((val - best).toFixed(1));
+                            return (
+                              <td
+                                key={`${dim.key}-${p.model.id}`}
+                                data-duel-cell={`${dim.key}:${p.model.id}`}
+                                data-duel-winner={isBest ? '1' : '0'}
+                                className={`py-2 px-3 font-mono tabular-nums ${
+                                  isBest
+                                    ? 'bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 font-bold'
+                                    : 'text-slate-700 dark:text-slate-300'
+                                }`}
+                              >
+                                <span>{val.toFixed(1)}</span>
+                                {isBest ? (
+                                  <span className="ml-1 text-[10px]">★</span>
+                                ) : (
+                                  <span className="ml-1 text-[10px] text-slate-400">{delta}</span>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      );
+                    })}
+
+                    {/* 六维综合均分 */}
+                    <tr className="bg-slate-50/50 dark:bg-slate-950/35">
+                      <td className="py-2 px-3 font-semibold text-slate-700 dark:text-slate-200">
+                        六维雷达均分
+                      </td>
+                      {duelProfiles.map((p) => {
+                        const isBest = p.averageScore >= duelRowWinners.maxAverage - 1e-6;
+                        return (
+                          <td
+                            key={`avg-${p.model.id}`}
+                            data-duel-winner={isBest ? '1' : '0'}
+                            className={`py-2 px-3 font-mono tabular-nums font-bold ${
+                              isBest
+                                ? 'bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                : 'text-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            {p.averageScore.toFixed(1)}
+                            {isBest && <span className="ml-1 text-[10px]">🏆</span>}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* 架构与注意力 */}
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        架构 / 注意力
+                      </td>
+                      {duelProfiles.map((p) => (
+                        <td
+                          key={`arch-${p.model.id}`}
+                          className={`py-2 px-3 font-mono ${
+                            p.model.attention_type === 'MLA'
+                              ? 'bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-semibold'
+                              : 'text-slate-700 dark:text-slate-300'
+                          }`}
+                        >
+                          {p.model.architecture} · {p.model.attention_type}
+                        </td>
+                      ))}
+                    </tr>
+
+                    {/* 参数规模与上下文 */}
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        总参 / 激活参
+                      </td>
+                      {duelProfiles.map((p) => (
+                        <td
+                          key={`params-${p.model.id}`}
+                          className="py-2 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-300"
+                        >
+                          {p.model.total_params_b
+                            ? `${p.model.total_params_b}B / ${p.model.active_params_b}B`
+                            : '闭源黑盒'}
+                        </td>
+                      ))}
+                    </tr>
+
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        上下文窗口
+                      </td>
+                      {duelProfiles.map((p) => {
+                        const isBest = p.model.context_window_k >= duelRowWinners.maxContextK;
+                        return (
+                          <td
+                            key={`ctx-${p.model.id}`}
+                            data-duel-winner={isBest ? '1' : '0'}
+                            className={`py-2 px-3 font-mono tabular-nums ${
+                              isBest
+                                ? 'bg-sky-50/70 dark:bg-sky-950/35 text-sky-700 dark:text-sky-300 font-bold'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {formatContextWindow(p.model.context_window_k)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* API 单价对比 */}
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        API 混合单价
+                      </td>
+                      {duelProfiles.map((p) => {
+                        const isBest = p.model.pricing.blended_per_m_usd <= duelRowWinners.minBlendedUsd + 1e-6;
+                        return (
+                          <td
+                            key={`price-${p.model.id}`}
+                            data-duel-winner={isBest ? '1' : '0'}
+                            className={`py-2 px-3 font-mono tabular-nums ${
+                              isBest
+                                ? 'bg-emerald-50/70 dark:bg-emerald-950/35 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            <div>${p.model.pricing.blended_per_m_usd.toFixed(2)}/1M</div>
+                            <div className="text-[10px] text-slate-400 font-normal">
+                              In ${p.model.pricing.input_per_m_usd} · Out ${p.model.pricing.output_per_m_usd}
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+
+                    {/* FP8 显存与当前硬件判定 */}
+                    <tr>
+                      <td className="py-2 px-3 font-medium text-slate-600 dark:text-slate-300">
+                        FP8 显存 / {activeHardware.shortName}
+                      </td>
+                      {duelProfiles.map((p) => {
+                        const ev =
+                          p.model.license_type === 'open' ? hardwareEvaluations.get(p.model.id) : null;
+                        const isBest =
+                          duelRowWinners.minFp8Vram !== null &&
+                          p.model.fp8_vram_gb !== null &&
+                          p.model.fp8_vram_gb <= duelRowWinners.minFp8Vram + 1e-6;
+                        return (
+                          <td
+                            key={`hw-${p.model.id}`}
+                            className={`py-2 px-3 font-mono tabular-nums ${
+                              isBest
+                                ? 'bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-semibold'
+                                : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                          >
+                            {p.model.fp8_vram_gb ? `${p.model.fp8_vram_gb} GB` : '仅 API'}
+                            {ev && (
+                              <div className="text-[10px] font-sans mt-0.5 text-slate-500 dark:text-slate-400">
+                                {ev.verdict === 'smooth'
+                                  ? `🟢 ${ev.estimatedToks} tok/s`
+                                  : ev.verdict === 'tight'
+                                    ? `🟡 ${ev.estimatedToks} tok/s`
+                                    : '🔴 OOM'}
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* ================================================================ */}
+        {/* 模块 A3（Wave 13）：真实 Agent 业务流量 · 月度 API 账单与 Prompt Cache 模拟器 */}
+        {/* ================================================================ */}
+        <section
+          id="api-bill-simulator"
+          data-api-bill-simulator="1"
+          className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-6 space-y-5"
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-200/70 dark:border-slate-800 pb-4">
+            <div className="space-y-1 min-w-0">
+              <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                <Calculator className="w-4 h-4" />
+                真实业务流量月度账单精算引擎（全表 {allModels.length} 款模型）
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                💰 月度 API 账单 &amp; Prompt Cache 命中节省计算器
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+                输入真实 Agent / RAG 日请求量、平均输入输出 Token 与前缀缓存命中率（0%~90%），实时精算全表 {allModels.length} 款基座月度账单排名及切换至高性价比模型的月省美金差额。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {API_WORKLOAD_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-workload-preset={preset.id}
+                  onClick={() => handleApplyWorkloadPreset(preset)}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-300 hover:border-amber-400 transition-colors"
+                  title={preset.description}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 4 项流量输入控件 + 对比基线选择器 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4">
+            <label className="space-y-1.5 block">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>日请求次数</span>
+                <span className="font-mono text-slate-900 dark:text-white tabular-nums">
+                  {dailyRequests.toLocaleString('en-US')}/天
+                </span>
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={1000000}
+                step={100}
+                data-bill-input="dailyRequests"
+                aria-label="日请求次数"
+                value={dailyRequests}
+                onChange={(e) => setDailyRequests(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <input
+                type="range"
+                min={100}
+                max={50000}
+                step={100}
+                value={Math.min(50000, dailyRequests)}
+                onChange={(e) => setDailyRequests(Number(e.target.value))}
+                aria-label="日请求次数滑块"
+                className="w-full accent-primary-600"
+              />
+            </label>
+
+            <label className="space-y-1.5 block">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>平均输入 Token</span>
+                <span className="font-mono text-slate-900 dark:text-white tabular-nums">
+                  {avgInputTokens.toLocaleString('en-US')}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={100}
+                max={200000}
+                step={500}
+                data-bill-input="avgInputTokens"
+                aria-label="平均输入 Token"
+                value={avgInputTokens}
+                onChange={(e) => setAvgInputTokens(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <input
+                type="range"
+                min={500}
+                max={64000}
+                step={500}
+                value={Math.min(64000, avgInputTokens)}
+                onChange={(e) => setAvgInputTokens(Number(e.target.value))}
+                aria-label="平均输入 Token 滑块"
+                className="w-full accent-primary-600"
+              />
+            </label>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <span>Prompt Cache 命中率</span>
+                <span
+                  data-cache-hit-display="1"
+                  className="font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400"
+                >
+                  {cacheHitRatioPct}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={90}
+                step={5}
+                data-bill-input="cacheHitRatioPct"
+                aria-label="前缀缓存命中率"
+                value={cacheHitRatioPct}
+                onChange={(e) => setCacheHitRatioPct(Number(e.target.value))}
+                className="w-full accent-emerald-500 mt-1"
+              />
+              <div className="flex items-center justify-between gap-1 pt-0.5">
+                {[0, 30, 60, 90].map((pct) => (
+                  <button
+                    key={`cache-${pct}`}
+                    type="button"
+                    data-cache-quick={String(pct)}
+                    onClick={() => setCacheHitRatioPct(pct)}
+                    className={`flex-1 py-0.5 rounded text-[10.5px] font-mono border transition-colors ${
+                      cacheHitRatioPct === pct
+                        ? 'bg-emerald-600 text-white border-emerald-600 font-semibold'
+                        : 'bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label className="space-y-1.5 block">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                <span>平均输出 Token</span>
+                <span className="font-mono text-slate-900 dark:text-white tabular-nums">
+                  {avgOutputTokens.toLocaleString('en-US')}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={50}
+                max={64000}
+                step={100}
+                data-bill-input="avgOutputTokens"
+                aria-label="平均输出 Token"
+                value={avgOutputTokens}
+                onChange={(e) => setAvgOutputTokens(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-white"
+              />
+              <input
+                type="range"
+                min={100}
+                max={8000}
+                step={100}
+                value={Math.min(8000, avgOutputTokens)}
+                onChange={(e) => setAvgOutputTokens(Number(e.target.value))}
+                aria-label="平均输出 Token 滑块"
+                className="w-full accent-primary-600"
+              />
+            </label>
+
+            <label className="space-y-1.5 block">
+              <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                对比基线模型（计算月省差额）
+              </div>
+              <select
+                data-bill-baseline-select="1"
+                aria-label="对比基线模型"
+                value={billSimulation.baselineModelId}
+                onChange={(e) => setBillBaselineId(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white"
+              >
+                {allModels.map((m) => (
+                  <option key={`base-${m.id}`} value={m.id}>
+                    {m.name} (${m.pricing.blended_per_m_usd}/1M)
+                  </option>
+                ))}
+              </select>
+              <div className="text-[10.5px] text-slate-400 leading-snug">
+                Cache 读取按厂商实价折扣（DS/Claude/Gemini 1折 · OpenAI/Qwen 2.5折）
+              </div>
+            </label>
+          </div>
+
+          {/* 3 张月度账单核心洞察卡 */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                月度业务吞吐总量（按 30 天计）
+              </div>
+              <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                {formatCompactNumber(billSimulation.baselineBill.monthlyRequests)} 次请求
+              </div>
+              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                输入 {billSimulation.baselineBill.monthlyInputTokensM.toFixed(1)}M · 输出{' '}
+                {billSimulation.baselineBill.monthlyOutputTokensM.toFixed(1)}M tok
+              </div>
+            </div>
+
+            <div
+              data-bill-baseline-card="1"
+              className="rounded-xl border border-violet-200/80 dark:border-violet-800/60 bg-violet-50/50 dark:bg-violet-950/25 p-3.5 space-y-1"
+            >
+              <div className="text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                当前基线：{billSimulation.baselineBill.model.name}
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span
+                  data-bill-baseline-total="1"
+                  className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                >
+                  {formatUsd(billSimulation.baselineBill.monthlyTotalUsd)}/月
+                </span>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 line-through">
+                  {cacheHitRatioPct > 0 ? formatUsd(billSimulation.baselineBill.noCacheMonthlyTotalUsd) : ''}
+                </span>
+              </div>
+              <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                Prompt Cache 已立省 {formatUsd(billSimulation.baselineBill.cacheSavedUsd)}/月（-
+                {billSimulation.baselineBill.cacheSavedPct}%）
+              </div>
+            </div>
+
+            <div
+              data-bill-savings-callout="1"
+              className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 space-y-1"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                <span>切至 ≥88 分高性价比旗舰推荐</span>
+                <button
+                  type="button"
+                  onClick={handleDuelBaselineVsRecommended}
+                  className="underline hover:opacity-80 shrink-0"
+                >
+                  送入雷达比武 →
+                </button>
+              </div>
+              <div className="flex items-baseline gap-2">
+                <span className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {billSimulation.bestValueHighTierBill.savingsVsBaselineUsd > 0
+                    ? `月省 ${formatUsd(billSimulation.bestValueHighTierBill.savingsVsBaselineUsd)}`
+                    : `${formatUsd(billSimulation.bestValueHighTierBill.monthlyTotalUsd)}/月`}
+                </span>
+                {billSimulation.bestValueHighTierBill.savingsVsBaselineUsd > 0 && (
+                  <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    (-{billSimulation.bestValueHighTierBill.savingsVsBaselinePct}%)
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-emerald-800/90 dark:text-emerald-300/90 truncate">
+                {billSimulation.bestValueHighTierBill.model.name}（综合{' '}
+                {billSimulation.bestValueHighTierBill.model.scores.overall} · 仅{' '}
+                {formatUsd(billSimulation.bestValueHighTierBill.monthlyTotalUsd)}/月，年省{' '}
+                {formatUsd(Math.max(0, billSimulation.bestValueHighTierBill.savingsVsBaselineUsd * 12))}）
+              </div>
+            </div>
+          </div>
+
+          {/* 22 款模型实时月度账单排名表 */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                全表 {visibleBills.length} 款基座月度 API 预估账单排名（按含缓存实付月账单升序）
+              </span>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={billHighTierOnly}
+                  onChange={(e) => setBillHighTierOnly(e.target.checked)}
+                  className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
+                />
+                仅看综合分 ≥ 88 旗舰梯队
+              </label>
+            </div>
+
+            <div className="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+              <table
+                data-api-bill-ranking="1"
+                className="w-full min-w-[780px] text-left border-collapse text-xs"
+              >
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2 pr-2 w-10">排名</th>
+                    <th className="py-2 px-2">模型 / 综合分</th>
+                    <th className="py-2 px-2">缓存折扣</th>
+                    <th className="py-2 px-2">输入 / 输出费用</th>
+                    <th className="py-2 px-2 w-44">月度实付账单</th>
+                    <th className="py-2 px-2">缓存月省</th>
+                    <th className="py-2 pl-2 text-right">对比基线月省差额</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {visibleBills.map((bill) => {
+                    const isBaseline = bill.model.id === billSimulation.baselineModelId;
+                    const isBestValue = bill.model.id === billSimulation.bestValueHighTierBill.model.id;
+                    const barPct = Math.max(
+                      2,
+                      Math.min(100, (bill.monthlyTotalUsd / maxVisibleMonthlyBill) * 100),
+                    );
+                    const inDuel = duelIdSet.has(bill.model.id);
+                    return (
+                      <tr
+                        key={`bill-${bill.model.id}`}
+                        data-bill-row={bill.model.id}
+                        className={
+                          isBaseline
+                            ? 'bg-violet-50/50 dark:bg-violet-950/20'
+                            : isBestValue
+                              ? 'bg-emerald-50/45 dark:bg-emerald-950/20'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        }
+                      >
+                        <td className="py-2 pr-2 font-mono font-bold tabular-nums text-slate-500 dark:text-slate-400">
+                          #{bill.rank}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleDuelModel(bill.model.id)}
+                              title={inDuel ? '移出六维雷达比武台' : '加入六维雷达比武台'}
+                              className={`p-1 rounded border transition-colors ${
+                                inDuel
+                                  ? 'bg-violet-100 dark:bg-violet-900/60 border-violet-400 text-violet-700 dark:text-violet-300'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-400 hover:text-violet-600'
+                              }`}
+                            >
+                              <Swords className="w-3 h-3" />
+                            </button>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-1">
+                                <span>{bill.model.name}</span>
+                                <span className="font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                                  ({bill.model.scores.overall})
+                                </span>
+                                {isBaseline && (
+                                  <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-violet-100 dark:bg-violet-900/70 text-violet-700 dark:text-violet-300">
+                                    基线
+                                  </span>
+                                )}
+                                {isBestValue && (
+                                  <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-900/70 text-emerald-700 dark:text-emerald-300">
+                                    旗舰省钱王
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {Math.round(bill.cacheReadMultiplier * 100)}% 计费
+                        </td>
+                        <td className="py-2 px-2 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
+                          {formatUsd(bill.inputCostUsd)} / {formatUsd(bill.outputCostUsd)}
+                        </td>
+                        <td className="py-2 px-2">
+                          <div className="flex items-center justify-between font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                            <span data-bill-amount={bill.model.id}>{formatUsd(bill.monthlyTotalUsd)}</span>
+                            <span className="text-[10px] font-normal text-slate-400">
+                              ${bill.costPer1kRequestsUsd}/千次
+                            </span>
+                          </div>
+                          <div className="mt-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                isBaseline
+                                  ? 'bg-violet-500'
+                                  : isBestValue
+                                    ? 'bg-emerald-500'
+                                    : 'bg-sky-500/80'
+                              }`}
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-2 px-2 font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                          {bill.cacheSavedUsd > 0 ? `-${formatUsd(bill.cacheSavedUsd)}` : '$0.00'}
+                        </td>
+                        <td className="py-2 pl-2 text-right font-mono tabular-nums font-semibold">
+                          {isBaseline ? (
+                            <span className="text-slate-400">基准 0</span>
+                          ) : bill.savingsVsBaselineUsd > 0 ? (
+                            <span className="text-emerald-600 dark:text-emerald-400">
+                              省 {formatUsd(bill.savingsVsBaselineUsd)} (-{bill.savingsVsBaselinePct}%)
+                            </span>
+                          ) : (
+                            <span className="text-rose-600 dark:text-rose-400">
+                              多花 {formatUsd(Math.abs(bill.savingsVsBaselineUsd))}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </section>
 
         {/* ================================================================ */}
@@ -1613,13 +2787,32 @@ const BenchmarkArena: React.FC = () => {
                   )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-                    <Link
-                      to={labUrl}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary-600 dark:text-primary-400 hover:underline"
-                    >
-                      <FlaskConical className="w-3.5 h-3.5" />
-                      去 /lab 显存沙盒深调
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <Link
+                        to={labUrl}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary-600 dark:text-primary-400 hover:underline"
+                      >
+                        <FlaskConical className="w-3.5 h-3.5" />
+                        去 /lab 显存沙盒深调
+                      </Link>
+                      <button
+                        type="button"
+                        data-card-duel-toggle={model.id}
+                        onClick={() => handleToggleDuelModel(model.id)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold border transition-colors ${
+                          duelIdSet.has(model.id)
+                            ? 'bg-violet-50 dark:bg-violet-950/60 border-violet-400 text-violet-700 dark:text-violet-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-violet-400 hover:text-violet-600'
+                        }`}
+                      >
+                        {duelIdSet.has(model.id) ? (
+                          <Check className="w-3 h-3" />
+                        ) : (
+                          <Plus className="w-3 h-3" />
+                        )}
+                        {duelIdSet.has(model.id) ? '已入比武台' : '勾选比武'}
+                      </button>
+                    </div>
 
                     {model.evidence.top_articles[0] || model.evidence.top_hotspots[0] ? (
                       <Link
@@ -1670,6 +2863,7 @@ const BenchmarkArena: React.FC = () => {
             <table className="w-full min-w-[820px] text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <th className="py-2.5 pr-2 w-12">比武</th>
                   <th className="py-2.5 pr-3">模型 / 架构</th>
                   <th className="py-2.5 px-2">参数 (总/激活)</th>
                   <th className="py-2.5 px-2">注意力 / 上下文</th>
@@ -1703,6 +2897,7 @@ const BenchmarkArena: React.FC = () => {
                 {sortedTableModels.map((m) => {
                   const isFrontier = frontierIdSet.has(m.id);
                   const isSelected = selectedModel.id === m.id;
+                  const inDuel = duelIdSet.has(m.id);
                   return (
                     <tr
                       key={`row-${m.id}`}
@@ -1713,6 +2908,21 @@ const BenchmarkArena: React.FC = () => {
                           : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                       }`}
                     >
+                      <td
+                        className="py-2.5 pr-2"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          data-duel-checkbox={m.id}
+                          aria-label={`勾选 ${m.name} 参与六维雷达比武`}
+                          checked={inDuel}
+                          onChange={() => handleToggleDuelModel(m.id)}
+                          className="rounded border-slate-300 dark:border-slate-600 text-violet-600 focus:ring-violet-500 cursor-pointer"
+                        />
+                      </td>
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-2">
                           <span

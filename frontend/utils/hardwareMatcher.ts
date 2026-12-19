@@ -983,6 +983,474 @@ export function buildBenchmarkPoroPrompt(
 }
 
 // ============================================================================
+// 4b. Wave 13：2~4 款模型六维能力雷达比武引擎（原生 SVG 坐标 + 规格差异高亮）
+// ============================================================================
+
+export type RadarDimensionKey =
+  | 'coding'
+  | 'math_reasoning'
+  | 'agent_tooling'
+  | 'context_cost_efficiency'
+  | 'open_deployability'
+  | 'kv_memory_efficiency';
+
+export interface RadarDimensionMeta {
+  key: RadarDimensionKey;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export interface ModelRadarProfile {
+  model: BenchmarkModel;
+  dimensions: Record<RadarDimensionKey, number>;
+  averageScore: number;
+  kvSavingsVsMhaPct: number | null;
+}
+
+export interface DuelPreset {
+  id: string;
+  label: string;
+  modelIds: ReadonlyArray<string>;
+}
+
+export const DUEL_MIN_MODELS = 2;
+export const DUEL_MAX_MODELS = 4;
+
+export const DEFAULT_DUEL_MODEL_IDS: ReadonlyArray<string> = [
+  'deepseek-v4-1',
+  'qwen3-8-235b-a22b',
+  'claude-sonnet-4-5',
+];
+
+export const DUEL_SERIES_PALETTE: ReadonlyArray<{
+  stroke: string;
+  fill: string;
+  dotClass: string;
+  badgeClass: string;
+}> = [
+  {
+    stroke: '#10b981',
+    fill: 'rgba(16, 185, 129, 0.22)',
+    dotClass: 'bg-emerald-500',
+    badgeClass:
+      'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-700/70',
+  },
+  {
+    stroke: '#0ea5e9',
+    fill: 'rgba(14, 165, 233, 0.20)',
+    dotClass: 'bg-sky-500',
+    badgeClass:
+      'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-300/80 dark:border-sky-700/70',
+  },
+  {
+    stroke: '#8b5cf6',
+    fill: 'rgba(139, 92, 246, 0.20)',
+    dotClass: 'bg-violet-500',
+    badgeClass:
+      'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border-violet-300/80 dark:border-violet-700/70',
+  },
+  {
+    stroke: '#f59e0b',
+    fill: 'rgba(245, 158, 11, 0.20)',
+    dotClass: 'bg-amber-500',
+    badgeClass:
+      'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70',
+  },
+];
+
+export const DUEL_PRESETS: ReadonlyArray<DuelPreset> = [
+  {
+    id: 'flagship-trio',
+    label: '旗舰三强 (DS / Qwen / Sonnet)',
+    modelIds: ['deepseek-v4-1', 'qwen3-8-235b-a22b', 'claude-sonnet-4-5'],
+  },
+  {
+    id: 'single-gpu-quartet',
+    label: '单卡私有化四杰',
+    modelIds: ['qwen3-8-32b', 'qwen3-coder-30b-a3b', 'deepseek-r1-distill-32b', 'gemma-3-27b'],
+  },
+  {
+    id: 'closed-titans',
+    label: '闭源顶配三雄',
+    modelIds: ['claude-opus-4-1', 'gpt-5', 'gemini-2-5-pro'],
+  },
+  {
+    id: 'kv-arch-duel',
+    label: 'MLA vs GQA vs MHA',
+    modelIds: ['deepseek-v4-1', 'qwen3-8-235b-a22b', 'llama-4-maverick', 'phi-4-14b'],
+  },
+];
+
+export const RADAR_DIMENSIONS: ReadonlyArray<RadarDimensionMeta> = [
+  {
+    key: 'coding',
+    label: '编码工程',
+    shortLabel: '编码工程',
+    description: 'SWE-bench / LiveCodeBench 仓库级软件工程与代码修复得分',
+  },
+  {
+    key: 'math_reasoning',
+    label: '数学推理',
+    shortLabel: '数学推理',
+    description: 'AIME / Olympiad 复杂数学与长思维链深度推演能力',
+  },
+  {
+    key: 'agent_tooling',
+    label: 'Agent 工具编排',
+    shortLabel: 'Agent 编排',
+    description: '多步 Function Calling / MCP 协议规划与工具纠错能力',
+  },
+  {
+    key: 'context_cost_efficiency',
+    label: '长上下文性价比',
+    shortLabel: '长上下文性价比',
+    description: '综合上下文窗口长度与百万 Token 混合推理单价的性价比指数',
+  },
+  {
+    key: 'open_deployability',
+    label: '开源部署友好度',
+    shortLabel: '开源部署友好',
+    description: '开源协议宽松度、私有化权重显存门槛与 MoE 激活效率综合评分',
+  },
+  {
+    key: 'kv_memory_efficiency',
+    label: 'KV 显存效率',
+    shortLabel: 'KV 显存效率',
+    description: '基于 MLA / Hybrid-GQA / GQA / MHA 实算 KV-Cache 压缩红利',
+  },
+];
+
+function clampScore(v: number, min = 0, max = 100): number {
+  if (!Number.isFinite(v)) return min;
+  return Number(Math.max(min, Math.min(max, v)).toFixed(1));
+}
+
+/**
+ * 计算单款模型的六维能力雷达档案（全部维度严格归一化至 0~100）。
+ */
+export function computeModelRadarProfile(model: BenchmarkModel): ModelRadarProfile {
+  const coding = clampScore(model.scores.coding);
+  const math_reasoning = clampScore(model.scores.math_reasoning);
+  const agent_tooling = clampScore(model.scores.agent_tooling);
+
+  // 4. 长上下文性价比：结合对数上下文容量（16K~10M）与对数推理低价优势（$0.05~$30/1M）
+  const ctxK = Math.max(8, model.context_window_k || 128);
+  const ctxScore = Math.max(32, Math.min(100, 32 + (Math.log2(ctxK) - 3) * 10));
+  const blended = Math.max(0.05, model.pricing?.blended_per_m_usd ?? 1.0);
+  const costScore = Math.max(20, Math.min(99, 98 - Math.log10(blended / 0.05) * 26));
+  const context_cost_efficiency = clampScore(0.45 * ctxScore + 0.55 * costScore);
+
+  // 5. 开源部署友好度：开源协议 + FP8 显存门槛 + MoE 低激活加速红利；闭源仅反映 API 接入基线
+  let open_deployability: number;
+  if (model.license_type === 'closed') {
+    const apiEaseBonus = blended <= 0.5 ? 6 : blended <= 2.0 ? 3 : 0;
+    open_deployability = clampScore(20 + apiEaseBonus);
+  } else {
+    const permissive = /mit|apache/i.test(model.license_label);
+    const licenseScore = permissive ? 100 : 88;
+    const vram = model.fp8_vram_gb ?? 80;
+    const vramScore =
+      vram <= 24 ? 98 : vram <= 40 ? 92 : vram <= 80 ? 84 : vram <= 160 ? 74 : vram <= 300 ? 66 : 58;
+    const moeBonus = model.architecture === 'MoE' && (model.active_params_b ?? 99) <= 40 ? 8 : 0;
+    open_deployability = clampScore(0.42 * licenseScore + 0.58 * vramScore + moeBonus, 45, 99);
+  }
+
+  // 6. KV 显存效率：开源模型基于真实注意力参数由 computeKvBytesPerToken 实算；闭源模型按公开上下文规格估算
+  let kv_memory_efficiency: number;
+  let kvSavingsVsMhaPct: number | null = null;
+  if (model.license_type === 'open' && model.layers && model.hidden_dim) {
+    const { actualBytes, mhaBytes } = computeKvBytesPerToken(model, 1.0, 32768);
+    const savingsPct = mhaBytes > 0 ? Math.max(0, (1 - actualBytes / mhaBytes) * 100) : 0;
+    kvSavingsVsMhaPct = Number(savingsPct.toFixed(1));
+    const kvPerTokenKB = actualBytes / 1024;
+    const compactBonus = kvPerTokenKB <= 45 ? 4 : kvPerTokenKB <= 80 ? 1.5 : 0;
+    kv_memory_efficiency = clampScore(25 + savingsPct * 0.72 + compactBonus, 25, 99);
+  } else {
+    kv_memory_efficiency = clampScore(
+      ctxK >= 1000 ? 78 : ctxK >= 400 ? 72 : ctxK >= 200 ? 66 : 60,
+    );
+  }
+
+  const dimensions: Record<RadarDimensionKey, number> = {
+    coding,
+    math_reasoning,
+    agent_tooling,
+    context_cost_efficiency,
+    open_deployability,
+    kv_memory_efficiency,
+  };
+
+  const sum = RADAR_DIMENSIONS.reduce((acc, dim) => acc + dimensions[dim.key], 0);
+  const averageScore = Number((sum / RADAR_DIMENSIONS.length).toFixed(1));
+
+  return {
+    model,
+    dimensions,
+    averageScore,
+    kvSavingsVsMhaPct,
+  };
+}
+
+/**
+ * 计算原生 SVG 六维雷达多边形顶点坐标（从正上方 12 点方向顺时针排布 6 轴）。
+ */
+export function computeRadarVertices(
+  values: ReadonlyArray<number>,
+  cx: number,
+  cy: number,
+  maxRadius: number,
+): Array<{ x: number; y: number; angle: number; value: number }> {
+  const count = Math.max(3, values.length);
+  return values.map((val, idx) => {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / count;
+    const ratio = Math.max(0, Math.min(100, val)) / 100;
+    const r = ratio * maxRadius;
+    return {
+      x: Number((cx + Math.cos(angle) * r).toFixed(2)),
+      y: Number((cy + Math.sin(angle) * r).toFixed(2)),
+      angle,
+      value: val,
+    };
+  });
+}
+
+export function buildDuelPoroPrompt(profiles: ReadonlyArray<ModelRadarProfile>): string {
+  const summary = profiles
+    .map(
+      (p) =>
+        `${p.model.name}（编码 ${p.dimensions.coding} / 数学 ${p.dimensions.math_reasoning} / Agent ${p.dimensions.agent_tooling} / 长上下文性价比 ${p.dimensions.context_cost_efficiency} / 开源部署 ${p.dimensions.open_deployability} / KV效率 ${p.dimensions.kv_memory_efficiency}，混合参考价 $${p.model.pricing.blended_per_m_usd}/1M）`,
+    )
+    .join(' vs ');
+  return `请结合站内文章与真实工程实践，横向评测并裁决以下 ${profiles.length} 款基座模型的适用场景边界、长上下文成本与私有化取舍：${summary}。请给出清晰的选型决策矩阵。`;
+}
+
+// ============================================================================
+// 4c. Wave 13：真实 Agent 业务流量月度 API 账单与 Prompt Cache 节省模拟器
+// ============================================================================
+
+export interface ApiWorkloadInput {
+  dailyRequests: number;
+  avgInputTokens: number;
+  /** 前缀缓存命中率（0% ~ 90%） */
+  cacheHitRatioPct: number;
+  avgOutputTokens: number;
+  daysPerMonth?: number;
+}
+
+export interface ApiWorkloadPreset {
+  id: string;
+  label: string;
+  badge: string;
+  description: string;
+  workload: Required<ApiWorkloadInput>;
+}
+
+export interface ModelMonthlyBill {
+  model: BenchmarkModel;
+  rank: number;
+  monthlyRequests: number;
+  monthlyInputTokensM: number;
+  monthlyOutputTokensM: number;
+  cacheHitRatioPct: number;
+  /** 命中 Prompt Cache 的输入 Token 折扣倍率（例如 0.1 = 1折立省90%，0.25 = 2.5折立省75%） */
+  cacheReadMultiplier: number;
+  uncachedInputCostUsd: number;
+  cachedInputCostUsd: number;
+  inputCostUsd: number;
+  outputCostUsd: number;
+  monthlyTotalUsd: number;
+  noCacheMonthlyTotalUsd: number;
+  cacheSavedUsd: number;
+  cacheSavedPct: number;
+  costPer1kRequestsUsd: number;
+  /** 相对基线模型的月度节省差额（正数表示比基线更省钱，负数表示更贵） */
+  savingsVsBaselineUsd: number;
+  savingsVsBaselinePct: number;
+}
+
+export interface MonthlyApiBillSimulation {
+  workload: Required<ApiWorkloadInput>;
+  baselineModelId: string;
+  baselineBill: ModelMonthlyBill;
+  rankedBills: ModelMonthlyBill[];
+  cheapestBill: ModelMonthlyBill;
+  bestValueHighTierBill: ModelMonthlyBill;
+}
+
+export const API_WORKLOAD_PRESETS: ReadonlyArray<ApiWorkloadPreset> = [
+  {
+    id: 'coding-agent-solo',
+    label: '个人 Coding Agent',
+    badge: '300次/天 · 75%缓存',
+    description: '单人重度 IDE Agent，系统提示词与仓库上下文高比例命中前缀缓存',
+    workload: {
+      dailyRequests: 300,
+      avgInputTokens: 12000,
+      cacheHitRatioPct: 75,
+      avgOutputTokens: 1500,
+      daysPerMonth: 30,
+    },
+  },
+  {
+    id: 'team-rag-bot',
+    label: '中小团队 RAG / 客服',
+    badge: '5,000次/天 · 60%缓存',
+    description: '知识库检索问答 + 固定业务 System Prompt 复用，典型企业级流量',
+    workload: {
+      dailyRequests: 5000,
+      avgInputTokens: 6000,
+      cacheHitRatioPct: 60,
+      avgOutputTokens: 800,
+      daysPerMonth: 30,
+    },
+  },
+  {
+    id: 'agent-swarm-prod',
+    label: '高频多步 Agent 编排',
+    badge: '20,000次/天 · 80%缓存',
+    description: '长工具链反复回传对话前缀与 Tool Schema，Prompt Cache 收益极大',
+    workload: {
+      dailyRequests: 20000,
+      avgInputTokens: 16000,
+      cacheHitRatioPct: 80,
+      avgOutputTokens: 1200,
+      daysPerMonth: 30,
+    },
+  },
+  {
+    id: 'cold-start-nocache',
+    label: '冷启动无缓存基线',
+    badge: '2,000次/天 · 0%缓存',
+    description: '独立单轮短任务、几乎无公共前缀复用，对比开启缓存前的全价开销',
+    workload: {
+      dailyRequests: 2000,
+      avgInputTokens: 4000,
+      cacheHitRatioPct: 0,
+      avgOutputTokens: 1000,
+      daysPerMonth: 30,
+    },
+  },
+];
+
+/**
+ * 主流厂商 Prompt Cache 命中读取折扣倍率：
+ * - DeepSeek / Anthropic Claude / Google Gemini：官方 Context/Prompt Cache 读取约 1 折（0.10×，立省 90%）；
+ * - OpenAI / Qwen / 开源托管路由（vLLM/SGLang Prefix Cache）：典型按 2.5 折（0.25×，立省 75%）计费。
+ */
+export function getPromptCacheReadMultiplier(model: Pick<BenchmarkModel, 'family'>): number {
+  if (model.family === 'deepseek' || model.family === 'claude' || model.family === 'gemini') {
+    return 0.1;
+  }
+  return 0.25;
+}
+
+/**
+ * 给定真实 Agent 业务流量与前缀缓存命中率（0%~90%），实时精算全表模型的月度 API 账单排名与切换节省额。
+ */
+export function simulateMonthlyApiBills(
+  models: ReadonlyArray<BenchmarkModel>,
+  rawInput: ApiWorkloadInput,
+  baselineModelId = 'claude-sonnet-4-5',
+): MonthlyApiBillSimulation {
+  const workload: Required<ApiWorkloadInput> = {
+    dailyRequests: Math.max(1, Math.min(10_000_000, Math.round(rawInput.dailyRequests || 1))),
+    avgInputTokens: Math.max(0, Math.min(2_000_000, Math.round(rawInput.avgInputTokens || 0))),
+    cacheHitRatioPct: Math.max(
+      0,
+      Math.min(90, Number.isFinite(rawInput.cacheHitRatioPct) ? Math.round(rawInput.cacheHitRatioPct) : 0),
+    ),
+    avgOutputTokens: Math.max(0, Math.min(500_000, Math.round(rawInput.avgOutputTokens || 0))),
+    daysPerMonth: Math.max(1, Math.min(31, Math.round(rawInput.daysPerMonth ?? 30))),
+  };
+
+  const monthlyRequests = workload.dailyRequests * workload.daysPerMonth;
+  const monthlyInputTokensM = (monthlyRequests * workload.avgInputTokens) / 1_000_000;
+  const monthlyOutputTokensM = (monthlyRequests * workload.avgOutputTokens) / 1_000_000;
+  const hitRatio = workload.cacheHitRatioPct / 100;
+
+  const rawBills = models.map((model) => {
+    const cacheReadMultiplier = getPromptCacheReadMultiplier(model);
+    const inputRate = Math.max(0, model.pricing?.input_per_m_usd ?? 0);
+    const outputRate = Math.max(0, model.pricing?.output_per_m_usd ?? 0);
+
+    const uncachedInputCostUsd = monthlyInputTokensM * (1 - hitRatio) * inputRate;
+    const cachedInputCostUsd = monthlyInputTokensM * hitRatio * inputRate * cacheReadMultiplier;
+    const inputCostUsd = uncachedInputCostUsd + cachedInputCostUsd;
+    const outputCostUsd = monthlyOutputTokensM * outputRate;
+    const monthlyTotalUsd = inputCostUsd + outputCostUsd;
+
+    const noCacheMonthlyTotalUsd = monthlyInputTokensM * inputRate + outputCostUsd;
+    const cacheSavedUsd = Math.max(0, noCacheMonthlyTotalUsd - monthlyTotalUsd);
+    const cacheSavedPct =
+      noCacheMonthlyTotalUsd > 1e-9 ? (cacheSavedUsd / noCacheMonthlyTotalUsd) * 100 : 0;
+    const costPer1kRequestsUsd = monthlyRequests > 0 ? (monthlyTotalUsd / monthlyRequests) * 1000 : 0;
+
+    return {
+      model,
+      rank: 0,
+      monthlyRequests,
+      monthlyInputTokensM: Number(monthlyInputTokensM.toFixed(3)),
+      monthlyOutputTokensM: Number(monthlyOutputTokensM.toFixed(3)),
+      cacheHitRatioPct: workload.cacheHitRatioPct,
+      cacheReadMultiplier,
+      uncachedInputCostUsd: Number(uncachedInputCostUsd.toFixed(2)),
+      cachedInputCostUsd: Number(cachedInputCostUsd.toFixed(2)),
+      inputCostUsd: Number(inputCostUsd.toFixed(2)),
+      outputCostUsd: Number(outputCostUsd.toFixed(2)),
+      monthlyTotalUsd: Number(monthlyTotalUsd.toFixed(2)),
+      noCacheMonthlyTotalUsd: Number(noCacheMonthlyTotalUsd.toFixed(2)),
+      cacheSavedUsd: Number(cacheSavedUsd.toFixed(2)),
+      cacheSavedPct: Number(cacheSavedPct.toFixed(1)),
+      costPer1kRequestsUsd: Number(costPer1kRequestsUsd.toFixed(3)),
+      savingsVsBaselineUsd: 0,
+      savingsVsBaselinePct: 0,
+    };
+  });
+
+  rawBills.sort((a, b) => {
+    if (Math.abs(a.monthlyTotalUsd - b.monthlyTotalUsd) > 1e-6) {
+      return a.monthlyTotalUsd - b.monthlyTotalUsd;
+    }
+    if (Math.abs(b.model.scores.overall - a.model.scores.overall) > 1e-6) {
+      return b.model.scores.overall - a.model.scores.overall;
+    }
+    return a.model.id.localeCompare(b.model.id);
+  });
+
+  const baselineCandidate =
+    rawBills.find((b) => b.model.id === baselineModelId) ?? rawBills[rawBills.length - 1];
+  const baselineTotal = baselineCandidate ? baselineCandidate.monthlyTotalUsd : 0;
+
+  const rankedBills: ModelMonthlyBill[] = rawBills.map((bill, idx) => {
+    const savingsVsBaselineUsd = Number((baselineTotal - bill.monthlyTotalUsd).toFixed(2));
+    const savingsVsBaselinePct =
+      baselineTotal > 1e-6 ? Number(((savingsVsBaselineUsd / baselineTotal) * 100).toFixed(1)) : 0;
+    return {
+      ...bill,
+      rank: idx + 1,
+      savingsVsBaselineUsd,
+      savingsVsBaselinePct,
+    };
+  });
+
+  const baselineBill =
+    rankedBills.find((b) => b.model.id === baselineCandidate?.model.id) ?? rankedBills[0];
+  const cheapestBill = rankedBills[0];
+  const highTierBills = rankedBills.filter((b) => b.model.scores.overall >= 88);
+  const bestValueHighTierBill = highTierBills[0] ?? cheapestBill;
+
+  return {
+    workload,
+    baselineModelId: baselineBill ? baselineBill.model.id : baselineModelId,
+    baselineBill,
+    rankedBills,
+    cheapestBill,
+    bestValueHighTierBill,
+  };
+}
+
+// ============================================================================
 // 5. 首屏零闪烁 & 离线降级静态基线数据（与后端 /api/v1/benchmarks/matrix 对齐）
 // ============================================================================
 
