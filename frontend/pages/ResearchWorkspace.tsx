@@ -1,0 +1,1783 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  Brain,
+  Check,
+  CheckCircle2,
+  Cloud,
+  CloudOff,
+  Compass,
+  Copy,
+  Download,
+  Edit3,
+  ExternalLink,
+  FileDown,
+  FileJson,
+  FileText,
+  Flame,
+  GitFork,
+  HardDrive,
+  Layers,
+  Lightbulb,
+  Pin,
+  Plus,
+  Quote,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Star,
+  Tag,
+  Target,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import api from '../api/config';
+import { getLearningPaths, type LearningPath } from '../api/hotspots';
+import {
+  getMyBookmarks,
+  toggleBookmark,
+  type BookmarkItem,
+  type BookmarkTargetType,
+} from '../api/users';
+import { useToast } from '../components/Toast';
+import { useAuth } from '../contexts/AuthContext';
+import { copyToClipboard } from '../utils/helpers';
+import { LEARNING_PROGRESS_EVENT } from '../utils/learningProgress';
+import {
+  OFFLINE_VAULT_CHANGED_EVENT,
+  dispatchOpenOfflineVault,
+  formatBytes,
+} from '../utils/offlineVault';
+import { usePageMeta } from '../utils/pageMeta';
+import {
+  exportPromptForksJson,
+  extractPromptVariables,
+  type PromptFork,
+} from '../utils/promptTemplates';
+import { type FlashcardItem, triggerTextFileDownload } from '../utils/srsScheduler';
+import {
+  ROADMAP_PROGRESS_EVENT,
+  type RoadmapTrack,
+  type RoadmapsApiResponse,
+} from '../utils/studyCalendar';
+import {
+  WORKSPACE_MEMOS_CHANGED_EVENT,
+  addWorkspaceMemo,
+  aggregateWorkspaceSnapshot,
+  buildObsidianKnowledgeBundleMarkdown,
+  deleteWorkspaceNoteEntry,
+  downloadObsidianKnowledgeBundle,
+  downloadWorkspaceBackupJson,
+  importWorkspaceBackupJson,
+  removeStarredItem,
+  removeWorkspacePromptFork,
+  searchWorkspaceNotes,
+  togglePinWorkspaceMemo,
+  updateWorkspaceNoteEntry,
+  type WorkspaceBackupImportResult,
+  type WorkspaceNoteEntry,
+  type WorkspaceNoteKindFilter,
+} from '../utils/workspaceAggregator';
+
+type WorkspaceTab = 'notes' | 'reading' | 'prompts' | 'export';
+type ReadingFilter = 'all' | 'cloud' | 'starred' | 'vault';
+
+const VALID_TABS: readonly WorkspaceTab[] = ['notes', 'reading', 'prompts', 'export'];
+
+const BOOKMARK_TYPE_LABELS: Record<BookmarkTargetType, { label: string; cls: string }> = {
+  article: {
+    label: '原创文章',
+    cls: 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800/60',
+  },
+  hotspot: {
+    label: 'AI 热点',
+    cls: 'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60',
+  },
+  prompt: {
+    label: '提示词',
+    cls: 'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800/60',
+  },
+  thread: {
+    label: '论坛讨论',
+    cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60',
+  },
+};
+
+function formatShortTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const diffMin = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+  if (diffMin < 1) return '刚刚';
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} 小时前`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay} 天前`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const ResearchWorkspace: React.FC = () => {
+  usePageMeta({
+    title: '个人科研工作台 · DevLog',
+    description:
+      'DevLog 个人 AI 研究工作台与第二大脑中枢：一站式聚合 SM-2 待复习闪卡、路线图下一讲、全站随文笔记检索、云端书签、派生 Prompt 与 Obsidian 整库导出。',
+  });
+
+  const { isAuthenticated, user } = useAuth();
+  const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  // 页签与本地刷新版本号（任何本地写操作 +1 触发同步重聚）
+  const initialTabParam = searchParams.get('tab') as WorkspaceTab | null;
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(
+    initialTabParam && VALID_TABS.includes(initialTabParam) ? initialTabParam : 'notes',
+  );
+  const [localVersion, setLocalVersion] = useState(0);
+
+  // 远端增强数据（后台并发拉取，绝不阻塞首屏本地渲染）
+  const [learningPaths, setLearningPaths] = useState<LearningPath[] | null>(null);
+  const [roadmapTracks, setRoadmapTracks] = useState<RoadmapTrack[] | null>(null);
+  const [remoteDeckCards, setRemoteDeckCards] = useState<FlashcardItem[] | null>(null);
+  const [cloudBookmarks, setCloudBookmarks] = useState<BookmarkItem[]>([]);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  // 快速灵感闪念（Quick Capture Memo）
+  const [memoDraft, setMemoDraft] = useState('');
+  const [memoTagInput, setMemoTagInput] = useState('');
+
+  // Tab 1: 全站笔记总库检索 & 原地编辑/删除确认
+  const [noteQuery, setNoteQuery] = useState('');
+  const [noteKindFilter, setNoteKindFilter] = useState<WorkspaceNoteKindFilter>('all');
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState('');
+  const [confirmDeleteNoteKey, setConfirmDeleteNoteKey] = useState<string | null>(null);
+
+  // Tab 2: 稍后精读与云端书签筛选
+  const [readingFilter, setReadingFilter] = useState<ReadingFilter>('all');
+  const [readingQuery, setReadingQuery] = useState('');
+  const [removingBookmarkId, setRemovingBookmarkId] = useState<number | null>(null);
+
+  // Tab 3: 派生 Prompt 检索与展开
+  const [promptQuery, setPromptQuery] = useState('');
+  const [expandedForkId, setExpandedForkId] = useState<string | null>(null);
+  const [confirmDeleteForkId, setConfirmDeleteForkId] = useState<string | null>(null);
+  const [copiedForkId, setCopiedForkId] = useState<string | null>(null);
+
+  // Tab 4: Obsidian 导出预览 & JSON 档案导入
+  const [showMarkdownPreview, setShowMarkdownPreview] = useState(false);
+  const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
+  const [importResult, setImportResult] = useState<WorkspaceBackupImportResult | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 同步 URL ?tab= 参数变化
+  useEffect(() => {
+    const param = searchParams.get('tab') as WorkspaceTab | null;
+    if (param && VALID_TABS.includes(param) && param !== activeTab) {
+      setActiveTab(param);
+    }
+  }, [searchParams, activeTab]);
+
+  const handleSelectTab = useCallback(
+    (tab: WorkspaceTab) => {
+      setActiveTab(tab);
+      const next = new URLSearchParams(searchParams);
+      if (tab === 'notes') {
+        next.delete('tab');
+      } else {
+        next.set('tab', tab);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const bumpLocal = useCallback(() => {
+    setLocalVersion((v) => v + 1);
+  }, []);
+
+  // 监听跨页面 / 跨标签页本地存储变更事件
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSync = () => setLocalVersion((v) => v + 1);
+    window.addEventListener('storage', onSync);
+    window.addEventListener(LEARNING_PROGRESS_EVENT, onSync);
+    window.addEventListener(ROADMAP_PROGRESS_EVENT, onSync);
+    window.addEventListener(OFFLINE_VAULT_CHANGED_EVENT, onSync);
+    window.addEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, onSync);
+    return () => {
+      window.removeEventListener('storage', onSync);
+      window.removeEventListener(LEARNING_PROGRESS_EVENT, onSync);
+      window.removeEventListener(ROADMAP_PROGRESS_EVENT, onSync);
+      window.removeEventListener(OFFLINE_VAULT_CHANGED_EVENT, onSync);
+      window.removeEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, onSync);
+    };
+  }, []);
+
+  // 后台优雅并发拉取远端增强数据（专栏目录、6 大路线图、闪卡池、登录用户云端书签）
+  const fetchRemoteEnrichments = useCallback(async () => {
+    setIsSyncing(true);
+    if (isAuthenticated) {
+      setCloudLoading(true);
+      setCloudError(null);
+    } else {
+      setCloudBookmarks([]);
+      setCloudError(null);
+    }
+
+    const tasks: Promise<void>[] = [
+      getLearningPaths()
+        .then((res) => {
+          if (res?.tracks && Array.isArray(res.tracks)) {
+            setLearningPaths(res.tracks);
+          }
+        })
+        .catch(() => {
+          // 离线或接口不可用时自动保留 FALLBACK_CURRICULUM_TRACKS
+        }),
+      api
+        .get<RoadmapsApiResponse>('/roadmaps/tracks')
+        .then((res) => {
+          if (res.data?.tracks && Array.isArray(res.data.tracks)) {
+            setRoadmapTracks(res.data.tracks);
+          }
+        })
+        .catch(() => {
+          // 离线降级
+        }),
+      api
+        .get<{ cards?: FlashcardItem[] }>('/deck/cards')
+        .then((res) => {
+          if (Array.isArray(res.data?.cards)) {
+            setRemoteDeckCards(res.data.cards);
+          }
+        })
+        .catch(() => {
+          // 离线降级：纯本地统计依然可用
+        }),
+    ];
+
+    if (isAuthenticated) {
+      tasks.push(
+        getMyBookmarks({ page: 1, page_size: 100 })
+          .then((res) => {
+            setCloudBookmarks(Array.isArray(res?.data) ? res.data : []);
+            setCloudError(null);
+          })
+          .catch(() => {
+            setCloudError('云端书签同步暂不可用，已优先展示本地收藏资产');
+          })
+          .finally(() => {
+            setCloudLoading(false);
+          }),
+      );
+    }
+
+    await Promise.allSettled(tasks);
+    setIsSyncing(false);
+  }, [isAuthenticated]);
+
+  useEffect(() => {
+    void fetchRemoteEnrichments();
+  }, [fetchRemoteEnrichments]);
+
+  // 聚合全站第二大脑快照（同步瞬时产出）
+  const snapshot = useMemo(() => {
+    // localVersion 作为显式依赖驱动本地存储变更重算
+    void localVersion;
+    return aggregateWorkspaceSnapshot({
+      learningPaths,
+      roadmapTracks,
+      remoteDeckCards,
+      cloudBookmarks,
+    });
+  }, [localVersion, learningPaths, roadmapTracks, remoteDeckCards, cloudBookmarks]);
+
+  // Tab 1 检索结果
+  const filteredNotes = useMemo(
+    () => searchWorkspaceNotes(snapshot.notes, noteQuery, noteKindFilter),
+    [snapshot.notes, noteQuery, noteKindFilter],
+  );
+
+  // Tab 2 精读检索过滤
+  const normalizedReadingQuery = readingQuery.trim().toLowerCase();
+  const filteredCloudBookmarks = useMemo(() => {
+    if (readingFilter !== 'all' && readingFilter !== 'cloud') return [];
+    if (!normalizedReadingQuery) return snapshot.reading.cloudBookmarks;
+    return snapshot.reading.cloudBookmarks.filter((b) =>
+      `${b.title} ${b.summary || ''} ${b.target_type}`.toLowerCase().includes(normalizedReadingQuery),
+    );
+  }, [snapshot.reading.cloudBookmarks, readingFilter, normalizedReadingQuery]);
+
+  const filteredStarredItems = useMemo(() => {
+    if (readingFilter !== 'all' && readingFilter !== 'starred') return [];
+    if (!normalizedReadingQuery) return snapshot.reading.starredItems;
+    return snapshot.reading.starredItems.filter((item) =>
+      `${item.title} ${item.summary || ''} ${item.source || ''} ${item.categoryLabel || ''}`
+        .toLowerCase()
+        .includes(normalizedReadingQuery),
+    );
+  }, [snapshot.reading.starredItems, readingFilter, normalizedReadingQuery]);
+
+  const filteredVaultItems = useMemo(() => {
+    if (readingFilter !== 'all' && readingFilter !== 'vault') return [];
+    if (!normalizedReadingQuery) return snapshot.reading.vaultItems;
+    return snapshot.reading.vaultItems.filter((item) =>
+      `${item.title} ${item.summary || ''} ${item.category || ''} ${item.seriesTitle || ''}`
+        .toLowerCase()
+        .includes(normalizedReadingQuery),
+    );
+  }, [snapshot.reading.vaultItems, readingFilter, normalizedReadingQuery]);
+
+  // Tab 3 派生 Prompt 过滤
+  const filteredForks = useMemo(() => {
+    const q = promptQuery.trim().toLowerCase();
+    if (!q) return snapshot.promptForks;
+    return snapshot.promptForks.filter((f) =>
+      `${f.title} ${f.sourceTitle} ${f.sourceCategory} ${f.note || ''} ${f.content}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [snapshot.promptForks, promptQuery]);
+
+  // Obsidian 导出 Markdown 预览（仅当打开预览或导出时生成）
+  const obsidianPreviewMd = useMemo(() => {
+    if (!showMarkdownPreview) return '';
+    return buildObsidianKnowledgeBundleMarkdown(snapshot);
+  }, [showMarkdownPreview, snapshot]);
+
+  // 动作：快速记录一条全局灵感闪念
+  const handleQuickCapture = useCallback(
+    (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      const content = memoDraft.trim();
+      if (!content) {
+        showToast('请输入灵感闪念内容后再保存', 'info');
+        return;
+      }
+      const extraTags = memoTagInput
+        .split(/[,，\s]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const { created } = addWorkspaceMemo({ content, tags: extraTags });
+      if (created) {
+        setMemoDraft('');
+        setMemoTagInput('');
+        bumpLocal();
+        showToast('已记入全站研究笔记总库', 'success');
+      }
+    },
+    [memoDraft, memoTagInput, bumpLocal, showToast],
+  );
+
+  // 动作：编辑笔记/闪念
+  const handleStartEditNote = useCallback((entry: WorkspaceNoteEntry) => {
+    setEditingNoteKey(`${entry.docKey}:${entry.id}`);
+    setEditingNoteText(entry.content);
+    setConfirmDeleteNoteKey(null);
+  }, []);
+
+  const handleSaveEditNote = useCallback(
+    (entry: WorkspaceNoteEntry) => {
+      if (!editingNoteText.trim()) {
+        showToast('笔记内容不能为空', 'info');
+        return;
+      }
+      updateWorkspaceNoteEntry(entry, editingNoteText);
+      setEditingNoteKey(null);
+      setEditingNoteText('');
+      bumpLocal();
+      showToast('已更新研究笔记', 'success');
+    },
+    [editingNoteText, bumpLocal, showToast],
+  );
+
+  const handleDeleteNote = useCallback(
+    (entry: WorkspaceNoteEntry) => {
+      deleteWorkspaceNoteEntry(entry);
+      setConfirmDeleteNoteKey(null);
+      bumpLocal();
+      showToast('已删除该条笔记', 'info');
+    },
+    [bumpLocal, showToast],
+  );
+
+  const handleTogglePinMemo = useCallback(
+    (memoId: string) => {
+      togglePinWorkspaceMemo(memoId);
+      bumpLocal();
+    },
+    [bumpLocal],
+  );
+
+  const handleCopySingleNote = useCallback(
+    async (entry: WorkspaceNoteEntry) => {
+      const lines: string[] = [];
+      if (entry.quote) {
+        lines.push(`> ${entry.quote}`);
+      }
+      if (entry.content) {
+        lines.push(entry.content);
+      }
+      if (entry.docUrl) {
+        lines.push(`来源：[${entry.docTitle}](https://blog.qianxi7988.me${entry.docUrl})`);
+      }
+      const ok = await copyToClipboard(lines.join('\n\n'));
+      showToast(ok ? '已复制 Markdown 片段' : '复制失败，请手动选中复制', ok ? 'success' : 'error');
+    },
+    [showToast],
+  );
+
+  // 动作：取消云端书签 / 取消 AIHot 星标
+  const handleRemoveCloudBookmark = useCallback(
+    async (bm: BookmarkItem) => {
+      setRemovingBookmarkId(bm.id);
+      try {
+        await toggleBookmark(bm.target_type, bm.target_id);
+        setCloudBookmarks((prev) => prev.filter((item) => item.id !== bm.id));
+        showToast('已取消云端书签收藏', 'info');
+      } catch {
+        showToast('取消收藏失败，请稍后重试', 'error');
+      } finally {
+        setRemovingBookmarkId(null);
+      }
+    },
+    [showToast],
+  );
+
+  const handleRemoveStarred = useCallback(
+    (key: string) => {
+      removeStarredItem(key);
+      bumpLocal();
+      showToast('已移出 AIHot 稍后精读', 'info');
+    },
+    [bumpLocal, showToast],
+  );
+
+  // 动作：派生 Prompt 操作
+  const handleCopyFork = useCallback(
+    async (fork: PromptFork) => {
+      const ok = await copyToClipboard(fork.content);
+      if (ok) {
+        setCopiedForkId(fork.id);
+        window.setTimeout(() => setCopiedForkId((cur) => (cur === fork.id ? null : cur)), 1600);
+        showToast('已复制派生 Prompt 内容', 'success');
+      } else {
+        showToast('复制失败，请手动选中复制', 'error');
+      }
+    },
+    [showToast],
+  );
+
+  const handleDeleteFork = useCallback(
+    (forkId: string) => {
+      removeWorkspacePromptFork(forkId);
+      setConfirmDeleteForkId(null);
+      bumpLocal();
+      showToast('已删除该派生 Prompt', 'info');
+    },
+    [bumpLocal, showToast],
+  );
+
+  const handleExportForksJson = useCallback(() => {
+    const json = exportPromptForksJson(snapshot.promptForks);
+    const today = new Date().toISOString().slice(0, 10);
+    triggerTextFileDownload(
+      `devlog-prompt-forks-${today}.json`,
+      json,
+      'application/json;charset=utf-8',
+    );
+    showToast('已导出派生 Prompt JSON 备份', 'success');
+  }, [snapshot.promptForks, showToast]);
+
+  // 动作：Obsidian 整库导出 & 全量 JSON 导入导出
+  const handleDownloadObsidian = useCallback(() => {
+    const ok = downloadObsidianKnowledgeBundle(snapshot);
+    showToast(
+      ok ? '已下载 Obsidian / Logseq 整库知识包 (.md)' : '导出失败，当前浏览器受限',
+      ok ? 'success' : 'error',
+    );
+  }, [snapshot, showToast]);
+
+  const handleCopyObsidianMarkdown = useCallback(async () => {
+    const md = buildObsidianKnowledgeBundleMarkdown(snapshot);
+    const ok = await copyToClipboard(md);
+    showToast(
+      ok ? '已复制整库 Obsidian Markdown 到剪贴板' : '复制失败，请使用下载按钮',
+      ok ? 'success' : 'error',
+    );
+  }, [snapshot, showToast]);
+
+  const handleDownloadJsonBackup = useCallback(() => {
+    const ok = downloadWorkspaceBackupJson();
+    showToast(
+      ok ? '已下载完整个人知识档案 (.json)' : '导出失败，请检查浏览器权限',
+      ok ? 'success' : 'error',
+    );
+  }, [showToast]);
+
+  const handleImportJsonFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = importWorkspaceBackupJson(text, importMode);
+        setImportResult(res);
+        if (res.ok) {
+          bumpLocal();
+          showToast(
+            importMode === 'merge' ? '档案已无损合并到本机工作台' : '档案已覆盖导入本机工作台',
+            'success',
+          );
+        } else {
+          showToast(res.error || '导入失败', 'error');
+        }
+      } catch {
+        setImportResult({ ok: false, error: '读取备份文件失败，请确认文件未损坏' });
+        showToast('读取备份文件失败', 'error');
+      }
+    },
+    [importMode, bumpLocal, showToast],
+  );
+
+  const { srs, learning, reading } = snapshot;
+  const nextRec = learning.nextRecommendation;
+
+  const tabsConfig: Array<{
+    id: WorkspaceTab;
+    label: string;
+    shortLabel: string;
+    count?: number;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
+    {
+      id: 'notes',
+      label: '全站研究笔记总库',
+      shortLabel: '笔记总库',
+      count: snapshot.notes.length,
+      icon: BookOpen,
+    },
+    {
+      id: 'reading',
+      label: '稍后精读与云端书签',
+      shortLabel: '精读/书签',
+      count: reading.totalSavedCount,
+      icon: Star,
+    },
+    {
+      id: 'prompts',
+      label: '我的派生 Prompt 仓',
+      shortLabel: '派生 Prompt',
+      count: snapshot.promptForks.length,
+      icon: GitFork,
+    },
+    {
+      id: 'export',
+      label: '知识库导出与备份',
+      shortLabel: '导出/备份',
+      icon: FileDown,
+    },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50/70 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 overflow-x-hidden pb-24 md:pb-16">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
+        {/* 顶部标题与状态条 */}
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/60">
+              <Brain className="w-3.5 h-3.5" />
+              <span>Personal Second Brain · Local-First</span>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              个人 AI 研究工作台
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+              将散落在文章、AI 热点、56 讲专栏、6 大路线图、SM-2 闪卡与 Prompt 实验室里的研究资产收束为一站式个人第二大脑。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {isAuthenticated ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60">
+                <Cloud className="w-3.5 h-3.5" />
+                <span>{user?.display_name || user?.username} · 云端书签已联动</span>
+              </span>
+            ) : (
+              <Link
+                to="/login"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors"
+              >
+                <CloudOff className="w-3.5 h-3.5 text-slate-400" />
+                <span>本地模式 · 登录同步云端书签</span>
+              </Link>
+            )}
+
+            <button
+              type="button"
+              onClick={() => dispatchOpenOfflineVault({ tab: 'vault' })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+            >
+              <HardDrive className="w-3.5 h-3.5 text-sky-500" />
+              <span>离线仓 {reading.vaultStats.count} 篇</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                bumpLocal();
+                void fetchRemoteEnrichments();
+              }}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-60"
+              aria-label="刷新工作台数据"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>刷新</span>
+            </button>
+          </div>
+        </header>
+
+        {/* 顶部「🎯 今日科研焦点舱」 */}
+        <section
+          aria-label="今日科研焦点舱"
+          className="grid grid-cols-1 lg:grid-cols-3 gap-4"
+        >
+          {/* 焦点卡 1：SM-2 主动回忆闪卡 */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                  <Flame className="w-4 h-4" />
+                  SM-2 今日待复习
+                </span>
+                <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/50 tabular-nums">
+                  连续 {srs.streakDays} 天
+                </span>
+              </div>
+
+              <div className="flex items-baseline gap-3">
+                <span className="text-4xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
+                  {srs.dueCount}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  张待复习 · 今日已刷 {srs.reviewedToday} 次
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
+                  <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                    {srs.totalCards}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">总卡数</div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
+                  <div className="text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {srs.masteredCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">已掌握</div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
+                  <div className="text-sm font-semibold tabular-nums text-violet-600 dark:text-violet-400">
+                    {srs.customCardsCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">自建卡</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+              <Link
+                to="/deck"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-slate-900 text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 transition-colors"
+              >
+                <Layers className="w-4 h-4" />
+                <span>{srs.dueCount > 0 ? '开始今日闪卡复习' : '进入知识闪卡仓'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+            </div>
+          </div>
+
+          {/* 焦点卡 2：下一节待攻坚课程/路线图章节 */}
+          <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                  <Target className="w-4 h-4" />
+                  🎯 下一节待攻坚
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  专栏 {learning.completedLessons}/{learning.totalLessons} ({learning.curriculumPercent}%)
+                </span>
+              </div>
+
+              <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-violet-500 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(0, learning.curriculumPercent))}%` }}
+                />
+              </div>
+
+              <div className="rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/60 p-3 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                  <span className="truncate">{nextRec.trackTitle}</span>
+                  <span className="shrink-0 px-1.5 py-0.5 rounded bg-indigo-100/80 dark:bg-indigo-900/60">
+                    {nextRec.stageOrLessonLabel}
+                  </span>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2 leading-snug">
+                  {nextRec.title}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-1">
+                  {nextRec.reason}
+                  {nextRec.estimatedMinutes ? ` · 约 ${nextRec.estimatedMinutes} 分钟` : ''}
+                </p>
+              </div>
+            </div>
+
+            <div className="pt-4 mt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-2">
+              <Link
+                to={nextRec.url}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+              >
+                <Compass className="w-4 h-4" />
+                <span>继续攻坚</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to="/roadmaps"
+                className="px-3 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors shrink-0"
+              >
+                路线图
+              </Link>
+            </div>
+          </div>
+
+          {/* 焦点卡 3：快速记录全局科研灵感闪念（Quick Capture Memo） */}
+          <form
+            onSubmit={handleQuickCapture}
+            className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm"
+          >
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  <Lightbulb className="w-4 h-4" />
+                  灵感闪念速记
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500">
+                  Ctrl + Enter 保存
+                </span>
+              </div>
+
+              <textarea
+                value={memoDraft}
+                onChange={(e) => setMemoDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleQuickCapture();
+                  }
+                }}
+                rows={3}
+                maxLength={4000}
+                placeholder="记下一条论文洞察、公式推导灵感或工程复现想法…（支持 #GRPO #KV缓存 自动打标）"
+                className="w-full rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 resize-none"
+              />
+
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Tag className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={memoTagInput}
+                    onChange={(e) => setMemoTagInput(e.target.value)}
+                    placeholder="可选标签（空格或逗号分隔）"
+                    className="w-full rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 pl-8 pr-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white transition-colors shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>记入脑库</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="pt-3 mt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <span>已沉淀 {snapshot.memosCount} 条闪念 · {snapshot.notedDocsCount} 篇文献批注</span>
+              <button
+                type="button"
+                onClick={() => handleSelectTab('export')}
+                className="text-indigo-600 dark:text-indigo-400 hover:underline font-medium"
+              >
+                导出 Obsidian →
+              </button>
+            </div>
+          </form>
+        </section>
+
+        {/* 四大工作区页签导航 */}
+        <nav
+          aria-label="研究工作区页签"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200 dark:border-slate-800 scrollbar-none"
+        >
+          {tabsConfig.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => handleSelectTab(tab.id)}
+                className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${
+                  active
+                    ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900/90'
+                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-900/40'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline">{tab.label}</span>
+                <span className="sm:hidden">{tab.shortLabel}</span>
+                {typeof tab.count === 'number' && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
+                      active
+                        ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                        : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* ================================================================ */}
+        {/* Tab 1: 📓 全站研究笔记总库                                         */}
+        {/* ================================================================ */}
+        {activeTab === 'notes' && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-0 max-w-xl">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={noteQuery}
+                  onChange={(e) => setNoteQuery(e.target.value)}
+                  placeholder="全文检索所有随文批注、划词金句、章节标题与灵感闪念（支持空格多词）…"
+                  className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 pl-9 pr-9 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+                {noteQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setNoteQuery('')}
+                    aria-label="清空搜索词"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: `全部 (${snapshot.notes.length})` },
+                    { id: 'note', label: `批注 (${snapshot.readerNotesCount})` },
+                    { id: 'quote', label: `金句 (${snapshot.quotesCount})` },
+                    { id: 'memo', label: `闪念 (${snapshot.memosCount})` },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setNoteKindFilter(pill.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      noteKindFilter === pill.id
+                        ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {filteredNotes.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-dashed border-slate-300 dark:border-slate-800 p-10 text-center space-y-3">
+                <BookOpen className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600" />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                    {snapshot.notes.length === 0
+                      ? '你的第二大脑笔记总库还是空的'
+                      : '没有匹配当前筛选条件的笔记'}
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {snapshot.notes.length === 0
+                      ? '可在上方「灵感闪念速记」直接写一条，或在阅读文章/AI 热点时划词摘录并记录推导批注。'
+                      : '试试更换关键词或切换回「全部」类型。'}
+                  </p>
+                </div>
+                {snapshot.notes.length === 0 && (
+                  <div className="flex items-center justify-center gap-2 pt-2">
+                    <Link
+                      to="/articles"
+                      className="px-3.5 py-2 rounded-xl text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-500"
+                    >
+                      去精读原创文章
+                    </Link>
+                    <Link
+                      to="/hotspots"
+                      className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                    >
+                      去探索 AI 热点
+                    </Link>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredNotes.map((entry) => {
+                  const uniqueKey = `${entry.docKey}:${entry.id}`;
+                  const isEditing = editingNoteKey === uniqueKey;
+                  const isConfirmingDelete = confirmDeleteNoteKey === uniqueKey;
+
+                  return (
+                    <article
+                      key={uniqueKey}
+                      className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-3 shadow-sm hover:border-indigo-300/80 dark:hover:border-indigo-800/80 transition-colors"
+                    >
+                      <div className="space-y-2.5 min-w-0">
+                        {/* 元信息头 */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                            {entry.kind === 'memo' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+                                <Lightbulb className="w-3 h-3" />
+                                灵感闪念
+                              </span>
+                            ) : entry.kind === 'quote' ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+                                <Quote className="w-3 h-3" />
+                                划词金句
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/60">
+                                <FileText className="w-3 h-3" />
+                                随文批注
+                              </span>
+                            )}
+
+                            {entry.pinned && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300">
+                                <Pin className="w-3 h-3" />
+                                置顶
+                              </span>
+                            )}
+
+                            {entry.docUrl ? (
+                              <Link
+                                to={entry.docUrl}
+                                className="text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-indigo-600 dark:hover:text-indigo-400 truncate max-w-[240px]"
+                                title={entry.docTitle}
+                              >
+                                {entry.docTitle}
+                              </Link>
+                            ) : (
+                              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {entry.docTitle}
+                              </span>
+                            )}
+                          </div>
+
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500 shrink-0">
+                            {formatShortTime(entry.updatedAt || entry.createdAt)}
+                          </span>
+                        </div>
+
+                        {entry.heading && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            章节：{entry.heading}
+                          </div>
+                        )}
+
+                        {/* 划词金句展示 */}
+                        {entry.quote && (
+                          <blockquote className="pl-3 py-1.5 border-l-2 border-amber-400 dark:border-amber-500/80 bg-amber-50/40 dark:bg-amber-950/20 rounded-r-lg text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
+                            {entry.quote}
+                          </blockquote>
+                        )}
+
+                        {/* 正文或原地编辑框 */}
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <textarea
+                              value={editingNoteText}
+                              onChange={(e) => setEditingNoteText(e.target.value)}
+                              rows={3}
+                              className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-indigo-300 dark:border-indigo-700 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                            />
+                            <div className="flex items-center justify-end gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteKey(null)}
+                                className="px-2.5 py-1 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveEditNote(entry)}
+                                className="px-3 py-1 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-500"
+                              >
+                                保存修改
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          entry.content && (
+                            <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+                              {entry.content}
+                            </p>
+                          )
+                        )}
+
+                        {/* 标签 */}
+                        {entry.tags.length > 0 && (
+                          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                            {entry.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 底部操作栏 */}
+                      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1">
+                          {entry.docUrl && (
+                            <Link
+                              to={entry.docUrl}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 transition-colors"
+                            >
+                              <span>跳回原文</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </Link>
+                          )}
+                          {entry.source === 'memo' && (
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePinMemo(entry.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            >
+                              <Pin className="w-3 h-3" />
+                              <span>{entry.pinned ? '取消置顶' : '置顶'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopySingleNote(entry)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            title="复制为 Markdown"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditNote(entry)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                            title="编辑笔记"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          {isConfirmingDelete ? (
+                            <div className="inline-flex items-center gap-1 pl-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteNote(entry)}
+                                className="px-2 py-1 rounded-md text-[11px] font-medium bg-rose-600 text-white hover:bg-rose-500"
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteNoteKey(null)}
+                                className="px-1.5 py-1 rounded-md text-[11px] text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteNoteKey(uniqueKey)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                              title="删除笔记"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* Tab 2: ⭐ 稍后精读与云端书签                                       */}
+        {/* ================================================================ */}
+        {activeTab === 'reading' && (
+          <section className="space-y-5">
+            {/* 筛选与搜索栏 */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-0 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={readingQuery}
+                  onChange={(e) => setReadingQuery(e.target.value)}
+                  placeholder="筛选云端书签、AIHot 星标快讯与离线阅读仓…"
+                  className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { id: 'all', label: `全部 (${reading.totalSavedCount})` },
+                    { id: 'cloud', label: `云端书签 (${reading.cloudBookmarks.length})` },
+                    { id: 'starred', label: `AIHot 星标 (${reading.starredItems.length})` },
+                    { id: 'vault', label: `离线阅读仓 (${reading.vaultStats.count})` },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setReadingFilter(item.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      readingFilter === item.id
+                        ? 'bg-slate-900 text-white dark:bg-indigo-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 离线飞行阅读仓摘要条 */}
+            <div className="rounded-2xl bg-gradient-to-r from-sky-50/90 via-indigo-50/70 to-white dark:from-sky-950/30 dark:via-indigo-950/25 dark:to-slate-900 border border-sky-200/70 dark:border-sky-900/60 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-sky-100 dark:bg-sky-900/60 text-sky-600 dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <HardDrive className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                    离线飞行阅读仓 · 已缓存 {reading.vaultStats.count} 篇（{reading.vaultFormattedSize}）
+                  </div>
+                  <div className="text-xs text-slate-600 dark:text-slate-400">
+                    原创文章 {reading.vaultStats.articleCount} 篇 · AI 热点/专栏 {reading.vaultStats.hotspotCount} 篇 · 断网/航班环境可直接打开阅读
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => dispatchOpenOfflineVault({ tab: 'vault' })}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors shrink-0"
+              >
+                管理离线阅读仓
+              </button>
+            </div>
+
+            {/* 云端书签合流区 */}
+            {(readingFilter === 'all' || readingFilter === 'cloud') && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-2">
+                    <Bookmark className="w-4 h-4 text-indigo-500" />
+                    <span>云端同步书签</span>
+                    {cloudLoading && (
+                      <span className="text-xs font-normal text-slate-400">同步中…</span>
+                    )}
+                  </h2>
+                  {isAuthenticated && (
+                    <Link
+                      to="/user-center"
+                      className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      前往个人中心 →
+                    </Link>
+                  )}
+                </div>
+
+                {!isAuthenticated ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs text-slate-600 dark:text-slate-400">
+                      当前为本地访客模式。登录后将自动并发拉取你在全站收藏的云端书签（文章 / 热点 / 提示词 / 论坛帖）并与本地精读清单合流。
+                    </div>
+                    <Link
+                      to="/login"
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-500 shrink-0 text-center"
+                    >
+                      登录同步
+                    </Link>
+                  </div>
+                ) : cloudError ? (
+                  <div className="rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 p-3 text-xs text-amber-800 dark:text-amber-300">
+                    {cloudError}
+                  </div>
+                ) : filteredCloudBookmarks.length === 0 ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    暂无匹配的云端书签，阅读任意文章、热点或提示词点击收藏即可自动同步至此。
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredCloudBookmarks.map((bm) => {
+                      const badge = BOOKMARK_TYPE_LABELS[bm.target_type] || BOOKMARK_TYPE_LABELS.article;
+                      return (
+                        <div
+                          key={`bm-${bm.id}`}
+                          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5"
+                        >
+                          <div className="space-y-1.5 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                              <span className="text-[11px] text-slate-400">
+                                {formatShortTime(bm.created_at)}
+                              </span>
+                            </div>
+                            <Link
+                              to={bm.link}
+                              className="block text-sm font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 line-clamp-2"
+                            >
+                              {bm.title}
+                            </Link>
+                            {bm.summary && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                                {bm.summary}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                            <Link
+                              to={bm.link}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                            >
+                              <span>直达正文</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </Link>
+                            <button
+                              type="button"
+                              disabled={removingBookmarkId === bm.id}
+                              onClick={() => void handleRemoveCloudBookmark(bm)}
+                              className="text-xs text-slate-400 hover:text-rose-500 transition-colors disabled:opacity-50"
+                            >
+                              取消收藏
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* AIHot 稍后精读星标列表 */}
+            {(readingFilter === 'all' || readingFilter === 'starred') && (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-2">
+                    <Star className="w-4 h-4 text-amber-500" />
+                    <span>AIHot 稍后精读星标</span>
+                  </h2>
+                  <Link
+                    to="/ai-daily"
+                    className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                  >
+                    前往 AI 动态雷达 →
+                  </Link>
+                </div>
+
+                {filteredStarredItems.length === 0 ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    暂无 AIHot 星标快讯，在 `/ai-daily` 点击星标即可收录至此稍后精读。
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredStarredItems.map((item) => (
+                      <div
+                        key={`star-${item.key}`}
+                        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="truncate">
+                              {item.categoryLabel ? `[${item.categoryLabel}] ` : ''}
+                              {item.source || 'AIHot 情报源'}
+                            </span>
+                            <span className="shrink-0">{formatShortTime(item.publishedAt)}</span>
+                          </div>
+                          <p className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2">
+                            {item.title}
+                          </p>
+                          {item.summary && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2">
+                              {item.summary}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                          {item.url ? (
+                            <a
+                              href={item.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400 hover:underline"
+                            >
+                              <span>打开原文</span>
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span className="text-xs text-slate-400">无外链</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveStarred(item.key)}
+                            className="text-xs text-slate-400 hover:text-rose-500 transition-colors"
+                          >
+                            移出星标
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* 离线飞行阅读仓已缓存条目 */}
+            {(readingFilter === 'all' || readingFilter === 'vault') && (
+              <div className="space-y-3">
+                <h2 className="text-sm font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-2">
+                  <HardDrive className="w-4 h-4 text-sky-500" />
+                  <span>离线阅读仓文档索引</span>
+                </h2>
+                {filteredVaultItems.length === 0 ? (
+                  <div className="rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-200 dark:border-slate-800 p-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                    离线阅读仓暂无缓存文档，点击上方「管理离线阅读仓」可一键离线整条教学专栏。
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {filteredVaultItems.map((item) => (
+                      <Link
+                        key={item.key}
+                        to={item.routePath}
+                        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-3.5 flex items-center justify-between gap-3 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                            <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-medium">
+                              {item.kind === 'article' ? '原创' : '热点'}
+                            </span>
+                            {item.seriesTitle && <span className="truncate">{item.seriesTitle}</span>}
+                            <span>· {formatBytes(item.sizeBytes)}</span>
+                          </div>
+                          <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                            {item.title}
+                          </p>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* Tab 3: 🍴 我的派生 Prompt 仓                                       */}
+        {/* ================================================================ */}
+        {activeTab === 'prompts' && (
+          <section className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="relative flex-1 min-w-0 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={promptQuery}
+                  onChange={(e) => setPromptQuery(e.target.value)}
+                  placeholder="检索派生 Prompt 标题、分类、备注或正文…"
+                  className="w-full rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                {snapshot.promptForks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleExportForksJson}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>导出 Forks JSON</span>
+                  </button>
+                )}
+                <Link
+                  to="/prompts"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-violet-600 text-white hover:bg-violet-500"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>前往提示词工作台</span>
+                </Link>
+              </div>
+            </div>
+
+            {filteredForks.length === 0 ? (
+              <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-dashed border-slate-300 dark:border-slate-800 p-10 text-center space-y-3">
+                <GitFork className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600" />
+                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                  {snapshot.promptForks.length === 0
+                    ? '尚未派生任何本地 Prompt 模板'
+                    : '未找到匹配的派生 Prompt'}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  在 `/prompts` 详情页修改模板并点击「Fork 保存到本地派生仓」后，将在此集中管理。
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredForks.map((fork) => {
+                  const vars = extractPromptVariables(fork.content);
+                  const expanded = expandedForkId === fork.id;
+                  const confirming = confirmDeleteForkId === fork.id;
+                  const copied = copiedForkId === fork.id;
+
+                  return (
+                    <article
+                      key={fork.id}
+                      className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-3 shadow-sm"
+                    >
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-violet-50 text-violet-700 border border-violet-200/70 dark:bg-violet-950/50 dark:text-violet-300 dark:border-violet-800/60">
+                                {fork.sourceCategory || 'Prompt'}
+                              </span>
+                              {vars.length > 0 && (
+                                <span className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {vars.length} 个变量槽
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-white break-words">
+                              {fork.title}
+                            </h3>
+                          </div>
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {formatShortTime(fork.updatedAt || fork.createdAt)}
+                          </span>
+                        </div>
+
+                        {fork.note && (
+                          <p className="text-xs text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/60 rounded-lg px-2.5 py-1.5">
+                            备注：{fork.note}
+                          </p>
+                        )}
+
+                        <pre
+                          className={`rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 p-3 text-xs text-slate-700 dark:text-slate-300 font-mono whitespace-pre-wrap break-words overflow-hidden ${
+                            expanded ? '' : 'max-h-32'
+                          }`}
+                        >
+                          {fork.content}
+                        </pre>
+
+                        {fork.content.length > 180 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedForkId(expanded ? null : fork.id)}
+                            className="text-xs text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {expanded ? '收起正文' : '展开完整模板'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
+                        <Link
+                          to={`/prompts/${fork.sourcePromptId}`}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline truncate max-w-[180px]"
+                          title={`原模板：${fork.sourceTitle}`}
+                        >
+                          <span className="truncate">原模板：{fork.sourceTitle}</span>
+                        </Link>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyFork(fork)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
+                          >
+                            {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copied ? '已复制' : '复制'}</span>
+                          </button>
+                          {confirming ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteFork(fork.id)}
+                                className="px-2 py-1 rounded-md text-[11px] font-medium bg-rose-600 text-white hover:bg-rose-500"
+                              >
+                                确认
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteForkId(null)}
+                                className="px-1.5 py-1 rounded-md text-[11px] text-slate-500"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteForkId(fork.id)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              title="删除派生 Prompt"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ================================================================ */}
+        {/* Tab 4: 💾 知识库导出与备份                                         */}
+        {/* ================================================================ */}
+        {activeTab === 'export' && (
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* 卡 1：Obsidian / Logseq 整库 Markdown 知识包导出 */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-violet-100 dark:bg-violet-950/70 text-violet-600 dark:text-violet-300 flex items-center justify-center shrink-0">
+                  <FileDown className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    Obsidian / Logseq 整库知识包 (.md)
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    一键将全站所有随文研究笔记、划词金句（标准 <code className="px-1 rounded bg-slate-100 dark:bg-slate-800">&gt; [!quote]</code> Callout）、灵感闪念、派生 Prompt 与精读清单合并为带 YAML Frontmatter 的结构化 Markdown 文件。
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 border border-slate-100 dark:border-slate-800">
+                  <div className="text-base font-bold tabular-nums">{snapshot.readerNotesCount + snapshot.quotesCount}</div>
+                  <div className="text-[11px] text-slate-500">随文笔记/金句</div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 border border-slate-100 dark:border-slate-800">
+                  <div className="text-base font-bold tabular-nums">{snapshot.memosCount}</div>
+                  <div className="text-[11px] text-slate-500">灵感闪念</div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 border border-slate-100 dark:border-slate-800">
+                  <div className="text-base font-bold tabular-nums">{snapshot.promptForks.length}</div>
+                  <div className="text-[11px] text-slate-500">派生 Prompt</div>
+                </div>
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-2.5 border border-slate-100 dark:border-slate-800">
+                  <div className="text-base font-bold tabular-nums">{reading.totalSavedCount}</div>
+                  <div className="text-[11px] text-slate-500">精读/离线</div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadObsidian}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-violet-600 hover:bg-violet-500 text-white transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>一键下载 Obsidian .md</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyObsidianMarkdown()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                >
+                  <Copy className="w-4 h-4" />
+                  <span>复制 Markdown</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMarkdownPreview((v) => !v)}
+                  className="px-3 py-2.5 rounded-xl text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                >
+                  {showMarkdownPreview ? '隐藏预览' : '预览导出结构'}
+                </button>
+              </div>
+
+              {showMarkdownPreview && (
+                <pre className="rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 text-xs font-mono text-slate-700 dark:text-slate-300 max-h-64 overflow-auto whitespace-pre-wrap break-words">
+                  {obsidianPreviewMd}
+                </pre>
+              )}
+            </div>
+
+            {/* 卡 2：完整 JSON 档案导出与跨设备导入 */}
+            <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/70 text-indigo-600 dark:text-indigo-300 flex items-center justify-center shrink-0">
+                  <FileJson className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    跨设备完整 JSON 档案备份与导入
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    完整覆盖 56 讲打卡、路线图进度、全站随文笔记、灵感闪念、SM-2 闪卡与自建卡、派生 Prompt 及星标清单；完全向后兼容「极客知识护照」JSON 格式，绝不触碰任何登录令牌。
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadJsonBackup}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white transition-colors"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>导出完整 JSON 备份</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-sm font-medium bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:border-indigo-500 transition-colors"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>选择 JSON 文件导入</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportJsonFile(e)}
+                  className="hidden"
+                />
+              </div>
+
+              {/* 导入策略选择 */}
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-500 dark:text-slate-400">导入模式：</span>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('merge')}
+                  className={`px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    importMode === 'merge'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                  }`}
+                >
+                  无损合并（推荐）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportMode('replace')}
+                  className={`px-2.5 py-1 rounded-lg font-medium border transition-colors ${
+                    importMode === 'replace'
+                      ? 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700'
+                      : 'border-slate-200 dark:border-slate-800 text-slate-500'
+                  }`}
+                >
+                  覆盖本机
+                </button>
+              </div>
+
+              {importResult && (
+                <div
+                  className={`rounded-xl p-3 text-xs border ${
+                    importResult.ok
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-50/80 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
+                  }`}
+                >
+                  {importResult.ok ? (
+                    <div className="space-y-1">
+                      <div className="font-semibold inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>导入成功</span>
+                      </div>
+                      <p>
+                        专栏打卡 {importResult.stats?.lessons ?? 0} 讲 · 随文笔记 {importResult.stats?.notes ?? 0} 条 · 派生 Prompt {importResult.stats?.promptForks ?? 0} 个 · 星标 {importResult.stats?.starredItems ?? 0} 条
+                        {importResult.workspaceStats
+                          ? ` · 灵感闪念 ${importResult.workspaceStats.memos} 条 · 闪卡进度 ${importResult.workspaceStats.srsTracked} 张`
+                          : ''}
+                      </p>
+                    </div>
+                  ) : (
+                    <span>导入失败：{importResult.error}</span>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+                <Link to="/deck" className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline">
+                  去 /deck 导出 Anki .tsv →
+                </Link>
+                <Link to="/roadmaps" className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline">
+                  去 /roadmaps 导出学习课表 .ics →
+                </Link>
+                <Link to="/archives" className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline">
+                  查看归档与极客护照 →
+                </Link>
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default ResearchWorkspace;
