@@ -107,6 +107,14 @@ const ForumManager: React.FC = () => {
   const { showToast } = useToast();
   const { confirm, confirmDialog } = useConfirm();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '论坛管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const initialTab = (searchParams.get('tab') as GovernanceTab) || 'reports';
   const [activeTab, setActiveTab] = useState<GovernanceTab>(
     ['reports', 'threads', 'categories'].includes(initialTab) ? initialTab : 'reports'

@@ -163,6 +163,14 @@ const KNOWN_KEYS = new Set([
 const Settings: React.FC = () => {
   const { showToast } = useToast();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '站点设置 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [rawSettings, setRawSettings] = useState<SiteSetting[]>([]);
   const [initialValues, setInitialValues] = useState<Record<string, string>>({});
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});

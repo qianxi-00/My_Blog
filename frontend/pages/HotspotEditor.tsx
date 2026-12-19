@@ -55,6 +55,14 @@ const HotspotEditor: React.FC = () => {
   const { theme } = useTheme();
   const hotspotId = Number(id);
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '热点编辑 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);

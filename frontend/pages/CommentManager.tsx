@@ -151,6 +151,14 @@ const CommentManager: React.FC = () => {
   const { showToast } = useToast();
   const { confirm, confirmDialog } = useConfirm();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '评论管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [activeTab, setActiveTab] = useState<TabType>('reported');
   const [stats, setStats] = useState<CommentAdminStats | null>(null);
   const [comments, setComments] = useState<Comment[]>([]);

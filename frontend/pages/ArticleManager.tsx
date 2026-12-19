@@ -92,6 +92,14 @@ const ArticleManager: React.FC = () => {
   const { confirm, confirmDialog } = useConfirm();
   const { showToast } = useToast();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '文章管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [articles, setArticles] = useState<ArticleListItem[]>([]);
   const [stats, setStats] = useState<ArticleAdminStats | null>(null);
   const [loading, setLoading] = useState(true);
