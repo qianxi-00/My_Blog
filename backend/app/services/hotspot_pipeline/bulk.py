@@ -16,6 +16,7 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from .graph import _extract_json, _llm, _log, ainvoke_llm_guarded, RUN_CTX
+from .lock_and_queue import is_strict_reference_url, sanitize_reference_url_strict
 from .paper_tools import clean_figure_caption, extract_paper_links, fetch_paper
 from .planner import (
     BLUEPRINT_GUIDES,
@@ -201,7 +202,7 @@ def _fetch_web_article(url: str) -> str:
     import html as _html
     import httpx
 
-    if not url or not url.startswith(("http://", "https://")):
+    if not url or not is_strict_reference_url(url, allow_internal=False):
         return ""
     try:
         r = httpx.get(
@@ -573,7 +574,15 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
         if syllabus.get("search_queries"):
             plan["_search_queries"] = list(syllabus["search_queries"])
         if syllabus.get("related_refs"):
-            plan["related_refs"] = list(syllabus["related_refs"])
+            plan["related_refs"] = [
+                ref
+                for ref in syllabus["related_refs"]
+                if isinstance(ref, dict)
+                and (
+                    not (ref.get("url") or ref.get("path"))
+                    or is_strict_reference_url(str(ref.get("url") or ref.get("path") or ""))
+                )
+            ]
 
     # 合并 related_ids（syllabus + planner 输出）
     merged_rel_ids: list[int] = []
@@ -626,8 +635,8 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
 
     plan["_paper_material"] = material
     plan["_paper_arxiv_id"] = aid
-    if topic_url and not aid and is_valid_reference_url(topic_url):
-        plan["_anchor_url"] = topic_url
+    if topic_url and not aid and is_strict_reference_url(topic_url):
+        plan["_anchor_url"] = sanitize_reference_url_strict(topic_url)
         plan["_anchor_name"] = title[:80]
     plan["_bulk"] = True
     plan["content_tier"] = "curriculum" if is_curriculum else ("tool" if source in ("aihot", "github_radar") else "paper")

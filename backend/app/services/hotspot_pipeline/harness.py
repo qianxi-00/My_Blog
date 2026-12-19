@@ -71,6 +71,20 @@ from .writer import (
     select_surgical_targets,
     write_sections,
 )
+from .lock_and_queue import (
+    DEFAULT_LOCK_PATH,
+    LOCK_STALE_SECONDS,
+    escape_reference_title_brackets,
+    format_artifact_contract_telemetry,
+    inspect_pipeline_lock,
+    is_strict_reference_url,
+    release_pipeline_lock,
+    sanitize_reference_entries,
+    sanitize_reference_markdown,
+    sanitize_reference_url_strict,
+    try_acquire_pipeline_lock,
+    validate_published_artifact_contract,
+)
 from .paper_tools import extract_paper_links, fetch_paper, search_papers
 
 
@@ -665,14 +679,25 @@ async def assemble_node(state: dict) -> dict:
 
     # 确定性后处理（10ms、零 LLM 成本）：表编号连续化 + Mermaid 中文节点自动加引号 + 清理悬空引导句与残留占位
     draft = postprocess_draft(draft)
+    # Wave 19：参考资料 4 层纵深消毒（全协议白名单 + 占位域/假 ID 拦截 + 嵌套方括号安全转义）
+    draft = sanitize_reference_markdown(draft)
+    artifact_report = validate_published_artifact_contract(
+        draft,
+        plan=plan,
+        topic=RUN_CTX.get("bulk_topic"),
+    )
+    _log(artifact_report["summary"])
 
     _heads = [str((s or {}).get("heading") or "") for s in (plan.get("sections") or [])]
 
     return {
         "draft_md": draft,
         "mermaid_errors": [],
-        "log": [f"汇总成稿: {len(results)} 节" + (f"，{figure_note}" if figure_note else ""),
-                "章节顺序: " + " / ".join(_heads)],
+        "log": [
+            f"汇总成稿: {len(results)} 节" + (f"，{figure_note}" if figure_note else ""),
+            "章节顺序: " + " / ".join(_heads),
+            artifact_report["summary"],
+        ],
     }
 
 
@@ -695,27 +720,31 @@ def _plan_sources(plan: dict, draft: str = "") -> list[dict]:
         return pid in body or plain in body
 
     if aid:
-        # 主锚永远列：它定义了本文主题，没引用也必须在来源里（审稿认它）
-        src.append({"name": f"主锚论文 {aid}", "url": f"https://arxiv.org/abs/{aid}"})
-    elif anchor_url and is_valid_reference_url(anchor_url):
-        src.append({"name": anchor_name or anchor_url, "url": anchor_url})
+        # 主锚永远列：它定义了本文主题，没引用也必须在来源里（审稿认它），但严禁假占位 arXiv ID
+        aid_url = f"https://arxiv.org/abs/{aid}"
+        if is_strict_reference_url(aid_url):
+            src.append({"name": f"主锚论文 {aid}", "url": aid_url})
+    elif anchor_url and is_strict_reference_url(anchor_url):
+        src.append({"name": anchor_name or anchor_url, "url": sanitize_reference_url_strict(anchor_url)})
     for s in (plan.get("support_papers") or [])[:4]:
         sid = str(s or "").strip()
         if not sid:
             continue
         if draft and not _cited(sid):
             continue  # 未引用就不列，保持来源与正文一致
-        src.append({"name": f"辅助论文 {sid}", "url": f"https://arxiv.org/abs/{sid}"})
+        sid_url = f"https://arxiv.org/abs/{sid}"
+        if is_strict_reference_url(sid_url):
+            src.append({"name": f"辅助论文 {sid}", "url": sid_url})
 
     # 四十二期：多方调研到的 GitHub / 官方文档 / 技术博客一并进参考资料。
     # 这类来源不做"引用才列"过滤——它们是"这篇还参考了哪些一手材料"，
     # 老图（#680 那批 8 条来源）也是全列；审稿只认"参考资料段逐条带 URL"。
     for s in plan.get("_research_sources") or []:
         url = str(s.get("url") or "").strip()
-        if not is_valid_reference_url(url) or any(x.get("url") == url for x in src):
+        if not is_strict_reference_url(url):
             continue
         src.append({"name": str(s.get("name") or url)[:120], "url": url})
-    return src
+    return sanitize_reference_entries(src, allow_internal=True, escape_brackets=False)
 
 
 _SVG_DIAGRAM_KINDS = ("diagram_flow", "diagram_example", "diagram_compare")
@@ -1185,7 +1214,16 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
     issues.extend(detect_title_issues(str(fm.get("title") or ""), max_chars=28))
     issues.extend(detect_slop_issues(body))
     issues.extend(detect_truncation_issues(body))
-    issues.extend(detect_reference_issues(draft_md))
+    ref_issues = detect_reference_issues(draft_md)
+    issues.extend(ref_issues)
+    artifact_report = validate_published_artifact_contract(
+        draft_md,
+        plan=plan,
+        topic=RUN_CTX.get("bulk_topic"),
+    )
+    if artifact_report["invalid_references"] and not any("无效链接" in x or "占位" in x for x in ref_issues):
+        bad_preview = ", ".join(artifact_report["invalid_references"][:3])
+        issues.append(f"参考资料存在违规/占位链接（{bad_preview}），仅允许真实公网 HTTP(S) 或站内路径")
     return issues
 
 
@@ -1219,6 +1257,8 @@ async def _polish_loop(
     plan.setdefault("slug", slug0)
     plan["_polish"] = True
 
+    sources = sanitize_reference_entries(sources, allow_internal=True, escape_brackets=False)
+
     # 1) 站内关联好文 + 缺口调研补料（如来源不足 4 条或指令要求补数据）
     await _prefetch_related_blog_refs(plan)
     extra_research_block = ""
@@ -1231,7 +1271,11 @@ async def _polish_loop(
                 "max_research_calls": 4,
                 "research_hints": f"精修补料重点：{instruction[:160]}" if instruction else "",
             })  # type: ignore[arg-type]
-            new_srcs = [s for s in (r_out.get("sources") or []) if isinstance(s, dict) and s.get("url")]
+            new_srcs = sanitize_reference_entries(
+                [s for s in (r_out.get("sources") or []) if isinstance(s, dict) and s.get("url")],
+                allow_internal=True,
+                escape_brackets=False,
+            )
             if new_srcs:
                 sources = new_srcs
                 extra_research_block = _research_materials(sources)
@@ -1305,6 +1349,13 @@ async def _polish_loop(
         if extra_staged:
             _write_pending_manifest(slug0, extra_staged, suffix=f"polish-r{rnd}")
         candidate = postprocess_draft(candidate)
+        candidate = sanitize_reference_markdown(candidate)
+        polish_report = validate_published_artifact_contract(
+            candidate,
+            plan=plan,
+            topic=RUN_CTX.get("bulk_topic"),
+        )
+        _log(f"[polish-r{rnd}] {polish_report['summary']}")
 
         chk = await check_mermaid({
             "mode": "polish",
