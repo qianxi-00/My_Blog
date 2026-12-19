@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
+  Brain,
   Check,
   Copy,
   Download,
   Highlighter,
+  Layers,
   Pencil,
   Plus,
   Trash2,
@@ -21,6 +23,13 @@ import {
   ReaderNoteItem,
   updateDocNote,
 } from '../utils/readerNotes';
+import {
+  exportDeckToAnkiTsv,
+  FlashcardItem,
+  readCustomCards,
+  triggerTextFileDownload,
+  writeCustomCards,
+} from '../utils/srsScheduler';
 
 export interface ArticleNotebookDrawerProps {
   open: boolean;
@@ -38,7 +47,273 @@ export interface ArticleNotebookDrawerProps {
   onNotesChange: (next: ReaderNoteItem[]) => void;
 }
 
+export interface ReaderNoteFlashcardMeta {
+  docType: ReaderDocType;
+  docId: number;
+  title: string;
+  url: string;
+  category?: string | null;
+  tags?: string[];
+  summary?: string | null;
+}
+
+export interface ForgeFlashcardResult {
+  card: FlashcardItem;
+  cards: FlashcardItem[];
+  created: boolean;
+  updated: boolean;
+}
+
 type FilterTab = 'all' | 'quote' | 'note';
+
+/**
+ * 确定性笔记闪卡 ID（保证同一篇文章同一条笔记重复点击「转为复习闪卡」严格幂等）。
+ */
+export function buildReaderNoteFlashcardId(
+  docType: ReaderDocType,
+  docId: number,
+  noteId: string,
+): string {
+  return `custom:note:${docType}:${docId}:${noteId}`;
+}
+
+function inferReaderNoteDeckTrack(meta: ReaderNoteFlashcardMeta, note: ReaderNoteItem): string {
+  const corpus = [
+    meta.title,
+    meta.category || '',
+    ...(meta.tags || []),
+    note.heading || '',
+    note.content,
+    note.quote || '',
+  ]
+    .join(' ')
+    .toLowerCase();
+
+  if (/(具身|embodied|vla|机器人|robot|sim2real)/i.test(corpus)) return 'embodied-zero-to-vla';
+  if (/(rlhf|grpo|ppo|dpo|强化学习|\brl\b|reward|对齐|后训练)/i.test(corpus)) {
+    return 'rl-post-training';
+  }
+  if (/(agent|智能体|rag|mcp|tool\s*use|检索|workflow|多智能体)/i.test(corpus)) {
+    return 'agent-engineering';
+  }
+  if (/(多模态|multimodal|世界模型|world\s*model|vlm|dit|diffusion|视觉)/i.test(corpus)) {
+    return 'multimodal-world-models';
+  }
+  if (/(kv[\s-]?cache|flash[\s-]?attention|mla|gqa|moe|推理|量化|transformer|vllm|sglang|rope)/i.test(corpus)) {
+    return 'llm-arch-inference';
+  }
+  return 'custom';
+}
+
+function extractFirstSentence(raw: string, maxLen = 130): string {
+  const normalized = (raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+  const firstLine = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .find(Boolean);
+  if (!firstLine) return '';
+  const sentences = firstLine
+    .split(/(?<=[。！？!?])\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const picked = sentences[0] || firstLine;
+  return picked.length > maxLen ? `${picked.slice(0, maxLen - 1)}…` : picked;
+}
+
+/**
+ * 自动提取笔记首句 / 问题作为闪卡正面 front（兼容随文批注与纯高亮摘录）。
+ */
+export function extractNoteFrontQuestion(
+  note: ReaderNoteItem,
+  meta: Pick<ReaderNoteFlashcardMeta, 'title'>,
+): string {
+  const contentFirst = extractFirstSentence(note.content, 130);
+  if (contentFirst) {
+    if (/[?？]$/.test(contentFirst)) {
+      return contentFirst;
+    }
+    if (note.heading && note.heading.trim() && !contentFirst.includes(note.heading.trim())) {
+      return `【${note.heading.trim()}】${contentFirst}`;
+    }
+    return contentFirst;
+  }
+
+  const quoteFirst = extractFirstSentence(note.quote || '', 110);
+  if (quoteFirst) {
+    if (note.heading && note.heading.trim()) {
+      return `关于《${meta.title}》「${note.heading.trim()}」：如何理解「${quoteFirst}」？`;
+    }
+    return `关于《${meta.title}》：如何理解「${quoteFirst}」？`;
+  }
+
+  if (note.heading && note.heading.trim()) {
+    return `关于《${meta.title}》「${note.heading.trim()}」的核心结论是什么？`;
+  }
+  return `关于《${meta.title}》的核心原理与推导要点是什么？`;
+}
+
+/**
+ * 将单条页内研究笔记构造成与 `/deck` & `/workspace` 100% 兼容的 SM-2 FlashcardItem。
+ */
+export function buildFlashcardFromReaderNote(
+  meta: ReaderNoteFlashcardMeta,
+  note: ReaderNoteItem,
+  nowMs: number = Date.now(),
+): FlashcardItem {
+  const front = extractNoteFrontQuestion(note, meta);
+
+  const backParts: string[] = [];
+  if (note.quote && note.quote.trim()) {
+    backParts.push(`> ${note.quote.trim()}`);
+  }
+  if (note.content && note.content.trim()) {
+    backParts.push(note.content.trim());
+  }
+  const headingSuffix = note.heading?.trim() ? ` · ${note.heading.trim()}` : '';
+  const urlSuffix = meta.url?.trim() ? ` (${meta.url.trim()})` : '';
+  backParts.push(`出处：《${meta.title}》${headingSuffix}${urlSuffix}`);
+
+  const back = backParts.join('\n\n');
+  const keyInsight = extractFirstSentence(note.content || note.quote || meta.title, 80);
+
+  const cleanTags = Array.from(
+    new Set(
+      [...(meta.tags || []), meta.category || '', '随文笔记']
+        .map((t) => String(t || '').trim().replace(/^#+/, ''))
+        .filter(Boolean),
+    ),
+  ).slice(0, 5);
+
+  const sourcePath =
+    meta.docType === 'article' ? `/articles/${meta.docId}` : `/hotspots/${meta.docId}`;
+
+  return {
+    id: buildReaderNoteFlashcardId(meta.docType, meta.docId, note.id),
+    deck_track: inferReaderNoteDeckTrack(meta, note),
+    deck_track_label: '自建闪卡',
+    question: front,
+    answer: back,
+    key_insight: keyInsight || front.slice(0, 80),
+    source_type: 'custom',
+    source_id: null,
+    source_title: meta.title,
+    source_url: sourcePath,
+    tags: cleanTags.length > 0 ? cleanTags : ['随文笔记'],
+    difficulty: 'intermediate',
+    createdAt: nowMs,
+  };
+}
+
+/**
+ * 幂等写入 `devlog:srs-custom-cards:v1`：
+ * - 首次锻造写入本地自定义闪卡仓；
+ * - 同一笔记重复点击不产生重复卡片（若笔记内容有修改则原地同步更新）。
+ */
+export function forgeReaderNoteToFlashcard(
+  meta: ReaderNoteFlashcardMeta,
+  note: ReaderNoteItem,
+  nowMs: number = Date.now(),
+): ForgeFlashcardResult {
+  const candidate = buildFlashcardFromReaderNote(meta, note, nowMs);
+  const existingCards = readCustomCards();
+  const existingIdx = existingCards.findIndex((c) => c.id === candidate.id);
+
+  if (existingIdx >= 0) {
+    const prev = existingCards[existingIdx];
+    const unchanged =
+      prev.question === candidate.question &&
+      prev.answer === candidate.answer &&
+      prev.key_insight === candidate.key_insight;
+    if (unchanged) {
+      return { card: prev, cards: existingCards, created: false, updated: false };
+    }
+    const refreshed: FlashcardItem = {
+      ...candidate,
+      createdAt: prev.createdAt ?? nowMs,
+    };
+    const nextCards = existingCards.map((c, idx) => (idx === existingIdx ? refreshed : c));
+    writeCustomCards(nextCards);
+    return { card: refreshed, cards: nextCards, created: false, updated: true };
+  }
+
+  const nextCards = [candidate, ...existingCards];
+  writeCustomCards(nextCards);
+  return { card: candidate, cards: nextCards, created: true, updated: false };
+}
+
+/**
+ * 将当前文章全部笔记打包为 Anki 2.1+ 原生制表符安全 `.tsv` 文本。
+ */
+export function buildArticleNotesAnkiTsv(
+  meta: ReaderNoteFlashcardMeta,
+  notes: readonly ReaderNoteItem[],
+): string {
+  const cards = notes.map((note) => buildFlashcardFromReaderNote(meta, note));
+  return exportDeckToAnkiTsv(cards);
+}
+
+export function buildAnkiExportFilename(
+  title: string,
+  docType: ReaderDocType,
+  docId: number,
+): string {
+  const mdName = buildExportFilename(title, docType, docId);
+  return mdName.replace(/^notes-/, 'anki-').replace(/\.md$/i, '.tsv');
+}
+
+/**
+ * 将当前文章记录的笔记要点打包为「费曼反向提问自测」导师指令，派发给小魄罗 `poro-ask`。
+ */
+export function buildFeynmanQuizPrompt(
+  meta: Pick<ReaderNoteFlashcardMeta, 'title' | 'category' | 'tags' | 'summary'>,
+  notes: readonly ReaderNoteItem[],
+): string {
+  const tagLine =
+    meta.tags && meta.tags.length > 0
+      ? `（标签：${meta.tags.slice(0, 5).join('、')}）`
+      : meta.category
+        ? `（领域：${meta.category}）`
+        : '';
+
+  if (notes.length === 0) {
+    const summaryHint = meta.summary?.trim()
+      ? `\n文章摘要：${meta.summary.trim().slice(0, 220)}`
+      : '';
+    return [
+      `请你扮演「费曼学习法导师」，针对我正在精读的文章《${meta.title}》${tagLine}向我发起反向提问自测。${summaryHint}`,
+      '要求：',
+      '1. 先提出 3 个由浅入深的硬核追问（聚焦核心直觉、边界条件与工程权衡），先不要直接给出答案；',
+      '2. 等我用自己的话作答后，再指出我的理解盲区与逻辑漏洞并给出针对性纠偏。',
+    ].join('\n');
+  }
+
+  const digestLines: string[] = [];
+  let charBudget = 1400;
+  for (let i = 0; i < Math.min(notes.length, 12); i += 1) {
+    const n = notes[i];
+    const loc = n.heading?.trim() ? `[${n.heading.trim()}] ` : '';
+    const pieces: string[] = [];
+    if (n.quote?.trim()) {
+      pieces.push(`摘录：“${n.quote.trim().slice(0, 140)}”`);
+    }
+    if (n.content?.trim()) {
+      pieces.push(`批注：${n.content.trim().slice(0, 180)}`);
+    }
+    const line = `${i + 1}. ${loc}${pieces.join('；')}`;
+    if (charBudget - line.length < 0 && digestLines.length > 0) break;
+    charBudget -= line.length;
+    digestLines.push(line);
+  }
+
+  return [
+    `请你扮演「费曼学习法导师」，我已经精读《${meta.title}》${tagLine}并记下了以下 ${notes.length} 条研究笔记：`,
+    '',
+    ...digestLines,
+    '',
+    '请基于我上面的笔记，找出我可能存在的概念盲区、跳步推导或工程边界遗漏，向我提出 3 个层层递进的反向追问来检验我的真实理解度。先只发问题，等我作答后再点评与纠偏！',
+  ].join('\n');
+}
 
 const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
   open,
@@ -61,7 +336,16 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [copiedMd, setCopiedMd] = useState(false);
+  const [forgedCardIds, setForgedCardIds] = useState<Set<string>>(
+    () => new Set(readCustomCards().map((c) => c.id)),
+  );
   const lastSelectionRef = useRef<string>('');
+
+  // 每次打开抽屉或切换文档时同步已锻造的闪卡 ID 集合
+  useEffect(() => {
+    if (!open) return;
+    setForgedCardIds(new Set(readCustomCards().map((c) => c.id)));
+  }, [open, docType, docId]);
 
   // 静默记忆正文容器内的最近一次有效选区，防止点击打开抽屉时原生选区被清掉
   useEffect(() => {
@@ -103,6 +387,19 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
 
   const quoteCount = useMemo(() => notes.filter((n) => n.kind === 'quote').length, [notes]);
   const thoughtCount = useMemo(() => notes.filter((n) => n.kind === 'note').length, [notes]);
+
+  const flashcardMeta = useMemo<ReaderNoteFlashcardMeta>(
+    () => ({
+      docType,
+      docId,
+      title,
+      url,
+      category,
+      tags,
+      summary,
+    }),
+    [category, docId, docType, summary, tags, title, url],
+  );
 
   const resolveActiveHeadingText = (): string | undefined => {
     if (!activeHeading) return undefined;
@@ -176,6 +473,41 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
     }
   };
 
+  const handleForgeFlashcard = (note: ReaderNoteItem) => {
+    const result = forgeReaderNoteToFlashcard(flashcardMeta, note);
+    setForgedCardIds(new Set(result.cards.map((c) => c.id)));
+    if (result.created) {
+      showToast('🗂️ 已锻造为 SM-2 复习闪卡，可在 /deck 开启间隔重复复习', 'success');
+    } else if (result.updated) {
+      showToast('🗂️ 已同步更新该笔记对应的 SM-2 复习闪卡', 'success');
+    } else {
+      showToast('该笔记已在本地 SM-2 闪卡仓中（无需重复创建）', 'info');
+    }
+  };
+
+  const handleExportAnkiTsv = () => {
+    if (notes.length === 0) {
+      showToast('当前文章还没有笔记，先记录批注或摘录后再导出 Anki 闪卡包', 'info');
+      return;
+    }
+    const tsv = buildArticleNotesAnkiTsv(flashcardMeta, notes);
+    const filename = buildAnkiExportFilename(title, docType, docId);
+    triggerTextFileDownload(filename, tsv, 'text/tab-separated-values;charset=utf-8');
+    showToast(`已导出 ${notes.length} 张闪卡至 ${filename}（Anki 2.1+ 原生兼容）`, 'success');
+  };
+
+  const handleWakePoroFeynman = () => {
+    const question = buildFeynmanQuizPrompt(flashcardMeta, notes);
+    window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+    showToast(
+      notes.length > 0
+        ? `🧠 已打包 ${notes.length} 条笔记要点，唤醒小魄罗展开费曼提问自测`
+        : '🧠 已唤醒小魄罗导师展开本文费曼提问自测',
+      'success',
+    );
+    onClose();
+  };
+
   const buildCurrentMarkdown = () =>
     buildObsidianMarkdown(
       {
@@ -232,31 +564,57 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
       {/* 侧滑抽屉 */}
       <aside className="relative z-10 flex h-full w-full max-w-md flex-col bg-white dark:bg-slate-900 border-l border-slate-200/90 dark:border-slate-800 shadow-2xl">
         {/* 顶栏 */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2 min-w-0">
-            <BookMarked className="w-4 h-4 text-primary-500 shrink-0" />
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-              研究笔记
-            </h2>
-            <span className="rounded-full bg-primary-50 dark:bg-primary-500/15 border border-primary-200/70 dark:border-primary-500/30 px-2 py-0.5 text-[11px] font-mono tabular-nums text-primary-700 dark:text-primary-300">
-              {notes.length}
-            </span>
+        <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <BookMarked className="w-4 h-4 text-primary-500 shrink-0" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                研究笔记
+              </h2>
+              <span className="rounded-full bg-primary-50 dark:bg-primary-500/15 border border-primary-200/70 dark:border-primary-500/30 px-2 py-0.5 text-[11px] font-mono tabular-nums text-primary-700 dark:text-primary-300">
+                {notes.length}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭研究笔记"
+              className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭研究笔记"
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          {/* 顶部记忆锻造与费曼自测联动操作栏 */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportAnkiTsv}
+              data-notebook-action="export-anki-tsv"
+              title="将本文全部笔记一键导出为 Anki 2.1+ 原生 .tsv 闪卡包"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/85 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 transition-colors"
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>导出 Anki 闪卡 (.tsv)</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleWakePoroFeynman}
+              data-notebook-action="feynman-poro-ask"
+              title="将当前文章笔记打包发给小魄罗，以费曼导师视角反向提问检验理解盲区"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/85 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 transition-colors"
+            >
+              <Brain className="w-3.5 h-3.5 shrink-0" />
+              <span>🧠 唤醒小魄罗做费曼提问自测</span>
+            </button>
+          </div>
         </div>
 
         {/* 快捷录入区 */}
         <div className="px-5 py-4 border-b border-slate-200/70 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/45 space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-              本地实时保存 · 导出自动附带 YAML Frontmatter
+              本地实时保存 · 支持 SM-2 闪卡锻造与 Obsidian 导出
             </span>
             <button
               type="button"
@@ -326,12 +684,14 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
                 还没有研究笔记
               </div>
               <p className="text-xs text-slate-400 dark:text-slate-500 leading-relaxed">
-                划选正文段落点击上方「摘录当前选区」，或直接写下你的技术推导；随时一键导出至 Obsidian / Notion。
+                划选正文段落点击上方「摘录当前选区」，或直接写下你的技术推导；支持一键转为 SM-2 闪卡、导出 Anki .tsv 或导出至 Obsidian / Notion。
               </p>
             </div>
           ) : (
             filteredNotes.map((item) => {
               const isEditing = editingId === item.id;
+              const expectedCardId = buildReaderNoteFlashcardId(docType, docId, item.id);
+              const isForged = forgedCardIds.has(expectedCardId);
               return (
                 <article
                   key={item.id}
@@ -418,8 +778,22 @@ const ArticleNotebookDrawer: React.FC<ArticleNotebookDrawerProps> = ({
                     </p>
                   ) : null}
 
-                  <div className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
-                    {new Date(item.createdAt).toLocaleString('zh-CN')}
+                  <div className="pt-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      {new Date(item.createdAt).toLocaleString('zh-CN')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleForgeFlashcard(item)}
+                      data-note-forge-flashcard={item.id}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        isForged
+                          ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25'
+                          : 'border-indigo-200/85 dark:border-indigo-500/35 bg-indigo-50/75 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20'
+                      }`}
+                    >
+                      <span>{isForged ? '✅ 已转为复习闪卡' : '🗂️ 转为复习闪卡'}</span>
+                    </button>
                   </div>
                 </article>
               );
