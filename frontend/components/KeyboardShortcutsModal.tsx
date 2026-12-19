@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
+  BookA,
   BookOpen,
   Download,
   Flame,
@@ -12,7 +13,9 @@ import {
   Layers,
   MessageSquare,
   Network,
+  Radar,
   Rss,
+  ScanSearch,
   Search,
   Terminal,
   X,
@@ -45,6 +48,9 @@ export const GEEK_NAV_SHORTCUTS: readonly GeekNavShortcut[] = [
   { key: 'f', path: '/forum', label: '极客论坛', desc: '社区讨论与技术问答', icon: MessageSquare },
   { key: 'o', path: '/observatory', label: '透明观测台', desc: 'SAG2 语料指标与质量分布', icon: Activity },
   { key: 's', path: '/digest', label: '定制 RSS', desc: '高信噪比主题订阅聚合', icon: Rss },
+  { key: 't', path: '/radar', label: '技术雷达', desc: 'AI 技术演进史与四象限雷达', icon: Radar },
+  { key: 'x', path: '/deconstruct', label: '论文拆解台', desc: '反 Slop 体检与流式论文审稿', icon: ScanSearch },
+  { key: 'w', path: '/glossary', label: '概念词典', desc: 'AI 核心术语与公式双向索引', icon: BookA },
 ];
 
 export const G_SEQUENCE_ROUTE_MAP: Readonly<Record<string, string>> = Object.fromEntries(
@@ -287,7 +293,7 @@ const KeyboardShortcutsModal: React.FC = () => {
             g
           </kbd>
           <span className="text-slate-400">▸</span>
-          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s)</span>
+          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w)</span>
         </div>
       )}
 

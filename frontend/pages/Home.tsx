@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  BookA,
   Download,
   Flame,
   FlaskConical,
@@ -10,9 +11,11 @@ import {
   Hash,
   Layers,
   Network,
+  Radar,
   Radio,
   RefreshCw,
   Rss,
+  ScanSearch,
   Search,
   Sparkles,
   Swords,
@@ -145,6 +148,45 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-orange-600 dark:text-orange-400',
   },
   {
+    key: 'radar',
+    to: '/radar',
+    route: '/radar',
+    tag: 'RADAR · TIMELINE',
+    title: 'AI 技术雷达与演进史',
+    desc: '采纳/试验/评估/暂缓四象限雷达图与大模型关键演进时间线。',
+    icon: Radar,
+    iconWrap:
+      'bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 border-teal-200/70 dark:border-teal-500/25',
+    hoverBorder: 'hover:border-teal-300/90 dark:hover:border-teal-500/50',
+    accentText: 'text-teal-600 dark:text-teal-400',
+  },
+  {
+    key: 'deconstruct',
+    to: '/deconstruct',
+    route: '/deconstruct',
+    tag: 'CRITIC · ANTI-SLOP',
+    title: '论文拆解与反 Slop 体检',
+    desc: 'SSE 流式审稿诊断、核心公式与证据链结构化拆解体检台。',
+    icon: ScanSearch,
+    iconWrap:
+      'bg-fuchsia-50 dark:bg-fuchsia-500/15 text-fuchsia-600 dark:text-fuchsia-400 border-fuchsia-200/70 dark:border-fuchsia-500/25',
+    hoverBorder: 'hover:border-fuchsia-300/90 dark:hover:border-fuchsia-500/50',
+    accentText: 'text-fuchsia-600 dark:text-fuchsia-400',
+  },
+  {
+    key: 'glossary',
+    to: '/glossary',
+    route: '/glossary',
+    tag: 'WIKI · CONCEPTS',
+    title: '核心概念词典',
+    desc: '高频 AI 概念的直觉解释、关键公式与站内精读双向索引。',
+    icon: BookA,
+    iconWrap:
+      'bg-lime-50 dark:bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-200/70 dark:border-lime-500/25',
+    hoverBorder: 'hover:border-lime-300/90 dark:hover:border-lime-500/50',
+    accentText: 'text-lime-700 dark:text-lime-400',
+  },
+  {
     key: 'offline-vault',
     actionEvent: 'devlog:open-offline-vault',
     route: '快捷键 O',
@@ -168,6 +210,17 @@ const Home: React.FC = () => {
     counts,
     loading,
   } = useSiteBootstrap();
+
+  // 简洁首页 SEO 标题
+  useEffect(() => {
+    const prev = document.title;
+    document.title = settings?.site_title
+      ? `${settings.site_title} · DevLog AI 工程与论文精读`
+      : 'DevLog · 千禧的个人博客 · AI 工程与论文精读';
+    return () => {
+      document.title = prev;
+    };
+  }, [settings?.site_title]);
 
   // 订阅状态
   const [subscribeEmail, setSubscribeEmail] = useState('');
@@ -506,18 +559,18 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== DevLog 2026 八大极客能力生态（Interactive Engineering Suite） ===== */}
-      <section aria-label="DevLog 2026 八大极客能力生态" className="space-y-3.5 min-w-0">
+      {/* ===== DevLog 2026 十一大极客能力生态（Interactive Engineering Suite） ===== */}
+      <section aria-label="DevLog 2026 十一大极客能力生态" className="space-y-3.5 min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
               <Zap className="w-3.5 h-3.5" />
             </span>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog 2026 八大极客能力生态
+              DevLog 2026 十一大极客能力生态
             </h2>
             <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              8-Module Suite
+              11-Module Suite + Vault
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">

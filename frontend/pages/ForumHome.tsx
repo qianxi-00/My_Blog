@@ -246,6 +246,14 @@ const ForumHome: React.FC = () => {
   const [qInput, setQInput] = useState(searchQueryParam);
 
   useEffect(() => {
+    const prev = document.title;
+    document.title = '极客技术社区 · DevLog';
+    return () => {
+      document.title = prev;
+    };
+  }, []);
+
+  useEffect(() => {
     setQInput(searchQueryParam);
   }, [searchQueryParam]);
 
