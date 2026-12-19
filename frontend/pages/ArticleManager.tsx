@@ -11,11 +11,13 @@ import {
   Check,
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   Eye,
   FileEdit,
   FilePenLine,
   FileText,
+  Heart,
   Pencil,
   Pin,
   Plus,
@@ -54,6 +56,7 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { errorText } from '../utils/errors';
+import { sanitizeCsvCell } from '../utils/aihotTools';
 import { TH, TD } from '../constants';
 
 type StatusFilter =
@@ -64,6 +67,113 @@ type StatusFilter =
   | 'archived'
   | 'rejected'
   | 'scheduled';
+
+export type ArticleQuickSignal = 'all' | 'published' | 'draft' | 'pinned';
+export type ArticleSortField = 'time' | 'views' | 'likes';
+
+export const ARTICLE_QUICK_SIGNALS: ReadonlyArray<{ id: ArticleQuickSignal; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'published', label: '已发布' },
+  { id: 'draft', label: '草稿' },
+  { id: 'pinned', label: '⭐ 精选置顶' },
+];
+
+export function filterArticlesBySignal(
+  items: ReadonlyArray<ArticleListItem>,
+  signal: ArticleQuickSignal,
+): ArticleListItem[] {
+  if (signal === 'all') return [...items];
+  if (signal === 'pinned') return items.filter((item) => Boolean(item.is_pinned));
+  return items.filter((item) => item.status === signal);
+}
+
+export function buildArticlesCsv(rows: ReadonlyArray<ArticleListItem>): string {
+  const headers = [
+    'ID',
+    '标题',
+    'Slug',
+    '分类',
+    '状态',
+    '是否精选置顶',
+    '阅读量',
+    '点赞量',
+    '评论数',
+    '预计阅读时长(分)',
+    '标签',
+    '发布时间',
+    '前台预览链接',
+  ];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
+  for (const article of rows) {
+    const cells = [
+      article.id,
+      article.title,
+      article.slug,
+      article.category || '未分类',
+      STATUS_META[article.status]?.label || article.status,
+      article.is_pinned ? '是' : '否',
+      article.view_count ?? 0,
+      article.like_count ?? 0,
+      article.comment_count ?? 0,
+      article.read_time_minutes ?? '',
+      (article.tags || []).map((t) => t.name).join(' | '),
+      article.published_at || '',
+      `/articles/${article.id}`,
+    ];
+    lines.push(cells.map(sanitizeCsvCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildArticlesJson(
+  rows: ReadonlyArray<ArticleListItem>,
+  meta?: { signal?: ArticleQuickSignal; exportedAt?: string },
+): string {
+  const totalViews = rows.reduce((sum, a) => sum + (a.view_count || 0), 0);
+  const totalLikes = rows.reduce((sum, a) => sum + (a.like_count || 0), 0);
+  const pinnedCount = rows.filter((a) => Boolean(a.is_pinned)).length;
+  return JSON.stringify(
+    {
+      exported_at: meta?.exportedAt || new Date().toISOString(),
+      signal_filter: meta?.signal || 'all',
+      total: rows.length,
+      summary: {
+        pinned_count: pinnedCount,
+        total_views: totalViews,
+        total_likes: totalLikes,
+      },
+      items: rows.map((article) => ({
+        id: article.id,
+        title: article.title,
+        slug: article.slug,
+        category: article.category || null,
+        status: article.status,
+        is_pinned: Boolean(article.is_pinned),
+        view_count: article.view_count ?? 0,
+        like_count: article.like_count ?? 0,
+        comment_count: article.comment_count ?? 0,
+        read_time_minutes: article.read_time_minutes ?? null,
+        tags: (article.tags || []).map((t) => t.name),
+        published_at: article.published_at || null,
+        preview_url: `/articles/${article.id}`,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+function triggerArticleDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 const PAGE_SIZE = 15;
 
@@ -108,10 +218,11 @@ const ArticleManager: React.FC = () => {
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [pinnedOnly, setPinnedOnly] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [searchInput, setSearchInput] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
-  const [sortBy, setSortBy] = useState<'time' | 'views'>('time');
+  const [sortBy, setSortBy] = useState<ArticleSortField>('time');
   const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
   // 多选批量操作状态
@@ -180,8 +291,65 @@ const ArticleManager: React.FC = () => {
     await Promise.all([fetchArticles(true), fetchStats()]);
   }, [fetchArticles, fetchStats]);
 
+  const activeQuickSignal: ArticleQuickSignal = pinnedOnly
+    ? 'pinned'
+    : statusFilter === 'published'
+      ? 'published'
+      : statusFilter === 'draft'
+        ? 'draft'
+        : 'all';
+
+  const displayedArticles = useMemo(
+    () => (pinnedOnly ? filterArticlesBySignal(articles, 'pinned') : articles),
+    [articles, pinnedOnly],
+  );
+
+  const pinnedCountOnPage = useMemo(
+    () => articles.filter((a) => Boolean(a.is_pinned)).length,
+    [articles],
+  );
+
+  const viewTotals = useMemo(
+    () => ({
+      count: displayedArticles.length,
+      views: displayedArticles.reduce((sum, a) => sum + (a.view_count || 0), 0),
+      likes: displayedArticles.reduce((sum, a) => sum + (a.like_count || 0), 0),
+    }),
+    [displayedArticles],
+  );
+
+  const handleExportArticles = useCallback(
+    (format: 'csv' | 'json') => {
+      if (displayedArticles.length === 0) {
+        showToast('当前列表为空，暂无可导出文章', 'error');
+        return;
+      }
+      const dateTag = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        const csv = buildArticlesCsv(displayedArticles);
+        triggerArticleDownload(
+          csv,
+          `devlog-articles-${activeQuickSignal}-${dateTag}.csv`,
+          'text/csv;charset=utf-8',
+        );
+      } else {
+        const json = buildArticlesJson(displayedArticles, { signal: activeQuickSignal });
+        triggerArticleDownload(
+          json,
+          `devlog-articles-${activeQuickSignal}-${dateTag}.json`,
+          'application/json;charset=utf-8',
+        );
+      }
+      showToast(
+        `已导出 ${displayedArticles.length} 篇原创文章资产台账 (.${format})`,
+        'success',
+      );
+    },
+    [displayedArticles, activeQuickSignal, showToast],
+  );
+
   // Selection helpers
-  const pageIds = useMemo(() => articles.map((a) => a.id), [articles]);
+  const pageIds = useMemo(() => displayedArticles.map((a) => a.id), [displayedArticles]);
   const allOnPageSelected =
     pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id));
 
@@ -322,7 +490,7 @@ const ArticleManager: React.FC = () => {
     }
   };
 
-  const handleSortClick = (field: 'time' | 'views') => {
+  const handleSortClick = (field: ArticleSortField) => {
     if (sortBy === field) {
       setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
     } else {
@@ -333,9 +501,24 @@ const ArticleManager: React.FC = () => {
   };
 
   const handleSelectStatus = (next: StatusFilter) => {
+    setPinnedOnly(false);
     setStatusFilter(next);
     setPage(1);
     setSelectedIds([]);
+  };
+
+  const handleSelectQuickSignal = (signal: ArticleQuickSignal) => {
+    if (signal === 'pinned') {
+      const nextPinned = !pinnedOnly;
+      setPinnedOnly(nextPinned);
+      if (nextPinned && statusFilter !== 'all') {
+        setStatusFilter('all');
+        setPage(1);
+      }
+      setSelectedIds([]);
+      return;
+    }
+    handleSelectStatus(signal);
   };
 
   const categories = stats?.categories || [];
@@ -353,7 +536,29 @@ const ArticleManager: React.FC = () => {
           ) : undefined
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExportArticles('csv')}
+              disabled={displayedArticles.length === 0}
+              title="导出原创文章资产台账 (.csv)"
+              data-testid="article-export-csv-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportArticles('json')}
+              disabled={displayedArticles.length === 0}
+              title="导出原创文章资产台账 (.json)"
+              data-testid="article-export-json-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 JSON
+            </button>
             <button
               type="button"
               onClick={() => void refreshAll()}
@@ -370,7 +575,7 @@ const ArticleManager: React.FC = () => {
               <Plus className="w-3.5 h-3.5" />
               新建文章
             </Link>
-          </>
+          </div>
         }
       />
 
@@ -499,6 +704,7 @@ const ArticleManager: React.FC = () => {
             <button
               type="button"
               onClick={() => handleSortClick('views')}
+              data-testid="article-sort-views-btn"
               className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors ${
                 sortBy === 'views'
                   ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-200/80 dark:border-sky-500/30 text-sky-700 dark:text-sky-300'
@@ -507,6 +713,25 @@ const ArticleManager: React.FC = () => {
             >
               阅读量
               {sortBy === 'views' &&
+                (sortOrder === 'asc' ? (
+                  <ArrowUp className="w-3 h-3" />
+                ) : (
+                  <ArrowDown className="w-3 h-3" />
+                ))}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSortClick('likes')}
+              data-testid="article-sort-likes-btn"
+              className={`inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors ${
+                sortBy === 'likes'
+                  ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-200/80 dark:border-sky-500/30 text-sky-700 dark:text-sky-300'
+                  : 'bg-white dark:bg-slate-900 border-slate-200/85 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+            >
+              <Heart className="w-3 h-3" />
+              点赞量
+              {sortBy === 'likes' &&
                 (sortOrder === 'asc' ? (
                   <ArrowUp className="w-3 h-3" />
                 ) : (
@@ -537,6 +762,60 @@ const ArticleManager: React.FC = () => {
             ]}
           />
         </div>
+
+        {/* Status & Quality Signal Quick-Filter Capsules */}
+        <div
+          data-testid="article-quick-signal-bar"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {ARTICLE_QUICK_SIGNALS.map((sig) => {
+              const active = activeQuickSignal === sig.id;
+              const badgeCount =
+                sig.id === 'pinned'
+                  ? pinnedCountOnPage
+                  : sig.id === 'published'
+                    ? stats?.published
+                    : sig.id === 'draft'
+                      ? stats?.draft
+                      : stats?.total;
+              return (
+                <button
+                  key={sig.id}
+                  type="button"
+                  data-testid={`article-signal-${sig.id}`}
+                  aria-pressed={active}
+                  onClick={() => handleSelectQuickSignal(sig.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-sky-500/20 text-white dark:text-sky-200 border-slate-900 dark:border-sky-400/50'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/85 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <span>{sig.label}</span>
+                  {typeof badgeCount === 'number' && (
+                    <span
+                      className={`text-[11px] tabular-nums ${
+                        active ? 'opacity-85' : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <span>
+              当前视图 <strong className="font-semibold text-slate-800 dark:text-slate-200">{viewTotals.count}</strong> 篇
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>{viewTotals.views.toLocaleString()} 阅</span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>{viewTotals.likes.toLocaleString()} 赞</span>
+          </div>
+        </div>
       </AdminToolbar>
 
       {/* Articles Table */}
@@ -547,13 +826,13 @@ const ArticleManager: React.FC = () => {
               <Skeleton key={idx} className="h-12 rounded-lg" />
             ))}
           </div>
-        ) : articles.length === 0 ? (
+        ) : displayedArticles.length === 0 ? (
           <AdminEmptyState
             icon={<FileText className="w-5 h-5" />}
             title="当前条件下暂无文章"
             description={
-              appliedSearch || categoryFilter !== 'all' || statusFilter !== 'all'
-                ? '可以尝试清空搜索词或切换其他状态筛选'
+              appliedSearch || categoryFilter !== 'all' || statusFilter !== 'all' || pinnedOnly
+                ? '可以尝试清空搜索词或切换其他状态 / 信号筛选'
                 : '点击右上角「新建文章」开始创作你的第一篇技术文章'
             }
             action={
@@ -594,7 +873,7 @@ const ArticleManager: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                  {articles.map((article) => {
+                  {displayedArticles.map((article) => {
                     const checked = selectedIds.includes(article.id);
                     const statusInfo = STATUS_META[article.status] || {
                       label: article.status,
@@ -769,7 +1048,7 @@ const ArticleManager: React.FC = () => {
                         </td>
 
                         <td className={`${TD} whitespace-nowrap text-right`}>
-                          <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
                             {article.status !== 'published' ? (
                               <button
                                 type="button"
@@ -795,6 +1074,8 @@ const ArticleManager: React.FC = () => {
                               target="_blank"
                               rel="noreferrer"
                               title="前台预览"
+                              aria-label={`前台预览文章 #${article.id}`}
+                              data-testid={`article-preview-link-${article.id}`}
                               className="p-1.5 rounded-md text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 transition-colors"
                             >
                               <ExternalLink className="w-3.5 h-3.5" />

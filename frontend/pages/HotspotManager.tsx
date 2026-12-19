@@ -6,12 +6,14 @@ import {
   Calendar,
   Check,
   CheckCircle2,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
   Flame,
   Globe,
   Layers,
+  Microscope,
   MoreHorizontal,
   Pencil,
   RotateCcw,
@@ -59,11 +61,189 @@ import {
   ReworkMode,
 } from '../api/adminOps';
 import { errorText } from '../utils/errors';
+import { sanitizeCsvCell } from '../utils/aihotTools';
 import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import { TH, TD } from '../constants';
 
 type StatusFilter = 'all' | 'published' | 'draft' | 'hidden';
+export type HotspotQualityTier = 'all' | 'hall' | 'high' | 'needs_polish' | 'curriculum';
+
+export interface HotspotQualityStats {
+  total: number;
+  scoredCount: number;
+  avgScore: number | null;
+  hallCount: number;
+  highCount: number;
+  highOrAboveCount: number;
+  needsPolishCount: number;
+  curriculumCount: number;
+  highRatePct: number;
+}
+
+export const HOTSPOT_QUALITY_TIERS: ReadonlyArray<{ id: HotspotQualityTier; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'hall', label: '🏆 90+ 殿堂' },
+  { id: 'high', label: '✅ 85–89 高分' },
+  { id: 'needs_polish', label: '⚠️ <85 待精修' },
+  { id: 'curriculum', label: '📚 教学专栏' },
+];
+
+export function isHotspotCurriculum(
+  item: Pick<HotTopicListItem, 'series_key' | 'series_title' | 'lesson_order'>,
+): boolean {
+  return Boolean(
+    item.series_key ||
+      item.series_title ||
+      (typeof item.lesson_order === 'number' && item.lesson_order > 0),
+  );
+}
+
+export function filterHotspotsByQualityTier(
+  items: ReadonlyArray<HotTopicListItem>,
+  tier: HotspotQualityTier,
+): HotTopicListItem[] {
+  if (tier === 'all') return [...items];
+  return items.filter((item) => {
+    const score = typeof item.review_score === 'number' ? item.review_score : null;
+    if (tier === 'hall') return score !== null && score >= 90;
+    if (tier === 'high') return score !== null && score >= 85 && score < 90;
+    if (tier === 'needs_polish') return score === null || score < 85;
+    if (tier === 'curriculum') return isHotspotCurriculum(item);
+    return true;
+  });
+}
+
+export function computeHotspotQualityStats(
+  items: ReadonlyArray<HotTopicListItem>,
+): HotspotQualityStats {
+  let scoredCount = 0;
+  let scoreSum = 0;
+  let hallCount = 0;
+  let highCount = 0;
+  let needsPolishCount = 0;
+  let curriculumCount = 0;
+
+  for (const item of items) {
+    if (isHotspotCurriculum(item)) curriculumCount += 1;
+    if (typeof item.review_score === 'number' && Number.isFinite(item.review_score)) {
+      scoredCount += 1;
+      scoreSum += item.review_score;
+      if (item.review_score >= 90) hallCount += 1;
+      else if (item.review_score >= 85) highCount += 1;
+      else needsPolishCount += 1;
+    } else {
+      needsPolishCount += 1;
+    }
+  }
+
+  const highOrAboveCount = hallCount + highCount;
+  return {
+    total: items.length,
+    scoredCount,
+    avgScore: scoredCount > 0 ? Math.round((scoreSum / scoredCount) * 10) / 10 : null,
+    hallCount,
+    highCount,
+    highOrAboveCount,
+    needsPolishCount,
+    curriculumCount,
+    highRatePct: scoredCount > 0 ? Math.round((highOrAboveCount / scoredCount) * 100) : 0,
+  };
+}
+
+export function buildHotspotsCsv(rows: ReadonlyArray<HotTopicListItem>): string {
+  const headers = [
+    'ID',
+    '标题',
+    '主分类',
+    '状态',
+    '评审分',
+    '热度',
+    '教学专栏',
+    '讲次',
+    '标签',
+    '来源域名',
+    '来源数',
+    '发布时间',
+    '前台链接',
+    '拆解诊所链接',
+  ];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
+  for (const item of rows) {
+    const cells = [
+      item.id,
+      item.title,
+      item.primary_category || '未分类',
+      STATUS_META[item.status]?.label || item.status,
+      typeof item.review_score === 'number' ? Math.round(item.review_score) : '未评分',
+      Math.round(item.heat_score ?? 0),
+      item.series_title || '',
+      item.lesson_order ?? '',
+      resolveDisplayTags(item).join(' | '),
+      (item.source_domains || []).join(' | '),
+      item.source_count ?? 0,
+      item.published_at || '',
+      `/hotspots/${item.id}`,
+      `/deconstruct?hotspot_id=${item.id}`,
+    ];
+    lines.push(cells.map(sanitizeCsvCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildHotspotsJson(
+  rows: ReadonlyArray<HotTopicListItem>,
+  meta?: { qualityTier?: HotspotQualityTier; exportedAt?: string },
+): string {
+  const stats = computeHotspotQualityStats(rows);
+  return JSON.stringify(
+    {
+      exported_at: meta?.exportedAt || new Date().toISOString(),
+      quality_tier: meta?.qualityTier || 'all',
+      total: rows.length,
+      summary: {
+        avg_review_score: stats.avgScore,
+        high_rate_pct: stats.highRatePct,
+        hall_count: stats.hallCount,
+        high_count: stats.highCount,
+        needs_polish_count: stats.needsPolishCount,
+        curriculum_count: stats.curriculumCount,
+      },
+      items: rows.map((item) => ({
+        id: item.id,
+        title: item.title,
+        slug: item.slug,
+        primary_category: item.primary_category || null,
+        status: item.status,
+        review_score: item.review_score ?? null,
+        heat_score: Math.round(item.heat_score ?? 0),
+        series_key: item.series_key || null,
+        series_title: item.series_title || null,
+        lesson_order: item.lesson_order ?? null,
+        tags: resolveDisplayTags(item),
+        source_domains: item.source_domains || [],
+        source_count: item.source_count ?? 0,
+        published_at: item.published_at || null,
+        preview_url: `/hotspots/${item.id}`,
+        deconstruct_url: `/deconstruct?hotspot_id=${item.id}`,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+function triggerHotspotDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 const PAGE_SIZE = 15;
 const DEFAULT_CATEGORIES = ['AI模型', 'AI基础设施', 'AI应用', 'AI安全', 'AI产品'];
@@ -149,6 +329,7 @@ const HotspotManager: React.FC = () => {
   const [total, setTotal] = useState(0);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [batchLoading, setBatchLoading] = useState(false);
+  const [qualityTier, setQualityTier] = useState<HotspotQualityTier>('all');
 
   // Inline quick edits
   const [editingTimeId, setEditingTimeId] = useState<number | null>(null);
@@ -329,15 +510,59 @@ const HotspotManager: React.FC = () => {
     );
   };
 
+  const filteredItems = useMemo(
+    () => filterHotspotsByQualityTier(items, qualityTier),
+    [items, qualityTier],
+  );
+  const pageQualityStats = useMemo(() => computeHotspotQualityStats(items), [items]);
+  const viewQualityStats = useMemo(
+    () => computeHotspotQualityStats(filteredItems),
+    [filteredItems],
+  );
+
+  const handleExportHotspots = useCallback(
+    (format: 'csv' | 'json') => {
+      if (filteredItems.length === 0) {
+        showToast('当前筛选清单为空，暂无可导出数据', 'error');
+        return;
+      }
+      const dateTag = new Date().toISOString().slice(0, 10);
+      if (format === 'csv') {
+        const csv = buildHotspotsCsv(filteredItems);
+        triggerHotspotDownload(
+          csv,
+          `devlog-hotspots-${qualityTier}-${dateTag}.csv`,
+          'text/csv;charset=utf-8',
+        );
+      } else {
+        const json = buildHotspotsJson(filteredItems, { qualityTier });
+        triggerHotspotDownload(
+          json,
+          `devlog-hotspots-${qualityTier}-${dateTag}.json`,
+          'application/json;charset=utf-8',
+        );
+      }
+      showToast(
+        `已导出 ${filteredItems.length} 条热点清单 (.${format})`,
+        'success',
+      );
+    },
+    [filteredItems, qualityTier, showToast],
+  );
+
   const allCurrentPageSelected =
-    items.length > 0 && items.every((item) => selectedIds.includes(item.id));
+    filteredItems.length > 0 && filteredItems.every((item) => selectedIds.includes(item.id));
 
   const handleToggleAll = () => {
     if (allCurrentPageSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !items.some((item) => item.id === id)));
+      setSelectedIds((prev) =>
+        prev.filter((id) => !filteredItems.some((item) => item.id === id)),
+      );
       return;
     }
-    setSelectedIds((prev) => Array.from(new Set([...prev, ...items.map((item) => item.id)])));
+    setSelectedIds((prev) =>
+      Array.from(new Set([...prev, ...filteredItems.map((item) => item.id)])),
+    );
   };
 
   const handleToggleOne = (id: number) => {
@@ -539,11 +764,13 @@ const HotspotManager: React.FC = () => {
       curriculumOnly ||
       publishedToday ||
       selectedDomain !== 'all' ||
-      selectedStatus !== 'all',
+      selectedStatus !== 'all' ||
+      qualityTier !== 'all',
   );
 
   const resetAllFilters = () => {
     setKeyword('');
+    setQualityTier('all');
     setSearchParams(new URLSearchParams());
   };
 
@@ -574,7 +801,29 @@ const HotspotManager: React.FC = () => {
         }
         subtitle="全量聚合统计、教学路径专栏管理、服务端精准排序与批量质量治理。"
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={filteredItems.length === 0}
+              onClick={() => handleExportHotspots('csv')}
+              title="导出当前筛选清单 (.csv)"
+              data-testid="hotspot-export-csv-btn"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 CSV
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={filteredItems.length === 0}
+              onClick={() => handleExportHotspots('json')}
+              title="导出当前筛选清单 (.json)"
+              data-testid="hotspot-export-json-btn"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 JSON
+            </Button>
             <Button variant="outline" size="sm" onClick={() => navigate('/hotspots')}>
               <ExternalLink className="w-3.5 h-3.5" />
               前台查看
@@ -583,7 +832,7 @@ const HotspotManager: React.FC = () => {
               <Upload className="w-3.5 h-3.5" />
               上传热点
             </Button>
-          </>
+          </div>
         }
       />
 
@@ -831,7 +1080,7 @@ const HotspotManager: React.FC = () => {
           </>
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button size="sm" variant="secondary" onClick={handleSearch}>
               搜索
             </Button>
@@ -841,7 +1090,7 @@ const HotspotManager: React.FC = () => {
                 重置
               </Button>
             )}
-          </>
+          </div>
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
@@ -878,6 +1127,84 @@ const HotspotManager: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Quality Tier Quick-Filter Capsules + Live View Telemetry Strip */}
+        <div
+          data-testid="hotspot-quality-filter-bar"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {HOTSPOT_QUALITY_TIERS.map((tier) => {
+              const active = qualityTier === tier.id;
+              const tierCount =
+                tier.id === 'all'
+                  ? pageQualityStats.total
+                  : tier.id === 'hall'
+                    ? pageQualityStats.hallCount
+                    : tier.id === 'high'
+                      ? pageQualityStats.highCount
+                      : tier.id === 'needs_polish'
+                        ? pageQualityStats.needsPolishCount
+                        : pageQualityStats.curriculumCount;
+              return (
+                <button
+                  key={tier.id}
+                  type="button"
+                  data-testid={`hotspot-tier-${tier.id}`}
+                  aria-pressed={active}
+                  onClick={() => setQualityTier(active && tier.id !== 'all' ? 'all' : tier.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-sky-500/20 text-white dark:text-sky-200 border-slate-900 dark:border-sky-400/50'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/85 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <span>{tier.label}</span>
+                  <span
+                    className={`text-[11px] tabular-nums ${
+                      active ? 'opacity-85' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {tierCount}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            data-testid="hotspot-quality-stats-bar"
+            className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums"
+          >
+            <span>
+              视图{' '}
+              <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                {viewQualityStats.total}
+              </strong>{' '}
+              篇
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <span>
+              均分{' '}
+              <strong className="font-semibold text-slate-800 dark:text-slate-200">
+                {viewQualityStats.avgScore !== null ? `${viewQualityStats.avgScore.toFixed(1)} 分` : '—'}
+              </strong>
+            </span>
+            <span className="text-slate-300 dark:text-slate-700">·</span>
+            <AdminBadge
+              tone={
+                viewQualityStats.highRatePct >= 80
+                  ? 'emerald'
+                  : viewQualityStats.highRatePct >= 50
+                    ? 'sky'
+                    : 'amber'
+              }
+              size="xs"
+            >
+              85+ 高分占比 {viewQualityStats.highRatePct}%
+            </AdminBadge>
+          </div>
+        </div>
       </AdminToolbar>
 
       {/* Main Table */}
@@ -888,11 +1215,11 @@ const HotspotManager: React.FC = () => {
               <div key={idx} className="h-14 rounded-lg skeleton" />
             ))}
           </div>
-        ) : items.length === 0 ? (
+        ) : filteredItems.length === 0 ? (
           <AdminEmptyState
             icon={<Layers className="w-5 h-5" />}
             title="没有匹配的热点"
-            description="尝试调整关键词、分类、专栏或来源域名筛选条件。"
+            description="尝试调整关键词、质量分档、分类、专栏或来源域名筛选条件。"
             action={
               hasActiveFilters ? (
                 <Button size="sm" variant="outline" onClick={resetAllFilters}>
@@ -954,7 +1281,7 @@ const HotspotManager: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {items.map((item) => {
+                {filteredItems.map((item) => {
                   const displayTags = resolveDisplayTags(item);
                   const srcInfo = resolveSourceSummary(item);
                   const statusMeta = STATUS_META[item.status] || STATUS_META.draft;
@@ -1176,7 +1503,7 @@ const HotspotManager: React.FC = () => {
                       {/* Single-row crisp action group */}
                       <td className={`${TD} text-right whitespace-nowrap`}>
                         <div
-                          className="inline-flex items-center justify-end gap-1 relative"
+                          className="inline-flex flex-wrap items-center justify-end gap-1 relative"
                           ref={openMenuId === item.id ? menuContainerRef : undefined}
                         >
                           <button
@@ -1188,6 +1515,28 @@ const HotspotManager: React.FC = () => {
                           >
                             <Eye className="w-4 h-4" />
                           </button>
+                          <a
+                            href={`/hotspots/${item.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="前台新窗预览"
+                            aria-label={`前台新窗预览热点 #${item.id}`}
+                            data-testid={`hotspot-preview-link-${item.id}`}
+                            className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 transition-colors no-underline"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </a>
+                          <Link
+                            to={`/deconstruct?hotspot_id=${item.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="论文拆解与反 Slop 诊所"
+                            aria-label={`论文拆解热点 #${item.id}`}
+                            data-testid={`hotspot-deconstruct-${item.id}`}
+                            className="p-1.5 rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 transition-colors no-underline"
+                          >
+                            <Microscope className="w-4 h-4" />
+                          </Link>
                           <Link
                             to={`/admin/hotspots/${item.id}/edit`}
                             title="编辑正文"
