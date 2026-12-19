@@ -47,6 +47,7 @@ import {
   reviewCard,
   triggerTextFileDownload,
 } from '../utils/srsScheduler';
+import { usePageMeta } from '../utils/pageMeta';
 
 type DeckFilterKey =
   | 'due'
@@ -182,6 +183,11 @@ function matchesDeckFilter(
 
 const KnowledgeDeck: React.FC = () => {
   const { showToast } = useToast();
+  usePageMeta({
+    title: '间隔重复知识闪卡',
+    description:
+      '基于 SM-2 间隔重复算法的 AI 硬核知识闪卡系统，涵盖大模型基石公式、强化学习、具身智能与 Agent 工程，支持 Anki/Obsidian 导出。',
+  });
 
   const [serverCards, setServerCards] = useState<FlashcardItem[]>([]);
   const [customCards, setCustomCards] = useState<FlashcardItem[]>(() => readCustomCards());

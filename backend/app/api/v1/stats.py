@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import random
+import re
 import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -893,8 +894,11 @@ async def record_ai_call(db: AsyncSession, count: int = 1):
 # Wave 3: 神经知识星图 + AI 工程透明观测台（纯标量只读 + 高缓存）
 # ====================================
 
-_KNOWLEDGE_GRAPH_CACHE_KEY = "stats:knowledge_graph"
+_KNOWLEDGE_GRAPH_CACHE_KEY = "stats:knowledge_graph_v2"
 _OBSERVATORY_CACHE_KEY = "stats:observatory"
+_KG_SUMMARY_MAX_CHARS = 72
+_KG_KEY_POINT_MAX_CHARS = 44
+_KG_KEY_POINTS_LIMIT = 2
 
 _STANDARD_DOMAINS: Tuple[Dict[str, str], ...] = (
     {"key": "AI模型", "label": "AI模型", "color": "#0ea5e9", "description": "大模型架构、多模态、世界模型与后训练"},
@@ -932,8 +936,37 @@ def _normalize_domain(
     return "AI应用"
 
 
-def _extract_key_points(raw: Any, limit: int = 5) -> List[str]:
-    """安全提取 HotTopic.key_points_json 为简洁字符串列表。"""
+def _trim_kg_text(raw: Optional[str], max_chars: int = _KG_SUMMARY_MAX_CHARS) -> str:
+    """将知识星图节点摘要/要点压缩到简洁可读长度（<= max_chars），显著降低传输体积。"""
+    cleaned = re.sub(r"\s+", " ", str(raw or "")).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_chars:
+        return cleaned
+    if max_chars <= 1:
+        return cleaned[:max_chars]
+    return cleaned[: max_chars - 1].rstrip(" ，,。.;；:：-") + "…"
+
+
+def _compact_kg_dict(raw: Dict[str, Any], *, keep_keys: Set[str] = frozenset()) -> Dict[str, Any]:
+    """剔除 None / 空字符串 / 空列表等冗余字段，保留前端必填语义键。"""
+    out: Dict[str, Any] = {}
+    for k, v in raw.items():
+        if k in keep_keys:
+            out[k] = v
+            continue
+        if v is None or v == "" or v == []:
+            continue
+        out[k] = v
+    return out
+
+
+def _extract_key_points(
+    raw: Any,
+    limit: int = _KG_KEY_POINTS_LIMIT,
+    max_chars: int = _KG_KEY_POINT_MAX_CHARS,
+) -> List[str]:
+    """安全提取 HotTopic.key_points_json 为高密度简洁字符串列表（控长度减重）。"""
     if raw is None:
         return []
     obj = raw
@@ -941,8 +974,8 @@ def _extract_key_points(raw: Any, limit: int = 5) -> List[str]:
         try:
             obj = json.loads(raw)
         except Exception:
-            text = raw.strip()
-            return [text[:180]] if text else []
+            text = _trim_kg_text(raw, max_chars)
+            return [text] if text else []
     candidates: List[Any] = []
     if isinstance(obj, list):
         candidates = obj
@@ -958,14 +991,17 @@ def _extract_key_points(raw: Any, limit: int = 5) -> List[str]:
     seen: Set[str] = set()
     for item in candidates:
         if isinstance(item, dict):
-            text = str(item.get("text") or item.get("title") or item.get("point") or "").strip()
+            text = _trim_kg_text(
+                str(item.get("text") or item.get("title") or item.get("point") or ""),
+                max_chars,
+            )
         elif isinstance(item, (str, int, float)):
-            text = str(item).strip()
+            text = _trim_kg_text(str(item), max_chars)
         else:
             continue
         if text and text not in seen:
             seen.add(text)
-            result.append(text[:180])
+            result.append(text)
             if len(result) >= limit:
                 break
     return result
@@ -1105,9 +1141,9 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
             if key not in seen:
                 seen.add(key)
                 out.append(s)
-        return out[:6]
+        return out[:4]
 
-    # 原创恒星节点
+    # 原创恒星节点（轻量化：摘要 <= 72 字，剔除 null 与前端未消费字段）
     for r in art_rows:
         aid = int(r.id)
         tags = _clean_tags(art_tags_map.get(aid, []))
@@ -1115,23 +1151,19 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
         domain_counts[domain] += 1
         for t in tags:
             tag_counter[t] += 1
-        node = {
-            "id": f"article:{aid}",
-            "kind": "article",
-            "entity_id": aid,
-            "title": r.title,
-            "summary": (r.summary or "")[:220],
-            "url": f"/articles/{aid}",
-            "domain": domain,
-            "category": r.category or domain,
-            "tags": tags,
-            "key_points": [],
-            "view_count": int(r.view_count or 0),
-            "like_count": int(r.like_count or 0),
-            "read_time_minutes": int(r.read_time_minutes or 0) or None,
-            "published_at": _iso_or_none(r.published_at or r.created_at),
-            "weight": round(min(3.2, 1.55 + (int(r.view_count or 0) / 1200.0)), 2),
-        }
+        node = _compact_kg_dict(
+            {
+                "id": f"article:{aid}",
+                "kind": "article",
+                "title": r.title,
+                "summary": _trim_kg_text(r.summary, _KG_SUMMARY_MAX_CHARS),
+                "url": f"/articles/{aid}",
+                "domain": domain,
+                "tags": tags,
+                "weight": round(min(3.2, 1.55 + (int(r.view_count or 0) / 1200.0)), 2),
+            },
+            keep_keys={"id", "kind", "title", "url", "domain", "weight"},
+        )
         nodes.append(node)
         content_nodes.append(node)
 
@@ -1148,27 +1180,26 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
         lesson_idx = int(r.lesson_order) if r.lesson_order is not None else 0
         s_key = (r.series_key or "").strip()
         kps = _extract_key_points(r.key_points_json)
-        node = {
-            "id": f"curriculum:{hid}",
-            "kind": "curriculum",
-            "entity_id": hid,
-            "title": r.title,
-            "summary": (r.summary or "")[:220],
-            "url": f"/hotspots/{hid}",
-            "domain": domain,
-            "category": r.primary_category or domain,
-            "tags": tags,
-            "key_points": kps,
-            "series_key": s_key,
-            "series_title": r.series_title,
-            "lesson_order": lesson_idx or None,
-            "lesson_index": lesson_idx or None,
-            "difficulty_level": r.difficulty_level,
-            "review_score": int(r.review_score) if r.review_score is not None else None,
-            "heat_score": float(r.heat_score or 0),
-            "published_at": _iso_or_none(r.published_at or r.topic_date),
-            "weight": round(min(2.8, 1.35 + (float(r.review_score or 85) - 70.0) / 40.0), 2),
-        }
+        short_summary = _trim_kg_text(r.summary, _KG_SUMMARY_MAX_CHARS)
+        review_score = int(r.review_score) if r.review_score is not None else None
+        node = _compact_kg_dict(
+            {
+                "id": f"curriculum:{hid}",
+                "kind": "curriculum",
+                "title": r.title,
+                "summary": short_summary,
+                "url": f"/hotspots/{hid}",
+                "domain": domain,
+                "tags": tags,
+                "key_points": kps,
+                "series_key": s_key or None,
+                "series_title": r.series_title,
+                "lesson_index": lesson_idx or None,
+                "review_score": review_score,
+                "weight": round(min(2.8, 1.35 + (float(r.review_score or 85) - 70.0) / 40.0), 2),
+            },
+            keep_keys={"id", "kind", "title", "url", "domain", "weight"},
+        )
         nodes.append(node)
         content_nodes.append(node)
         if s_key:
@@ -1178,13 +1209,12 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
                     "hotspot_id": hid,
                     "node_id": node["id"],
                     "title": r.title,
-                    "summary": (r.summary or "")[:220],
+                    "summary": short_summary,
                     "url": f"/hotspots/{hid}",
-                    "review_score": node["review_score"],
-                    "published_at": node["published_at"],
+                    "review_score": review_score,
                 }
 
-    # 前沿卫星节点（Top 80 非专栏热点）
+    # 前沿卫星节点（Top 80 非专栏热点：保留精炼摘要与标签，省略冗余 key_points 避免包体膨胀）
     for r in hot_rows:
         hid = int(r.id)
         tags = _clean_tags(hot_tags_map.get(hid, []), r.topic_tag)
@@ -1192,24 +1222,21 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
         domain_counts[domain] += 1
         for t in tags:
             tag_counter[t] += 1
-        kps = _extract_key_points(r.key_points_json)
         score = int(r.review_score) if r.review_score is not None else None
-        node = {
-            "id": f"hotspot:{hid}",
-            "kind": "hotspot",
-            "entity_id": hid,
-            "title": r.title,
-            "summary": (r.summary or "")[:220],
-            "url": f"/hotspots/{hid}",
-            "domain": domain,
-            "category": r.primary_category or domain,
-            "tags": tags,
-            "key_points": kps,
-            "review_score": score,
-            "heat_score": float(r.heat_score or 0),
-            "published_at": _iso_or_none(r.published_at or r.topic_date),
-            "weight": round(min(2.4, 0.95 + (float(score or 80) - 65.0) / 50.0), 2),
-        }
+        node = _compact_kg_dict(
+            {
+                "id": f"hotspot:{hid}",
+                "kind": "hotspot",
+                "title": r.title,
+                "summary": _trim_kg_text(r.summary, _KG_SUMMARY_MAX_CHARS),
+                "url": f"/hotspots/{hid}",
+                "domain": domain,
+                "tags": tags,
+                "review_score": score,
+                "weight": round(min(2.4, 0.95 + (float(score or 80) - 65.0) / 50.0), 2),
+            },
+            keep_keys={"id", "kind", "title", "url", "domain", "weight"},
+        )
         nodes.append(node)
         content_nodes.append(node)
 
@@ -1220,15 +1247,11 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
         domain_nodes.append({
             "id": f"domain:{d_key}",
             "kind": "domain",
-            "entity_id": None,
             "title": d_spec["label"],
-            "summary": d_spec["description"],
+            "summary": _trim_kg_text(d_spec["description"], _KG_SUMMARY_MAX_CHARS),
             "url": f"/hotspots?category={d_key}",
             "domain": d_key,
-            "category": d_key,
             "color": d_spec["color"],
-            "tags": [],
-            "key_points": [],
             "count": int(domain_counts.get(d_key, 0)),
             "weight": 3.6,
         })
@@ -1239,7 +1262,7 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
     tag_nodes: List[Dict[str, Any]] = []
     tag_to_domain_votes: Dict[str, Counter[str]] = {}
     for cn in content_nodes:
-        for t in cn["tags"]:
+        for t in cn.get("tags") or []:
             if t in top_tag_set:
                 tag_to_domain_votes.setdefault(t, Counter())[cn["domain"]] += 1
 
@@ -1252,15 +1275,11 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
         tag_nodes.append({
             "id": f"tag:{name}",
             "kind": "tag",
-            "entity_id": None,
             "title": f"#{name}",
-            "raw_tag": name,
             "summary": f"高频核心技术标签，覆盖站内 {cnt} 篇关联内容",
             "url": f"/articles?tag={name}",
             "domain": dominant_domain,
-            "category": dominant_domain,
             "tags": [name],
-            "key_points": [],
             "count": int(cnt),
             "weight": round(min(2.6, 1.3 + cnt * 0.08), 2),
         })
@@ -1292,7 +1311,7 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
 
     # 4a. 教学专栏先后讲序边（必保）
     for s_key, s_nodes in curr_nodes_by_series.items():
-        ordered = sorted(s_nodes, key=lambda n: (n.get("lesson_order") or 999, n["entity_id"] or 0))
+        ordered = sorted(s_nodes, key=lambda n: (n.get("lesson_index") or 999, n["id"]))
         for prev_node, next_node in zip(ordered, ordered[1:]):
             if _add_edge(prev_node["id"], next_node["id"], "curriculum_seq", 1.0, s_key):
                 node_edge_count[prev_node["id"]] += 1
@@ -1305,22 +1324,23 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
     # 4c. 倒排索引：按标签快速找最相关的跨文档邻居（避免 O(N^2) 全扫描）
     tag_to_nodes: Dict[str, List[Dict[str, Any]]] = {}
     for cn in content_nodes:
-        for t in cn["tags"]:
+        for t in cn.get("tags") or []:
             tag_to_nodes.setdefault(t.lower(), []).append(cn)
 
     # 每个内容节点精选 Top 3~4 条最高权边（domain 枢纽 + 最多 1~2 个高频 tag 枢纽 + 最多 1 条最强跨文边）
     for cn in content_nodes:
         nid = cn["id"]
+        cn_tags = cn.get("tags") or []
         candidates: List[Tuple[float, str, str, Optional[str]]] = [
-            (0.72, f"domain:{cn['domain']}", "belongs_domain", cn["domain"]),
+            (0.72, f"domain:{cn['domain']}", "belongs_domain", None),
         ]
-        matched_hub_tags = [t for t in cn["tags"] if t in top_tag_set]
+        matched_hub_tags = [t for t in cn_tags if t in top_tag_set]
         matched_hub_tags.sort(key=lambda t: tag_counter[t], reverse=True)
         for t in matched_hub_tags[:2]:
-            candidates.append((0.66, f"tag:{t}", "shared_tag", t))
+            candidates.append((0.66, f"tag:{t}", "shared_tag", None))
 
         peer_scores: Dict[str, Tuple[float, str]] = {}
-        cn_tag_set = {t.lower() for t in cn["tags"]}
+        cn_tag_set = {t.lower() for t in cn_tags}
         for tl in cn_tag_set:
             for peer in tag_to_nodes.get(tl, [])[:24]:
                 pid = peer["id"]
@@ -1328,7 +1348,7 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
                     continue
                 if cn["kind"] == "curriculum" and peer["kind"] == "curriculum" and cn.get("series_key") == peer.get("series_key"):
                     continue
-                overlap = len(cn_tag_set & {pt.lower() for pt in peer["tags"]})
+                overlap = len(cn_tag_set & {pt.lower() for pt in (peer.get("tags") or [])})
                 if overlap <= 0:
                     continue
                 score = 0.45 + 0.12 * min(overlap, 3)
@@ -1341,8 +1361,8 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
                     peer_scores[pid] = (score, tl)
 
         if peer_scores:
-            best_pid, (best_score, shared_label) = max(peer_scores.items(), key=lambda kv: kv[1][0])
-            candidates.append((best_score, best_pid, "semantic_link", shared_label))
+            best_pid, (best_score, _shared_label) = max(peer_scores.items(), key=lambda kv: kv[1][0])
+            candidates.append((best_score, best_pid, "semantic_link", None))
 
         candidates.sort(key=lambda item: item[0], reverse=True)
         max_non_seq = 2 if cn["kind"] == "curriculum" else 3
@@ -1370,23 +1390,24 @@ async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
             is_pub = pub_info is not None
             if is_pub:
                 pub_cnt += 1
-            lessons_out.append({
-                "external_id": lesson["external_id"],
-                "series_key": s_key,
-                "lesson_order": l_order,
-                "lesson_index": l_order,
-                "difficulty_level": lesson["difficulty_level"],
-                "title": pub_info["title"] if pub_info else lesson["title"],
-                "catalog_title": lesson["title"],
-                "learning_goal": lesson["learning_goal"],
-                "published": is_pub,
-                "hotspot_id": pub_info["hotspot_id"] if pub_info else None,
-                "node_id": pub_info["node_id"] if pub_info else None,
-                "url": pub_info["url"] if pub_info else None,
-                "summary": pub_info["summary"] if pub_info else lesson["learning_goal"],
-                "review_score": pub_info["review_score"] if pub_info else None,
-                "published_at": pub_info["published_at"] if pub_info else None,
-            })
+            lessons_out.append(
+                _compact_kg_dict(
+                    {
+                        "external_id": lesson["external_id"],
+                        "series_key": s_key,
+                        "lesson_index": l_order,
+                        "difficulty_level": lesson["difficulty_level"],
+                        "title": pub_info["title"] if pub_info else lesson["title"],
+                        "published": is_pub,
+                        "hotspot_id": pub_info["hotspot_id"] if pub_info else None,
+                        "node_id": pub_info["node_id"] if pub_info else None,
+                        "url": pub_info["url"] if pub_info else None,
+                        "summary": pub_info["summary"] if pub_info else _trim_kg_text(lesson["learning_goal"], _KG_SUMMARY_MAX_CHARS),
+                        "review_score": pub_info["review_score"] if pub_info else None,
+                    },
+                    keep_keys={"external_id", "series_key", "lesson_index", "difficulty_level", "title", "published", "summary"},
+                )
+            )
         total_planned_lessons += len(lessons_out)
         total_published_lessons += pub_cnt
         curriculum_tracks.append({
