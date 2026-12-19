@@ -66,8 +66,11 @@ _GITHUB_NON_REPO = frozenset({
     "sponsors", "about", "pricing", "enterprise", "marketplace", "explore",
     "orgs", "organizations", "collections", "events", "issues", "pulls",
     "notifications", "search", "trending", "security", "site", "contact",
+    "new", "sessions", "password_reset", "account", "apps", "solutions",
+    "team", "docs", "blog", "help", "support", "status", "legal", "privacy",
+    "terms", "customer-stories", "readme",
 })
-# arXiv HTML / ar5iv 页脚固定挂载的渲染工具与反馈仓库，绝不是论文官方代码库
+# arXiv HTML / ar5iv 页脚固定挂载的渲染工具、反馈仓库与论文占位模板仓库，绝不是论文官方代码库
 _GITHUB_NOISE_REPOS = frozenset({
     "brucemiller/latexml",
     "arxiv/html_feedback",
@@ -76,11 +79,44 @@ _GITHUB_NOISE_REPOS = frozenset({
     "dginev/ar5iv",
     "mathjax/mathjax",
     "katex/katex",
+    "user/repo",
+    "username/repo",
+    "username/repository",
+    "owner/repo",
+    "org/repo",
+    "organization/repo",
+    "your-org/your-repo",
+    "your_org/your_repo",
+    "yourname/yourrepo",
+    "author/repo",
+    "anonymous/anonymous",
+    "anonymous/repo",
+    "anon/repo",
+    "example/repo",
+    "placeholder/repo",
+    "foo/bar",
+})
+_PLACEHOLDER_OWNERS = frozenset({
+    "user", "username", "owner", "org", "organization",
+    "your-org", "your_org", "yourname", "anonymous", "anon",
+    "example", "placeholder", "foo", "xxx",
+})
+_PLACEHOLDER_REPOS = frozenset({
+    "repo", "repository", "project", "your-repo", "your_repo",
+    "your-model", "your_model", "model", "dataset", "name",
+    "anonymous", "example", "placeholder", "bar", "xxx",
 })
 _HF_NON_REPO = frozenset({
     "login", "join", "settings", "docs", "blog", "pricing", "enterprise",
     "inference-endpoints", "tasks", "models", "datasets", "spaces", "papers",
+    "organizations", "collections", "posts", "chat", "support", "terms",
+    "privacy", "about",
 })
+_ASSET_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
+    ".pdf", ".css", ".js", ".ico", ".xml", ".json",
+)
+_TRAILING_URL_PUNCT = ".,;:)]}>\"'!?。，；：）】》"
 
 
 def clean_figure_caption(raw: str, max_len: int = 160) -> str:
@@ -126,22 +162,42 @@ def clean_figure_caption(raw: str, max_len: int = 160) -> str:
     return (clipped + "…") if clipped else text[:max_len]
 
 
-def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
-    """从论文 HTML/文本中提取一手代码库与模型页链接（GitHub / HuggingFace）。"""
+def _is_placeholder_repo(owner: str, repo: str) -> bool:
+    ol, rl = owner.lower(), repo.lower()
+    return ol in _PLACEHOLDER_OWNERS and rl in _PLACEHOLDER_REPOS
+
+
+def _normalize_repo_segment(raw: str, *, strip_git: bool = False) -> str:
+    seg = str(raw or "").strip().rstrip(_TRAILING_URL_PUNCT)
+    if strip_git:
+        seg = re.sub(r"\.git$", "", seg, flags=re.I).rstrip(_TRAILING_URL_PUNCT)
+    return seg
+
+
+def _extract_repo_urls(
+    html_or_text: str,
+    *,
+    limit: int = 8,
+    include_hf_papers: bool = False,
+) -> list[str]:
+    """内部共享提取器：从论文摘要/HTML 正文中提取并规范化 GitHub / HuggingFace 仓库链接。"""
     if not html_or_text:
         return []
-    # 剔除 HTML 页眉/页脚/导航，避免抓取 arXiv HTML 页面的 LaTeXML / html_feedback 链接
-    cleaned = re.sub(r"(?is)<(footer|nav|header)\b[^>]*>.*?</\1>", " ", html_or_text)
+    # 剔除 HTML 页眉/页脚/导航/脚本，避免抓取 arXiv HTML 页面的 LaTeXML / html_feedback 等噪音链接
+    cleaned = re.sub(r"(?is)<(footer|nav|header|script|style)\b[^>]*>.*?</\1>", " ", html_or_text)
     found: list[str] = []
     seen: set[str] = set()
 
     # GitHub repositories: https://github.com/{owner}/{repo}
     for m in re.finditer(r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)", cleaned, re.I):
-        owner, repo = m.group(1), m.group(2)
-        repo = re.sub(r"\.git$", "", repo).rstrip(".,;:)]}>\"'")
-        if owner.lower() in _GITHUB_NON_REPO or not repo or repo.lower().endswith((".png", ".jpg", ".svg", ".pdf", ".css", ".js")):
+        owner = _normalize_repo_segment(m.group(1))
+        repo = _normalize_repo_segment(m.group(2), strip_git=True)
+        if not owner or not repo:
             continue
-        if f"{owner.lower()}/{repo.lower()}" in _GITHUB_NOISE_REPOS:
+        ol, rl = owner.lower(), repo.lower()
+        if ol in _GITHUB_NON_REPO or rl.endswith(_ASSET_EXTS):
+            continue
+        if f"{ol}/{rl}" in _GITHUB_NOISE_REPOS or _is_placeholder_repo(owner, repo):
             continue
         url = f"https://github.com/{owner}/{repo}"
         key = url.lower()
@@ -151,27 +207,33 @@ def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
             if len(found) >= limit:
                 return found
 
-    # HuggingFace models / datasets / spaces / papers
+    # HuggingFace models / datasets / spaces (and optionally papers)
     for m in re.finditer(
         r"https?://(?:www\.)?huggingface\.co/(?:(datasets|spaces|papers)/)?([A-Za-z0-9_.-]+)(?:/([A-Za-z0-9_.-]+))?",
         cleaned,
         re.I,
     ):
-        kind, part1, part2 = m.group(1) or "", m.group(2) or "", m.group(3) or ""
-        part1 = part1.rstrip(".,;:)]}>\"'")
-        part2 = part2.rstrip(".,;:)]}>\"'")
+        kind = (m.group(1) or "").lower()
+        part1 = _normalize_repo_segment(m.group(2) or "")
+        part2 = _normalize_repo_segment(m.group(3) or "", strip_git=True)
+        if not part1:
+            continue
         if not kind and part1.lower() in _HF_NON_REPO:
             continue
-        if kind.lower() == "papers":
-            if not re.fullmatch(r"\d{4}\.\d{4,5}", part1):
+        if kind == "papers":
+            if not include_hf_papers or not re.fullmatch(r"\d{4}\.\d{4,5}", part1):
                 continue
             url = f"https://huggingface.co/papers/{part1}"
         elif kind:
-            if not part2:
+            if not part2 or part1.lower() in _HF_NON_REPO or part2.lower().endswith(_ASSET_EXTS):
                 continue
-            url = f"https://huggingface.co/{kind.lower()}/{part1}/{part2}"
+            if _is_placeholder_repo(part1, part2):
+                continue
+            url = f"https://huggingface.co/{kind}/{part1}/{part2}"
         else:
-            if not part2:
+            if not part2 or part2.lower().endswith(_ASSET_EXTS):
+                continue
+            if _is_placeholder_repo(part1, part2):
                 continue
             url = f"https://huggingface.co/{part1}/{part2}"
         key = url.lower()
@@ -182,6 +244,20 @@ def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
                 return found
 
     return found
+
+
+def extract_paper_code_repositories(html_or_text: str, limit: int = 8) -> list[str]:
+    """从论文摘要与 HTML 正文超链接中精准提取官方开源代码与权重/数据集仓库（GitHub / HuggingFace）。
+
+    自动过滤通用站点路径（login/features/docs）、arXiv 渲染器页脚噪音、占位模板仓库（user/repo 等）
+    及非仓库链接（arxiv.org、huggingface.co/papers），并规范化去除末尾标点与 `.git` 后缀。
+    """
+    return _extract_repo_urls(html_or_text, limit=limit, include_hf_papers=False)
+
+
+def extract_paper_links(html_or_text: str, limit: int = 6) -> list[str]:
+    """从论文 HTML/文本中提取一手代码库与模型页链接（GitHub / HuggingFace，含 HF papers）。"""
+    return _extract_repo_urls(html_or_text, limit=limit, include_hf_papers=True)
 
 
 # OpenAlex 的 arXiv 源 ID（实测：限定它可过滤掉 zenodo/期刊预印本噪音）
@@ -474,25 +550,115 @@ def _replace_math_tags_with_latex(soup_node: Any) -> None:
             math_tag.replace_with(f" {txt} " if txt else " ")
 
 
-def _html_table_to_markdown(table_tag: Any, max_rows: int = 12, max_cols: int = 10) -> str:
-    """将 arXiv HTML 中的实验结果 <table> 转为标准 Markdown 表格。"""
-    rows: list[list[str]] = []
-    for tr in table_tag.find_all("tr"):
-        if tr.find_parent("table") is not table_tag:
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\u2060\ufeff\u00ad]")
+_LATEX_SPACE_CMD_RE = re.compile(r"\\(?:hspace|vspace|hphantom|vphantom|phantom)\*?\{[^}]*\}")
+_LATEX_GAP_CMD_RE = re.compile(r"\\(?:qquad|quad|enspace|thinspace|medspace|thickspace)\b")
+_GFM_SEP_CELL_RE = re.compile(r"^:?-{2,}:?$")
+
+
+def sanitize_arxiv_table_cell(raw: str, max_len: int = 120) -> str:
+    """净化 arXiv HTML 实验表格单元格，避免竖线碎列与 LaTeX 排版噪点污染 GFM 表格。
+
+    处理顺序：
+    1. HTML 实体反转义 + 清除零宽字符/软连字符；
+    2. 剥离残留 LaTeX 间距命令（\\hspace{...} / \\vspace{...} / \\phantom{...} / \\quad 等）；
+    3. 折叠换行与多余空白；
+    4. 安全转义所有未转义竖线 `|` -> `\\|`（保留已转义 `\\|` 不二次破坏成 `\\\\|`）；
+    5. 按长度上限安全截断，防止截断后遗留孤立反斜杠转义紧邻的列分隔符。
+    """
+    text = html_mod.unescape(str(raw or ""))
+    text = text.replace("\u00a0", " ")
+    text = _ZERO_WIDTH_RE.sub("", text)
+    text = _LATEX_SPACE_CMD_RE.sub(" ", text)
+    text = _LATEX_GAP_CMD_RE.sub(" ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    # 仅在竖线前方反斜杠数量为偶数时补转义，既保护 P(y|x)/|w|，又不破坏 $\|w\|_2$
+    text = re.sub(
+        r"(\\*)(\|)",
+        lambda m: (m.group(1) + r"\|") if (len(m.group(1)) % 2 == 0) else (m.group(1) + "|"),
+        text,
+    )
+    if max_len and max_len > 0 and len(text) > max_len:
+        text = text[:max_len]
+        m_bs = re.search(r"\\+$", text)
+        if m_bs and len(m_bs.group(0)) % 2 == 1:
+            text = text[:-1]
+        text = text.rstrip()
+    return text
+
+
+def _split_gfm_row(line: str) -> list[str]:
+    """按 GFM 列分隔符拆分单行，跳过已转义 `\\|` 与行内数学 `$...$` 中的竖线。"""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|"):
+        # 仅当末尾 `|` 未被反斜杠转义时剥离外边框
+        m_bs = re.search(r"\\+$", s[:-1])
+        if not (m_bs and len(m_bs.group(0)) % 2 == 1):
+            s = s[:-1]
+
+    cells: list[str] = []
+    buf: list[str] = []
+    in_math = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(ch)
+            buf.append(s[i + 1])
+            i += 2
             continue
-        cells: list[str] = []
-        for cell in tr.find_all(["th", "td"], recursive=False):
-            txt = re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).strip()
-            txt = txt.replace("|", "\\|")
-            try:
-                colspan = max(1, min(4, int(cell.get("colspan") or 1)))
-            except (TypeError, ValueError):
-                colspan = 1
-            cells.append(txt[:80])
-            for _ in range(colspan - 1):
-                cells.append("")
+        if ch == "$":
+            in_math = not in_math
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "|" and not in_math:
+            cells.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf))
+    return cells
+
+
+def _is_gfm_separator_cells(cells: list[str]) -> bool:
+    non_empty = [c.strip() for c in cells if c.strip()]
+    return bool(non_empty) and all(_GFM_SEP_CELL_RE.fullmatch(c) for c in non_empty)
+
+
+def normalize_extracted_gfm_table(
+    table: str | list[list[str]],
+    *,
+    max_rows: int = 12,
+    max_cols: int = 10,
+    max_cell_len: int = 120,
+) -> str:
+    """将提取出的实验表（原始二维单元格或半规范 GFM 文本）规范化为列数严格对齐的 GFM 表格。"""
+    raw_rows: list[list[str]] = []
+    if isinstance(table, str):
+        for raw_line in table.splitlines():
+            line = raw_line.strip()
+            if not line or "|" not in line:
+                continue
+            parsed = _split_gfm_row(line)
+            if _is_gfm_separator_cells(parsed):
+                continue
+            raw_rows.append(parsed)
+    else:
+        raw_rows = [list(r) for r in table]
+
+    rows: list[list[str]] = []
+    for raw_r in raw_rows:
+        cells = [sanitize_arxiv_table_cell(c, max_len=max_cell_len) for c in raw_r[:max_cols]]
         if any(c.strip() for c in cells):
-            rows.append(cells[:max_cols])
+            rows.append(cells)
         if len(rows) >= max_rows:
             break
 
@@ -512,6 +678,32 @@ def _html_table_to_markdown(table_tag: Any, max_rows: int = 12, max_cols: int = 
     for r in norm_rows[1:]:
         md_lines.append("| " + " | ".join(r) + " |")
     return "\n".join(md_lines)
+
+
+def _html_table_to_markdown(table_tag: Any, max_rows: int = 12, max_cols: int = 10) -> str:
+    """将 arXiv HTML 中的实验结果 <table> 转为列数严格对齐的标准 Markdown 表格。"""
+    if table_tag.find("math") is not None:
+        _replace_math_tags_with_latex(table_tag)
+    rows: list[list[str]] = []
+    for tr in table_tag.find_all("tr"):
+        if tr.find_parent("table") is not table_tag:
+            continue
+        cells: list[str] = []
+        for cell in tr.find_all(["th", "td"], recursive=False):
+            txt = sanitize_arxiv_table_cell(cell.get_text(" ", strip=True), max_len=120)
+            try:
+                colspan = max(1, min(4, int(cell.get("colspan") or 1)))
+            except (TypeError, ValueError):
+                colspan = 1
+            cells.append(txt)
+            for _ in range(colspan - 1):
+                cells.append("")
+        if any(c.strip() for c in cells):
+            rows.append(cells[:max_cols])
+        if len(rows) >= max_rows:
+            break
+
+    return normalize_extracted_gfm_table(rows, max_rows=max_rows, max_cols=max_cols, max_cell_len=120)
 
 
 def _classify_section_bucket(heading: str) -> str:
@@ -568,6 +760,7 @@ def extract_paper_evidence_from_html(
         figs.append((score, u, caption))
     figs.sort(key=lambda x: -x[0])
 
+    code_repos = extract_paper_code_repositories(doc, limit=6)
     links = extract_paper_links(doc, limit=6)
 
     soup = BeautifulSoup(doc, "html.parser")
@@ -754,10 +947,16 @@ def extract_paper_evidence_from_html(
         if figs
         else "（论文 HTML 未识别到可用配图）"
     )
+    repo_keys = {u.lower() for u in code_repos}
+    extra_links = [u for u in links if u.lower() not in repo_keys]
+    repos_block = (
+        f"\n\n## 官方开源代码与模型仓库（{len(code_repos)} 条）\n"
+        + "\n".join(f"- {u}" for u in code_repos)
+    ) if code_repos else ""
     links_block = (
-        f"\n\n## 论文内嵌链接（代码/模型/项目，{len(links)} 条）\n"
-        + "\n".join(f"- {u}" for u in links)
-    ) if links else ""
+        f"\n\n## 论文内嵌链接（扩展，{len(extra_links)} 条）\n"
+        + "\n".join(f"- {u}" for u in extra_links)
+    ) if extra_links else ""
 
     parts: list[str] = [f"# 论文全文 HTML: {html_url or '(inline)'}"]
     if title:
@@ -770,7 +969,7 @@ def extract_paper_evidence_from_html(
     if table_blocks:
         parts.append("## 实验对比表（一手真实表格）\n" + "\n\n".join(table_blocks))
     parts.append(f"## 候选配图（{len(figs)} 张，按信息量排序，取前 8）\n{figs_block}")
-    formatted = "\n\n".join(parts) + links_block
+    formatted = "\n\n".join(parts) + repos_block + links_block
 
     return {
         "title": title,
@@ -778,6 +977,7 @@ def extract_paper_evidence_from_html(
         "sections": sections,
         "tables": tables[:4],
         "figures": figs[:8],
+        "code_repositories": code_repos,
         "links": links,
         "formatted": formatted[: max_chars + 1500],
     }
@@ -814,9 +1014,11 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
                     t = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t_m.group(1)))).strip() if t_m else base
                     s = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s_m.group(1)))).replace("Abstract:", "").strip() if s_m else ""
                     if s:
+                        code_repos = extract_paper_code_repositories(ab.text, limit=4)
                         links = extract_paper_links(ab.text, limit=4)
+                        r_txt = ("\n官方代码/模型仓库: " + ", ".join(code_repos)) if code_repos else ""
                         l_txt = ("\n内嵌链接: " + ", ".join(links)) if links else ""
-                        return f"[无HTML版，仅摘要] {t}\n{s[:1600]}{l_txt}"
+                        return f"[无HTML版，仅摘要] {t}\n{s[:1600]}{r_txt}{l_txt}"
                 # 兜底 export API
                 ab2 = _get(f"https://export.arxiv.org/api/query?id_list={base}")
                 title = re.search(r"(?s)<entry>.*?<title>(.*?)</title>", ab2.text)
