@@ -884,18 +884,38 @@ async def _load_radar_overview_payload(db: AsyncSession, months: int = 12) -> Di
     }
 
 
+RADAR_PUBLIC_MAX_AGE = 120
+RADAR_PUBLIC_S_MAXAGE = 300
+RADAR_PUBLIC_SWR = 600
+RADAR_CACHE_TTL = 120
+
+
 @router.get("/overview")
 async def get_radar_overview(
     request: Request,
     months: int = Query(12, ge=3, le=24, description="按月聚合趋势窗口（3~24 个月）"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 2026 AI 技术雷达全景、32 技术点站内实证关联与按月研究热度趋势（120s 缓存 + ETag/304）。"""
+    """获取 2026 AI 技术雷达全景、32 技术点站内实证关联与按月研究热度趋势（LocalVersionedBytesCache + Weak ETag 304）。"""
     cache_key = f"radar:v1:overview:m{months}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return build_public_json_response(
+            request,
+            hit[0],
+            hit[1],
+            max_age=RADAR_PUBLIC_MAX_AGE,
+            s_maxage=RADAR_PUBLIC_S_MAXAGE,
+            swr=RADAR_PUBLIC_SWR,
+        )
 
     payload = await _load_radar_overview_payload(db, months=months)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=RADAR_CACHE_TTL)
+    return build_public_json_response(
+        request,
+        raw_bytes,
+        etag,
+        max_age=RADAR_PUBLIC_MAX_AGE,
+        s_maxage=RADAR_PUBLIC_S_MAXAGE,
+        swr=RADAR_PUBLIC_SWR,
+    )
