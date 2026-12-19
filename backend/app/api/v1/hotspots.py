@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only, noload
 
 from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.config import settings
@@ -29,7 +30,7 @@ from ...core.redis import (
 from ...models.admin import Admin
 from ...models.comment import Comment
 from ...models.article import Tag
-from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
+from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotTopicTag
 from ...schemas.common import PaginatedResponse
 from ...schemas.hot_topic import (
     HotTopicAdminStatsResponse,
@@ -67,6 +68,7 @@ from ...services.hot_topic_service import (
     hide_hot_topic,
     list_hot_jobs,
     list_hot_topics,
+    load_topic_source_summary_map,
     load_topic_tag_names_map,
     publish_hot_topic,
     resolve_related_hotspots,
@@ -306,8 +308,13 @@ def _to_list_item(
     topic,
     comment_count: int = 0,
     explicit_tags: Optional[Iterable[str]] = None,
+    explicit_sources: Optional[Iterable] = None,
 ) -> HotTopicListItem:
-    sources = topic.sources or []
+    if explicit_sources is not None:
+        sources = list(explicit_sources)
+    else:
+        topic_dict = getattr(topic, "__dict__", {})
+        sources = topic_dict.get("sources") or []
     source_domains = _normalized_source_domains(sources)
     source_types = _normalized_source_types(sources, domains=source_domains)
     return HotTopicListItem(
@@ -472,11 +479,11 @@ async def get_hotspots(
     if admin_mode:
         set_private_no_store(response)
     else:
+        normalized_sort_key = (sort or "latest").strip().lower() or "latest"
         cache_key = _cache_key(
-            "list_v2",
+            "list_v3",
             page=page,
             page_size=page_size,
-            status=status_filter,
             search=resolved_search,
             tag=tag,
             source=resolved_source,
@@ -487,8 +494,8 @@ async def get_hotspots(
             topic_tag=resolved_topic_tag,
             series_key=resolved_series_key,
             curriculum_only=curriculum_only or None,
-            published_today=published_today or None,
-            sort=sort,
+            published_today=datetime.now(CST).date().isoformat() if published_today else None,
+            sort=normalized_sort_key,
             sort_by=resolved_sort_by,
             sort_order=resolved_sort_order if resolved_sort_by else None,
         )
@@ -520,6 +527,7 @@ async def get_hotspots(
     item_ids = [i.id for i in items]
     comment_counts = await _get_hotspot_comment_counts(db, item_ids)
     tag_map = await load_topic_tag_names_map(db, item_ids)
+    source_map = await load_topic_source_summary_map(db, item_ids)
 
     resp = PaginatedResponse(
         data=[
@@ -527,6 +535,7 @@ async def get_hotspots(
                 i,
                 comment_count=comment_counts.get(i.id, 0),
                 explicit_tags=tag_map.get(i.id),
+                explicit_sources=source_map.get(i.id, ()),
             )
             for i in items
         ],
@@ -656,7 +665,22 @@ async def batch_hotspots_action(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
 
     rows = (
-        await db.execute(select(HotTopic).where(HotTopic.id.in_(unique_ids)))
+        await db.execute(
+            select(HotTopic)
+            .options(
+                load_only(
+                    HotTopic.id,
+                    HotTopic.status,
+                    HotTopic.published_at,
+                    HotTopic.series_key,
+                ),
+                noload(HotTopic.article),
+                noload(HotTopic.creator),
+                noload(HotTopic.sources),
+                noload(HotTopic.tags),
+            )
+            .where(HotTopic.id.in_(unique_ids))
+        )
     ).scalars().all()
     by_id = {int(t.id): t for t in rows}
     affected_ids = [i for i in unique_ids if i in by_id]
@@ -689,8 +713,9 @@ async def batch_hotspots_action(
                 )
             )
             await db.execute(delete(HotTopicBody).where(HotTopicBody.topic_id.in_(affected_ids)))
-            for tid in affected_ids:
-                await db.delete(by_id[tid])
+            await db.execute(delete(HotTopicSource).where(HotTopicSource.topic_id.in_(affected_ids)))
+            await db.execute(delete(HotTopicTag).where(HotTopicTag.topic_id.in_(affected_ids)))
+            await db.execute(delete(HotTopic).where(HotTopic.id.in_(affected_ids)))
 
         await db.commit()
         await _invalidate_hotspot_caches()
@@ -732,7 +757,7 @@ async def get_hotspots_featured(
     limit: int = Query(3, ge=1, le=10),
     db: AsyncSession = Depends(get_db),
 ):
-    cache_key = _cache_key("featured_v2", limit=limit)
+    cache_key = _cache_key("featured_v3", limit=limit)
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
         return build_public_json_response(request, hit[0], hit[1])
@@ -743,15 +768,18 @@ async def get_hotspots_featured(
         page_size=limit,
         sort="hottest",
         admin_mode=False,
+        include_total=False,
     )
     item_ids = [i.id for i in items]
     comment_counts = await _get_hotspot_comment_counts(db, item_ids)
     tag_map = await load_topic_tag_names_map(db, item_ids)
+    source_map = await load_topic_source_summary_map(db, item_ids)
     resp = [
         _to_list_item(
             i,
             comment_count=comment_counts.get(i.id, 0),
             explicit_tags=tag_map.get(i.id),
+            explicit_sources=source_map.get(i.id, ()),
         ).model_dump(mode="json")
         for i in items
     ]
@@ -1019,7 +1047,7 @@ async def get_hotspot_detail(
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])
 
-    topic = await get_hot_topic_detail(db, topic_id, admin_mode=admin_mode)
+    topic = await get_hot_topic_detail(db, topic_id, admin_mode=admin_mode, load_tags=False)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
@@ -1212,7 +1240,7 @@ async def hide_hotspot_item(
     admin: Admin = Depends(get_current_admin),
 ):
     set_private_no_store(response)
-    topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
+    topic = await get_hot_topic_detail(db, topic_id, admin_mode=True, load_tags=False)
     if not topic:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
@@ -1235,14 +1263,18 @@ async def delete_hotspot_item(
     admin: Admin = Depends(get_current_admin),
 ):
     set_private_no_store(response)
-    topic = await get_hot_topic_detail(db, topic_id, admin_mode=True)
-    if not topic:
+    row = (
+        await db.execute(select(HotTopic.id, HotTopic.series_key).where(HotTopic.id == topic_id))
+    ).first()
+    if not row:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
 
-    skey = getattr(topic, "series_key", None)
+    skey = row.series_key
     await db.execute(delete(Comment).where(Comment.target_type == "hotspot", Comment.target_id == topic_id))
     await db.execute(delete(HotTopicBody).where(HotTopicBody.topic_id == topic_id))
-    await db.delete(topic)
+    await db.execute(delete(HotTopicSource).where(HotTopicSource.topic_id == topic_id))
+    await db.execute(delete(HotTopicTag).where(HotTopicTag.topic_id == topic_id))
+    await db.execute(delete(HotTopic).where(HotTopic.id == topic_id))
     await db.commit()
     await _invalidate_hotspot_caches()
     sibs = await _best_effort_materialize_hotspot(db, topic_id, series_key_hint=skey)
