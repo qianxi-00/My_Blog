@@ -4,17 +4,21 @@ import {
   Activity,
   BarChart3,
   BookA,
+  BookMarked,
   Calculator,
   Download,
   FileCode2,
   Flame,
   FlaskConical,
+  FolderKanban,
   Gauge,
   GitCompareArrows,
   Hash,
+  Info,
   Keyboard,
   Layers,
   Library,
+  Microscope,
   Network,
   Newspaper,
   Radar,
@@ -88,10 +92,22 @@ const AIHOT_SUB_ITEMS = [
 
 const GEEK_LAB_SANDBOX_ITEMS = [
   {
+    label: '个人科研工作台',
+    desc: '书签收藏、阅读记录与学习进度',
+    path: '/workspace',
+    icon: FolderKanban,
+  },
+  {
     label: '算法显存沙盒',
     desc: 'Muon / GRPO / KV-Cache 实时仿真',
     path: '/lab',
     icon: FlaskConical,
+  },
+  {
+    label: 'LLM 内部机制显微镜',
+    desc: '分词、注意力权重与采样可视化',
+    path: '/inspector',
+    icon: Microscope,
   },
   {
     label: '系统与显存计算器',
@@ -144,6 +160,12 @@ const GEEK_LAB_RESEARCH_ITEMS = [
     path: '/deconstruct',
     icon: ScanSearch,
   },
+  {
+    label: 'AI 工程精读周刊',
+    desc: '每周精选刊期归档与工程洞察',
+    path: '/briefings',
+    icon: BookMarked,
+  },
 ] as const;
 
 const GEEK_LAB_KNOWLEDGE_ITEMS = [
@@ -188,6 +210,12 @@ const GEEK_LAB_KNOWLEDGE_ITEMS = [
     desc: '高信噪比主题过滤与聚合推送',
     path: '/digest',
     icon: Rss,
+  },
+  {
+    label: '关于与系统架构',
+    desc: '站长自述、设计哲学与架构白皮书',
+    path: '/about',
+    icon: Info,
   },
 ] as const;
 
@@ -649,7 +677,7 @@ const PublicLayoutInner: React.FC = () => {
 
                       <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                          DevLog Research OS · 十七大研究操作系统
+                          DevLog Research OS · 二十大研究操作系统
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -711,12 +739,30 @@ const PublicLayoutInner: React.FC = () => {
 
             {/* Right Actions */}
             <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              {/* Desktop 『我的工作台』快捷胶囊 */}
+              <Link
+                to="/workspace"
+                data-testid="header-workspace-pill"
+                aria-label="我的工作台"
+                title="个人科研工作台 (g → y)"
+                onMouseEnter={() => prefetchRoute('/workspace')}
+                onFocus={() => prefetchRoute('/workspace')}
+                className={`hidden xl:inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 no-underline hover:no-underline transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 ${
+                  isRouteActive('/workspace')
+                    ? 'border-primary-300 dark:border-primary-500/40 bg-primary-50/90 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300'
+                    : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-primary-300 dark:hover:border-primary-500/40 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <FolderKanban className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                <span>我的工作台</span>
+              </Link>
+
               {/* Desktop Cmd+K Search Trigger */}
               <button
                 type="button"
                 onClick={openCommandPalette}
                 aria-label="打开全站搜索 (Cmd+K)"
-                className="hidden sm:inline-flex items-center justify-between gap-2 xl:gap-3 h-9 w-36 xl:w-52 px-2.5 xl:px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 dark:text-slate-400 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+                className="hidden sm:inline-flex items-center justify-between gap-2 xl:gap-2.5 h-9 w-36 xl:w-40 px-2.5 xl:px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 dark:text-slate-400 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
               >
                 <span className="inline-flex items-center gap-2 truncate">
                   <Icons.Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -878,6 +924,23 @@ const PublicLayoutInner: React.FC = () => {
         {/* Mobile Drawer */}
         {isMobileMenuOpen && (
           <div className="lg:hidden bg-white dark:bg-slate-950 border-b border-slate-200/80 dark:border-slate-800 px-4 py-4 space-y-1.5 shadow-xl max-h-[80vh] overflow-y-auto">
+            <Link
+              to="/workspace"
+              onClick={() => setIsMobileMenuOpen(false)}
+              className={`flex items-center justify-between gap-2 py-2.5 px-3 rounded-xl border text-sm font-semibold no-underline hover:no-underline transition-colors mb-1 ${
+                isRouteActive('/workspace')
+                  ? 'border-primary-300 dark:border-primary-500/40 bg-primary-50/90 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 text-slate-800 dark:text-slate-100'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <FolderKanban className="w-4 h-4 text-primary-500 shrink-0" />
+                <span className="truncate">我的工作台</span>
+              </span>
+              <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                g → y
+              </span>
+            </Link>
             {[
               { label: '首页', path: '/' },
               { label: '文章', path: '/articles' },
@@ -933,7 +996,7 @@ const PublicLayoutInner: React.FC = () => {
                   极客实验室
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                  16 模块 + 工具
+                  20 模块 + 工具
                 </span>
               </div>
               <div className="space-y-2">
@@ -1196,6 +1259,30 @@ const PublicLayoutInner: React.FC = () => {
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 专著书架
+              </Link>
+              <Link
+                to="/workspace"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                科研工作台
+              </Link>
+              <Link
+                to="/inspector"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                机制显微镜
+              </Link>
+              <Link
+                to="/briefings"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                精读周刊
+              </Link>
+              <Link
+                to="/about"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                关于与架构
               </Link>
               <button
                 type="button"

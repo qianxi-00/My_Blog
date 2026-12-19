@@ -135,8 +135,8 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     return null;
   };
 
-  it('registers all 20 g-sequence routes accurately with zero conflicts', () => {
-    expect(GEEK_NAV_SHORTCUTS).toHaveLength(20);
+  it('registers all 24 g-sequence routes accurately with zero conflicts', () => {
+    expect(GEEK_NAV_SHORTCUTS).toHaveLength(24);
     const expected: Record<string, string> = {
       h: '/',
       a: '/articles',
@@ -158,9 +158,13 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
       e: '/papers',
       v: '/calculators',
       z: '/collections',
+      y: '/workspace',
+      i: '/inspector',
+      n: '/briefings',
+      j: '/about',
     };
     const keys = GEEK_NAV_SHORTCUTS.map((item) => item.key);
-    expect(new Set(keys).size).toBe(20);
+    expect(new Set(keys).size).toBe(24);
     for (const [key, route] of Object.entries(expected)) {
       expect(resolveGSequenceRoute(key)).toBe(route);
       expect(resolveGSequenceRoute(key.toUpperCase())).toBe(route);
@@ -314,6 +318,34 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     });
     expect(currentPath).toBe('/collections');
 
+    // `g` -> `y` navigates to /workspace
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true }));
+    });
+    expect(currentPath).toBe('/workspace');
+
+    // `g` -> `i` navigates to /inspector
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', bubbles: true }));
+    });
+    expect(currentPath).toBe('/inspector');
+
+    // `g` -> `n` navigates to /briefings
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true }));
+    });
+    expect(currentPath).toBe('/briefings');
+
+    // `g` -> `j` navigates to /about
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true }));
+    });
+    expect(currentPath).toBe('/about');
+
     // Chord timeout expires cleanly
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
@@ -325,7 +357,7 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
     });
-    expect(currentPath).toBe('/collections');
+    expect(currentPath).toBe('/about');
 
     // Input element strictly suppresses shortcuts
     const input = document.createElement('input');
@@ -380,10 +412,15 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(skipLink?.textContent).toContain('跳至主要内容');
     expect(host.querySelector('main#main-content')).not.toBeNull();
 
+    const workspacePill = host.querySelector('[data-testid="header-workspace-pill"]');
+    expect(workspacePill).not.toBeNull();
+    expect(workspacePill?.getAttribute('href')).toBe('/workspace');
+    expect(workspacePill?.textContent).toContain('我的工作台');
+
     const nav = host.querySelector('nav[aria-label="主导航"]');
     expect(nav?.textContent).toContain('极客实验室');
     expect(nav?.textContent).toContain('AI 情报');
-    // Footer includes Wave 5/7/8 links and shortcuts trigger
+    // Footer includes Wave 5/7/8/9 links and shortcuts trigger
     const footer = host.querySelector('footer');
     expect(footer?.textContent).toContain('架构对决');
     expect(footer?.textContent).toContain('记忆闪卡');
@@ -394,6 +431,10 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(footer?.textContent).toContain('论文代码库');
     expect(footer?.textContent).toContain('系统计算器');
     expect(footer?.textContent).toContain('专著书架');
+    expect(footer?.textContent).toContain('科研工作台');
+    expect(footer?.textContent).toContain('机制显微镜');
+    expect(footer?.textContent).toContain('精读周刊');
+    expect(footer?.textContent).toContain('关于与架构');
     expect(footer?.textContent).toContain('快捷键 ?');
 
     // Clicking dropdown reveals 3-column Research OS menu entries and actions
@@ -407,6 +448,10 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(nav?.textContent).toContain('① 交互沙盒与计算器');
     expect(nav?.textContent).toContain('② 评测、雷达与论文库');
     expect(nav?.textContent).toContain('③ 体系专著、星图与助记');
+    expect(nav?.textContent).toContain('个人科研工作台');
+    expect(nav?.textContent).toContain('LLM 内部机制显微镜');
+    expect(nav?.textContent).toContain('AI 工程精读周刊');
+    expect(nav?.textContent).toContain('关于与系统架构');
     expect(nav?.textContent).toContain('系统与显存计算器');
     expect(nav?.textContent).toContain('论文与代码探索器');
     expect(nav?.textContent).toContain('技术专著书架');
@@ -421,13 +466,14 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(nav?.textContent).toContain('专属订阅定制');
     expect(nav?.textContent).toContain('离线阅读仓');
     expect(nav?.textContent).toContain('快捷键');
-    expect(nav?.textContent).toContain('DevLog Research OS · 十七大研究操作系统');
+    expect(nav?.textContent).toContain('DevLog Research OS · 二十大研究操作系统');
 
     act(() => root.unmount());
     host.remove();
   });
 
-  it('Home renders all 17 Research OS cards with working category filters and offline vault action', () => {
+  it('Home renders 4x4=16 Research OS matrix, balanced 4x4 filters, companion links, and collapsible sections persisted in localStorage', () => {
+    window.localStorage.removeItem('devlog:home-sections:v1');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -444,48 +490,76 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
       );
     });
 
-    const section = host.querySelector('section[aria-label="DevLog Research OS 十七大极客研究操作系统"]');
+    const section = host.querySelector('section[aria-label="DevLog 2026 十六大极客能力生态"]');
     expect(section).not.toBeNull();
-    expect(section?.textContent).toContain('论文与代码探索器');
+    const grid = section?.querySelector('.lg\\:grid-cols-4');
+    expect(grid?.querySelectorAll('a')).toHaveLength(16);
+
+    // Core 16 cards + companion strip
+    expect(section?.textContent).toContain('算法与显存实验室');
     expect(section?.textContent).toContain('系统与显存计算器');
-    expect(section?.textContent).toContain('技术专著书架');
+    expect(section?.textContent).toContain('LLM 内部机制显微镜');
+    expect(section?.textContent).toContain('架构图与公式工坊');
+    expect(section?.textContent).toContain('论文与代码探索器');
+    expect(section?.textContent).toContain('模型帕累托与显卡匹配');
     expect(section?.textContent).toContain('架构对决矩阵');
+    expect(section?.textContent).toContain('论文拆解与反 Slop 体检');
+    expect(section?.textContent).toContain('神经知识星图');
+    expect(section?.textContent).toContain('AI 技术雷达与演进史');
+    expect(section?.textContent).toContain('六大通关路线图');
+    expect(section?.textContent).toContain('技术专著书架');
+    expect(section?.textContent).toContain('个人科研工作台');
+    expect(section?.textContent).toContain('Prompt A/B 竞技场');
     expect(section?.textContent).toContain('间隔重复闪卡');
     expect(section?.textContent).toContain('定制 RSS 订阅');
-    expect(section?.textContent).toContain('六大通关路线图');
-    expect(section?.textContent).toContain('模型帕累托与显卡匹配');
-    expect(section?.textContent).toContain('架构图与公式工坊');
+    // Companion links & offline vault
+    expect(section?.textContent).toContain('AI 工程精读周刊');
+    expect(section?.textContent).toContain('透明观测台');
+    expect(section?.textContent).toContain('核心概念词典');
+    expect(section?.textContent).toContain('关于与系统架构');
     expect(section?.textContent).toContain('离线飞行阅读仓');
 
-    // Category filter tabs narrow the grid accurately
+    // 5 balanced category filter tabs: 全部(16) + 4 categories × 4 cards each
     const tabs = Array.from(section?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') || []);
-    expect(tabs).toHaveLength(4);
-    const sandboxTab = tabs.find((b) => b.textContent?.includes('交互实验'));
-    const researchTab = tabs.find((b) => b.textContent?.includes('论文评测'));
-    const knowledgeTab = tabs.find((b) => b.textContent?.includes('体系助记'));
-    expect(sandboxTab).toBeTruthy();
-    expect(researchTab).toBeTruthy();
-    expect(knowledgeTab).toBeTruthy();
+    expect(tabs).toHaveLength(5);
+    const allTab = tabs.find((b) => b.textContent?.includes('全部'));
+    const sandboxTab = tabs.find((b) => b.textContent?.includes('交互沙盒与计算'));
+    const researchTab = tabs.find((b) => b.textContent?.includes('论文评测与拆解'));
+    const knowledgeTab = tabs.find((b) => b.textContent?.includes('图谱雷达与专著'));
+    const workbenchTab = tabs.find((b) => b.textContent?.includes('工作台与助记订阅'));
+    expect(allTab?.textContent).toContain('16');
+    expect(sandboxTab?.textContent).toContain('4');
+    expect(researchTab?.textContent).toContain('4');
+    expect(knowledgeTab?.textContent).toContain('4');
+    expect(workbenchTab?.textContent).toContain('4');
 
     act(() => {
       sandboxTab!.click();
     });
-    expect(section?.textContent).toContain('系统与显存计算器');
+    expect(section?.querySelector('.lg\\:grid-cols-4')?.querySelectorAll('a')).toHaveLength(4);
+    expect(section?.textContent).toContain('LLM 内部机制显微镜');
     expect(section?.textContent).not.toContain('论文与代码探索器');
-    expect(section?.textContent).not.toContain('技术专著书架');
 
     act(() => {
-      researchTab!.click();
+      workbenchTab!.click();
     });
-    expect(section?.textContent).toContain('论文与代码探索器');
-    expect(section?.textContent).not.toContain('系统与显存计算器');
+    expect(section?.querySelector('.lg\\:grid-cols-4')?.querySelectorAll('a')).toHaveLength(4);
+    expect(section?.textContent).toContain('个人科研工作台');
+    expect(section?.textContent).not.toContain('算法与显存实验室');
 
+    // Switch back to all and test compact 1-row toggle (4 cards)
     act(() => {
-      knowledgeTab!.click();
+      allTab!.click();
     });
-    expect(section?.textContent).toContain('技术专著书架');
-    expect(section?.textContent).toContain('离线飞行阅读仓');
+    expect(section?.querySelector('.lg\\:grid-cols-4')?.querySelectorAll('a')).toHaveLength(16);
+    const compactBtn = section?.querySelector<HTMLButtonElement>('[data-testid="toggle-ecosystem-compact"]');
+    expect(compactBtn).not.toBeNull();
+    act(() => {
+      compactBtn!.click();
+    });
+    expect(section?.querySelector('.lg\\:grid-cols-4')?.querySelectorAll('a')).toHaveLength(4);
 
+    // Offline vault action
     const vaultBtn = Array.from(section?.querySelectorAll('button') || []).find((b) =>
       b.textContent?.includes('离线飞行阅读仓'),
     );
@@ -495,6 +569,31 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     });
     expect(vaultHandler).toHaveBeenCalledTimes(1);
 
+    // Global collapse all / expand all + localStorage persistence
+    const toggleAllBtn = host.querySelector<HTMLButtonElement>('[data-testid="toggle-all-sections-btn"]');
+    expect(toggleAllBtn).not.toBeNull();
+    act(() => {
+      toggleAllBtn!.click();
+    });
+    expect(toggleAllBtn?.textContent).toContain('展开全部模块');
+    expect(section?.querySelector('.lg\\:grid-cols-4')).toBeNull();
+    const persisted = JSON.parse(window.localStorage.getItem('devlog:home-sections:v1') || '{}');
+    expect(persisted.ecosystemCompact).toBe(true);
+    expect(persisted.collapsed.ecosystem).toBe(true);
+    expect(persisted.collapsed.aihot).toBe(true);
+    expect(persisted.collapsed.articles).toBe(true);
+    expect(persisted.collapsed.hotspots).toBe(true);
+    expect(persisted.collapsed.bottom).toBe(true);
+
+    // Individual section expand works
+    const ecoToggle = host.querySelector<HTMLButtonElement>('[data-testid="toggle-section-ecosystem"]');
+    act(() => {
+      ecoToggle!.click();
+    });
+    expect(ecoToggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(section?.querySelector('.lg\\:grid-cols-4')).not.toBeNull();
+
+    window.localStorage.removeItem('devlog:home-sections:v1');
     window.removeEventListener(OPEN_OFFLINE_VAULT_EVENT, vaultHandler);
     act(() => root.unmount());
     host.remove();
@@ -539,6 +638,10 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(host.textContent).toContain('打开论文与代码探索器');
     expect(host.textContent).toContain('打开 AI 系统与显存计算器');
     expect(host.textContent).toContain('打开技术专著书架');
+    expect(host.textContent).toContain('打开个人科研工作台');
+    expect(host.textContent).toContain('打开 LLM 内部机制显微镜');
+    expect(host.textContent).toContain('打开 AI 工程精读周刊');
+    expect(host.textContent).toContain('打开关于与系统架构');
     expect(host.textContent).toContain('打开离线飞行阅读仓');
     expect(host.textContent).toContain('查看键盘快捷键指南');
 
