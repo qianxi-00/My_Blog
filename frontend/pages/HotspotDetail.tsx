@@ -38,6 +38,17 @@ import {
   resolveDisplayHotspotTags,
   writeReaderPrefs,
 } from '../utils/readerNotes';
+import {
+  computeDocumentScrollPercent,
+  computeScrollYForPercent,
+  getReadingPosition,
+  isEligibleLongRead,
+  makeReadingDocKey,
+  READING_POS_MIN_PERCENT,
+  ReadingPositionEntry,
+  RESUME_BANNER_AUTO_DISMISS_MS,
+  saveReadingPosition,
+} from '../utils/readingPosition';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { sendViewBeacon } from '../api/stats';
 import {
@@ -149,8 +160,112 @@ const HotspotDetail: React.FC = () => {
   const [completedLessonKeys, setCompletedLessonKeys] = useState<string[]>(() =>
     readCompletedLessonKeys(),
   );
+  const [resumePrompt, setResumePrompt] = useState<ReadingPositionEntry | null>(null);
+  const resumeDismissTimerRef = useRef<number | null>(null);
+  const activeHeadingRef = useRef<string>('');
   const lastScrollYRef = useRef(0);
   const proseContainerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    activeHeadingRef.current = activeHeading;
+  }, [activeHeading]);
+
+  const clearResumeDismissTimer = useCallback(() => {
+    if (resumeDismissTimerRef.current !== null) {
+      window.clearTimeout(resumeDismissTimerRef.current);
+      resumeDismissTimerRef.current = null;
+    }
+  }, []);
+
+  const handleDismissResume = useCallback(() => {
+    clearResumeDismissTimer();
+    setResumePrompt(null);
+  }, [clearResumeDismissTimer]);
+
+  const handleResumeReading = useCallback(() => {
+    if (!resumePrompt || typeof window === 'undefined') return;
+    const targetY = computeScrollYForPercent(
+      resumePrompt.percent,
+      document.documentElement.scrollHeight,
+      window.innerHeight,
+      resumePrompt.scrollY,
+    );
+    clearResumeDismissTimer();
+    setResumePrompt(null);
+    window.scrollTo({ top: targetY, behavior: 'smooth' });
+  }, [clearResumeDismissTimer, resumePrompt]);
+
+  // 再次打开未读完长文时轻巧提示一键续读（6 秒无操作自动淡出）
+  useEffect(() => {
+    clearResumeDismissTimer();
+    if (loading || !hotspot?.id || typeof window === 'undefined') {
+      setResumePrompt(null);
+      return;
+    }
+    const docKey = makeReadingDocKey('hotspot', hotspot.id);
+    const saved = getReadingPosition(docKey);
+    if (saved && (window.scrollY || 0) < 160) {
+      setResumePrompt(saved);
+      resumeDismissTimerRef.current = window.setTimeout(() => {
+        setResumePrompt(null);
+        resumeDismissTimerRef.current = null;
+      }, RESUME_BANNER_AUTO_DISMISS_MS);
+    } else {
+      setResumePrompt(null);
+    }
+    return () => {
+      clearResumeDismissTimer();
+    };
+  }, [clearResumeDismissTimer, hotspot?.id, loading]);
+
+  // 节流记录热点长文阅读进度（10%~92% 存入环形 LRU，>93% 自动清除）
+  useEffect(() => {
+    if (loading || !hotspot?.id || typeof window === 'undefined') return;
+    const docKey = makeReadingDocKey('hotspot', hotspot.id);
+    const docTitle = hotspot.title;
+    let throttleTimer: number | null = null;
+    let lastFlushTs = 0;
+
+    const flushProgress = () => {
+      throttleTimer = null;
+      lastFlushTs = Date.now();
+      const scrollY = window.scrollY || 0;
+      const scrollHeight = document.documentElement.scrollHeight;
+      const viewportHeight = window.innerHeight;
+      if (!isEligibleLongRead(scrollHeight, viewportHeight)) return;
+
+      const pct = computeDocumentScrollPercent(scrollY, scrollHeight, viewportHeight);
+      if (pct >= READING_POS_MIN_PERCENT) {
+        setResumePrompt((prev) => (prev ? null : prev));
+      }
+      saveReadingPosition(docKey, pct, {
+        scrollY,
+        headingId: activeHeadingRef.current || undefined,
+        title: docTitle,
+      });
+    };
+
+    const handleScroll = () => {
+      const elapsed = Date.now() - lastFlushTs;
+      if (elapsed >= 400) {
+        if (throttleTimer !== null) {
+          window.clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        flushProgress();
+      } else if (throttleTimer === null) {
+        throttleTimer = window.setTimeout(flushProgress, 400 - elapsed);
+      }
+    };
+
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (throttleTimer !== null) {
+        window.clearTimeout(throttleTimer);
+      }
+    };
+  }, [hotspot?.id, hotspot?.title, loading]);
 
   useEffect(() => {
     setTldrOpen(true);
@@ -833,6 +948,35 @@ const HotspotDetail: React.FC = () => {
     >
       <ReadingProgressBar />
 
+      {resumePrompt && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="resume-reading-banner"
+          data-quote-ignore="true"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-24px)] flex items-center gap-2 rounded-full border border-indigo-200/90 dark:border-indigo-500/40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3.5 py-2 shadow-xl shadow-slate-900/10 dark:shadow-black/40 text-xs sm:text-[13px] print:hidden animate-fade-in"
+        >
+          <button
+            type="button"
+            data-testid="resume-reading-action"
+            onClick={handleResumeReading}
+            className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-100 hover:text-primary-600 dark:hover:text-primary-400 transition-colors cursor-pointer truncate"
+          >
+            <span aria-hidden="true">📖</span>
+            <span className="truncate">上次读到 {resumePrompt.percent}%，点击一键续读 →</span>
+          </button>
+          <button
+            type="button"
+            data-testid="resume-reading-close"
+            onClick={handleDismissResume}
+            aria-label="关闭续读提示"
+            className="inline-flex items-center justify-center w-5 h-5 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shrink-0 cursor-pointer"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       <div
         data-floating-dock-state={zenMode ? 'hidden' : dockReceded ? 'receded' : 'active'}
         className={
@@ -1262,6 +1406,136 @@ const HotspotDetail: React.FC = () => {
                   url={canonicalUrl}
                   onQuoteToComment={handleQuoteToComment}
                 />
+
+                {/* 系列教学专栏上下讲 / 相邻热点主栏无缝连读导航 */}
+                {hotspot.series_info && (hotspot.series_info.prev_lesson || hotspot.series_info.next_lesson) ? (
+                  <nav
+                    aria-label="系列专栏上下讲连读导航"
+                    data-testid="hotspot-chapter-nav"
+                    data-quote-ignore="true"
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/50 p-4 space-y-3 print:hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="inline-flex items-center gap-2 min-w-0">
+                        <Icons.BookOpen className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                        <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {hotspot.series_info.series_title}
+                        </span>
+                        {currentLessonOrder && (
+                          <span className="rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                            第 {currentLessonOrder}/{Math.max(hotspot.series_info.total_lessons || 0, hotspot.series_info.published_count || 0)} 讲
+                          </span>
+                        )}
+                      </div>
+                      <Link
+                        to={`/hotspots?series_key=${encodeURIComponent(hotspot.series_info.series_key)}`}
+                        className="text-[11px] font-medium text-primary-600 dark:text-primary-400 hover:underline no-underline shrink-0"
+                      >
+                        查看专栏全部讲次 →
+                      </Link>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {hotspot.series_info.prev_lesson ? (
+                        <Link
+                          to={`/hotspots/${hotspot.series_info.prev_lesson.id}`}
+                          onMouseEnter={() => prefetchHotspotDetail(hotspot.series_info!.prev_lesson!.id)}
+                          onFocus={() => prefetchHotspotDetail(hotspot.series_info!.prev_lesson!.id)}
+                          className="group min-w-0 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 hover:border-primary-300 dark:hover:border-primary-500/50 transition-colors no-underline hover:no-underline"
+                        >
+                          <div className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 mb-1 flex items-center gap-1 transition-colors">
+                            <Icons.ArrowLeft className="w-3 h-3" />
+                            <span>
+                              上一讲
+                              {hotspot.series_info.prev_lesson.lesson_order != null
+                                ? ` · 第 ${hotspot.series_info.prev_lesson.lesson_order} 讲`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-1 break-words transition-colors">
+                            {hotspot.series_info.prev_lesson.title}
+                          </div>
+                        </Link>
+                      ) : (
+                        <div className="p-3.5 rounded-xl border border-dashed border-slate-200/70 dark:border-slate-800/80 bg-white/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs">
+                          已是本专栏第一讲
+                        </div>
+                      )}
+
+                      {hotspot.series_info.next_lesson ? (
+                        <Link
+                          to={`/hotspots/${hotspot.series_info.next_lesson.id}`}
+                          onMouseEnter={() => prefetchHotspotDetail(hotspot.series_info!.next_lesson!.id)}
+                          onFocus={() => prefetchHotspotDetail(hotspot.series_info!.next_lesson!.id)}
+                          className="group min-w-0 p-3.5 rounded-xl border border-primary-200/80 dark:border-primary-500/35 bg-primary-50/40 dark:bg-primary-500/10 hover:border-primary-400 dark:hover:border-primary-400/70 transition-colors text-right no-underline hover:no-underline"
+                        >
+                          <div className="text-[11px] text-primary-600 dark:text-primary-400 mb-1 flex items-center justify-end gap-1 font-medium">
+                            <span>
+                              下一讲继续连读
+                              {hotspot.series_info.next_lesson.lesson_order != null
+                                ? ` · 第 ${hotspot.series_info.next_lesson.lesson_order} 讲`
+                                : ''}
+                            </span>
+                            <Icons.ChevronRight className="w-3 h-3" />
+                          </div>
+                          <div className="text-sm font-semibold text-slate-900 dark:text-white group-hover:text-primary-700 dark:group-hover:text-primary-300 line-clamp-1 break-words transition-colors">
+                            {hotspot.series_info.next_lesson.title}
+                          </div>
+                        </Link>
+                      ) : (
+                        <div className="p-3.5 rounded-xl border border-dashed border-slate-200/70 dark:border-slate-800/80 bg-white/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs">
+                          已读至本专栏最新一讲
+                        </div>
+                      )}
+                    </div>
+                  </nav>
+                ) : (previousItem || nextItem) ? (
+                  <nav
+                    aria-label="相邻热点连读导航"
+                    data-testid="hotspot-chapter-nav"
+                    data-quote-ignore="true"
+                    className="grid grid-cols-1 sm:grid-cols-2 gap-3 print:hidden"
+                  >
+                    {previousItem ? (
+                      <Link
+                        to={`/hotspots/${previousItem.id}`}
+                        onMouseEnter={() => prefetchHotspotDetail(previousItem.id)}
+                        onFocus={() => prefetchHotspotDetail(previousItem.id)}
+                        className="group min-w-0 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 hover:border-primary-300 dark:hover:border-primary-500/50 transition-colors no-underline hover:no-underline"
+                      >
+                        <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 mb-1 flex items-center gap-1 transition-colors">
+                          <Icons.ArrowLeft className="w-3 h-3" /> 上一篇
+                        </div>
+                        <div className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-1 break-words transition-colors">
+                          {previousItem.title}
+                        </div>
+                      </Link>
+                    ) : (
+                      <div className="p-3.5 rounded-xl border border-slate-200/60 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs">
+                        已是第一篇
+                      </div>
+                    )}
+
+                    {nextItem ? (
+                      <Link
+                        to={`/hotspots/${nextItem.id}`}
+                        onMouseEnter={() => prefetchHotspotDetail(nextItem.id)}
+                        onFocus={() => prefetchHotspotDetail(nextItem.id)}
+                        className="group min-w-0 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/90 hover:border-primary-300 dark:hover:border-primary-500/50 transition-colors text-right no-underline hover:no-underline"
+                      >
+                        <div className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 mb-1 flex items-center justify-end gap-1 transition-colors">
+                          下一篇 <Icons.ChevronRight className="w-3 h-3" />
+                        </div>
+                        <div className="text-sm font-medium text-slate-800 dark:text-slate-200 group-hover:text-primary-600 dark:group-hover:text-primary-400 line-clamp-1 break-words transition-colors">
+                          {nextItem.title}
+                        </div>
+                      </Link>
+                    ) : (
+                      <div className="p-3.5 rounded-xl border border-slate-200/60 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-500 flex items-center justify-center text-xs">
+                        已是最后一篇
+                      </div>
+                    )}
+                  </nav>
+                ) : null}
 
                 {/* <1280px 屏下收进主栏底部，保证正文阅读宽度舒适 */}
                 {!zenMode && (

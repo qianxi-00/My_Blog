@@ -4,6 +4,7 @@ import 'katex/dist/katex.min.css';
 import { copyToClipboard } from '../utils/helpers';
 import { buildCodeLabUrl, normalizeLabLanguage } from '../utils/codeSandboxWorker';
 import { enhanceCodeBlockFolding, enhanceTablesInContainer } from '../utils/tableEnhancer';
+import { mountFormulaInspector } from '../utils/formulaEnhancer';
 import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 
 export interface PreRenderedArticleProps {
@@ -231,6 +232,21 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
   }, [html]);
 
   const renderedHtml = useMemo(() => ({ __html: html }), [html]);
+
+  // 零侵入 KaTeX 公式显微镜（容器级单点事件委托，0 初始 DOM 节点膨胀）
+  useEffect(() => {
+    const rootEl = containerRef.current;
+    if (!rootEl) return;
+    return mountFormulaInspector(rootEl, {
+      onNavigate: (url) => {
+        if (navRef.current) {
+          navRef.current(url);
+        } else {
+          window.location.assign(url);
+        }
+      },
+    });
+  }, []);
 
   // 事件委托：代码块复制 + 图片/Mermaid 图表放大灯箱
   const handleContainerClick = useCallback(async (event: React.MouseEvent<HTMLDivElement>) => {

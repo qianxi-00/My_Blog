@@ -3,7 +3,7 @@
  * 支持 GFM 表格、LaTeX 数学公式、代码高亮、Mermaid 图表
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useInRouterContext } from 'react-router-dom';
+import { Link, useInRouterContext, useNavigate } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -23,6 +23,15 @@ import {
     enhanceTableSortOnly,
     serializeTableToCsv,
 } from '../utils/tableEnhancer';
+import { mountFormulaInspector } from '../utils/formulaEnhancer';
+
+const MarkdownRouterNavigateBridge: React.FC<{ navRef: React.MutableRefObject<((to: string) => void) | null> }> = ({
+    navRef,
+}) => {
+    const navigate = useNavigate();
+    navRef.current = navigate;
+    return null;
+};
 
 // 声明全局 mermaid 对象
 declare global {
@@ -131,6 +140,23 @@ const MarkdownContent: React.FC<MarkdownContentProps> = ({
     allowHtml = false, // 安全默认：必须显式开启（见上方注释）
 }) => {
     const containerRef = useRef<HTMLDivElement>(null);
+    const navRef = useRef<((to: string) => void) | null>(null);
+    const inRouter = useInRouterContext();
+    const enableFormulaInspector = variant !== 'chat' && !compact;
+
+    useEffect(() => {
+        const rootEl = containerRef.current;
+        if (!rootEl || !enableFormulaInspector) return;
+        return mountFormulaInspector(rootEl, {
+            onNavigate: (url) => {
+                if (navRef.current) {
+                    navRef.current(url);
+                } else {
+                    window.location.assign(url);
+                }
+            },
+        });
+    }, [enableFormulaInspector]);
 
     // 根据 compact 模式选择样式 - 紧凑模式不使用 prose 类，让外部控制
     const proseClass = compact
@@ -188,15 +214,18 @@ const MarkdownContent: React.FC<MarkdownContentProps> = ({
                 : undefined;
 
     return (
-        <div ref={containerRef} className={`${variant === 'chat' ? '' : proseClass} ${className}`.trim()}>
-            <ReactMarkdown
-                remarkPlugins={[remarkGfm, remarkMath, remarkDisableIndentedCodeBlock]}
-                rehypePlugins={rehypePlugins as any}
-                components={resolvedComponents as any}
-            >
-                {children}
-            </ReactMarkdown>
-        </div>
+        <>
+            {inRouter && <MarkdownRouterNavigateBridge navRef={navRef} />}
+            <div ref={containerRef} className={`${variant === 'chat' ? '' : proseClass} ${className}`.trim()}>
+                <ReactMarkdown
+                    remarkPlugins={[remarkGfm, remarkMath, remarkDisableIndentedCodeBlock]}
+                    rehypePlugins={rehypePlugins as any}
+                    components={resolvedComponents as any}
+                >
+                    {children}
+                </ReactMarkdown>
+            </div>
+        </>
     );
 };
 
