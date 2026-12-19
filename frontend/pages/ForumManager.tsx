@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  BarChart3,
   CheckCircle2,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -19,8 +21,10 @@ import {
   ThumbsUp,
   Trash2,
   Unlock,
+  X,
 } from 'lucide-react';
 import { TH, TD } from '../constants';
+import { sanitizeCsvCell } from '../utils/aihotTools';
 import {
   adminDeleteForumThread,
   AdminForumCategory,
@@ -56,6 +60,221 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { Skeleton } from '../components/Skeleton';
 
 type GovernanceTab = 'reports' | 'threads' | 'categories';
+
+export type ForumThreadSignal = 'all' | 'solved' | 'unsolved' | 'pinned_featured' | 'poll';
+
+export type AdminForumThreadWithSignals = AdminForumThreadItem & {
+  has_poll?: boolean;
+  poll_total_votes?: number;
+  thread_kind?: string | null;
+  poll?: { question?: string; options?: unknown[]; total_votes?: number } | null;
+};
+
+export interface ForumViewStats {
+  total: number;
+  solvedCount: number;
+  unsolvedCount: number;
+  pinnedFeaturedCount: number;
+  pollCount: number;
+  solveRatePct: number;
+  avgReplies: number;
+  totalReplies: number;
+  totalViews: number;
+  totalLikes: number;
+}
+
+export const FORUM_THREAD_SIGNALS: ReadonlyArray<{ id: ForumThreadSignal; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'solved', label: '✅ 已解决' },
+  { id: 'unsolved', label: '⏳ 待解答' },
+  { id: 'pinned_featured', label: '📌 置顶精华' },
+  { id: 'poll', label: '📊 含立场投票' },
+];
+
+export function isForumThreadWithPoll(thread: AdminForumThreadWithSignals): boolean {
+  return Boolean(
+    thread.has_poll ||
+      (typeof thread.poll_total_votes === 'number' && thread.poll_total_votes > 0) ||
+      thread.thread_kind === 'poll' ||
+      thread.poll,
+  );
+}
+
+export function filterForumThreads(
+  items: ReadonlyArray<AdminForumThreadWithSignals>,
+  options?: { signal?: ForumThreadSignal; keyword?: string },
+): AdminForumThreadWithSignals[] {
+  const signal = options?.signal ?? 'all';
+  const q = (options?.keyword || '').trim().toLowerCase();
+
+  return items.filter((thread) => {
+    if (signal === 'solved' && !thread.is_solved) return false;
+    if (signal === 'unsolved' && thread.is_solved) return false;
+    if (signal === 'pinned_featured' && !(thread.is_pinned || thread.is_featured)) return false;
+    if (signal === 'poll' && !isForumThreadWithPoll(thread)) return false;
+
+    if (q) {
+      const haystack = [
+        thread.title,
+        thread.author_display_name || '',
+        thread.author_nickname || '',
+        thread.username || '',
+        thread.category_name || '',
+        `#${thread.id}`,
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(q)) return false;
+    }
+
+    return true;
+  });
+}
+
+export function computeForumViewStats(
+  items: ReadonlyArray<AdminForumThreadWithSignals>,
+): ForumViewStats {
+  let solvedCount = 0;
+  let pinnedFeaturedCount = 0;
+  let pollCount = 0;
+  let totalReplies = 0;
+  let totalViews = 0;
+  let totalLikes = 0;
+
+  for (const t of items) {
+    if (t.is_solved) solvedCount += 1;
+    if (t.is_pinned || t.is_featured) pinnedFeaturedCount += 1;
+    if (isForumThreadWithPoll(t)) pollCount += 1;
+    totalReplies += Number(t.reply_count) || 0;
+    totalViews += Number(t.view_count) || 0;
+    totalLikes += Number(t.like_count) || 0;
+  }
+
+  const total = items.length;
+  return {
+    total,
+    solvedCount,
+    unsolvedCount: total - solvedCount,
+    pinnedFeaturedCount,
+    pollCount,
+    solveRatePct: total > 0 ? Math.round((solvedCount / total) * 100) : 0,
+    avgReplies: total > 0 ? Math.round((totalReplies / total) * 10) / 10 : 0,
+    totalReplies,
+    totalViews,
+    totalLikes,
+  };
+}
+
+export function buildForumThreadsCsv(rows: ReadonlyArray<AdminForumThreadWithSignals>): string {
+  const headers = [
+    'ID',
+    '标题',
+    '版块',
+    '作者',
+    '解决状态',
+    '是否置顶',
+    '是否精华',
+    '是否锁定',
+    '是否隐藏',
+    '含立场投票',
+    '投票总数',
+    '回复数',
+    '浏览量',
+    '点赞数',
+    '发布时间',
+    '前台巡检链接',
+  ];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
+  for (const thread of rows) {
+    const hasPoll = isForumThreadWithPoll(thread);
+    const pollVotes =
+      typeof thread.poll_total_votes === 'number'
+        ? thread.poll_total_votes
+        : thread.poll?.total_votes ?? 0;
+    const cells = [
+      thread.id,
+      thread.title,
+      thread.category_name || `#${thread.category_id}`,
+      thread.author_display_name || thread.author_nickname,
+      thread.is_solved ? '已解决' : '待解答',
+      thread.is_pinned ? '是' : '否',
+      thread.is_featured ? '是' : '否',
+      thread.is_locked ? '是' : '否',
+      thread.is_hidden ? '是' : '否',
+      hasPoll ? '是' : '否',
+      pollVotes,
+      thread.reply_count ?? 0,
+      thread.view_count ?? 0,
+      thread.like_count ?? 0,
+      thread.created_at || '',
+      `/forum/threads/${thread.id}`,
+    ];
+    lines.push(cells.map(sanitizeCsvCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildForumThreadsJson(
+  rows: ReadonlyArray<AdminForumThreadWithSignals>,
+  meta?: { signal?: ForumThreadSignal; keyword?: string; exportedAt?: string },
+): string {
+  const stats = computeForumViewStats(rows);
+  return JSON.stringify(
+    {
+      exported_at: meta?.exportedAt || new Date().toISOString(),
+      signal_filter: meta?.signal || 'all',
+      keyword: (meta?.keyword || '').trim() || null,
+      total: rows.length,
+      summary: {
+        solved_count: stats.solvedCount,
+        unsolved_count: stats.unsolvedCount,
+        solve_rate_pct: stats.solveRatePct,
+        pinned_featured_count: stats.pinnedFeaturedCount,
+        poll_count: stats.pollCount,
+        avg_replies: stats.avgReplies,
+        total_replies: stats.totalReplies,
+        total_views: stats.totalViews,
+        total_likes: stats.totalLikes,
+      },
+      items: rows.map((thread) => ({
+        id: thread.id,
+        title: thread.title,
+        category_id: thread.category_id,
+        category_name: thread.category_name || null,
+        author: thread.author_display_name || thread.author_nickname,
+        is_solved: Boolean(thread.is_solved),
+        is_pinned: Boolean(thread.is_pinned),
+        is_featured: Boolean(thread.is_featured),
+        is_locked: Boolean(thread.is_locked),
+        is_hidden: Boolean(thread.is_hidden),
+        has_poll: isForumThreadWithPoll(thread),
+        poll_total_votes:
+          typeof thread.poll_total_votes === 'number'
+            ? thread.poll_total_votes
+            : thread.poll?.total_votes ?? 0,
+        reply_count: thread.reply_count ?? 0,
+        view_count: thread.view_count ?? 0,
+        like_count: thread.like_count ?? 0,
+        created_at: thread.created_at,
+        frontend_url: `/forum/threads/${thread.id}`,
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+function triggerForumDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 const COLOR_PRESETS = [
   '#0ea5e9',
@@ -134,7 +353,7 @@ const ForumManager: React.FC = () => {
   const [savingCategory, setSavingCategory] = useState(false);
 
   // Threads state
-  const [threads, setThreads] = useState<AdminForumThreadItem[]>([]);
+  const [threads, setThreads] = useState<AdminForumThreadWithSignals[]>([]);
   const [threadsLoading, setThreadsLoading] = useState(false);
   const [threadsPage, setThreadsPage] = useState(1);
   const [threadsTotal, setThreadsTotal] = useState(0);
@@ -143,7 +362,20 @@ const ForumManager: React.FC = () => {
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [hiddenFilter, setHiddenFilter] = useState<'all' | 'visible' | 'hidden'>('all');
   const [reportedFilter, setReportedFilter] = useState<'all' | 'reported'>('all');
+  const [signalFilter, setSignalFilter] = useState<ForumThreadSignal>('all');
   const [actingThreadId, setActingThreadId] = useState<number | null>(null);
+
+  const pageThreadStats = useMemo(() => computeForumViewStats(threads), [threads]);
+
+  const displayedThreads = useMemo(
+    () => filterForumThreads(threads, { signal: signalFilter, keyword: searchInput }),
+    [threads, signalFilter, searchInput],
+  );
+
+  const displayedThreadStats = useMemo(
+    () => computeForumViewStats(displayedThreads),
+    [displayedThreads],
+  );
 
   const switchTab = (tab: GovernanceTab) => {
     setActiveTab(tab);
@@ -210,10 +442,8 @@ const ForumManager: React.FC = () => {
   }, [fetchReports, fetchCategories]);
 
   useEffect(() => {
-    if (activeTab === 'threads') {
-      void fetchThreads();
-    }
-  }, [activeTab, fetchThreads]);
+    void fetchThreads();
+  }, [fetchThreads]);
 
   // -------------------------
   // Report Governance Actions
@@ -433,6 +663,33 @@ const ForumManager: React.FC = () => {
     else void fetchCategories();
   };
 
+  const handleExportThreads = (format: 'csv' | 'json') => {
+    const targetRows = displayedThreads;
+    if (targetRows.length === 0) {
+      showToast('当前视图没有可导出的论坛主题', 'info');
+      return;
+    }
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    if (format === 'csv') {
+      triggerForumDownload(
+        buildForumThreadsCsv(targetRows),
+        `forum-governance-${dateStamp}.csv`,
+        'text/csv;charset=utf-8;',
+      );
+      showToast(`已导出 ${targetRows.length} 条社区讨论治理台账 (.csv)`, 'success');
+    } else {
+      triggerForumDownload(
+        buildForumThreadsJson(targetRows, {
+          signal: signalFilter,
+          keyword: searchInput,
+        }),
+        `forum-governance-${dateStamp}.json`,
+        'application/json;charset=utf-8;',
+      );
+      showToast(`已导出 ${targetRows.length} 条社区讨论治理台账 (.json)`, 'success');
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <AdminPageHeader
@@ -450,7 +707,29 @@ const ForumManager: React.FC = () => {
           )
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExportThreads('csv')}
+              disabled={displayedThreads.length === 0}
+              title="导出社区讨论治理台账 (.csv)"
+              data-testid="forum-export-csv-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出台账 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportThreads('json')}
+              disabled={displayedThreads.length === 0}
+              title="导出社区讨论治理台账 (.json)"
+              data-testid="forum-export-json-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 JSON
+            </button>
             {activeTab === 'categories' && (
               <button
                 type="button"
@@ -469,7 +748,7 @@ const ForumManager: React.FC = () => {
               <RefreshCw className="w-3.5 h-3.5" />
               刷新
             </button>
-          </>
+          </div>
         }
       />
 
@@ -660,9 +939,25 @@ const ForumManager: React.FC = () => {
                     type="text"
                     value={searchInput}
                     onChange={(e) => setSearchInput(e.target.value)}
-                    placeholder="搜索主题标题关键字…"
-                    className="w-full h-9 pl-8 pr-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
+                    placeholder="0ms 瞬时检索标题/作者，回车同步服务端…"
+                    className="w-full h-9 pl-8 pr-8 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/85 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-sky-500"
                   />
+                  {searchInput && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      onClick={() => {
+                        setSearchInput('');
+                        if (appliedSearch) {
+                          setAppliedSearch('');
+                          setThreadsPage(1);
+                        }
+                      }}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 <button
                   type="submit"
@@ -673,7 +968,7 @@ const ForumManager: React.FC = () => {
               </form>
             }
             filters={
-              <>
+              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={categoryFilter}
                   onChange={(e) => {
@@ -717,14 +1012,80 @@ const ForumManager: React.FC = () => {
                   <option value="all">全部状态</option>
                   <option value="reported">仅被举报</option>
                 </select>
-              </>
+              </div>
             }
             actions={
               <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                共 {threadsTotal} 条主题
+                当前显示 {displayedThreads.length} / 共 {threadsTotal} 条
               </span>
             }
-          />
+          >
+            {/* Status & Thread-Type Signal Quick-Filter Capsules + Live View Stats */}
+            <div
+              data-testid="forum-signal-filter-bar"
+              className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FORUM_THREAD_SIGNALS.map((sig) => {
+                  const active = signalFilter === sig.id;
+                  const count =
+                    sig.id === 'all'
+                      ? pageThreadStats.total
+                      : sig.id === 'solved'
+                        ? pageThreadStats.solvedCount
+                        : sig.id === 'unsolved'
+                          ? pageThreadStats.unsolvedCount
+                          : sig.id === 'pinned_featured'
+                            ? pageThreadStats.pinnedFeaturedCount
+                            : pageThreadStats.pollCount;
+                  return (
+                    <button
+                      key={sig.id}
+                      type="button"
+                      data-testid={`forum-signal-${sig.id}`}
+                      onClick={() => setSignalFilter(sig.id)}
+                      className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium border transition-colors ${
+                        active
+                          ? 'bg-slate-900 dark:bg-sky-500 text-white border-slate-900 dark:border-sky-500'
+                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <span>{sig.label}</span>
+                      <span
+                        className={`text-[11px] tabular-nums ${
+                          active ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                data-testid="forum-view-stats-bar"
+                className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums"
+              >
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/25 font-medium">
+                  解决率 {displayedThreadStats.solveRatePct}%
+                  <span className="opacity-75">
+                    ({displayedThreadStats.solvedCount}/{displayedThreadStats.total})
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/25 font-medium">
+                  <MessageSquare className="w-3 h-3" />
+                  均回复 {displayedThreadStats.avgReplies.toFixed(1)}
+                </span>
+                {displayedThreadStats.pollCount > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/25 font-medium">
+                    <BarChart3 className="w-3 h-3" />
+                    投票帖 {displayedThreadStats.pollCount}
+                  </span>
+                )}
+              </div>
+            </div>
+          </AdminToolbar>
 
           {/* Threads Table */}
           <AdminCard padding="none" className="overflow-hidden">
@@ -734,11 +1095,11 @@ const ForumManager: React.FC = () => {
                   <Skeleton key={idx} className="h-10 rounded-lg" />
                 ))}
               </div>
-            ) : threads.length === 0 ? (
+            ) : displayedThreads.length === 0 ? (
               <AdminEmptyState
                 icon={<MessageSquare className="w-5 h-5" />}
                 title="当前筛选条件下没有论坛主题"
-                description="尝试清空搜索关键词或切换其他版块与状态筛选"
+                description="尝试清空搜索关键词、切换信号快筛或调整版块与状态筛选"
               />
             ) : (
               <div className="overflow-x-auto">
@@ -754,8 +1115,13 @@ const ForumManager: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                    {threads.map((thread) => {
+                    {displayedThreads.map((thread) => {
                       const busy = actingThreadId === thread.id;
+                      const hasPoll = isForumThreadWithPoll(thread);
+                      const pollVotes =
+                        typeof thread.poll_total_votes === 'number'
+                          ? thread.poll_total_votes
+                          : thread.poll?.total_votes ?? 0;
                       return (
                         <tr
                           key={thread.id}
@@ -796,6 +1162,11 @@ const ForumManager: React.FC = () => {
                                   已解决
                                 </AdminBadge>
                               )}
+                              {hasPoll && (
+                                <AdminBadge tone="indigo" size="xs">
+                                  立场投票{pollVotes > 0 ? ` · ${pollVotes}票` : ''}
+                                </AdminBadge>
+                              )}
                               {thread.is_hidden && (
                                 <AdminBadge tone="rose" size="xs">
                                   已隐藏
@@ -832,6 +1203,16 @@ const ForumManager: React.FC = () => {
 
                           <td className={`${TD} whitespace-nowrap text-right`}>
                             <div className="inline-flex items-center gap-1">
+                              <Link
+                                to={`/forum/threads/${thread.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                data-testid={`forum-inspect-link-${thread.id}`}
+                                title="新标签打开前台巡检原帖"
+                                className="p-1.5 rounded-md border border-transparent text-slate-400 hover:bg-sky-50 dark:hover:bg-sky-500/10 hover:text-sky-600 dark:hover:text-sky-400 transition-colors no-underline hover:no-underline"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5" />
+                              </Link>
                               <button
                                 type="button"
                                 disabled={busy}
