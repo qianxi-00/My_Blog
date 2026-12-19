@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.cache import build_public_json_response
+from ...core.cache import build_public_json_response, loads_bytes
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article, ArticleTag, Tag
@@ -1523,20 +1523,28 @@ async def _load_roadmaps_payload(db: AsyncSession) -> Dict[str, Any]:
     }
 
 
+_ROADMAPS_CACHE_TTL = 120
+_ROADMAPS_TRACKS_KEY = "roadmaps:v1:tracks"
+_VALID_TRACK_IDS = frozenset(s["id"] for s in ROADMAP_TRACK_SPECS)
+
+
 @router.get("/tracks")
 async def get_roadmap_tracks(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """获取六大跨语料 AI 研究通关路线图（57 原创深文 × 56 讲教学专栏 × 实验室/闪卡/论坛，120s 缓存 + ETag/304）。"""
-    cache_key = "roadmaps:v1:tracks"
-    hit = await cache_get_bytes(cache_key)
+    """获取六大跨语料 AI 研究通关路线图（57 原创深文 × 56 讲教学专栏 × 实验室/闪卡/论坛，120s 字节缓存 + Weak ETag/304）。"""
+    hit = await cache_get_bytes(_ROADMAPS_TRACKS_KEY)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return build_public_json_response(
+            request, hit[0], hit[1], max_age=_ROADMAPS_CACHE_TTL, s_maxage=300, swr=600
+        )
 
     payload = await _load_roadmaps_payload(db)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(_ROADMAPS_TRACKS_KEY, payload, ttl=_ROADMAPS_CACHE_TTL)
+    return build_public_json_response(
+        request, raw_bytes, etag, max_age=_ROADMAPS_CACHE_TTL, s_maxage=300, swr=600
+    )
 
 
 @router.get("/tracks/{track_id}")
@@ -1545,17 +1553,24 @@ async def get_roadmap_track_detail(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """按路线图 ID 获取单条旗舰通关路线图（复用 120s 缓存 + ETag/304）。"""
-    valid_ids = {s["id"] for s in ROADMAP_TRACK_SPECS}
-    if track_id not in valid_ids:
+    """按路线图 ID 获取单条旗舰通关路线图（复用全量快照与 120s 字节缓存 + Weak ETag/304）。"""
+    if track_id not in _VALID_TRACK_IDS:
         raise HTTPException(status_code=404, detail="未找到对应的研究路线图")
 
     cache_key = f"roadmaps:v1:track:{track_id}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return build_public_json_response(
+            request, hit[0], hit[1], max_age=_ROADMAPS_CACHE_TTL, s_maxage=300, swr=600
+        )
 
-    full_payload = await _load_roadmaps_payload(db)
+    base_hit = await cache_get_bytes(_ROADMAPS_TRACKS_KEY)
+    if base_hit is not None:
+        full_payload = loads_bytes(base_hit[0])
+    else:
+        full_payload = await _load_roadmaps_payload(db)
+        await cache_set_bytes(_ROADMAPS_TRACKS_KEY, full_payload, ttl=_ROADMAPS_CACHE_TTL)
+
     track = next((t for t in full_payload["tracks"] if t["id"] == track_id), None)
     if track is None:
         raise HTTPException(status_code=404, detail="未找到对应的研究路线图")
@@ -1565,5 +1580,7 @@ async def get_roadmap_track_detail(
         "summary": full_payload["summary"],
         "generated_at": full_payload["generated_at"],
     }
-    raw_bytes, etag = await cache_set_bytes(cache_key, single_payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(cache_key, single_payload, ttl=_ROADMAPS_CACHE_TTL)
+    return build_public_json_response(
+        request, raw_bytes, etag, max_age=_ROADMAPS_CACHE_TTL, s_maxage=300, swr=600
+    )
