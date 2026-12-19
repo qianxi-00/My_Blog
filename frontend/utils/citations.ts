@@ -2,11 +2,20 @@
  * 学术与工程多格式规范引用生成器
  * - 零外部依赖，纯 TypeScript 实现
  * - 自动从文章/热点元数据、正文或信源中识别 arXiv 编号与 DOI
- * - 支持 5 种规范格式：BibTeX / GB/T 7714-2015 / IEEE / APA 7th / Markdown 学术脚注
+ * - 支持 7 种规范格式：BibTeX / GB/T 7714-2015 / APA 7th / IEEE / RIS (Zotero) / CSL-JSON (Pandoc/Typst) / Markdown 学术脚注
  * - 支持全局事件 `devlog:open-citation` 跨组件零耦合唤起引用弹窗
  */
 
-export type CitationFormat = 'bibtex' | 'gbt7714' | 'ieee' | 'apa' | 'markdown';
+export type CitationFormat =
+  | 'bibtex'
+  | 'gbt7714'
+  | 'apa'
+  | 'ieee'
+  | 'ris'
+  | 'csljson'
+  | 'markdown';
+
+export type DownloadableCitationFormat = 'bibtex' | 'ris' | 'csljson';
 
 export interface CitationSourceLink {
   source_url?: string | null;
@@ -27,6 +36,7 @@ export interface CitationInput {
   id?: number | string;
   slug?: string | null;
   category?: string | null;
+  tags?: string[] | null;
   venue?: string | null;
   arxivId?: string | null;
   doi?: string | null;
@@ -81,16 +91,28 @@ export const CITATION_FORMAT_META: ReadonlyArray<{
     description: '中国国家标准《信息与文献 参考文献著录规则》，适用于中文学位论文与期刊',
   },
   {
+    key: 'apa',
+    label: 'APA 7th',
+    shortLabel: 'APA',
+    description: '美国心理学会第七版著者-出版年引用规范',
+  },
+  {
     key: 'ieee',
     label: 'IEEE',
     shortLabel: 'IEEE',
     description: '电气电子工程师学会标准编号引用格式，适用于顶会与工程论文',
   },
   {
-    key: 'apa',
-    label: 'APA 7th',
-    shortLabel: 'APA 7th',
-    description: '美国心理学会第七版著者-出版年引用规范',
+    key: 'ris',
+    label: 'RIS (Zotero / EndNote)',
+    shortLabel: 'RIS (Zotero)',
+    description: '标准 RIS 文献交换格式，100% 兼容 Zotero / EndNote / Mendeley / Paperpile（支持 .ris 下载）',
+  },
+  {
+    key: 'csljson',
+    label: 'CSL-JSON (Pandoc / Typst)',
+    shortLabel: 'CSL-JSON (Pandoc/Typst)',
+    description: 'Citation Style Language 标准 JSON 数组格式，兼容 Pandoc / Quarto / Typst Hayagriva / Zotero（支持 .json 下载）',
   },
   {
     key: 'markdown',
@@ -389,6 +411,142 @@ function escapeBibtexValue(value: string): string {
     .trim();
 }
 
+function sanitizeRisValue(value?: string | null): string {
+  if (!value) return '';
+  return String(value)
+    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function collectCitationKeywords(input: CitationInput): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  const push = (raw?: string | null) => {
+    const clean = sanitizeRisValue(raw);
+    if (!clean) return;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(clean);
+  };
+  if (Array.isArray(input.tags)) {
+    for (const tag of input.tags) {
+      push(tag);
+    }
+  }
+  push(input.category);
+  return result;
+}
+
+function parseNumericDateParts(ymd?: string | null): number[] | null {
+  if (!ymd) return null;
+  const match = ymd.trim().match(/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  if (!Number.isInteger(year)) return null;
+  const parts: number[] = [year];
+  if (match[2]) {
+    const month = Number(match[2]);
+    if (Number.isInteger(month) && month >= 1 && month <= 12) {
+      parts.push(month);
+      if (match[3]) {
+        const day = Number(match[3]);
+        if (Number.isInteger(day) && day >= 1 && day <= 31) {
+          parts.push(day);
+        }
+      }
+    }
+  }
+  return parts;
+}
+
+function buildRisCitation(meta: NormalizedCitationMeta, input: CitationInput): string {
+  const isScholarly = Boolean(meta.arxivId || meta.doi || meta.type === 'paper');
+  const lines: string[] = [
+    `TY  - ${isScholarly ? 'JOUR' : 'ELEC'}`,
+    `ID  - ${sanitizeRisValue(meta.citeKey)}`,
+    `TI  - ${sanitizeRisValue(meta.title)}`,
+  ];
+
+  for (const author of meta.authors) {
+    const cleanAuthor = sanitizeRisValue(author);
+    if (cleanAuthor) lines.push(`AU  - ${cleanAuthor}`);
+  }
+
+  lines.push(`PY  - ${sanitizeRisValue(meta.year)}`);
+  const risDate = sanitizeRisValue(meta.publishedDate.replace(/-/g, '/'));
+  if (risDate) {
+    lines.push(`DA  - ${risDate}`);
+  }
+  lines.push('T2  - DevLog AI Research OS');
+  if (isScholarly && meta.venue) {
+    const cleanVenue = sanitizeRisValue(meta.venue);
+    if (cleanVenue) lines.push(`JO  - ${cleanVenue}`);
+  }
+  if (meta.doi) {
+    const cleanDoi = sanitizeRisValue(meta.doi);
+    if (cleanDoi) lines.push(`DO  - ${cleanDoi}`);
+  }
+  if (meta.url) {
+    const cleanUrl = sanitizeRisValue(meta.url);
+    if (cleanUrl) lines.push(`UR  - ${cleanUrl}`);
+  }
+  const abstract = sanitizeRisValue(input.summary);
+  if (abstract) {
+    lines.push(`AB  - ${abstract}`);
+  }
+  for (const kw of collectCitationKeywords(input)) {
+    lines.push(`KW  - ${kw}`);
+  }
+  if (meta.arxivId) {
+    const cleanArxiv = sanitizeRisValue(meta.arxivId);
+    if (cleanArxiv) lines.push(`N1  - arXiv:${cleanArxiv}`);
+  }
+  const accessDate = sanitizeRisValue(meta.accessedDate.replace(/-/g, '/'));
+  if (accessDate) {
+    lines.push(`Y2  - ${accessDate}`);
+  }
+  lines.push('ER  - ');
+  return lines.join('\n');
+}
+
+function buildCslJsonCitation(meta: NormalizedCitationMeta, input: CitationInput): string {
+  const isScholarly = Boolean(meta.arxivId || meta.doi || meta.type === 'paper');
+  const issuedParts = parseNumericDateParts(meta.publishedDate) || [Number(meta.year)];
+  const accessedParts = parseNumericDateParts(meta.accessedDate);
+  const abstract = sanitizeRisValue(input.summary);
+  const keywords = collectCitationKeywords(input);
+
+  const entry: Record<string, unknown> = {
+    id: meta.citeKey,
+    type: isScholarly ? 'article-journal' : 'webpage',
+    title: meta.title,
+    author: meta.authors.map((literal) => ({ literal })),
+    issued: { 'date-parts': [issuedParts] },
+    'container-title': DEFAULT_VENUE_NAME,
+    URL: meta.url,
+  };
+
+  if (accessedParts) {
+    entry.accessed = { 'date-parts': [accessedParts] };
+  }
+  if (meta.doi) {
+    entry.DOI = meta.doi;
+  }
+  if (meta.arxivId) {
+    entry.note = `arXiv:${meta.arxivId}`;
+  }
+  if (abstract) {
+    entry.abstract = abstract;
+  }
+  if (keywords.length > 0) {
+    entry.keyword = keywords.join(', ');
+  }
+
+  return JSON.stringify([entry], null, 2);
+}
+
 /**
  * 归一化文章/热点输入，自动提取 arXiv / DOI、作者、日期与 BibTeX CiteKey。
  */
@@ -583,7 +741,21 @@ export function formatMarkdownFootnote(meta: NormalizedCitationMeta): string {
 }
 
 /**
- * 一次性生成全部 5 种学术/工程引用格式与归一化元信息。
+ * 生成标准 RIS 文献管理格式（兼容 Zotero / EndNote / Mendeley / Paperpile）。
+ */
+export function formatRisCitation(input: CitationInput): string {
+  return buildRisCitation(normalizeCitationMeta(input), input);
+}
+
+/**
+ * 生成标准 CSL-JSON 数组格式（兼容 Pandoc / Quarto / Typst Hayagriva / Zotero CSL 导入）。
+ */
+export function formatCslJsonCitation(input: CitationInput): string {
+  return buildCslJsonCitation(normalizeCitationMeta(input), input);
+}
+
+/**
+ * 一次性生成全部 7 种学术/工程引用格式与归一化元信息。
  */
 export function generateAllCitations(input: CitationInput): GeneratedCitations {
   const meta = normalizeCitationMeta(input);
@@ -592,26 +764,50 @@ export function generateAllCitations(input: CitationInput): GeneratedCitations {
     formats: {
       bibtex: formatBibtex(meta),
       gbt7714: formatGbt7714(meta),
-      ieee: formatIeee(meta),
       apa: formatApa7(meta),
+      ieee: formatIeee(meta),
+      ris: buildRisCitation(meta, input),
+      csljson: buildCslJsonCitation(meta, input),
       markdown: formatMarkdownFootnote(meta),
     },
   };
 }
+
+const CITATION_DOWNLOAD_SPECS: Record<
+  DownloadableCitationFormat,
+  { ext: string; mime: string }
+> = {
+  bibtex: { ext: '.bib', mime: 'application/x-bibtex;charset=utf-8' },
+  ris: { ext: '.ris', mime: 'application/x-research-info-systems;charset=utf-8' },
+  csljson: { ext: '.json', mime: 'application/vnd.citationstyles.csl+json;charset=utf-8' },
+};
 
 export function buildBibtexFilename(meta: NormalizedCitationMeta): string {
   const safeKey = (meta.citeKey || 'citation').replace(/[^a-zA-Z0-9_-]+/g, '-');
   return `${safeKey}.bib`;
 }
 
-export function downloadBibtexFile(filename: string, content: string): boolean {
+export function buildCitationFilename(
+  meta: NormalizedCitationMeta,
+  format: DownloadableCitationFormat,
+): string {
+  const safeKey = (meta.citeKey || 'citation').replace(/[^a-zA-Z0-9_-]+/g, '-');
+  return `${safeKey}${CITATION_DOWNLOAD_SPECS[format].ext}`;
+}
+
+export function downloadCitationFile(
+  filename: string,
+  content: string,
+  format: DownloadableCitationFormat,
+): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
   try {
-    const blob = new Blob([content], { type: 'application/x-bibtex;charset=utf-8' });
+    const spec = CITATION_DOWNLOAD_SPECS[format];
+    const blob = new Blob([content], { type: spec.mime });
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = objectUrl;
-    link.download = filename.endsWith('.bib') ? filename : `${filename}.bib`;
+    link.download = filename.endsWith(spec.ext) ? filename : `${filename}${spec.ext}`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -620,6 +816,10 @@ export function downloadBibtexFile(filename: string, content: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function downloadBibtexFile(filename: string, content: string): boolean {
+  return downloadCitationFile(filename, content, 'bibtex');
 }
 
 /**
