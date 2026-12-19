@@ -918,6 +918,9 @@ async def record_ai_call(db: AsyncSession, count: int = 1):
 
 _KNOWLEDGE_GRAPH_CACHE_KEY = "stats:knowledge_graph_v2"
 _OBSERVATORY_CACHE_KEY = "stats:observatory"
+PUBLIC_ANALYTICS_MAX_AGE = 60
+PUBLIC_ANALYTICS_S_MAXAGE = 300
+PUBLIC_ANALYTICS_SWR = 600
 _KG_SUMMARY_MAX_CHARS = 72
 _KG_KEY_POINT_MAX_CHARS = 44
 _KG_KEY_POINTS_LIMIT = 2
@@ -1475,14 +1478,52 @@ async def get_knowledge_graph(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """全站神经知识星图 + 五维 56 讲课程矩阵（120s 缓存 + ETag，纯标量 SQL）。"""
+    """全站神经知识星图 + 五维 56 讲课程矩阵（60s 字节级缓存 + Weak ETag 304，纯标量 SQL）。"""
     hit = await cache_get_bytes(_KNOWLEDGE_GRAPH_CACHE_KEY)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120)
+        return build_public_json_response(
+            request,
+            hit[0],
+            hit[1],
+            max_age=PUBLIC_ANALYTICS_MAX_AGE,
+            s_maxage=PUBLIC_ANALYTICS_S_MAXAGE,
+            swr=PUBLIC_ANALYTICS_SWR,
+        )
 
     payload = await build_knowledge_graph_payload(db)
-    raw_bytes, etag = await cache_set_bytes(_KNOWLEDGE_GRAPH_CACHE_KEY, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120)
+    raw_bytes, etag = await cache_set_bytes(
+        _KNOWLEDGE_GRAPH_CACHE_KEY,
+        payload,
+        ttl=PUBLIC_ANALYTICS_MAX_AGE,
+    )
+    return build_public_json_response(
+        request,
+        raw_bytes,
+        etag,
+        max_age=PUBLIC_ANALYTICS_MAX_AGE,
+        s_maxage=PUBLIC_ANALYTICS_S_MAXAGE,
+        swr=PUBLIC_ANALYTICS_SWR,
+    )
+
+
+def _sag2_corpus_fingerprint() -> str:
+    """轻量只读语料文件指纹（零 sqlite3.connect / 零写锁），用于在 sag2_corpus.db 更新时自动轮换观测台缓存。"""
+    db_path = get_sag2_db_path()
+    try:
+        st = db_path.stat()
+    except OSError:
+        return "missing"
+    change_counter = 0
+    if st.st_size >= 28:
+        try:
+            with open(db_path, "rb") as fh:
+                fh.seek(24)
+                raw = fh.read(4)
+                if len(raw) == 4:
+                    change_counter = int.from_bytes(raw, "big")
+        except OSError:
+            change_counter = 0
+    return f"{int(st.st_mtime_ns)}:{int(st.st_size)}:{int(st.st_ino)}:{change_counter}"
 
 
 def _read_sag2_telemetry_readonly(expected_counts: Dict[str, int]) -> Dict[str, Any]:
@@ -1889,11 +1930,30 @@ async def get_observatory_stats(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """2026 AI 工程透明观测台（60s 缓存 + ETag，零敏感运维信息，纯只读标量聚合）。"""
-    hit = await cache_get_bytes(_OBSERVATORY_CACHE_KEY)
+    """2026 AI 工程透明观测台（60s 字节级缓存 + Weak ETag 304，零敏感运维信息，纯只读标量聚合）。"""
+    cache_key = f"{_OBSERVATORY_CACHE_KEY}:{_sag2_corpus_fingerprint()}"
+    hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=60)
+        return build_public_json_response(
+            request,
+            hit[0],
+            hit[1],
+            max_age=PUBLIC_ANALYTICS_MAX_AGE,
+            s_maxage=PUBLIC_ANALYTICS_S_MAXAGE,
+            swr=PUBLIC_ANALYTICS_SWR,
+        )
 
     payload = await build_observatory_payload(db)
-    raw_bytes, etag = await cache_set_bytes(_OBSERVATORY_CACHE_KEY, payload, ttl=60)
-    return build_public_json_response(request, raw_bytes, etag, max_age=60)
+    raw_bytes, etag = await cache_set_bytes(
+        cache_key,
+        payload,
+        ttl=PUBLIC_ANALYTICS_MAX_AGE,
+    )
+    return build_public_json_response(
+        request,
+        raw_bytes,
+        etag,
+        max_age=PUBLIC_ANALYTICS_MAX_AGE,
+        s_maxage=PUBLIC_ANALYTICS_S_MAXAGE,
+        swr=PUBLIC_ANALYTICS_SWR,
+    )

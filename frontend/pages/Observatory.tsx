@@ -463,6 +463,271 @@ export async function probeAllProtocols(
   return map;
 }
 
+export interface EtagBenchmarkEndpointSpec {
+  id: string;
+  label: string;
+  path: string;
+  category: string;
+}
+
+export const ETAG_BENCHMARK_ENDPOINTS: ReadonlyArray<EtagBenchmarkEndpointSpec> = [
+  {
+    id: 'search',
+    label: '统一 BM25 搜索',
+    path: '/api/v1/search?q=MLA',
+    category: 'SAG2 FTS5',
+  },
+  {
+    id: 'hotspots',
+    label: 'AI 热点列表',
+    path: '/api/v1/hotspots?page=1&page_size=5',
+    category: '热点流',
+  },
+  {
+    id: 'articles-featured',
+    label: '精选原创文章',
+    path: '/api/v1/articles/featured',
+    category: '原创长文',
+  },
+  {
+    id: 'forum-leaderboard',
+    label: '社区思辨榜',
+    path: '/api/v1/forum/leaderboard',
+    category: '技术论坛',
+  },
+  {
+    id: 'radar-overview',
+    label: 'AI 技术雷达全景',
+    path: '/api/v1/radar/overview',
+    category: '趋势雷达',
+  },
+  {
+    id: 'stats-observatory',
+    label: '工程观测台遥测',
+    path: '/api/v1/stats/observatory',
+    category: '观测遥测',
+  },
+];
+
+export interface EtagBenchmarkRowResult {
+  id: string;
+  label: string;
+  path: string;
+  category: string;
+  coldStatus: number;
+  coldMs: number;
+  coldBytes: number;
+  etag: string | null;
+  cacheControl: string | null;
+  warmStatus: number | null;
+  warmMs: number | null;
+  warmBytes: number;
+  is304: boolean;
+  latencyDeltaPct: number | null;
+  bandwidthSavedPct: number;
+  error?: string;
+  probedAt: string;
+}
+
+export interface EtagBenchmarkSummary {
+  total: number;
+  probedCount: number;
+  hit304Count: number;
+  totalColdBytes: number;
+  totalWarmBytes: number;
+  overallBandwidthSavedPct: number;
+  avgColdMs: number;
+  avgWarmMs: number;
+  avgLatencyDeltaPct: number | null;
+}
+
+/**
+ * 计算二次协商相对首次 200 OK 载荷的带宽节省百分比（0~100）。
+ */
+export function computeBandwidthSavedPct(coldBytes: number, warmBytes: number): number {
+  if (!Number.isFinite(coldBytes) || coldBytes <= 0) return 0;
+  const safeWarm = Number.isFinite(warmBytes) && warmBytes > 0 ? warmBytes : 0;
+  const pct = ((coldBytes - safeWarm) / coldBytes) * 100;
+  return Number(Math.max(0, Math.min(100, pct)).toFixed(1));
+}
+
+/**
+ * 计算往返延迟下降比例（正数代表延迟下降 X%，负数代表抖动略升）。
+ */
+export function computeLatencyDeltaPct(coldMs: number, warmMs: number | null): number | null {
+  if (warmMs === null || !Number.isFinite(coldMs) || coldMs <= 0 || !Number.isFinite(warmMs)) {
+    return null;
+  }
+  return Number((((coldMs - warmMs) / coldMs) * 100).toFixed(1));
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function measureUtf8Bytes(text: string): number {
+  if (!text) return 0;
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  return text.length;
+}
+
+/**
+ * 实测单个公开端点的 200 OK → If-None-Match 304 Not Modified 零拷贝协商闭环。
+ */
+export async function probeSingleEtagEndpoint(
+  spec: EtagBenchmarkEndpointSpec,
+  fetchImpl: typeof fetch = fetch,
+  apiBaseUrl: string = API_BASE_URL,
+): Promise<EtagBenchmarkRowResult> {
+  const probedAt = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  const targetUrl = `${apiBaseUrl}${spec.path}`;
+
+  try {
+    const coldStart = nowMs();
+    const res1 = await fetchImpl(targetUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    const coldText = await res1.text().catch(() => '');
+    const coldMs = Number(Math.max(0.1, nowMs() - coldStart).toFixed(1));
+
+    const headerLen1 = Number(res1.headers.get('content-length') || 0);
+    const measured1 = measureUtf8Bytes(coldText);
+    const coldBytes =
+      measured1 > 0 ? measured1 : Number.isFinite(headerLen1) && headerLen1 > 0 ? headerLen1 : 0;
+    const etag = res1.headers.get('etag');
+    const cacheControl = res1.headers.get('cache-control');
+
+    if (res1.status < 200 || res1.status >= 300 || !etag) {
+      return {
+        ...spec,
+        coldStatus: res1.status,
+        coldMs,
+        coldBytes,
+        etag,
+        cacheControl,
+        warmStatus: null,
+        warmMs: null,
+        warmBytes: coldBytes,
+        is304: false,
+        latencyDeltaPct: null,
+        bandwidthSavedPct: 0,
+        error: res1.status >= 200 && res1.status < 300 ? '未返回 ETag 响应头' : `HTTP ${res1.status}`,
+        probedAt,
+      };
+    }
+
+    const warmStart = nowMs();
+    const res2 = await fetchImpl(targetUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'If-None-Match': etag },
+    });
+    let warmBytes = 0;
+    if (res2.status !== 304) {
+      const warmText = await res2.text().catch(() => '');
+      const headerLen2 = Number(res2.headers.get('content-length') || 0);
+      const measured2 = measureUtf8Bytes(warmText);
+      warmBytes =
+        measured2 > 0 ? measured2 : Number.isFinite(headerLen2) && headerLen2 > 0 ? headerLen2 : 0;
+    }
+    const warmMs = Number(Math.max(0.1, nowMs() - warmStart).toFixed(1));
+    const is304 = res2.status === 304;
+
+    return {
+      ...spec,
+      coldStatus: res1.status,
+      coldMs,
+      coldBytes,
+      etag,
+      cacheControl,
+      warmStatus: res2.status,
+      warmMs,
+      warmBytes,
+      is304,
+      latencyDeltaPct: computeLatencyDeltaPct(coldMs, warmMs),
+      bandwidthSavedPct: computeBandwidthSavedPct(coldBytes, warmBytes),
+      probedAt,
+    };
+  } catch (err) {
+    return {
+      ...spec,
+      coldStatus: 0,
+      coldMs: 0,
+      coldBytes: 0,
+      etag: null,
+      cacheControl: null,
+      warmStatus: null,
+      warmMs: null,
+      warmBytes: 0,
+      is304: false,
+      latencyDeltaPct: null,
+      bandwidthSavedPct: 0,
+      error: err instanceof Error ? err.message : '网络请求失败',
+      probedAt,
+    };
+  }
+}
+
+/**
+ * 顺序实测全部核心公开端点的 200 → 304 协商，避免浏览器同域连接池竞争污染延迟读数。
+ */
+export async function runEtagBenchmarkMatrix(
+  endpoints: ReadonlyArray<EtagBenchmarkEndpointSpec> = ETAG_BENCHMARK_ENDPOINTS,
+  fetchImpl: typeof fetch = fetch,
+  apiBaseUrl: string = API_BASE_URL,
+  onProgress?: (result: EtagBenchmarkRowResult) => void,
+): Promise<Record<string, EtagBenchmarkRowResult>> {
+  const map: Record<string, EtagBenchmarkRowResult> = {};
+  for (const spec of endpoints) {
+    const row = await probeSingleEtagEndpoint(spec, fetchImpl, apiBaseUrl);
+    map[spec.path] = row;
+    onProgress?.(row);
+  }
+  return map;
+}
+
+export function summarizeEtagBenchmark(
+  results: ReadonlyArray<EtagBenchmarkRowResult>,
+  totalEndpoints: number = ETAG_BENCHMARK_ENDPOINTS.length,
+): EtagBenchmarkSummary | null {
+  if (results.length === 0) return null;
+  const hit304Count = results.filter((r) => r.is304).length;
+  const totalColdBytes = results.reduce((acc, r) => acc + r.coldBytes, 0);
+  const totalWarmBytes = results.reduce((acc, r) => acc + r.warmBytes, 0);
+  const validCold = results.filter((r) => r.coldMs > 0);
+  const validWarm = results.filter((r) => r.warmMs !== null && r.warmMs > 0);
+  const avgColdMs =
+    validCold.length > 0
+      ? Number((validCold.reduce((acc, r) => acc + r.coldMs, 0) / validCold.length).toFixed(1))
+      : 0;
+  const avgWarmMs =
+    validWarm.length > 0
+      ? Number(
+          (validWarm.reduce((acc, r) => acc + (r.warmMs ?? 0), 0) / validWarm.length).toFixed(1),
+        )
+      : 0;
+  return {
+    total: totalEndpoints,
+    probedCount: results.length,
+    hit304Count,
+    totalColdBytes,
+    totalWarmBytes,
+    overallBandwidthSavedPct: computeBandwidthSavedPct(totalColdBytes, totalWarmBytes),
+    avgColdMs,
+    avgWarmMs,
+    avgLatencyDeltaPct:
+      validWarm.length > 0 ? computeLatencyDeltaPct(avgColdMs, avgWarmMs) : null,
+  };
+}
+
 const Observatory: React.FC = () => {
   const { showToast } = useToast();
   usePageMeta({
@@ -482,6 +747,9 @@ const Observatory: React.FC = () => {
   const [probingProtocols, setProbingProtocols] = useState(false);
   const [protocolProbes, setProtocolProbes] = useState<Record<string, ProtocolProbeResult>>({});
   const [protocolProbedAt, setProtocolProbedAt] = useState<string | null>(null);
+  const [probingEtagMatrix, setProbingEtagMatrix] = useState(false);
+  const [etagResults, setEtagResults] = useState<Record<string, EtagBenchmarkRowResult>>({});
+  const [etagBenchmarkedAt, setEtagBenchmarkedAt] = useState<string | null>(null);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -620,6 +888,42 @@ const Observatory: React.FC = () => {
     const avgMs = Math.round(results.reduce((acc, r) => acc + r.latencyMs, 0) / results.length);
     return { okCount, total: protocolList.length, avgMs };
   }, [protocolList, protocolProbes]);
+
+  const etagSummary = useMemo(() => {
+    const ordered = ETAG_BENCHMARK_ENDPOINTS.map((ep) => etagResults[ep.path]).filter(
+      (r): r is EtagBenchmarkRowResult => Boolean(r),
+    );
+    return summarizeEtagBenchmark(ordered, ETAG_BENCHMARK_ENDPOINTS.length);
+  }, [etagResults]);
+
+  const handleRunEtagBenchmark = useCallback(async () => {
+    if (probingEtagMatrix) return;
+    setProbingEtagMatrix(true);
+    setEtagResults({});
+    try {
+      const results = await runEtagBenchmarkMatrix(
+        ETAG_BENCHMARK_ENDPOINTS,
+        fetch,
+        API_BASE_URL,
+        (row) => {
+          setEtagResults((prev) => ({ ...prev, [row.path]: row }));
+        },
+      );
+      setEtagResults(results);
+      setEtagBenchmarkedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+      const rows = Object.values(results);
+      const hits = rows.filter((r) => r.is304).length;
+      const summary = summarizeEtagBenchmark(rows, ETAG_BENCHMARK_ENDPOINTS.length);
+      showToast(
+        `304 基准完成：${hits}/${ETAG_BENCHMARK_ENDPOINTS.length} 端点命中 304 · 载荷节省 ${summary?.overallBandwidthSavedPct ?? 0}%`,
+        hits === ETAG_BENCHMARK_ENDPOINTS.length ? 'success' : 'info',
+      );
+    } catch {
+      showToast('HTTP 304 缓存矩阵基准测试失败，请稍后重试', 'error');
+    } finally {
+      setProbingEtagMatrix(false);
+    }
+  }, [probingEtagMatrix, showToast]);
 
   const handleProbeAllProtocols = useCallback(async () => {
     if (probingProtocols) return;
@@ -948,6 +1252,220 @@ const Observatory: React.FC = () => {
             ))}
           </div>
         )}
+      </section>
+
+      {/* ===== 模块 2（Wave 15）：全站 HTTP 304 零拷贝缓存矩阵实时基准台 ===== */}
+      <section
+        data-observatory-etag-matrix="1"
+        className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-5 min-w-0"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Zap className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  ⚡ 全站 HTTP 304 零拷贝缓存矩阵实时基准台
+                </h2>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                  Weak ETag · PRAGMA data_version
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                实时顺序对比 6 大公开接口首次 <span className="font-mono">200 OK</span> 完整载荷与二次携带{' '}
+                <span className="font-mono">If-None-Match</span> 的 <span className="font-mono">304 Not Modified</span> 零体返回。
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-observatory-etag-run="1"
+            onClick={() => void handleRunEtagBenchmark()}
+            disabled={probingEtagMatrix}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-500/10 hover:bg-amber-100/90 dark:hover:bg-amber-500/20 text-xs font-semibold text-amber-800 dark:text-amber-300 transition-colors disabled:opacity-60 shrink-0"
+          >
+            <Zap className={`w-3.5 h-3.5 text-amber-500 ${probingEtagMatrix ? 'animate-pulse' : ''}`} />
+            <span>{probingEtagMatrix ? '基准实测中...' : '一键实测 6 端点 200 → 304'}</span>
+          </button>
+        </div>
+
+        {etagSummary && (
+          <div
+            data-observatory-etag-summary="1"
+            className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3.5"
+          >
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">304 协商命中率</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                  {etagSummary.hit304Count}/{etagSummary.total}
+                </span>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                  {etagBenchmarkedAt ? `实测于 ${etagBenchmarkedAt}` : '进行中'}
+                </span>
+              </div>
+            </div>
+
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">载荷带宽节省比例</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span
+                  data-observatory-etag-saved-pct="1"
+                  className="text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
+                >
+                  {etagSummary.overallBandwidthSavedPct}%
+                </span>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
+                  {formatByteSize(etagSummary.totalColdBytes)} → {formatByteSize(etagSummary.totalWarmBytes)}
+                </span>
+              </div>
+            </div>
+
+            <div className="min-w-0">
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">平均往返延迟对比</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                  {etagSummary.avgColdMs}ms → {etagSummary.avgWarmMs}ms
+                </span>
+                {etagSummary.avgLatencyDeltaPct !== null && (
+                  <span
+                    className={`text-[11px] font-mono font-semibold tabular-nums ${
+                      etagSummary.avgLatencyDeltaPct >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {etagSummary.avgLatencyDeltaPct >= 0
+                      ? `↓${etagSummary.avgLatencyDeltaPct}%`
+                      : `↑${Math.abs(etagSummary.avgLatencyDeltaPct)}%`}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {ETAG_BENCHMARK_ENDPOINTS.map((spec) => {
+            const row = etagResults[spec.path];
+            return (
+              <div
+                key={spec.id}
+                data-etag-endpoint={spec.path}
+                className={`rounded-xl border p-3.5 space-y-2.5 min-w-0 transition-colors ${
+                  row
+                    ? row.is304
+                      ? 'border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50/20 dark:bg-emerald-500/[0.04]'
+                      : 'border-amber-200/90 dark:border-amber-500/35 bg-amber-50/20 dark:bg-amber-500/[0.04]'
+                    : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {spec.label}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
+                        {spec.category}
+                      </span>
+                    </div>
+                    <div
+                      className="mt-0.5 font-mono text-[11px] text-primary-600 dark:text-primary-400 truncate"
+                      title={spec.path}
+                    >
+                      {spec.path}
+                    </div>
+                  </div>
+
+                  {row ? (
+                    <span
+                      data-etag-status={row.is304 ? '304' : String(row.warmStatus ?? row.coldStatus)}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold shrink-0 tabular-nums ${
+                        row.is304
+                          ? 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      {row.coldStatus} → {row.warmStatus ?? 'ERR'}
+                    </span>
+                  ) : probingEtagMatrix ? (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+                      排队中...
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 shrink-0">
+                      待实测
+                    </span>
+                  )}
+                </div>
+
+                {row ? (
+                  row.error ? (
+                    <div className="text-[11px] font-mono text-rose-600 dark:text-rose-400 truncate">
+                      {row.error}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 px-2.5 py-1.5 min-w-0">
+                          <div className="text-[10px] text-slate-400">首次 200 OK</div>
+                          <div className="font-semibold text-slate-800 dark:text-slate-100 tabular-nums truncate">
+                            {formatByteSize(row.coldBytes)} · {row.coldMs}ms
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-emerald-200/70 dark:border-emerald-500/30 bg-white/80 dark:bg-slate-900/80 px-2.5 py-1.5 min-w-0">
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                            二次 If-None-Match
+                          </div>
+                          <div className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums truncate">
+                            {formatByteSize(row.warmBytes)} · {row.warmMs ?? '—'}ms
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] font-mono">
+                        <span
+                          data-etag-saved={row.path}
+                          className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold tabular-nums"
+                        >
+                          节省带宽 {row.bandwidthSavedPct}%{row.is304 ? ' (~99%)' : ''}
+                        </span>
+                        {row.latencyDeltaPct !== null && (
+                          <span
+                            className={`font-semibold tabular-nums ${
+                              row.latencyDeltaPct >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            耗时 {row.latencyDeltaPct >= 0 ? `-${row.latencyDeltaPct}%` : `+${Math.abs(row.latencyDeltaPct)}%`}
+                          </span>
+                        )}
+                      </div>
+
+                      {row.etag && (
+                        <div
+                          className="text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate"
+                          title={row.etag}
+                        >
+                          ETag: {row.etag}
+                        </div>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                    点击右上角按钮触发冷热两轮请求，校验 Weak ETag 304 零拷贝返回。
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </section>
 
       {/* ===== 模块 2：Anti-Slop v3 内容质量遥测 & 7 日产出 ===== */}

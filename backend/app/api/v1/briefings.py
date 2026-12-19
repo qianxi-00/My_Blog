@@ -866,6 +866,42 @@ async def _load_briefing_issues_payload(
     }
 
 
+BRIEFINGS_WEEKLY_MAX_AGE = 60
+BRIEFINGS_PUBLIC_S_MAXAGE = 300
+BRIEFINGS_PUBLIC_SWR = 600
+
+
+@router.get("/weekly")
+async def get_weekly_briefings(
+    request: Request,
+    limit: int = Query(16, ge=1, le=24, description="返回最近期次数量（默认 16 期）"),
+    db: AsyncSession = Depends(get_db),
+):
+    """获取《DevLog AI Engineering Briefing》周刊聚合列表（60s 字节级缓存 + Weak ETag 304，与 /issues 同构）。"""
+    cache_key = f"briefings:v1:weekly:{limit}"
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(
+            request,
+            hit[0],
+            hit[1],
+            max_age=BRIEFINGS_WEEKLY_MAX_AGE,
+            s_maxage=BRIEFINGS_PUBLIC_S_MAXAGE,
+            swr=BRIEFINGS_PUBLIC_SWR,
+        )
+
+    payload = await _load_briefing_issues_payload(db, limit=limit)
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=BRIEFINGS_WEEKLY_MAX_AGE)
+    return build_public_json_response(
+        request,
+        raw_bytes,
+        etag,
+        max_age=BRIEFINGS_WEEKLY_MAX_AGE,
+        s_maxage=BRIEFINGS_PUBLIC_S_MAXAGE,
+        swr=BRIEFINGS_PUBLIC_SWR,
+    )
+
+
 @router.get("/issues")
 async def get_briefing_issues(
     request: Request,
