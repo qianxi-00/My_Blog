@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Activity, ArrowLeft, CheckCircle2, ExternalLink, Radio, RefreshCw } from 'lucide-react';
+import {
+  Activity,
+  ArrowLeft,
+  CalendarPlus,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Pin,
+  Radio,
+  RefreshCw,
+} from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
 import { AiResetEvent, AiResetSource, AiResetsPayload, getAiResets } from '../api/aiExtras';
 import {
   formatResetTime,
@@ -13,6 +24,24 @@ import {
   statusOfReset,
 } from '../components/QuotaResetCards';
 import { usePageMeta } from '../utils/pageMeta';
+import {
+  buildQuotaResetIcs,
+  downloadTextFile,
+  QUOTA_RESET_CATALOG,
+  readPinnedResetKeys,
+  togglePinnedResetKey,
+  writePinnedResetKeys,
+} from '../utils/aihotTools';
+
+const noopShowToast = (_message: string, _type?: 'success' | 'error' | 'info') => {};
+
+function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') => void {
+  try {
+    return useToast().showToast;
+  } catch {
+    return noopShowToast;
+  }
+}
 
 export interface AiResetsProps {
   embedded?: boolean;
@@ -25,6 +54,7 @@ interface TimelineEntry {
 }
 
 const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
+  const showToast = useSafeToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [payload, setPayload] = useState<AiResetsPayload | null>(null);
   const [loading, setLoading] = useState(true);
@@ -32,6 +62,8 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
   const [selectedSource, setSelectedSourceState] = useState<string>(
     () => searchParams.get('source') || 'all',
   );
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => readPinnedResetKeys());
+  const [onlyPinnedTimeline, setOnlyPinnedTimeline] = useState(false);
 
   usePageMeta({
     title: embedded ? 'AI 实时情报中枢 · DevLog' : '大模型额度重置监控 · DevLog',
@@ -101,11 +133,56 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
     }
   }, [orderedSources, selectedSource, setSelectedSource]);
 
+  const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
+
+  const handleTogglePin = useCallback(
+    (key: string, label: string) => {
+      const next = togglePinnedResetKey(key, pinnedKeys);
+      setPinnedKeys(next);
+      const nowPinned = next.includes(key.toLowerCase());
+      showToast(
+        nowPinned ? `已关注 ${label} 的重置周期` : `已取消关注 ${label}`,
+        'info',
+      );
+    },
+    [pinnedKeys, showToast],
+  );
+
+  const handleClearPins = useCallback(() => {
+    setPinnedKeys(writePinnedResetKeys([]));
+    setOnlyPinnedTimeline(false);
+    showToast('已清空关注列表', 'info');
+  }, [showToast]);
+
+  const handleExportIcs = useCallback(
+    (scope: 'pinned' | 'all') => {
+      const usePinned = scope === 'pinned' && pinnedKeys.length > 0;
+      const ics = buildQuotaResetIcs({
+        selectedKeys: usePinned ? pinnedKeys : undefined,
+        liveSources: orderedSources,
+      });
+      const filename = usePinned
+        ? `devlog-ai-quota-resets-pinned-${pinnedKeys.length}.ics`
+        : 'devlog-ai-quota-resets-all.ics';
+      downloadTextFile(filename, ics, 'text/calendar;charset=utf-8');
+      showToast(
+        usePinned
+          ? `已导出 ${pinnedKeys.length} 个已关注工具的 .ics 日历提醒，可导入 Apple / Google / Outlook`
+          : `已导出全量 ${QUOTA_RESET_CATALOG.length} 个 AI 工具重置日历 (.ics)`,
+        'success',
+      );
+    },
+    [orderedSources, pinnedKeys, showToast],
+  );
+
   const timeline = useMemo<TimelineEntry[]>(() => {
-    const targetSources =
+    let targetSources =
       selectedSource === 'all'
         ? orderedSources
         : orderedSources.filter((s) => s.key === selectedSource);
+    if (onlyPinnedTimeline && pinnedSet.size > 0) {
+      targetSources = targetSources.filter((s) => pinnedSet.has(s.key.toLowerCase()));
+    }
     const list: TimelineEntry[] = [];
     targetSources.forEach((src) => {
       (src.events || []).forEach((event) => {
@@ -113,7 +190,7 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
       });
     });
     return list.sort((a, b) => resetEventTimestamp(b.event) - resetEventTimestamp(a.event));
-  }, [orderedSources, selectedSource]);
+  }, [orderedSources, selectedSource, onlyPinnedTimeline, pinnedSet]);
 
   const activeSourceObj = useMemo(
     () => (selectedSource === 'all' ? null : orderedSources.find((s) => s.key === selectedSource) || null),
@@ -217,6 +294,83 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
             onSelect={(key) => setSelectedSource((prev) => (prev === key ? 'all' : key))}
           />
 
+          {/* Pinned Watchlist & RFC 5545 .ics Calendar Exporter */}
+          <section
+            data-resets-calendar-panel="1"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                  <CalendarPlus className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span>AI 额度重置日历提醒（RFC 5545 .ics）</span>
+                  {pinnedKeys.length > 0 && (
+                    <span className="rounded-md bg-primary-50 dark:bg-primary-500/15 px-1.5 py-0.5 text-[11px] font-medium text-primary-700 dark:text-primary-300 tabular-nums">
+                      已关注 {pinnedKeys.length} 项
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  勾选你常用的 AI 编程 / 对话工具（本地持久化保存），一键导出标准循环 `.ics` 日历导入 Apple / Google / Outlook。
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-resets-export-ics-pinned="1"
+                  onClick={() => handleExportIcs(pinnedKeys.length > 0 ? 'pinned' : 'all')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary-500 hover:bg-primary-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {pinnedKeys.length > 0 ? `导出已关注 (${pinnedKeys.length}) .ics` : '导出全量 .ics 日历'}
+                </button>
+                {pinnedKeys.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      data-resets-export-ics-all="1"
+                      onClick={() => handleExportIcs('all')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                    >
+                      导出全量 .ics
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleClearPins}
+                      className="text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 px-1.5 py-1"
+                    >
+                      清空关注
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {QUOTA_RESET_CATALOG.map((tool) => {
+                const pinned = pinnedSet.has(tool.key);
+                return (
+                  <button
+                    key={tool.key}
+                    type="button"
+                    aria-pressed={pinned}
+                    data-reset-pin-key={tool.key}
+                    onClick={() => handleTogglePin(tool.key, tool.name)}
+                    title={`${tool.vendor} · ${tool.cycleLabel}`}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      pinned
+                        ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <Pin className={`w-3 h-3 ${pinned ? 'text-primary-500' : 'opacity-50'}`} />
+                    <span>{tool.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Filter & Meta Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -248,6 +402,21 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
                   </button>
                 );
               })}
+              {pinnedKeys.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={onlyPinnedTimeline}
+                  onClick={() => setOnlyPinnedTimeline((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    onlyPinnedTimeline
+                      ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/15 dark:text-primary-300'
+                      : 'border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Pin className="w-3 h-3" />
+                  仅看已关注
+                </button>
+              )}
             </div>
             <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               <Radio className="w-3.5 h-3.5 text-primary-500" />

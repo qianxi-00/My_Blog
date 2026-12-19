@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -8,14 +8,18 @@ import {
   Calendar,
   ChevronDown,
   Clock,
+  Download,
   ExternalLink,
   Hash,
   Link2,
   Newspaper,
   Search,
+  Send,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { ListSkeleton, PageSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
 import {
   AiDailyIndex,
   AiDailyPayload,
@@ -27,6 +31,25 @@ import {
   getAiSelected,
 } from '../api/aiDaily';
 import { usePageMeta } from '../utils/pageMeta';
+import {
+  buildAiDailyMorningBrief,
+  buildDailyPoroSignalsPrompt,
+  copyTextSafely,
+  dispatchPoroAsk,
+  downloadTextFile,
+  filterDailyFlashes,
+  filterDailySections,
+} from '../utils/aihotTools';
+
+const noopShowToast = (_message: string, _type?: 'success' | 'error' | 'info') => {};
+
+function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') => void {
+  try {
+    return useToast().showToast;
+  } catch {
+    return noopShowToast;
+  }
+}
 
 export interface AiDailyProps {
   embedded?: boolean;
@@ -312,6 +335,7 @@ const AiSelectedSection: React.FC<{
 };
 
 const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
+  const showToast = useSafeToast();
   const [daily, setDaily] = useState<AiDailyPayload | null>(null);
   const [archiveIndex, setArchiveIndex] = useState<AiDailyIndex | null>(null);
   const [selected, setSelected] = useState<AiSelectedPayload | null>(null);
@@ -321,6 +345,7 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
   const [selectedError, setSelectedError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [standaloneTab, setStandaloneTab] = useState<'brief' | 'selected'>('brief');
+  const [briefQuery, setBriefQuery] = useState('');
 
   const initialPath = useMemo(() => {
     const searchParam = new URLSearchParams(window.location.search).get('p');
@@ -380,12 +405,52 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
     };
   }, [embedded, standaloneTab, selected]);
 
-  const totalPages = daily ? Math.max(1, Math.ceil(daily.sections.length / SECTIONS_PER_PAGE)) : 1;
+  const filteredSections = useMemo(
+    () => (daily ? filterDailySections(daily.sections || [], briefQuery) : []),
+    [daily, briefQuery],
+  );
+
+  const filteredFlashes = useMemo(
+    () => (daily ? filterDailyFlashes(daily.flashes, briefQuery) : []),
+    [daily, briefQuery],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(filteredSections.length / SECTIONS_PER_PAGE));
   const pagedSections = useMemo(() => {
-    if (!daily) return [];
     const start = (currentPage - 1) * SECTIONS_PER_PAGE;
-    return daily.sections.slice(start, start + SECTIONS_PER_PAGE);
-  }, [daily, currentPage]);
+    return filteredSections.slice(start, start + SECTIONS_PER_PAGE);
+  }, [filteredSections, currentPage]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [briefQuery, selectedPath]);
+
+  const handleExportBriefMarkdown = useCallback(() => {
+    if (!daily) return;
+    const md = buildAiDailyMorningBrief(daily, { format: 'markdown', query: briefQuery });
+    const dateTag = (daily.date || 'today').replace(/[^0-9-]/g, '') || 'today';
+    downloadTextFile(`ai-daily-morning-brief-${dateTag}.md`, md, 'text/markdown;charset=utf-8');
+    showToast('已导出《今日 AI 前沿情报极速晨报》(.md)', 'success');
+  }, [daily, briefQuery, showToast]);
+
+  const handleCopyBriefIm = useCallback(async () => {
+    if (!daily) return;
+    const text = buildAiDailyMorningBrief(daily, { format: 'im', query: briefQuery });
+    const ok = await copyTextSafely(text);
+    showToast(
+      ok ? '已复制飞书 / Slack 极速晨报播报版到剪贴板' : '复制失败，请使用导出 .md 按钮',
+      ok ? 'success' : 'error',
+    );
+  }, [daily, briefQuery, showToast]);
+
+  const handleAskPoroSignals = useCallback(() => {
+    if (!daily) return;
+    const prompt = buildDailyPoroSignalsPrompt(daily, briefQuery);
+    const ok = dispatchPoroAsk(prompt);
+    if (ok) {
+      showToast('已发送给小魄罗，正在提炼今日 3 条硬核工程信号', 'info');
+    }
+  }, [daily, briefQuery, showToast]);
 
   useEffect(() => {
     if (archiveIndex?.months?.length) {
@@ -527,42 +592,101 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
         <AiSelectedSection selected={selected} loading={selectedLoading} error={selectedError} />
       ) : (
         <section id="daily-brief" className="scroll-mt-24 space-y-5">
-          {/* Date Summary & Mobile Archive Picker */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <BookOpen className="w-4 h-4 text-primary-500 shrink-0" />
-              <span className="font-semibold text-slate-900 dark:text-white">{formatDate(daily.date)}</span>
-              <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                · {daily.sections.length} 个板块 · {totalItems(daily.sections)} 条简报
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              {allDays.length > 1 && (
-                <label className="lg:hidden flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  <Calendar className="w-3.5 h-3.5" />
-                  <select
-                    aria-label="选择历史日报日期"
-                    value={selectedPath}
-                    onChange={(e) => setSelectedPath(e.target.value)}
-                    className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+          {/* Date Summary, Instant Filter & Morning Brief Actions */}
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm min-w-0">
+                <BookOpen className="w-4 h-4 text-primary-500 shrink-0" />
+                <span className="font-semibold text-slate-900 dark:text-white">{formatDate(daily.date)}</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  · {filteredSections.length} 个板块 · {totalItems(filteredSections)} 条简报
+                  {briefQuery.trim() ? `（筛选自 ${totalItems(daily.sections)} 条）` : ''}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {allDays.length > 1 && (
+                  <label className="lg:hidden flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                    <Calendar className="w-3.5 h-3.5" />
+                    <select
+                      aria-label="选择历史日报日期"
+                      value={selectedPath}
+                      onChange={(e) => setSelectedPath(e.target.value)}
+                      className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200"
+                    >
+                      {allDays.map((day) => (
+                        <option key={day.path} value={day.path}>
+                          {day.date || day.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {selectedPath !== '/data/ai-daily.json' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPath('/data/ai-daily.json')}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
                   >
-                    {allDays.map((day) => (
-                      <option key={day.path} value={day.path}>
-                        {day.date || day.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {selectedPath !== '/data/ai-daily.json' && (
+                    回到今天 <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div
+              data-daily-brief-toolbar="1"
+              className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800"
+            >
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={briefQuery}
+                  onChange={(e) => setBriefQuery(e.target.value)}
+                  data-daily-brief-search="1"
+                  placeholder="瞬时过滤今日简报关键词..."
+                  className="w-full rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 pl-8 pr-8 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-primary-500"
+                />
+                {briefQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空日报关键词筛选"
+                    onClick={() => setBriefQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setSelectedPath('/data/ai-daily.json')}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-primary-600 dark:text-primary-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  data-daily-export-md="1"
+                  onClick={handleExportBriefMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
                 >
-                  回到今天 <ArrowRight className="w-3 h-3" />
+                  <Download className="w-3.5 h-3.5" />
+                  导出晨报 .md
                 </button>
-              )}
+                <button
+                  type="button"
+                  data-daily-copy-im="1"
+                  onClick={handleCopyBriefIm}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  复制飞书/Slack 播报
+                </button>
+                <button
+                  type="button"
+                  data-daily-poro-ask="1"
+                  onClick={handleAskPoroSignals}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary-200/80 dark:border-primary-500/30 bg-primary-50 dark:bg-primary-500/10 px-2.5 py-1.5 text-xs font-semibold text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-500/20 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  小魄罗提炼 3 条工程信号
+                </button>
+              </div>
             </div>
           </div>
 
@@ -761,10 +885,12 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
               {pagedSections.length === 0 && (
                 <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-12 text-center">
                   <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                    这一天的成稿没有内容
+                    {briefQuery.trim() ? `未找到包含「${briefQuery.trim()}」的简报` : '这一天的成稿没有内容'}
                   </div>
                   <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                    AIHOT 当日未生成日报成稿。可切换其他日期或点击「回到今天」。
+                    {briefQuery.trim()
+                      ? '可清空关键词筛选或切换历史日期查看。'
+                      : 'AIHOT 当日未生成日报成稿。可切换其他日期或点击「回到今天」。'}
                   </p>
                 </div>
               )}
@@ -815,7 +941,7 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
                   <Hash className="w-3.5 h-3.5 text-primary-500" /> 今日目录
                 </div>
                 <div className="space-y-1">
-                  {daily.sections.map((section, idx) => {
+                  {filteredSections.map((section, idx) => {
                     const targetPage = Math.floor(idx / SECTIONS_PER_PAGE) + 1;
                     return (
                       <button
@@ -841,13 +967,13 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
                 </div>
               </div>
 
-              {!!daily.flashes?.length && (
+              {!!filteredFlashes.length && (
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100 mb-3">
                     <Bell className="w-3.5 h-3.5 text-amber-500" /> 今日快讯
                   </div>
                   <div className="space-y-2.5 divide-y divide-slate-100 dark:divide-slate-800">
-                    {daily.flashes.slice(0, 8).map((flash, index) => (
+                    {filteredFlashes.slice(0, 8).map((flash, index) => (
                       <a
                         key={`${flash.title}-${index}`}
                         href={flash.sourceUrl || '#'}
