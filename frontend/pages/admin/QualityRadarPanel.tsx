@@ -1,23 +1,35 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  BarChart3,
+  BookOpen,
   CheckCircle2,
+  Code2,
   Database,
+  Download,
   ExternalLink,
+  FileSpreadsheet,
+  FileText,
+  GitBranch,
   HardDrive,
   Layers,
   Loader2,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
+  Table2,
   Tag,
+  Trophy,
+  X,
   Zap,
 } from 'lucide-react';
 import api from '../../api/config';
 import { extractApiError } from '../../api/adminOps';
 import { useToast } from '../../components/Toast';
 import { Skeleton } from '../../components/Skeleton';
+import { sanitizeCsvCell } from '../../utils/aihotTools';
 
 export type RadarDefectFilter =
   | 'all'
@@ -28,6 +40,8 @@ export type RadarDefectFilter =
   | 'low_or_missing_score';
 
 export type RadarContentTypeFilter = 'all' | 'hotspot' | 'article';
+
+export type QuickDefectCapsule = 'all' | 'no_code' | 'no_visual' | 'cliche';
 
 export interface RadarDefectTag {
   code: Exclude<RadarDefectFilter, 'all'> | string;
@@ -45,11 +59,33 @@ export interface RadarAnomalyItem {
   review_score?: number | null;
   summary_len: number;
   code_block_count: number;
+  mermaid_count?: number;
+  table_count?: number;
+  char_count?: number;
   cliche_counts: Record<string, number>;
   defects: RadarDefectTag[];
   defect_codes: string[];
   severity: number;
   has_pending_rework: boolean;
+}
+
+export interface StructuralCoverageSummary {
+  sample_size: number;
+  hotspot_sample_size: number;
+  with_mermaid_count: number;
+  with_mermaid_pct: number;
+  with_table_count: number;
+  with_table_pct: number;
+  with_code_block_count: number;
+  with_code_block_pct: number;
+  excellent_90_plus_count: number;
+  excellent_90_plus_pct: number;
+  defect_breakdown?: {
+    no_code_block: number;
+    no_mermaid: number;
+    cliche_overuse: number;
+    short_body: number;
+  };
 }
 
 export interface QualityRadarResponse {
@@ -85,6 +121,7 @@ export interface QualityRadarResponse {
     article_intro_covered: number;
     article_intro_pct: number;
   };
+  structural_coverage?: StructuralCoverageSummary | null;
   defect_counts: Record<string, number>;
   storage: {
     db_size_bytes: number;
@@ -132,6 +169,225 @@ function formatBytes(bytes?: number | null): string {
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
+function clampPct(value?: number | null): number {
+  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.min(100, value));
+}
+
+function escapeMdCell(value: unknown): string {
+  if (value === null || value === undefined) return '—';
+  return (
+    String(value)
+      .replace(/\r?\n+/g, ' ')
+      .replace(/\|/g, '\\|')
+      .trim() || '—'
+  );
+}
+
+export const QUICK_DEFECT_CAPSULES: ReadonlyArray<{ key: QuickDefectCapsule; label: string }> = [
+  { key: 'all', label: '全部' },
+  { key: 'no_code', label: '缺代码' },
+  { key: 'no_visual', label: '缺图表' },
+  { key: 'cliche', label: '口头禅告警' },
+];
+
+export function matchesQuickDefectCapsule(
+  item: RadarAnomalyItem,
+  capsule: QuickDefectCapsule,
+): boolean {
+  if (capsule === 'all') return true;
+  if (capsule === 'no_code') {
+    return item.code_block_count === 0 || item.defect_codes.includes('no_code_block');
+  }
+  if (capsule === 'no_visual') {
+    const hasMermaidMetric = typeof item.mermaid_count === 'number';
+    const hasTableMetric = typeof item.table_count === 'number';
+    if (hasMermaidMetric || hasTableMetric) {
+      return (
+        (hasMermaidMetric && item.mermaid_count === 0) ||
+        (hasTableMetric && item.table_count === 0)
+      );
+    }
+    return item.defect_codes.includes('no_mermaid') || item.defect_codes.includes('missing_media');
+  }
+  if (capsule === 'cliche') {
+    return item.defect_codes.includes('cliche_overuse');
+  }
+  return true;
+}
+
+export function filterRadarAnomalies(
+  items: ReadonlyArray<RadarAnomalyItem>,
+  capsule: QuickDefectCapsule,
+  keyword: string,
+): RadarAnomalyItem[] {
+  const q = keyword.trim().toLowerCase();
+  return items.filter((item) => {
+    if (!matchesQuickDefectCapsule(item, capsule)) return false;
+    if (!q) return true;
+    const defectText = item.defects.map((d) => `${d.label} ${d.detail}`).join(' ');
+    const haystack = [
+      item.title,
+      item.category,
+      item.slug || '',
+      `#${item.id}`,
+      String(item.id),
+      item.content_type === 'hotspot' ? '热点' : '原创',
+      defectText,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+export function buildQualityAuditCsv(
+  data: QualityRadarResponse,
+  items: ReadonlyArray<RadarAnomalyItem>,
+): string {
+  const headers = [
+    'ID',
+    '内容类型',
+    '标题',
+    '分类',
+    '审稿分',
+    '代码块数',
+    'Mermaid数',
+    '表格数',
+    '摘要字数',
+    '严重度',
+    '命中病灶',
+    '精修状态',
+    '正文链接',
+    '深度拆解',
+  ];
+  const lines: string[] = [headers.map(sanitizeCsvCell).join(',')];
+
+  for (const item of items) {
+    const defectSummary = item.defects.map((d) => `${d.label}(${d.detail})`).join('；');
+    const deconstructPath =
+      item.content_type === 'hotspot' ? `/deconstruct?hotspot_id=${item.id}` : '';
+    const row = [
+      item.id,
+      item.content_type === 'hotspot' ? '热点' : '原创',
+      item.title,
+      item.category,
+      item.review_score ?? '未评分',
+      item.code_block_count,
+      item.mermaid_count ?? '',
+      item.table_count ?? '',
+      item.summary_len,
+      item.severity,
+      defectSummary,
+      item.has_pending_rework ? '已入高优队列' : '待处理',
+      item.url,
+      deconstructPath,
+    ];
+    lines.push(row.map(sanitizeCsvCell).join(','));
+  }
+
+  // Append telemetry summary comment row when empty so exported file is still informative
+  if (items.length === 0) {
+    lines.push(
+      [
+        'SUMMARY',
+        '全站健康度',
+        `健康分 ${data.health_score} (${data.health_grade})`,
+        `总计 ${data.totals.total_items} 篇`,
+        data.score_bands.avg_score ?? '—',
+        data.structural_coverage?.with_code_block_count ?? '',
+        data.structural_coverage?.with_mermaid_count ?? '',
+        data.structural_coverage?.with_table_count ?? '',
+        '',
+        0,
+        '当前筛选零异常',
+        '洁净达标',
+        '',
+        '',
+      ]
+        .map(sanitizeCsvCell)
+        .join(','),
+    );
+  }
+
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildQualityAuditMarkdown(
+  data: QualityRadarResponse,
+  items: ReadonlyArray<RadarAnomalyItem>,
+  generatedAt = new Date().toISOString(),
+): string {
+  const sc = data.structural_coverage;
+  const lines: string[] = [
+    '# DevLog 反 Slop 质量审计报告',
+    '',
+    `- 生成时间：${generatedAt}`,
+    `- 综合健康分：**${data.health_score} / 100**（评级 **${data.health_grade}**）`,
+    `- 扫描规模：共 **${data.totals.total_items}** 篇（热点 ${data.totals.hotspots} 篇 · 原创 ${data.totals.articles} 篇），洁净达标 ${data.totals.clean_items} 篇，异常待治理 ${data.totals.anomalous_items} 篇`,
+    `- 热点审稿均分：${data.score_bands.avg_score ?? '—'}（≥90 分 ${data.score_bands.excellent_90_plus} 篇 · 85–89 分 ${data.score_bands.good_85_89} 篇 · 75–84 分 ${data.score_bands.warning_75_84} 篇 · <75 分 ${data.score_bands.low_under_75} 篇 · 未评 ${data.score_bands.unscored} 篇）`,
+    '',
+    '## 语料工程密度与图文结构覆盖率',
+    '',
+  ];
+
+  if (sc) {
+    lines.push(
+      '| 指标维度 | 覆盖篇数 | 样本基数 | 覆盖率 |',
+      '| :--- | ---: | ---: | ---: |',
+      `| Mermaid 架构图 | ${sc.with_mermaid_count} | ${sc.sample_size} | ${sc.with_mermaid_pct.toFixed(1)}% |`,
+      `| 非 Mermaid 工程代码块 | ${sc.with_code_block_count} | ${sc.sample_size} | ${sc.with_code_block_pct.toFixed(1)}% |`,
+      `| 真实 GFM 对比表格 | ${sc.with_table_count} | ${sc.sample_size} | ${sc.with_table_pct.toFixed(1)}% |`,
+      `| 90+ 殿堂级高分（热点） | ${sc.excellent_90_plus_count} | ${sc.hotspot_sample_size} | ${sc.excellent_90_plus_pct.toFixed(1)}% |`,
+      '',
+    );
+    if (sc.defect_breakdown) {
+      lines.push(
+        `- 主要结构缺陷分布：缺代码 **${sc.defect_breakdown.no_code_block}** 篇 · 缺流程图 **${sc.defect_breakdown.no_mermaid}** 篇 · 八股套话高频 **${sc.defect_breakdown.cliche_overuse}** 篇 · 短文 **${sc.defect_breakdown.short_body}** 篇`,
+        '',
+      );
+    }
+  } else {
+    lines.push('> 当前后端响应未包含 `structural_coverage` 遥测字段（旧版接口兼容模式）。', '');
+  }
+
+  lines.push(`## 候选待精修异常列表（当前导出 ${items.length} 篇）`, '');
+
+  if (items.length === 0) {
+    lines.push('当前筛选条件下零异常，全库内容洁净达标。', '');
+  } else {
+    lines.push(
+      '| ID | 类型 | 标题 | 审稿分 | 严重度 | 命中病灶 | 深度拆解 / 编辑入口 |',
+      '| :--- | :--- | :--- | ---: | ---: | :--- | :--- |',
+    );
+    for (const item of items) {
+      const defectStr = item.defects.map((d) => `${d.label}: ${d.detail}`).join('; ');
+      const actionLink =
+        item.content_type === 'hotspot'
+          ? `/deconstruct?hotspot_id=${item.id}`
+          : `/admin/posts/${item.id}/edit`;
+      lines.push(
+        `| #${item.id} | ${item.content_type === 'hotspot' ? '热点' : '原创'} | ${escapeMdCell(item.title)} | ${item.review_score ?? '未评'} | ${item.severity} | ${escapeMdCell(defectStr)} | ${escapeMdCell(actionLink)} |`,
+      );
+    }
+    lines.push('');
+  }
+
+  return lines.join('\n');
+}
+
+function triggerTextDownload(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
 const DEFECT_FILTERS: Array<{ key: RadarDefectFilter; label: string }> = [
   { key: 'all', label: '全部异常' },
   { key: 'fabricated_or_broken_ref', label: '虚构/死链' },
@@ -169,6 +425,8 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
 
   const [defectFilter, setDefectFilter] = useState<RadarDefectFilter>('all');
   const [contentFilter, setContentFilter] = useState<RadarContentTypeFilter>('all');
+  const [quickCapsule, setQuickCapsule] = useState<QuickDefectCapsule>('all');
+  const [keyword, setKeyword] = useState('');
   const [dispatchingIds, setDispatchingIds] = useState<Record<number, boolean>>({});
   const [queuedIds, setQueuedIds] = useState<Record<number, number>>({});
 
@@ -201,6 +459,39 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
   useEffect(() => {
     void fetchRadar(false);
   }, [fetchRadar]);
+
+  const rawAnomalies = useMemo(() => data?.anomalies ?? [], [data]);
+
+  const quickCapsuleCounts = useMemo<Record<QuickDefectCapsule, number>>(
+    () => ({
+      all: rawAnomalies.length,
+      no_code: rawAnomalies.filter((item) => matchesQuickDefectCapsule(item, 'no_code')).length,
+      no_visual: rawAnomalies.filter((item) => matchesQuickDefectCapsule(item, 'no_visual')).length,
+      cliche: rawAnomalies.filter((item) => matchesQuickDefectCapsule(item, 'cliche')).length,
+    }),
+    [rawAnomalies],
+  );
+
+  const visibleAnomalies = useMemo(
+    () => filterRadarAnomalies(rawAnomalies, quickCapsule, keyword),
+    [rawAnomalies, quickCapsule, keyword],
+  );
+
+  const handleExportMarkdown = useCallback(() => {
+    if (!data) return;
+    const stamp = new Date().toISOString().slice(0, 10);
+    const md = buildQualityAuditMarkdown(data, visibleAnomalies);
+    triggerTextDownload(`devlog-quality-audit-${stamp}.md`, md, 'text/markdown;charset=utf-8');
+    showToast(`已导出反 Slop 质量审计报告 (.md)，含 ${visibleAnomalies.length} 条记录`, 'success');
+  }, [data, showToast, visibleAnomalies]);
+
+  const handleExportCsv = useCallback(() => {
+    if (!data) return;
+    const stamp = new Date().toISOString().slice(0, 10);
+    const csv = buildQualityAuditCsv(data, visibleAnomalies);
+    triggerTextDownload(`devlog-quality-audit-${stamp}.csv`, csv, 'text/csv;charset=utf-8');
+    showToast(`已导出反 Slop 质量审计报告 (.csv)，已启用公式注入防护`, 'success');
+  }, [data, showToast, visibleAnomalies]);
 
   const handleDispatchPolish = async (item: RadarAnomalyItem) => {
     if (item.content_type !== 'hotspot') return;
@@ -264,6 +555,11 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
 
   const bands = data?.score_bands;
   const totalHotspots = Math.max(data?.totals.hotspots ?? 0, 1);
+  const structural = data?.structural_coverage ?? null;
+  const fallback90PlusPct =
+    data && data.totals.hotspots > 0
+      ? Number(((data.score_bands.excellent_90_plus / data.totals.hotspots) * 100).toFixed(1))
+      : 0;
 
   return (
     <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
@@ -290,11 +586,33 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
             )}
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            实时巡检口头禅超标、虚构/死链标记、零代码块、短摘要与低审稿分文章，支持一键派发高优（P10）v3 精修
+            实时巡检口头禅超标、虚构/死链标记、零代码块、图文覆盖率与低审稿分文章，支持一键派发高优（P10）v3 精修与报告导出
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="radar-export-md-btn"
+            onClick={handleExportMarkdown}
+            disabled={!data}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 disabled:opacity-50 transition-colors"
+            title="导出反 Slop 质量审计报告 (.md)"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>📥 导出 .md</span>
+          </button>
+          <button
+            type="button"
+            data-testid="radar-export-csv-btn"
+            onClick={handleExportCsv}
+            disabled={!data}
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-emerald-300 dark:hover:border-emerald-600 hover:text-emerald-600 dark:hover:text-emerald-400 disabled:opacity-50 transition-colors"
+            title="导出反 Slop 质量审计报告 (.csv，已启用公式注入防护)"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>📥 导出 .csv</span>
+          </button>
           {compact && (
             <Link
               to="/admin/pipeline"
@@ -532,7 +850,161 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
             </div>
           </div>
 
-          {/* Filter Strip */}
+          {/* Structural Engineering Density & Visual Coverage Gauge Strip */}
+          {structural ? (
+            <div
+              data-testid="structural-coverage-panel"
+              className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    <BarChart3 className="w-3.5 h-3.5 text-sky-500" />
+                    📊 语料工程密度与图文覆盖率仪表条
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 tabular-nums">
+                    全库样本 {structural.sample_size} 篇
+                  </span>
+                </div>
+
+                {structural.defect_breakdown && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] tabular-nums">
+                    <span className="px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/25">
+                      缺代码 {structural.defect_breakdown.no_code_block}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-500/25">
+                      缺流程图 {structural.defect_breakdown.no_mermaid}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-500/25">
+                      八股套话高频 {structural.defect_breakdown.cliche_overuse}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-200/70 dark:border-rose-500/25">
+                      短文 {structural.defect_breakdown.short_body}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {/* Mermaid Coverage */}
+                <div
+                  data-testid="coverage-bar-mermaid"
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-medium">
+                      <GitBranch className="w-3.5 h-3.5 text-sky-500" />
+                      Mermaid 覆盖率
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {structural.with_mermaid_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-[width] duration-300"
+                      style={{ width: `${clampPct(structural.with_mermaid_pct)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {structural.with_mermaid_count} / {structural.sample_size} 篇含架构图
+                  </div>
+                </div>
+
+                {/* Code Block Coverage */}
+                <div
+                  data-testid="coverage-bar-code"
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-medium">
+                      <Code2 className="w-3.5 h-3.5 text-indigo-500" />
+                      代码块覆盖率
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {structural.with_code_block_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-[width] duration-300"
+                      style={{ width: `${clampPct(structural.with_code_block_pct)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {structural.with_code_block_count} / {structural.sample_size} 篇含工程代码
+                  </div>
+                </div>
+
+                {/* GFM Table Coverage */}
+                <div
+                  data-testid="coverage-bar-table"
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-medium">
+                      <Table2 className="w-3.5 h-3.5 text-teal-500" />
+                      表格覆盖率
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {structural.with_table_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-teal-500 transition-[width] duration-300"
+                      style={{ width: `${clampPct(structural.with_table_pct)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {structural.with_table_count} / {structural.sample_size} 篇含 GFM 对比表
+                  </div>
+                </div>
+
+                {/* 90+ Hall of Fame Rate */}
+                <div
+                  data-testid="coverage-bar-excellent"
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3 space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-[11px] tabular-nums">
+                    <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-medium">
+                      <Trophy className="w-3.5 h-3.5 text-emerald-500" />
+                      90+ 殿堂率
+                    </span>
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">
+                      {structural.excellent_90_plus_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-[width] duration-300"
+                      style={{ width: `${clampPct(structural.excellent_90_plus_pct)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    {structural.excellent_90_plus_count} / {structural.hotspot_sample_size} 篇热点 ≥90 分
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              data-testid="structural-coverage-fallback"
+              className="rounded-xl bg-slate-50/70 dark:bg-slate-950/50 border border-dashed border-slate-200/80 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <BarChart3 className="w-3.5 h-3.5 text-slate-400" />
+                📊 语料图文覆盖率遥测兼容回退：当前响应未携带 `structural_coverage`（90+ 殿堂率参考值{' '}
+                <strong className="text-slate-700 dark:text-slate-200 tabular-nums">
+                  {fallback90PlusPct.toFixed(1)}%
+                </strong>
+                ）
+              </span>
+              <span className="text-[11px] text-slate-400">升级后端服务后自动点亮 4 维仪表条</span>
+            </div>
+          )}
+
+          {/* Server-Side Defect & Content-Type Filter Strip */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-1 border-t border-slate-100 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-1.5 pt-2 md:pt-0">
               {DEFECT_FILTERS.map((opt) => {
@@ -559,7 +1031,7 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
               })}
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/80 self-start md:self-auto shrink-0">
+            <div className="inline-flex flex-wrap items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/80 self-start md:self-auto shrink-0">
               {(
                 [
                   { key: 'all', label: '全部' },
@@ -583,17 +1055,93 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
             </div>
           </div>
 
+          {/* 0ms Client-Side Quick Defect Capsules + Keyword Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-slate-50/75 dark:bg-slate-950/40 border border-slate-200/75 dark:border-slate-800/80 px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="0ms 缺陷类型快筛胶囊">
+              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                0ms 快筛:
+              </span>
+              {QUICK_DEFECT_CAPSULES.map((opt) => {
+                const active = quickCapsule === opt.key;
+                const cnt = quickCapsuleCounts[opt.key];
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    data-testid={`quick-capsule-${opt.key}`}
+                    onClick={() => setQuickCapsule(opt.key)}
+                    aria-pressed={active}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors ${
+                      active
+                        ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 border-slate-900 dark:border-slate-100'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700 hover:border-sky-300 dark:hover:border-sky-600'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="text-[10px] opacity-80 tabular-nums">{cnt}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:w-64 min-w-[180px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  data-testid="radar-keyword-input"
+                  value={keyword}
+                  onChange={(e) => setKeyword(e.target.value)}
+                  placeholder="关键词快筛标题 / 分类 / 病灶 / #ID…"
+                  className="w-full h-8 pl-8 pr-7 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-400"
+                />
+                {keyword && (
+                  <button
+                    type="button"
+                    onClick={() => setKeyword('')}
+                    aria-label="清除关键词"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums whitespace-nowrap">
+                显示 {visibleAnomalies.length} / {rawAnomalies.length}
+              </span>
+            </div>
+          </div>
+
           {/* Top Anomalies List */}
-          {data.anomalies.length === 0 ? (
+          {rawAnomalies.length === 0 ? (
             <div className="rounded-xl border border-emerald-200/70 dark:border-emerald-500/20 bg-emerald-50/40 dark:bg-emerald-500/5 py-8 px-4 text-center space-y-1.5">
               <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto" />
               <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
                 当前筛选维度零异常，全库内容洁净达标
               </div>
             </div>
+          ) : visibleAnomalies.length === 0 ? (
+            <div
+              data-testid="radar-quick-empty"
+              className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 py-7 px-4 text-center space-y-2"
+            >
+              <div className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                当前 0ms 快筛条件下无匹配异常文章
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickCapsule('all');
+                  setKeyword('');
+                }}
+                className="inline-flex items-center gap-1 h-7 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-sky-600 dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              >
+                重置 0ms 快筛条件
+              </button>
+            </div>
           ) : (
             <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800/80 overflow-hidden">
-              {data.anomalies.map((item) => {
+              {visibleAnomalies.map((item) => {
                 const isDispatching = Boolean(dispatchingIds[item.id]);
                 const isQueued =
                   item.content_type === 'hotspot' &&
@@ -601,6 +1149,7 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
                 return (
                   <div
                     key={`${item.content_type}-${item.id}`}
+                    data-testid={`radar-anomaly-row-${item.content_type}-${item.id}`}
                     className="p-3 sm:px-4 sm:py-3 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors flex flex-col md:flex-row md:items-center justify-between gap-3"
                   >
                     <div className="min-w-0 flex-1 space-y-1.5">
@@ -651,10 +1200,20 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
                             ) : null}
                           </span>
                         ))}
+                        {typeof item.mermaid_count === 'number' && item.mermaid_count === 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-medium bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border-cyan-200/80 dark:border-cyan-500/30">
+                            Mermaid 0
+                          </span>
+                        )}
+                        {typeof item.table_count === 'number' && item.table_count === 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10.5px] font-medium bg-teal-50 dark:bg-teal-500/10 text-teal-700 dark:text-teal-300 border-teal-200/80 dark:border-teal-500/30">
+                            表格 0
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0 self-end md:self-center">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0 self-end md:self-center">
                       <Link
                         to={item.url}
                         target="_blank"
@@ -664,6 +1223,18 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
                         预览
                         <ExternalLink className="w-3 h-3" />
                       </Link>
+
+                      {item.content_type === 'hotspot' && (
+                        <Link
+                          to={`/deconstruct?hotspot_id=${item.id}`}
+                          data-testid={`radar-deconstruct-${item.id}`}
+                          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-indigo-200/85 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/15 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/25 no-underline hover:no-underline transition-colors"
+                          title="前往深度拆解工作台"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          深度拆解
+                        </Link>
+                      )}
 
                       {item.content_type === 'hotspot' ? (
                         isQueued ? (
@@ -702,8 +1273,9 @@ const QualityRadarPanel: React.FC<QualityRadarPanelProps> = ({ compact = false, 
           )}
 
           {data.anomalies_total > data.anomalies.length && (
-            <div className="flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-              <span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <Download className="w-3 h-3" />
                 已按病灶严重度排序展示 Top {data.anomalies.length} / 共 {data.anomalies_total} 篇待治理文章
               </span>
               {compact && (
