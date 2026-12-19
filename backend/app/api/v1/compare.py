@@ -22,11 +22,11 @@ from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.cache import build_public_json_response
+from ...core.cache import build_public_json_response, compute_etag, dumps_bytes, local_cache
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article, ArticleBody, ArticleTag, Tag
@@ -34,9 +34,71 @@ from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotTopic
 
 router = APIRouter(prefix="/compare", tags=["Compare"])
 
+# 公开对比目录与矩阵字节缓存策略（复用 LocalVersionedBytesCache，SQLite PRAGMA data_version 跨进程写自动失效）
+COMPARE_CATALOG_MAX_AGE = 120
+COMPARE_CATALOG_S_MAXAGE = 300
+COMPARE_CATALOG_SWR = 600
+COMPARE_CATALOG_TTL = COMPARE_CATALOG_MAX_AGE
+COMPARE_CATALOG_ALL_CACHE_KEY = "compare:v1:catalog:all"
+
+COMPARE_MATRIX_MAX_AGE = 60
+COMPARE_MATRIX_S_MAXAGE = 180
+COMPARE_MATRIX_SWR = 300
+COMPARE_MATRIX_TTL = COMPARE_MATRIX_MAX_AGE
+
 _MAX_COMPARE_ITEMS = 4
 _TOP_HOTSPOTS_LIMIT = 150
 _UID_RE = re.compile(r"^([ah]):(\d+)$", re.IGNORECASE)
+
+
+def _build_public_compare_catalog_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出对比目录公开字节缓存响应（Cache-Control + Weak ETag + 304 Not Modified）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=COMPARE_CATALOG_MAX_AGE,
+        s_maxage=COMPARE_CATALOG_S_MAXAGE,
+        swr=COMPARE_CATALOG_SWR,
+    )
+
+
+def _build_public_compare_matrix_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出对比矩阵公开字节缓存响应（Cache-Control + Weak ETag + 304 Not Modified）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=COMPARE_MATRIX_MAX_AGE,
+        s_maxage=COMPARE_MATRIX_S_MAXAGE,
+        swr=COMPARE_MATRIX_SWR,
+    )
+
+
+def invalidate_compare_cache() -> None:
+    """主动清理本进程内所有对比目录与对比矩阵字节缓存。"""
+    local_cache.delete_pattern("compare:*")
+
+
+def _build_catalog_cache_key(q_clean: str) -> str:
+    if not q_clean:
+        return COMPARE_CATALOG_ALL_CACHE_KEY
+    q_hash = hashlib.blake2b(q_clean.lower().encode("utf-8"), digest_size=10).hexdigest()
+    return f"compare:v1:catalog:q:{q_hash}"
+
+
+def _build_matrix_cache_key(parsed_ids: Sequence[Tuple[str, int, str]]) -> str:
+    norm_key = ",".join(uid for _, _, uid in parsed_ids)
+    cache_hash = hashlib.blake2b(norm_key.encode("utf-8"), digest_size=10).hexdigest()
+    return f"compare:v1:matrix:{cache_hash}"
 
 # Markdown 信号解析正则（无回溯风险）
 _FENCE_BLOCK_RE = re.compile(r"```([a-zA-Z0-9_+#.\-]*)[ \t]*\r?\n([\s\S]*?)```")
@@ -985,21 +1047,17 @@ async def get_compare_catalog(
     q: str = Query("", max_length=120, description="可选标题/标签快速筛选词"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取可横向对比的高价值候选文章目录（120s 缓存 + ETag/304，纯标量 SQL）。"""
+    """获取可横向对比的高价值候选文章目录（LocalVersionedBytesCache + Weak ETag/304，纯标量 SQL）。"""
     q_clean = (q or "").strip()
-    if q_clean:
-        q_hash = hashlib.md5(q_clean.lower().encode("utf-8")).hexdigest()[:12]
-        cache_key = f"compare:v1:catalog:q:{q_hash}"
-    else:
-        cache_key = "compare:v1:catalog:all"
+    cache_key = _build_catalog_cache_key(q_clean)
 
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return _build_public_compare_catalog_response(request, hit[0], hit[1])
 
     payload = await _load_catalog_payload(db, q_clean=q_clean)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=COMPARE_CATALOG_TTL)
+    return _build_public_compare_catalog_response(request, raw_bytes, etag)
 
 
 @router.get("/matrix")
@@ -1008,16 +1066,20 @@ async def get_compare_matrix(
     ids: str = Query(..., max_length=120, description="逗号分隔的对比项 ID（最多 4 项），例如 a:142,a:141,h:1364"),
     db: AsyncSession = Depends(get_db),
 ):
-    """批量提取 1~4 篇站内文章的结构化横向对决矩阵（60s 缓存 + ETag/304，纯只读）。"""
+    """批量提取 1~4 篇站内文章的结构化横向对决矩阵（LocalVersionedBytesCache + Weak ETag/304，非法/全缺失请求不入缓存）。"""
     parsed_ids = _parse_compare_ids(ids)
-    norm_key = ",".join(uid for _, _, uid in parsed_ids)
-    cache_hash = hashlib.md5(norm_key.encode("utf-8")).hexdigest()[:16]
-    cache_key = f"compare:v1:matrix:{cache_hash}"
+    cache_key = _build_matrix_cache_key(parsed_ids)
 
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=60, s_maxage=180, swr=300)
+        return _build_public_compare_matrix_response(request, hit[0], hit[1])
 
     payload = await _load_matrix_payload(db, parsed_ids)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=60)
-    return build_public_json_response(request, raw_bytes, etag, max_age=60, s_maxage=180, swr=300)
+    # 防缓存污染：若全部请求的 ID 均不存在或未发布（items 为空），保持原 JSON 契约但不写入服务端缓存
+    if not payload.get("items"):
+        raw_bytes = dumps_bytes(payload)
+        etag = compute_etag(raw_bytes)
+        return _build_public_compare_matrix_response(request, raw_bytes, etag)
+
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=COMPARE_MATRIX_TTL)
+    return _build_public_compare_matrix_response(request, raw_bytes, etag)
