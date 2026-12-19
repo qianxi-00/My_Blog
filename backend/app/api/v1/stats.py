@@ -36,7 +36,7 @@ from ...models.admin import Admin
 from ...models.article import Article, ArticleTag, Tag
 from ...models.comment import Comment
 from ...models.forum import ForumThread
-from ...models.hot_topic import HotTopic, HotTopicTag
+from ...models.hot_topic import HotTopic, HotTopicSource, HotTopicTag
 from ...models.prompt import Prompt
 from ...models.stats import PageView, DailyStat
 from ...schemas.article import ArticleListResponse, TagResponse
@@ -239,6 +239,21 @@ async def stop_view_beacon_flusher() -> None:
     await flush_view_beacons()
 
 
+async def _get_hotspot_source_counts(db: AsyncSession, topic_ids: List[int]) -> Dict[int, int]:
+    """单次 GROUP BY 聚合 hot_topic_sources 真实信源条数，彻底杜绝首页热点显示来源 0。"""
+    clean_ids = list(dict.fromkeys(int(tid) for tid in topic_ids if tid is not None))
+    if not clean_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(HotTopicSource.topic_id, func.count(HotTopicSource.id))
+            .where(HotTopicSource.topic_id.in_(clean_ids))
+            .group_by(HotTopicSource.topic_id)
+        )
+    ).all()
+    return {int(tid): int(cnt or 0) for tid, cnt in rows}
+
+
 async def build_home_bootstrap_payload(db: AsyncSession) -> Dict[str, Any]:
     """构造首页 1-RTT 聚合数据包（供 /stats/home-bootstrap 与静态快照共用）。"""
     public_settings = await build_public_site_settings(db)
@@ -262,11 +277,18 @@ async def build_home_bootstrap_payload(db: AsyncSession) -> Dict[str, Any]:
         sort="latest",
         admin_mode=False,
     )
-    comment_counts = await _get_hotspot_comment_counts(db, [item.id for item in hotspot_items])
-    hotspots_payload = [
-        _to_list_item(item, comment_count=comment_counts.get(item.id, 0)).model_dump(mode="json")
-        for item in hotspot_items
-    ]
+    hotspot_ids = [item.id for item in hotspot_items]
+    comment_counts = await _get_hotspot_comment_counts(db, hotspot_ids)
+    source_counts = await _get_hotspot_source_counts(db, hotspot_ids)
+    hotspots_payload: List[Dict[str, Any]] = []
+    for item in hotspot_items:
+        dumped = _to_list_item(item, comment_count=comment_counts.get(item.id, 0)).model_dump(mode="json")
+        dumped["source_count"] = max(
+            int(getattr(item, "source_count", 0) or 0),
+            int(dumped.get("source_count") or 0),
+            int(source_counts.get(item.id, 0)),
+        )
+        hotspots_payload.append(dumped)
 
     # Top 8 已发布文章关联的热门标签
     tags_result = await db.execute(

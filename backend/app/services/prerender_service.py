@@ -780,6 +780,85 @@ def build_seo_html(
 # ---------------------------------------------------------------------------
 
 
+def _register_all_orm_models() -> None:
+    """Explicitly import all ORM models so standalone CLI runs never hit unmapped relationships."""
+    from ..models import (  # noqa: F401
+        admin,
+        agent,
+        article,
+        bookmark,
+        chat,
+        chat_attachment,
+        comment,
+        email_code,
+        forum,
+        hot_topic,
+        hotspot_bulk,
+        image,
+        notification,
+        prompt,
+        reaction,
+        settings as _settings_model,
+        stats,
+        subscriber,
+        user,
+    )
+
+
+async def _load_hotspot_source_counts(
+    db: AsyncSession,
+    topic_ids: Iterable[int],
+) -> Dict[int, int]:
+    """Aggregate real row counts in `hot_topic_sources` via batched `GROUP BY topic_id`."""
+    from sqlalchemy import func, select
+    from ..models.hot_topic import HotTopicSource
+
+    clean_ids = list(dict.fromkeys(int(tid) for tid in topic_ids if tid is not None))
+    if not clean_ids:
+        return {}
+
+    counts: Dict[int, int] = {}
+    for start in range(0, len(clean_ids), 400):
+        chunk = clean_ids[start : start + 400]
+        rows = (
+            await db.execute(
+                select(HotTopicSource.topic_id, func.count(HotTopicSource.id))
+                .where(HotTopicSource.topic_id.in_(chunk))
+                .group_by(HotTopicSource.topic_id)
+            )
+        ).all()
+        for tid, cnt in rows:
+            counts[int(tid)] = int(cnt or 0)
+    return counts
+
+
+async def _load_hotspot_sources_map(
+    db: AsyncSession,
+    topic_ids: Iterable[int],
+) -> Dict[int, List[Any]]:
+    """Fetch `HotTopicSource` rows directly by `topic_id` (immune to ORM `noload` identity-map cache)."""
+    from sqlalchemy import select
+    from ..models.hot_topic import HotTopicSource
+
+    clean_ids = list(dict.fromkeys(int(tid) for tid in topic_ids if tid is not None))
+    if not clean_ids:
+        return {}
+
+    sources_map: Dict[int, List[Any]] = {tid: [] for tid in clean_ids}
+    for start in range(0, len(clean_ids), 400):
+        chunk = clean_ids[start : start + 400]
+        rows = (
+            await db.execute(
+                select(HotTopicSource)
+                .where(HotTopicSource.topic_id.in_(chunk))
+                .order_by(HotTopicSource.id.asc())
+            )
+        ).scalars().all()
+        for src in rows:
+            sources_map.setdefault(int(src.topic_id), []).append(src)
+    return sources_map
+
+
 def _dedup_preserve_order(values: Iterable[Optional[str]]) -> List[str]:
     seen = set()
     out: List[str] = []
@@ -1180,6 +1259,7 @@ async def materialize_hotspot(
     sharing the same `series_key` (and `prev`/`next` on adjacent hotspots) so earlier chapters
     immediately display newly published subsequent lessons.
     """
+    _register_all_orm_models()
     from sqlalchemy import func, select
     from sqlalchemy.orm import selectinload
     from ..models.comment import Comment
@@ -1193,6 +1273,7 @@ async def materialize_hotspot(
         select(HotTopic)
         .options(selectinload(HotTopic.sources), selectinload(HotTopic.tags))
         .where(HotTopic.id == topic_id)
+        .execution_options(populate_existing=True)
     )
     topic = result.scalar_one_or_none()
 
@@ -1253,7 +1334,14 @@ async def materialize_hotspot(
     tag_map = await load_topic_tag_names_map(db, [topic.id])
     canonical_tags = _resolve_canonical_hotspot_tags(topic, extra_tags=tag_map.get(topic.id))
 
-    sources = topic.sources or []
+    sources_map = await _load_hotspot_sources_map(db, [topic.id])
+    source_counts_map = await _load_hotspot_source_counts(db, [topic.id])
+    sources = sources_map.get(topic.id) or list(topic.sources or [])
+    resolved_source_count = max(
+        int(getattr(topic, "source_count", 0) or 0),
+        len(sources),
+        source_counts_map.get(topic.id, 0),
+    )
     source_domains, source_types = _resolve_hotspot_sources_meta(sources)
     key_points = _build_hotspot_key_points_payload(topic)
 
@@ -1283,7 +1371,7 @@ async def materialize_hotspot(
         "published_at": topic.published_at.isoformat() if topic.published_at else None,
         "article_id": topic.article_id,
         "comment_count": int(comment_count),
-        "source_count": len(sources),
+        "source_count": resolved_source_count,
         "source_type": source_types[0] if source_types else None,
         "source_types": source_types,
         "source_domains": source_domains,
@@ -1478,6 +1566,7 @@ async def materialize_global_snapshots(
     materialize_dir: Optional[Path] = None,
 ) -> None:
     """Materialize `/data/home-bootstrap.json` and `/data/hotspots-meta.json` (+ `.gz`)."""
+    _register_all_orm_models()
     from sqlalchemy import desc, func, select
     from sqlalchemy.orm import selectinload
     from ..core.config import settings
@@ -1601,6 +1690,7 @@ async def materialize_global_snapshots(
             .where(HotTopic.status == "published")
             .order_by(HotTopic.created_at.desc(), HotTopic.id.desc())
             .limit(8)
+            .execution_options(populate_existing=True)
         )
     ).scalars().all()
 
@@ -1609,6 +1699,8 @@ async def materialize_global_snapshots(
     hs_ids = [h.id for h in top_hotspots]
     hs_comments: Dict[int, int] = {}
     hs_tag_map: Dict[int, List[str]] = {}
+    hs_sources_map: Dict[int, List[Any]] = {}
+    hs_source_counts: Dict[int, int] = {}
     if hs_ids:
         c_rows = (
             await db.execute(
@@ -1621,10 +1713,18 @@ async def materialize_global_snapshots(
         ).all()
         hs_comments = {int(tid): int(cnt) for tid, cnt in c_rows}
         hs_tag_map = await load_topic_tag_names_map(db, hs_ids)
+        hs_sources_map = await _load_hotspot_sources_map(db, hs_ids)
+        hs_source_counts = await _load_hotspot_source_counts(db, hs_ids)
 
     hotspots_list = []
     for h in top_hotspots:
-        sources = h.sources or []
+        sources = hs_sources_map.get(h.id) or list(h.sources or [])
+        actual_source_count = hs_source_counts.get(h.id, 0)
+        resolved_source_count = max(
+            int(getattr(h, "source_count", 0) or 0),
+            len(sources),
+            actual_source_count,
+        )
         source_domains, source_types = _resolve_hotspot_sources_meta(sources)
         hotspots_list.append({
             "id": h.id,
@@ -1636,10 +1736,15 @@ async def materialize_global_snapshots(
             "status": h.status,
             "primary_category": h.primary_category,
             "topic_tag": h.topic_tag,
+            "series_key": getattr(h, "series_key", None),
+            "series_title": getattr(h, "series_title", None),
+            "lesson_order": getattr(h, "lesson_order", None),
+            "difficulty_level": getattr(h, "difficulty_level", None),
+            "review_score": getattr(h, "review_score", None),
             "published_at": h.published_at.isoformat() if h.published_at else None,
             "article_id": h.article_id,
             "comment_count": hs_comments.get(h.id, 0),
-            "source_count": len(sources),
+            "source_count": resolved_source_count,
             "tags": _resolve_canonical_hotspot_tags(h, extra_tags=hs_tag_map.get(h.id)),
             "source_type": source_types[0] if source_types else None,
             "source_types": source_types,
@@ -1826,6 +1931,7 @@ async def refresh_static_hotspot_metadata(
     `key_points_json`、多维语义 `related_hotspots`（Wave 3 语义推荐）、
     `series_info` 与核心标量元数据，并原子更新 `.json` + `.gz`。
     """
+    _register_all_orm_models()
     from sqlalchemy import func, select
     from sqlalchemy.orm import load_only, noload
     from ..models.comment import Comment
@@ -1911,6 +2017,7 @@ async def refresh_static_hotspot_metadata(
     all_ids = [int(t.id) for t in topics]
     tag_map: Dict[int, List[str]] = {}
     comment_counts: Dict[int, int] = {}
+    source_counts: Dict[int, int] = await _load_hotspot_source_counts(db, all_ids)
 
     # 分批（400/批）查标签与评论数，兼容 SQLite 变量上限
     for start in range(0, len(all_ids), 400):
@@ -2024,6 +2131,13 @@ async def refresh_static_hotspot_metadata(
             key_points = _build_hotspot_key_points_payload(topic)
             related_hotspots = await resolve_related_hotspots(db, topic)
             series_info = await build_series_info(db, topic) if getattr(topic, "series_key", None) else None
+            existing_sources = payload.get("sources") if isinstance(payload.get("sources"), list) else []
+            resolved_source_count = max(
+                int(getattr(topic, "source_count", 0) or 0),
+                int(payload.get("source_count") or 0),
+                len(existing_sources),
+                source_counts.get(tid, 0),
+            )
 
             payload.update({
                 "id": tid,
@@ -2046,6 +2160,7 @@ async def refresh_static_hotspot_metadata(
                 "published_at": topic.published_at.isoformat() if topic.published_at else None,
                 "article_id": topic.article_id,
                 "comment_count": int(comment_counts.get(tid, 0)),
+                "source_count": resolved_source_count,
                 "tags": canonical_tags,
                 "created_at": topic.created_at.isoformat() if topic.created_at else payload.get("created_at"),
                 "updated_at": topic.updated_at.isoformat() if topic.updated_at else payload.get("updated_at"),
@@ -2092,6 +2207,7 @@ async def refresh_static_hotspot_metadata(
         "unchanged": unchanged_count,
         "skipped_missing": skipped_missing,
         "seo_refreshed": seo_refreshed,
+        "globals_refreshed": bool(refresh_globals),
         "errors": error_count,
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
@@ -2153,6 +2269,7 @@ def _cli_main(argv: Optional[List[str]] = None) -> int:
     mat_dir = Path(args.materialize_dir.strip()) if args.materialize_dir.strip() else None
 
     async def _run() -> Dict[str, Any]:
+        _register_all_orm_models()
         from ..core.database import async_session_maker
 
         async with async_session_maker() as session:
