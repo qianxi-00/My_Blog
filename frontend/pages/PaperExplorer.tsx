@@ -3,13 +3,19 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpDown,
   Award,
+  BookmarkCheck,
+  BookmarkPlus,
   BookOpen,
+  Bot,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Code2,
   Copy,
   Database,
+  Download,
   ExternalLink,
   FileText,
   Flame,
@@ -22,7 +28,10 @@ import {
   Search,
   Sparkles,
   Swords,
+  Table2,
   Tag as TagIcon,
+  Trash2,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import api from '../api/config';
@@ -30,6 +39,21 @@ import { useToast } from '../components/Toast';
 import { CitationSourceLink, openCitationModal } from '../utils/citations';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
+import {
+  PAPER_BASKET_COMPARE_LIMIT,
+  PAPER_BASKET_MAX_ITEMS,
+  PaperBasketItem,
+  buildBasketComparePath,
+  clearPaperBasket,
+  dispatchBasketPoroAsk,
+  downloadBasketBibtex,
+  exportBasketBibtex,
+  exportBasketRelatedWorkMarkdown,
+  loadPaperBasket,
+  removeFromPaperBasket,
+  savePaperBasket,
+  togglePaperBasketItem,
+} from '../utils/paperBasket';
 
 // ============================================================================
 // 类型定义（与 GET /api/v1/papers/explorer 响应契约 1:1 对齐）
@@ -103,6 +127,51 @@ export interface PaperExplorerResponse {
   page: number;
   page_size: number;
   total_pages: number;
+  generated_at?: string;
+}
+
+export interface PaperTrendPoint {
+  month: string;
+  label: string;
+  total: number;
+  with_code_count: number;
+  with_arxiv_count: number;
+  with_hf_count: number;
+  hall_of_fame_count: number;
+  code_ratio: number;
+  hall_of_fame_ratio: number;
+  avg_score: number | null;
+}
+
+export interface PaperTrendSummary {
+  window_months: number;
+  window_total: number;
+  window_with_code: number;
+  window_with_arxiv: number;
+  window_hall_of_fame: number;
+  overall_code_ratio: number;
+  overall_hall_of_fame_ratio: number;
+  peak_month: string | null;
+  peak_count: number;
+  latest_month: string;
+  latest_count: number;
+  latest_code_ratio: number;
+  code_ratio_delta_pct: number;
+}
+
+export interface PaperOpenSourceTag {
+  name: string;
+  with_code_count: number;
+  total_count: number;
+  code_ratio: number;
+}
+
+export interface PaperTrendsResponse {
+  months: number;
+  category: string | null;
+  series: PaperTrendPoint[];
+  summary: PaperTrendSummary;
+  open_source_tags: PaperOpenSourceTag[];
   generated_at?: string;
 }
 
@@ -197,6 +266,336 @@ function getScoreBadgeClasses(score: number): string {
   return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
 }
 
+interface PaperTrendPulseChartProps {
+  trends: PaperTrendsResponse | null;
+  activeTag: string;
+  onSelectOpenSourceTag: (tagName: string) => void;
+}
+
+const PaperTrendPulseChart: React.FC<PaperTrendPulseChartProps> = ({
+  trends,
+  activeTag,
+  onSelectOpenSourceTag,
+}) => {
+  // 所有 Hook 严格置于顶部早返回之前
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const series = useMemo(() => (Array.isArray(trends?.series) ? trends.series : []), [trends]);
+
+  const defaultActiveIdx = useMemo(() => {
+    for (let i = series.length - 1; i >= 0; i -= 1) {
+      if (series[i].total > 0) return i;
+    }
+    return series.length > 0 ? series.length - 1 : 0;
+  }, [series]);
+
+  const geometry = useMemo(() => {
+    const vbW = 640;
+    const vbH = 156;
+    const padL = 26;
+    const padR = 30;
+    const padT = 16;
+    const padB = 26;
+    const plotW = vbW - padL - padR;
+    const plotH = vbH - padT - padB;
+    const count = Math.max(1, series.length);
+    const maxTotal = Math.max(1, ...series.map((pt) => pt.total));
+    const slotW = plotW / count;
+    const barW = Math.max(10, Math.min(26, slotW * 0.56));
+
+    const points = series.map((pt, idx) => {
+      const cx = padL + slotW * idx + slotW / 2;
+      const barH = pt.total > 0 ? Math.max(4, (pt.total / maxTotal) * plotH) : 2;
+      const codeBarH =
+        pt.with_code_count > 0 ? Math.max(3, (pt.with_code_count / maxTotal) * plotH) : 0;
+      const ratioY = padT + plotH - (Math.max(0, Math.min(100, pt.code_ratio)) / 100) * plotH;
+      const hofY = padT + plotH - (Math.max(0, Math.min(100, pt.hall_of_fame_ratio)) / 100) * plotH;
+      return {
+        pt,
+        idx,
+        cx,
+        barX: cx - barW / 2,
+        barY: padT + plotH - barH,
+        barH,
+        codeBarY: padT + plotH - codeBarH,
+        codeBarH,
+        ratioY,
+        hofY,
+        slotX: padL + slotW * idx,
+        slotW,
+      };
+    });
+
+    const codePolyline = points.map((p) => `${p.cx.toFixed(1)},${p.ratioY.toFixed(1)}`).join(' ');
+    const hofPolyline = points.map((p) => `${p.cx.toFixed(1)},${p.hofY.toFixed(1)}`).join(' ');
+
+    return {
+      vbW,
+      vbH,
+      padL,
+      padR,
+      padT,
+      padB,
+      plotW,
+      plotH,
+      barW,
+      maxTotal,
+      points,
+      codePolyline,
+      hofPolyline,
+    };
+  }, [series]);
+
+  if (!trends || series.length === 0) {
+    return null;
+  }
+
+  const activeIdx =
+    hoveredIdx !== null && hoveredIdx >= 0 && hoveredIdx < series.length
+      ? hoveredIdx
+      : defaultActiveIdx;
+  const activePoint = series[activeIdx];
+  const summary = trends.summary;
+  const delta = summary?.code_ratio_delta_pct ?? 0;
+
+  return (
+    <div
+      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/60 p-3.5 sm:p-4 space-y-3"
+      data-paper-trends-card="1"
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-500" />
+            <span>近 {trends.months} 个月论文收录与开源率脉搏</span>
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 tabular-nums">
+            <span>开源率 {summary.overall_code_ratio.toFixed(1)}%</span>
+            {delta !== 0 && (
+              <span className={delta > 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-500'}>
+                ({delta > 0 ? `+${delta.toFixed(1)}` : delta.toFixed(1)}%)
+              </span>
+            )}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 tabular-nums">
+            <span>90+ 殿堂占比 {summary.overall_hall_of_fame_ratio.toFixed(1)}%</span>
+          </span>
+        </div>
+
+        {activePoint && (
+          <div
+            className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums"
+            data-trend-active-summary="1"
+          >
+            <span className="font-mono font-semibold text-slate-900 dark:text-white">
+              {activePoint.month}
+            </span>
+            <span>收录 {activePoint.total} 篇</span>
+            <span className="text-emerald-600 dark:text-emerald-400">
+              开源 {activePoint.with_code_count} ({activePoint.code_ratio.toFixed(0)}%)
+            </span>
+            <span className="text-amber-600 dark:text-amber-400">
+              90+ {activePoint.hall_of_fame_count} 篇
+            </span>
+          </div>
+        )}
+      </div>
+
+      <div className="w-full overflow-hidden">
+        <svg
+          viewBox={`0 0 ${geometry.vbW} ${geometry.vbH}`}
+          className="w-full h-auto max-h-[172px] select-none"
+          role="img"
+          aria-label={`近 ${trends.months} 个月论文收录量与 GitHub 开源率趋势脉搏图`}
+          data-paper-trends-svg="1"
+          onMouseLeave={() => setHoveredIdx(null)}
+        >
+          <defs>
+            <linearGradient id="paperTrendBarGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#6366f1" stopOpacity="0.48" />
+              <stop offset="100%" stopColor="#6366f1" stopOpacity="0.14" />
+            </linearGradient>
+            <linearGradient id="paperTrendCodeGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#10b981" stopOpacity="0.72" />
+              <stop offset="100%" stopColor="#10b981" stopOpacity="0.28" />
+            </linearGradient>
+          </defs>
+
+          {/* 水平参考线（0% / 50% / 100%） */}
+          {[0, 0.5, 1].map((frac) => {
+            const y = geometry.padT + geometry.plotH * (1 - frac);
+            return (
+              <g key={frac}>
+                <line
+                  x1={geometry.padL}
+                  y1={y}
+                  x2={geometry.vbW - geometry.padR}
+                  y2={y}
+                  stroke="currentColor"
+                  strokeOpacity={frac === 0 ? 0.18 : 0.08}
+                  strokeDasharray={frac === 0 ? undefined : '3 3'}
+                  className="text-slate-400 dark:text-slate-600"
+                />
+                <text
+                  x={geometry.vbW - geometry.padR + 4}
+                  y={y + 3}
+                  fontSize="9"
+                  fill="currentColor"
+                  className="text-slate-400 dark:text-slate-500"
+                >
+                  {Math.round(frac * 100)}%
+                </text>
+              </g>
+            );
+          })}
+
+          {/* 月度收录总量柱 + 附源码内柱 */}
+          {geometry.points.map((p) => {
+            const isActive = p.idx === activeIdx;
+            return (
+              <g
+                key={p.pt.month}
+                onMouseEnter={() => setHoveredIdx(p.idx)}
+                onClick={() => setHoveredIdx(p.idx)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={p.slotX}
+                  y={geometry.padT}
+                  width={p.slotW}
+                  height={geometry.plotH + geometry.padB}
+                  fill={isActive ? 'rgba(99, 102, 241, 0.07)' : 'transparent'}
+                  rx="4"
+                />
+                <rect
+                  x={p.barX}
+                  y={p.barY}
+                  width={geometry.barW}
+                  height={p.barH}
+                  rx="4"
+                  fill="url(#paperTrendBarGrad)"
+                  stroke={isActive ? '#6366f1' : 'none'}
+                  strokeWidth={isActive ? 1.2 : 0}
+                />
+                {p.codeBarH > 0 && (
+                  <rect
+                    x={p.barX + 2}
+                    y={p.codeBarY}
+                    width={Math.max(4, geometry.barW - 4)}
+                    height={p.codeBarH}
+                    rx="3"
+                    fill="url(#paperTrendCodeGrad)"
+                  />
+                )}
+                <text
+                  x={p.cx}
+                  y={geometry.vbH - 8}
+                  textAnchor="middle"
+                  fontSize="9.5"
+                  fontWeight={isActive ? 700 : 500}
+                  fill="currentColor"
+                  className={
+                    isActive
+                      ? 'text-indigo-600 dark:text-indigo-300'
+                      : 'text-slate-400 dark:text-slate-500'
+                  }
+                >
+                  {p.pt.label}
+                </text>
+              </g>
+            );
+          })}
+
+          {/* 90+ 殿堂占比虚线 */}
+          {geometry.points.length >= 2 && (
+            <polyline
+              fill="none"
+              stroke="#f59e0b"
+              strokeWidth="1.4"
+              strokeDasharray="4 3"
+              strokeOpacity="0.85"
+              points={geometry.hofPolyline}
+              className="pointer-events-none"
+            />
+          )}
+
+          {/* GitHub 开源率主脉搏折线 */}
+          {geometry.points.length >= 2 && (
+            <polyline
+              fill="none"
+              stroke="#10b981"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={geometry.codePolyline}
+              className="pointer-events-none"
+            />
+          )}
+
+          {/* 开源率节点圆点 */}
+          {geometry.points.map((p) => {
+            const isActive = p.idx === activeIdx;
+            return (
+              <circle
+                key={`dot-${p.pt.month}`}
+                cx={p.cx}
+                cy={p.ratioY}
+                r={isActive ? 4 : 2.5}
+                fill={isActive ? '#10b981' : '#ffffff'}
+                stroke="#10b981"
+                strokeWidth="1.8"
+                className="pointer-events-none dark:fill-slate-900"
+              />
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* 图例 + 高频开源技术栈标签 */}
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-2.5 h-2.5 rounded-sm bg-indigo-500/45" />
+            <span>月收录论文</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-3 h-0.5 bg-emerald-500 rounded-full" />
+            <span>GitHub 开源率</span>
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-block w-3 h-0.5 border-t border-dashed border-amber-500" />
+            <span>90+ 殿堂占比</span>
+          </span>
+        </div>
+
+        {trends.open_source_tags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5" data-trend-os-tags="1">
+            <span className="text-[11px] text-slate-400 dark:text-slate-500">高频开源栈:</span>
+            {trends.open_source_tags.slice(0, 6).map((t) => {
+              const isSelected = activeTag.toLowerCase() === t.name.toLowerCase();
+              return (
+                <button
+                  key={t.name}
+                  type="button"
+                  onClick={() => onSelectOpenSourceTag(t.name)}
+                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                    isSelected
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300'
+                  }`}
+                >
+                  <span>#{t.name}</span>
+                  <span className="text-[10px] opacity-70 tabular-nums">{t.with_code_count}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const PaperExplorer: React.FC = () => {
   // === 1. 所有 React Hook 严格位于顶部，绝不位于任何条件分支或早返回之后 ===
   usePageMeta({
@@ -220,10 +619,14 @@ const PaperExplorer: React.FC = () => {
 
   const [searchInput, setSearchInput] = useState<string>(queryQ);
   const [payload, setPayload] = useState<PaperExplorerResponse | null>(null);
+  const [trends, setTrends] = useState<PaperTrendsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState<number>(0);
+  const [basket, setBasket] = useState<PaperBasketItem[]>(() => loadPaperBasket());
+  const [basketExpanded, setBasketExpanded] = useState<boolean>(false);
+  const [basketCopied, setBasketCopied] = useState<'bib' | 'md' | null>(null);
 
   const requestSeqRef = useRef<number>(0);
 
@@ -231,6 +634,38 @@ const PaperExplorer: React.FC = () => {
   useEffect(() => {
     setSearchInput(queryQ);
   }, [queryQ]);
+
+  // 跨标签页同步文献综述篮
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === null || ev.key === 'devlog:paper-basket:v1') {
+        setBasket(loadPaperBasket());
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
+  // 拉取 /api/v1/papers/trends（置于 explorer 之前，避免覆盖筛选后最近一次请求断言）
+  useEffect(() => {
+    let active = true;
+    api
+      .get<PaperTrendsResponse>('/papers/trends', { params: { months: 12 } })
+      .then((res) => {
+        if (!active) return;
+        const data = res?.data;
+        if (data && Array.isArray(data.series) && data.summary) {
+          setTrends(data);
+        }
+      })
+      .catch(() => {
+        // 趋势脉搏图为增强视图，失败时静默降级不阻断主列表
+      });
+    return () => {
+      active = false;
+    };
+  }, [retryToken]);
 
   const updateParams = useCallback(
     (patch: Record<string, string | null>, resetPage = true) => {
@@ -413,9 +848,120 @@ const PaperExplorer: React.FC = () => {
     return nums;
   }, [page, totalPages]);
 
+  const basketIdSet = useMemo(() => new Set(basket.map((it) => it.id)), [basket]);
+  const basketComparePath = useMemo(() => buildBasketComparePath(basket), [basket]);
+  const basketWithCodeCount = useMemo(
+    () => basket.filter((it) => Boolean(it.github_url)).length,
+    [basket],
+  );
+  const basketWithArxivCount = useMemo(
+    () => basket.filter((it) => Boolean(it.arxiv_id)).length,
+    [basket],
+  );
+
+  const handleToggleBasket = useCallback(
+    (paper: PaperExplorerItem) => {
+      const res = togglePaperBasketItem(basket, paper);
+      if (res.limitReached) {
+        showToast(`文献综述篮最多收纳 ${PAPER_BASKET_MAX_ITEMS} 篇，请先导出或移除部分文献`, 'info');
+        return;
+      }
+      setBasket(res.items);
+      savePaperBasket(res.items);
+      if (res.items.length === 0) {
+        setBasketExpanded(false);
+      }
+      showToast(
+        res.inBasket
+          ? `已加入文献综述篮（${res.items.length}/${PAPER_BASKET_MAX_ITEMS}）`
+          : '已从文献综述篮移除',
+        res.inBasket ? 'success' : 'info',
+      );
+    },
+    [basket, showToast],
+  );
+
+  const handleRemoveBasketItem = useCallback(
+    (id: number) => {
+      const next = removeFromPaperBasket(basket, id);
+      setBasket(next);
+      savePaperBasket(next);
+      if (next.length === 0) setBasketExpanded(false);
+    },
+    [basket],
+  );
+
+  const handleClearBasket = useCallback(() => {
+    const next = clearPaperBasket();
+    setBasket(next);
+    setBasketExpanded(false);
+    showToast('已清空文献综述篮', 'info');
+  }, [showToast]);
+
+  const handleDownloadBasketBibtex = useCallback(() => {
+    if (basket.length === 0) return;
+    const ok = downloadBasketBibtex(basket);
+    if (ok) {
+      showToast(`已导出 ${basket.length} 篇 Overleaf 标准 .bib 参考文献库`, 'success');
+    } else {
+      showToast('导出 .bib 失败，请尝试点击复制 BibTeX', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handleCopyBasketBibtex = useCallback(async () => {
+    if (basket.length === 0) return;
+    const bib = exportBasketBibtex(basket);
+    const ok = await copyToClipboard(bib);
+    if (ok) {
+      setBasketCopied('bib');
+      showToast(`已复制 ${basket.length} 篇 BibTeX 合集（全局唯一 citation key）`, 'success');
+      window.setTimeout(() => {
+        setBasketCopied((cur) => (cur === 'bib' ? null : cur));
+      }, 1800);
+    } else {
+      showToast('复制失败，请手动下载 .bib 文件', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handleCopyRelatedWorkTable = useCallback(async () => {
+    if (basket.length === 0) return;
+    const md = exportBasketRelatedWorkMarkdown(basket);
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      setBasketCopied('md');
+      showToast(`已复制 ${basket.length} 篇 Related Work 对比 Markdown 表`, 'success');
+      window.setTimeout(() => {
+        setBasketCopied((cur) => (cur === 'md' ? null : cur));
+      }, 1800);
+    } else {
+      showToast('复制 Markdown 表格失败，请重试', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handleAskPoroBasket = useCallback(() => {
+    if (basket.length === 0) return;
+    const sent = dispatchBasketPoroAsk(basket);
+    if (sent) {
+      showToast(`已唤醒小魄罗为篮内 ${basket.length} 篇文献撰写 Related Work 演进综述`, 'success');
+    }
+  }, [basket, showToast]);
+
+  const handleSelectTrendOsTag = useCallback(
+    (tagName: string) => {
+      const same = tag.toLowerCase() === tagName.toLowerCase();
+      updateParams({
+        tag: same ? null : tagName,
+        has_code: same ? (hasCode ? 'true' : null) : 'true',
+      });
+    },
+    [hasCode, tag, updateParams],
+  );
+
   return (
     <div
-      className="min-h-screen bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-20 overflow-x-hidden"
+      className={`min-h-screen bg-slate-50/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-x-hidden ${
+        basket.length > 0 ? 'pb-40 md:pb-32' : 'pb-20'
+      }`}
       data-paper-explorer-page="1"
     >
       <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
@@ -552,6 +1098,13 @@ const PaperExplorer: React.FC = () => {
                 </div>
               </button>
             </div>
+
+            {/* 原生 SVG 论文与开源率趋势迷你脉搏图 */}
+            <PaperTrendPulseChart
+              trends={trends}
+              activeTag={tag}
+              onSelectOpenSourceTag={handleSelectTrendOsTag}
+            />
           </div>
         </section>
 
@@ -869,12 +1422,17 @@ const PaperExplorer: React.FC = () => {
                 CATEGORY_ACCENT[paper.category] ??
                 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
               const dateText = formatDateBadge(paper.topic_date || paper.published_at);
+              const inBasket = basketIdSet.has(paper.id);
 
               return (
                 <article
                   key={paper.id}
                   data-paper-card={paper.id}
-                  className="group flex flex-col justify-between rounded-2xl border border-slate-200/90 dark:border-slate-800/90 bg-white dark:bg-slate-900/90 p-5 shadow-sm hover:border-indigo-400/70 dark:hover:border-indigo-500/60 hover:shadow-md transition-all min-w-0"
+                  className={`group flex flex-col justify-between rounded-2xl border bg-white dark:bg-slate-900/90 p-5 shadow-sm hover:shadow-md transition-all min-w-0 ${
+                    inBasket
+                      ? 'border-indigo-400 dark:border-indigo-500/70 ring-1 ring-indigo-500/20'
+                      : 'border-slate-200/90 dark:border-slate-800/90 hover:border-indigo-400/70 dark:hover:border-indigo-500/60'
+                  }`}
                 >
                   <div className="space-y-3 min-w-0">
                     {/* 顶部元信息行：分类 + 专栏 + 日期 + 反 Slop 高分徽章 */}
@@ -1071,6 +1629,30 @@ const PaperExplorer: React.FC = () => {
                       <Microscope className="w-3.5 h-3.5 text-violet-500" />
                       <span>四棱镜拆解</span>
                     </Link>
+
+                    <button
+                      type="button"
+                      onClick={() => handleToggleBasket(paper)}
+                      data-action-basket={paper.id}
+                      aria-pressed={inBasket}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-all sm:ml-auto ${
+                        inBasket
+                          ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm hover:bg-indigo-700'
+                          : 'border-indigo-200/90 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/90 dark:hover:bg-indigo-500/20'
+                      }`}
+                    >
+                      {inBasket ? (
+                        <>
+                          <BookmarkCheck className="w-3.5 h-3.5" />
+                          <span>✓ 已入综述篮</span>
+                        </>
+                      ) : (
+                        <>
+                          <BookmarkPlus className="w-3.5 h-3.5" />
+                          <span>+ 加入综述篮</span>
+                        </>
+                      )}
+                    </button>
                   </div>
                 </article>
               );
@@ -1151,6 +1733,186 @@ const PaperExplorer: React.FC = () => {
           </nav>
         )}
       </div>
+
+      {/* ==================== 底部悬浮：文献综述篮收纳舱（>=1 篇时浮现） ==================== */}
+      {basket.length > 0 && (
+        <aside
+          aria-label="文献综述篮"
+          data-paper-basket-dock="1"
+          className="fixed bottom-20 md:bottom-4 inset-x-3 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 z-40 sm:w-[calc(100%-2rem)] max-w-5xl rounded-2xl border border-indigo-200/90 dark:border-indigo-500/40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-2xl shadow-indigo-950/15 dark:shadow-black/50 overflow-hidden"
+        >
+          {/* 可展开的篮内文献清单 */}
+          {basketExpanded && (
+            <div
+              className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 px-4 py-3 max-h-60 overflow-y-auto space-y-2"
+              data-paper-basket-list="1"
+            >
+              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                <span>
+                  已选文献清单（最多 {PAPER_BASKET_MAX_ITEMS} 篇 · 前{' '}
+                  {Math.min(basket.length, PAPER_BASKET_COMPARE_LIMIT)} 篇将用于横向比武）
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearBasket}
+                  data-basket-action="clear"
+                  className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:underline font-medium"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>清空综述篮</span>
+                </button>
+              </div>
+              <ul className="space-y-1.5">
+                {basket.map((item, idx) => (
+                  <li
+                    key={item.id}
+                    data-basket-item={item.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-semibold shrink-0">
+                        {idx + 1}
+                      </span>
+                      <Link
+                        to={`/hotspots/${item.id}`}
+                        className="font-medium text-slate-800 dark:text-slate-100 hover:text-indigo-600 dark:hover:text-indigo-400 truncate"
+                      >
+                        {item.title}
+                      </Link>
+                      {item.arxiv_id && (
+                        <span className="hidden sm:inline-flex rounded bg-sky-50 dark:bg-sky-500/15 px-1.5 py-0.5 font-mono text-[10px] text-sky-700 dark:text-sky-300 shrink-0">
+                          {item.arxiv_id}
+                        </span>
+                      )}
+                      {item.github_repo && (
+                        <span className="hidden md:inline-flex rounded bg-emerald-50 dark:bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-700 dark:text-emerald-300 max-w-[140px] truncate shrink-0">
+                          {item.github_repo}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveBasketItem(item.id)}
+                      data-basket-remove={item.id}
+                      aria-label={`从综述篮移除 ${item.title}`}
+                      className="p-1 rounded-md text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 shrink-0 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* 收纳舱主操作条 */}
+          <div className="px-3.5 sm:px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
+            <div className="flex items-center justify-between lg:justify-start gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setBasketExpanded((v) => !v)}
+                data-basket-toggle="1"
+                aria-expanded={basketExpanded}
+                className="inline-flex items-center gap-2 text-left min-w-0 group"
+              >
+                <span className="inline-flex items-center justify-center rounded-xl bg-indigo-600 text-white px-2.5 py-1 text-xs font-semibold tabular-nums shrink-0 shadow-sm">
+                  📚 {basket.length} / {PAPER_BASKET_MAX_ITEMS}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1">
+                    <span className="truncate">文献综述篮</span>
+                    {basketExpanded ? (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 shrink-0" />
+                    ) : (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400 group-hover:text-indigo-500 shrink-0" />
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {basketWithArxivCount} 篇 ArXiv · {basketWithCodeCount} 篇附 GitHub 源码
+                  </div>
+                </div>
+              </button>
+
+              {!basketExpanded && (
+                <button
+                  type="button"
+                  onClick={handleClearBasket}
+                  data-basket-action="clear-compact"
+                  title="清空文献综述篮"
+                  aria-label="清空文献综述篮"
+                  className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            {/* 四大一键科研导出与联动按钮 */}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              <div className="inline-flex items-center rounded-xl overflow-hidden border border-indigo-600 shadow-sm">
+                <button
+                  type="button"
+                  onClick={handleDownloadBasketBibtex}
+                  data-basket-action="export-bib"
+                  className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 text-xs font-medium transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>导出 Overleaf .bib</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyBasketBibtex}
+                  data-basket-action="copy-bib"
+                  title="复制合集 BibTeX 源码"
+                  aria-label="复制合集 BibTeX 源码"
+                  className="inline-flex items-center gap-1 bg-indigo-700 hover:bg-indigo-800 text-indigo-50 px-2.5 py-1.5 text-xs font-medium border-l border-indigo-500/60 transition-colors"
+                >
+                  {basketCopied === 'bib' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyRelatedWorkTable}
+                data-basket-action="export-markdown"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500 text-slate-700 dark:text-slate-100 px-3 py-1.5 text-xs font-medium transition-colors"
+              >
+                {basketCopied === 'md' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Table2 className="w-3.5 h-3.5 text-indigo-500" />
+                )}
+                <span>Related Work 表</span>
+              </button>
+
+              <Link
+                to={basketComparePath}
+                data-basket-action="compare"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 px-3 py-1.5 text-xs font-medium transition-colors"
+              >
+                <Swords className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  前 {Math.min(basket.length, PAPER_BASKET_COMPARE_LIMIT)} 篇比武
+                </span>
+              </Link>
+
+              <button
+                type="button"
+                onClick={handleAskPoroBasket}
+                data-basket-action="poro-ask"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 px-3 py-1.5 text-xs font-semibold transition-colors shadow-sm"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>小魄罗写综述</span>
+              </button>
+            </div>
+          </div>
+        </aside>
+      )}
     </div>
   );
 };
