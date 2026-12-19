@@ -1,5 +1,11 @@
 # DevLog 博客系统完整部署文档（生产环境）
 
+> [!IMPORTANT]
+> **历史归档声明（已过时，仅保留供历史溯源）**
+> 本文档记录的是早期单机 MySQL + systemd/gunicorn + 手工构建部署方案，**不再适用于现行生产环境**。
+> 现行生产已演进至 **DevLog v6 Research OS** 自建三容器（`qianxi-blog` / `qianxi-agent-sandbox` / `qianxi-hotspot-worker`）+ `magpie` 统一模型网关 + 四层物理只读沙箱架构（SQLite WAL + GitHub Actions CI/CD 构建，生产服务器零 `npm/node` 构建）。
+> 请查阅最新权威文档：[README.md](README.md)、[docs/deploy.md](docs/deploy.md)、[docs/ai-architecture.md](docs/ai-architecture.md) 与 [AGENTS.md](AGENTS.md)。
+
 本文档面向 Linux 服务器（Ubuntu 22.04 / Debian 12 / CentOS 9 均可）。
 
 ---
