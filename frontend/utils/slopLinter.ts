@@ -1000,3 +1000,733 @@ export function lintTechDraft(markdown: string): SlopLintReport {
     suggestions,
   };
 }
+
+// ============================================================================
+// Wave 12: Paragraph Information Density Heatmap, LCS Line Diff & OpenReview Export
+// ============================================================================
+
+export type DensityLevel = 'high' | 'medium' | 'low';
+
+export interface ParagraphDensitySegment {
+  index: number;
+  heading: string;
+  lineStart: number;
+  lineEnd: number;
+  charStart: number;
+  charEnd: number;
+  charCount: number;
+  preview: string;
+  densityScore: number;
+  level: DensityLevel;
+  hasFormula: boolean;
+  hasCode: boolean;
+  hasTable: boolean;
+  metricCount: number;
+  techTermCount: number;
+  slopCount: number;
+  fabricationCount: number;
+  isWallParagraph: boolean;
+  reasons: string[];
+}
+
+export type DiffLineType = 'equal' | 'remove' | 'add';
+
+export interface DiffLine {
+  type: DiffLineType;
+  text: string;
+  oldLineNumber: number | null;
+  newLineNumber: number | null;
+}
+
+export interface LineDiffResult {
+  lines: DiffLine[];
+  addedCount: number;
+  removedCount: number;
+  unchangedCount: number;
+}
+
+export interface DeslopComparisonReport {
+  originalChars: number;
+  revisedChars: number;
+  charDelta: number;
+  compressionPercent: number;
+  originalScore: number;
+  revisedScore: number;
+  scoreDelta: number;
+  originalGrade: SlopLintReport['grade'];
+  revisedGrade: SlopLintReport['grade'];
+  originalSlopCount: number;
+  revisedSlopCount: number;
+  slopEliminated: number;
+  originalFabricationCount: number;
+  revisedFabricationCount: number;
+  fabricationEliminated: number;
+  diff: LineDiffResult;
+}
+
+export interface OpenReviewRatings {
+  overall: number; // 1..10
+  decision: 'Strong Accept' | 'Accept' | 'Borderline' | 'Weak Reject' | 'Reject';
+  soundness: number; // 1..4
+  presentation: number; // 1..4
+  contribution: number; // 1..4
+  confidence: number; // 1..5
+}
+
+export interface OpenReviewExportInput {
+  title: string;
+  draft: string;
+  lintReport: SlopLintReport;
+  densitySegments: ParagraphDensitySegment[];
+  lens: 'mechanism' | 'reviewer2' | 'deslop' | 'blueprint';
+  aiOutput?: string;
+  deslopComparison?: DeslopComparisonReport | null;
+  generatedAt?: Date;
+}
+
+function countRuleMatches(haystack: string, rules: readonly SlopLexiconRule[], rawForPseudoProtocol?: string): number {
+  let total = 0;
+  for (const rule of rules) {
+    const src = rule.term === 'curriculum://' && rawForPseudoProtocol !== undefined ? rawForPseudoProtocol : haystack;
+    let from = 0;
+    while (from < src.length) {
+      const idx = src.indexOf(rule.term, from);
+      if (idx === -1) break;
+      total += 1;
+      from = idx + rule.term.length;
+    }
+  }
+  return total;
+}
+
+/**
+ * 段落级「工程信息密度热力导航谱」分析器（0ms 纯前端）
+ *
+ * 按自然段/代码块/公式块/表格切分文稿并逐段计算信噪比：
+ * - high   (🟢): 含公式/代码/表格或密集量化指标的高密度硬核段
+ * - medium (🟡): 常规技术论述段
+ * - low    (🔴): 水词注水、虚构占位或超长墙式重灾段
+ */
+export function analyzeParagraphDensity(markdown: string): ParagraphDensitySegment[] {
+  const raw = (markdown || '').replace(/\r\n/g, '\n');
+  if (!raw.trim()) return [];
+
+  const lines = raw.split('\n');
+  const lineStarts = buildLineStarts(raw);
+
+  interface RawBlock {
+    heading: string;
+    startLineIdx: number;
+    endLineIdx: number;
+    isCodeFence: boolean;
+    isDisplayMath: boolean;
+  }
+
+  const rawBlocks: RawBlock[] = [];
+  let currentHeading = '';
+  let blockStart = -1;
+  let inFence = false;
+  let fenceStart = -1;
+  let inMath = false;
+  let mathStart = -1;
+
+  const flushProseBlock = (endIdx: number) => {
+    if (blockStart !== -1 && endIdx >= blockStart) {
+      rawBlocks.push({
+        heading: currentHeading,
+        startLineIdx: blockStart,
+        endLineIdx: endIdx,
+        isCodeFence: false,
+        isDisplayMath: false,
+      });
+    }
+    blockStart = -1;
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+
+    if (inFence) {
+      if (trimmed.startsWith('```')) {
+        rawBlocks.push({
+          heading: currentHeading,
+          startLineIdx: fenceStart,
+          endLineIdx: i,
+          isCodeFence: true,
+          isDisplayMath: false,
+        });
+        inFence = false;
+        fenceStart = -1;
+      }
+      continue;
+    }
+
+    if (inMath) {
+      if (trimmed.endsWith('$$')) {
+        rawBlocks.push({
+          heading: currentHeading,
+          startLineIdx: mathStart,
+          endLineIdx: i,
+          isCodeFence: false,
+          isDisplayMath: true,
+        });
+        inMath = false;
+        mathStart = -1;
+      }
+      continue;
+    }
+
+    if (trimmed.startsWith('```')) {
+      flushProseBlock(i - 1);
+      inFence = true;
+      fenceStart = i;
+      continue;
+    }
+
+    if (trimmed.startsWith('$$')) {
+      flushProseBlock(i - 1);
+      // Single-line display formula: $$...$$
+      if (trimmed.length > 2 && trimmed.endsWith('$$')) {
+        rawBlocks.push({
+          heading: currentHeading,
+          startLineIdx: i,
+          endLineIdx: i,
+          isCodeFence: false,
+          isDisplayMath: true,
+        });
+      } else {
+        inMath = true;
+        mathStart = i;
+      }
+      continue;
+    }
+
+    const headingMatch = /^#{1,6}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      flushProseBlock(i - 1);
+      currentHeading = headingMatch[1].trim();
+      continue;
+    }
+
+    if (!trimmed) {
+      flushProseBlock(i - 1);
+      continue;
+    }
+
+    if (blockStart === -1) {
+      blockStart = i;
+    }
+  }
+
+  if (inFence && fenceStart !== -1) {
+    rawBlocks.push({
+      heading: currentHeading,
+      startLineIdx: fenceStart,
+      endLineIdx: lines.length - 1,
+      isCodeFence: true,
+      isDisplayMath: false,
+    });
+  } else if (inMath && mathStart !== -1) {
+    rawBlocks.push({
+      heading: currentHeading,
+      startLineIdx: mathStart,
+      endLineIdx: lines.length - 1,
+      isCodeFence: false,
+      isDisplayMath: true,
+    });
+  } else {
+    flushProseBlock(lines.length - 1);
+  }
+
+  const segments: ParagraphDensitySegment[] = [];
+
+  for (const blk of rawBlocks) {
+    const charStart = lineStarts[blk.startLineIdx] ?? 0;
+    const endLineStart = lineStarts[blk.endLineIdx] ?? charStart;
+    const charEnd = endLineStart + (lines[blk.endLineIdx]?.length ?? 0);
+    const segRaw = raw.slice(charStart, charEnd);
+    const compact = segRaw.replace(/\s+/g, '');
+    if (!compact) continue;
+
+    const segMasked = maskNonProsePreserveOffsets(segRaw);
+    const segRawNoCode = segRaw.replace(/```[\s\S]*?```/g, '');
+
+    let hasCode = false;
+    if (blk.isCodeFence) {
+      const firstFenceLine = (lines[blk.startLineIdx] || '').trim();
+      const lang = firstFenceLine.slice(3).trim().toLowerCase();
+      hasCode = lang === 'mermaid' || REAL_CODE_LANGS.has(lang) || compact.length >= 20;
+    }
+
+    const hasFormula = blk.isDisplayMath || countFormulas(segRawNoCode) > 0;
+    const hasTable = !blk.isCodeFence && countMarkdownTables(segRawNoCode) > 0;
+    const metricCount = blk.isCodeFence ? 0 : countMetricTokens(segMasked);
+
+    const lowerSeg = segMasked.toLowerCase();
+    let techTermCount = 0;
+    for (const kw of TECHNICAL_SIGNAL_TERMS) {
+      if (lowerSeg.includes(kw)) {
+        techTermCount += 1;
+      }
+    }
+
+    const slopCount = blk.isCodeFence
+      ? 0
+      : countRuleMatches(segMasked, SLOP_BUZZWORD_RULES) + countRuleMatches(segMasked, SLOP_CLICHE_RULES);
+    const fabricationCount = blk.isCodeFence ? 0 : countRuleMatches(segMasked, FABRICATION_RULES, segRaw);
+    const isWallParagraph = !blk.isCodeFence && !blk.isDisplayMath && !hasTable && compact.length > 280;
+
+    let rawScore = 52;
+    if (hasCode) rawScore += 28;
+    if (hasFormula) rawScore += 24;
+    if (hasTable) rawScore += 22;
+    rawScore += Math.min(24, metricCount * 9);
+    rawScore += Math.min(18, techTermCount * 6);
+
+    rawScore -= fabricationCount * 36;
+    rawScore -= slopCount * 13;
+    if (isWallParagraph) rawScore -= 28;
+    if (!blk.isCodeFence && !hasTable && !blk.isDisplayMath && compact.length > 420) {
+      rawScore -= 12;
+    }
+
+    const densityScore = clamp(Math.round(rawScore), 0, 100);
+
+    let level: DensityLevel = 'medium';
+    if (fabricationCount > 0 || isWallParagraph || slopCount >= 3 || densityScore < 45) {
+      level = 'low';
+    } else if (
+      densityScore >= 72 &&
+      (hasCode || hasFormula || hasTable || metricCount >= 2 || techTermCount >= 2)
+    ) {
+      level = 'high';
+    }
+
+    const reasons: string[] = [];
+    if (fabricationCount > 0) reasons.push(`虚构/占位禁词 ×${fabricationCount}`);
+    if (slopCount > 0) reasons.push(`套话水词 ×${slopCount}`);
+    if (isWallParagraph) reasons.push(`超长墙式段 (${compact.length} 字)`);
+    if (hasCode) reasons.push('含代码/架构块');
+    if (hasFormula) reasons.push('含数学公式');
+    if (hasTable) reasons.push('含对照表格');
+    if (metricCount > 0) reasons.push(`${metricCount} 项量化指标`);
+    if (techTermCount > 0) reasons.push(`${techTermCount} 类工程术语`);
+    if (reasons.length === 0) reasons.push('常规论述段');
+
+    const previewFlat = segRaw.replace(/\s+/g, ' ').trim();
+    const preview = previewFlat.length > 68 ? `${previewFlat.slice(0, 68)}…` : previewFlat;
+
+    segments.push({
+      index: segments.length,
+      heading: blk.heading,
+      lineStart: blk.startLineIdx + 1,
+      lineEnd: blk.endLineIdx + 1,
+      charStart,
+      charEnd,
+      charCount: compact.length,
+      preview,
+      densityScore,
+      level,
+      hasFormula,
+      hasCode,
+      hasTable,
+      metricCount,
+      techTermCount,
+      slopCount,
+      fabricationCount,
+      isWallParagraph,
+      reasons,
+    });
+  }
+
+  return segments;
+}
+
+/**
+ * 标准 LCS 行级 Diff 算法（零外部依赖，先剥离前后公共行压缩 DP 规模）
+ */
+export function computeLineDiff(original: string, revised: string): LineDiffResult {
+  const origNorm = (original || '').replace(/\r\n/g, '\n');
+  const revNorm = (revised || '').replace(/\r\n/g, '\n');
+
+  if (!origNorm && !revNorm) {
+    return { lines: [], addedCount: 0, removedCount: 0, unchangedCount: 0 };
+  }
+
+  const oldLines = origNorm ? origNorm.split('\n') : [];
+  const newLines = revNorm ? revNorm.split('\n') : [];
+
+  let prefixLen = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefixLen < minLen && oldLines[prefixLen] === newLines[prefixLen]) {
+    prefixLen += 1;
+  }
+
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    oldLines[oldLines.length - 1 - suffixLen] === newLines[newLines.length - 1 - suffixLen]
+  ) {
+    suffixLen += 1;
+  }
+
+  const midOld = oldLines.slice(prefixLen, oldLines.length - suffixLen);
+  const midNew = newLines.slice(prefixLen, newLines.length - suffixLen);
+
+  const resultLines: DiffLine[] = [];
+
+  for (let i = 0; i < prefixLen; i += 1) {
+    resultLines.push({
+      type: 'equal',
+      text: oldLines[i],
+      oldLineNumber: i + 1,
+      newLineNumber: i + 1,
+    });
+  }
+
+  const m = midOld.length;
+  const n = midNew.length;
+
+  if (m === 0) {
+    for (let j = 0; j < n; j += 1) {
+      resultLines.push({
+        type: 'add',
+        text: midNew[j],
+        oldLineNumber: null,
+        newLineNumber: prefixLen + j + 1,
+      });
+    }
+  } else if (n === 0) {
+    for (let i = 0; i < m; i += 1) {
+      resultLines.push({
+        type: 'remove',
+        text: midOld[i],
+        oldLineNumber: prefixLen + i + 1,
+        newLineNumber: null,
+      });
+    }
+  } else if (m * n <= 400_000) {
+    const stride = n + 1;
+    const dp = new Int32Array((m + 1) * stride);
+
+    for (let i = m - 1; i >= 0; i -= 1) {
+      const rowOffset = i * stride;
+      const nextRowOffset = (i + 1) * stride;
+      for (let j = n - 1; j >= 0; j -= 1) {
+        if (midOld[i] === midNew[j]) {
+          dp[rowOffset + j] = dp[nextRowOffset + j + 1] + 1;
+        } else {
+          const down = dp[nextRowOffset + j];
+          const right = dp[rowOffset + j + 1];
+          dp[rowOffset + j] = down >= right ? down : right;
+        }
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        resultLines.push({
+          type: 'equal',
+          text: midOld[i],
+          oldLineNumber: prefixLen + i + 1,
+          newLineNumber: prefixLen + j + 1,
+        });
+        i += 1;
+        j += 1;
+      } else if (dp[(i + 1) * stride + j] >= dp[i * stride + j + 1]) {
+        resultLines.push({
+          type: 'remove',
+          text: midOld[i],
+          oldLineNumber: prefixLen + i + 1,
+          newLineNumber: null,
+        });
+        i += 1;
+      } else {
+        resultLines.push({
+          type: 'add',
+          text: midNew[j],
+          oldLineNumber: null,
+          newLineNumber: prefixLen + j + 1,
+        });
+        j += 1;
+      }
+    }
+    while (i < m) {
+      resultLines.push({
+        type: 'remove',
+        text: midOld[i],
+        oldLineNumber: prefixLen + i + 1,
+        newLineNumber: null,
+      });
+      i += 1;
+    }
+    while (j < n) {
+      resultLines.push({
+        type: 'add',
+        text: midNew[j],
+        oldLineNumber: null,
+        newLineNumber: prefixLen + j + 1,
+      });
+      j += 1;
+    }
+  } else {
+    // ponytail: 超大行数输入 (>400K DP 单元) 回退为全量删+增，避免主线程卡顿
+    for (let i = 0; i < m; i += 1) {
+      resultLines.push({
+        type: 'remove',
+        text: midOld[i],
+        oldLineNumber: prefixLen + i + 1,
+        newLineNumber: null,
+      });
+    }
+    for (let j = 0; j < n; j += 1) {
+      resultLines.push({
+        type: 'add',
+        text: midNew[j],
+        oldLineNumber: null,
+        newLineNumber: prefixLen + j + 1,
+      });
+    }
+  }
+
+  for (let k = 0; k < suffixLen; k += 1) {
+    const oldIdx = oldLines.length - suffixLen + k;
+    const newIdx = newLines.length - suffixLen + k;
+    resultLines.push({
+      type: 'equal',
+      text: oldLines[oldIdx],
+      oldLineNumber: oldIdx + 1,
+      newLineNumber: newIdx + 1,
+    });
+  }
+
+  let addedCount = 0;
+  let removedCount = 0;
+  let unchangedCount = 0;
+  for (const line of resultLines) {
+    if (line.type === 'add') addedCount += 1;
+    else if (line.type === 'remove') removedCount += 1;
+    else unchangedCount += 1;
+  }
+
+  return { lines: resultLines, addedCount, removedCount, unchangedCount };
+}
+
+/**
+ * 对比脱水前后稿件：字数压缩率 + 反 Slop 体检分跃升 + 消除套话次数 + LCS 行级 Diff
+ */
+export function compareDeslopMetrics(original: string, revised: string): DeslopComparisonReport {
+  const origNorm = (original || '').replace(/\r\n/g, '\n').trim();
+  const revNorm = (revised || '').replace(/\r\n/g, '\n').trim();
+
+  const origReport = lintTechDraft(origNorm);
+  const revReport = lintTechDraft(revNorm);
+
+  const originalChars = origNorm.length;
+  const revisedChars = revNorm.length;
+  const charDelta = revisedChars - originalChars;
+  const compressionPercent =
+    originalChars > 0 ? Number((((originalChars - revisedChars) / originalChars) * 100).toFixed(1)) : 0;
+
+  return {
+    originalChars,
+    revisedChars,
+    charDelta,
+    compressionPercent,
+    originalScore: origReport.score,
+    revisedScore: revReport.score,
+    scoreDelta: revReport.score - origReport.score,
+    originalGrade: origReport.grade,
+    revisedGrade: revReport.grade,
+    originalSlopCount: origReport.stats.slopHitTotal,
+    revisedSlopCount: revReport.stats.slopHitTotal,
+    slopEliminated: origReport.stats.slopHitTotal - revReport.stats.slopHitTotal,
+    originalFabricationCount: origReport.stats.fabricationCount,
+    revisedFabricationCount: revReport.stats.fabricationCount,
+    fabricationEliminated: origReport.stats.fabricationCount - revReport.stats.fabricationCount,
+    diff: computeLineDiff(origNorm, revNorm),
+  };
+}
+
+function mapScoreTo4Scale(score: number): number {
+  if (score >= 85) return 4;
+  if (score >= 68) return 3;
+  if (score >= 48) return 2;
+  return 1;
+}
+
+/**
+ * 将 0ms 6 维定量体检映射为 OpenReview 顶会标准评分维度
+ */
+export function computeOpenReviewRatings(report: SlopLintReport, hasAiOutput: boolean): OpenReviewRatings {
+  const dimScore = (id: SlopDimension['id']): number =>
+    report.dimensions.find((d) => d.id === id)?.score ?? report.score;
+
+  const soundnessRaw = Math.round(dimScore('evidence_density') * 0.55 + dimScore('fabrication_alert') * 0.45);
+  const presentationRaw = Math.round(dimScore('structure_rhythm') * 0.65 + dimScore('truncation_integrity') * 0.35);
+  const contributionRaw = Math.round(dimScore('signal_to_noise') * 0.55 + dimScore('buzzword_density') * 0.45);
+
+  const overall = report.isEmpty ? 1 : clamp(Math.round(report.score / 10), 1, 10);
+  let decision: OpenReviewRatings['decision'] = 'Reject';
+  if (overall >= 9) decision = 'Strong Accept';
+  else if (overall >= 7) decision = 'Accept';
+  else if (overall >= 6) decision = 'Borderline';
+  else if (overall >= 4) decision = 'Weak Reject';
+
+  return {
+    overall,
+    decision,
+    soundness: mapScoreTo4Scale(soundnessRaw),
+    presentation: mapScoreTo4Scale(presentationRaw),
+    contribution: mapScoreTo4Scale(contributionRaw),
+    confidence: hasAiOutput ? 4 : 3,
+  };
+}
+
+const LENS_LABELS: Record<OpenReviewExportInput['lens'], string> = {
+  mechanism: '核心机制与数学假设 (Mechanism & Math)',
+  reviewer2: 'Reviewer #2 致命追问 (Adversarial Peer Review)',
+  deslop: '去 AI 腔工程脱水改写 (Anti-Slop Rewrite)',
+  blueprint: '架构图 + Python 伪代码蓝图 (Blueprint & Code)',
+};
+
+const FOUR_SCALE_DESC: Record<number, string> = {
+  4: 'excellent',
+  3: 'good',
+  2: 'fair',
+  1: 'poor',
+};
+
+/**
+ * 一键生成《OpenReview 风格结构化同行评审报告 (.md)》
+ * 汇总 0ms 定量体检 6 维指标 + 段落热力分布 + 脱水战报（如有）+ AI 流式审稿结论
+ */
+export function buildOpenReviewMarkdown(input: OpenReviewExportInput): string {
+  const { title, lintReport, densitySegments, lens, aiOutput, deslopComparison, generatedAt } = input;
+  const cleanTitle = (title || '').trim() || 'Untitled Technical Draft';
+  const cleanAiOutput = (aiOutput || '').trim();
+  const ratings = computeOpenReviewRatings(lintReport, cleanAiOutput.length > 0);
+  const isoDate = (generatedAt || new Date()).toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+
+  const highSegs = densitySegments.filter((s) => s.level === 'high');
+  const medSegs = densitySegments.filter((s) => s.level === 'medium');
+  const lowSegs = densitySegments.filter((s) => s.level === 'low');
+
+  const lines: string[] = [
+    `# Official Review (OpenReview Style): ${cleanTitle}`,
+    '',
+    `- **Generated At**: ${isoDate}`,
+    `- **Audit Engine**: DevLog Paper Copilot · 0ms Anti-Slop v3 + ${LENS_LABELS[lens]}`,
+    `- **Draft Scale**: ${lintReport.stats.totalChars.toLocaleString()} chars · ${lintReport.stats.paragraphCount} paragraphs · ${densitySegments.length} density segments`,
+    '',
+    '## 1. Overall Rating & Recommendation',
+    '',
+    '| Dimension | Score | Assessment |',
+    '| --- | --- | --- |',
+    `| **Recommendation** | **${ratings.overall} / 10** | **${ratings.decision}** (Anti-Slop ${lintReport.score}/100 · Grade ${lintReport.grade}) |`,
+    `| **Soundness** | ${ratings.soundness} / 4 | ${FOUR_SCALE_DESC[ratings.soundness]} |`,
+    `| **Presentation** | ${ratings.presentation} / 4 | ${FOUR_SCALE_DESC[ratings.presentation]} |`,
+    `| **Contribution / Signal** | ${ratings.contribution} / 4 | ${FOUR_SCALE_DESC[ratings.contribution]} |`,
+    `| **Confidence** | ${ratings.confidence} / 5 | ${cleanAiOutput ? '0ms Quantitative Audit + AI Critic Stream' : '0ms Quantitative Audit Only'} |`,
+    '',
+    `> **Verdict**: ${lintReport.verdict}`,
+    '',
+    '## 2. Quantitative 6-Dimension Anti-Slop Audit (0ms)',
+    '',
+    '| Dimension | Score | Status | Summary |',
+    '| --- | --- | --- | --- |',
+  ];
+
+  for (const dim of lintReport.dimensions) {
+    const statusTag = dim.status === 'pass' ? 'PASS' : dim.status === 'warn' ? 'WARN' : 'FAIL';
+    lines.push(`| ${dim.name} | ${dim.score}/100 | ${statusTag} | ${dim.summary.replace(/\|/g, '\\|')} |`);
+  }
+
+  lines.push(
+    '',
+    `**Hard Evidence Telemetry**: Formulas \`${lintReport.stats.formulaCount}\` · Code Blocks \`${lintReport.stats.codeBlockCount}\` · Tables \`${lintReport.stats.tableCount}\` · Quantified Metrics \`${lintReport.stats.metricTokenCount}\` · Slop Hits \`${lintReport.stats.slopHitTotal}\` (\`${lintReport.stats.slopPer1kChars}/1k\`) · Fabrication Alerts \`${lintReport.stats.fabricationCount}\``,
+    '',
+    '## 3. Paragraph Information Density Heatmap',
+    '',
+    `- 🟢 **高密度硬核段**: ${highSegs.length} 段`,
+    `- 🟡 **常规论述段**: ${medSegs.length} 段`,
+    `- 🔴 **水词注水 / 超长墙式重灾段**: ${lowSegs.length} 段`,
+  );
+
+  if (lowSegs.length > 0) {
+    lines.push('', '**重点减脂段落清单（🔴 重灾区）**：', '');
+    for (const seg of lowSegs.slice(0, 6)) {
+      const loc = seg.heading ? `L${seg.lineStart}-L${seg.lineEnd} · ${seg.heading}` : `L${seg.lineStart}-L${seg.lineEnd}`;
+      lines.push(`- **段落 #${seg.index + 1}**（${loc}，信噪比 ${seg.densityScore}/100）：${seg.reasons.join('、')}`);
+    }
+  }
+
+  lines.push('', '## 4. Strengths & Weaknesses', '', '### Strengths');
+  const passDims = lintReport.dimensions.filter((d) => d.status === 'pass');
+  if (passDims.length > 0) {
+    for (const dim of passDims) {
+      lines.push(`- **${dim.name} (${dim.score}/100)**：${dim.summary}`);
+    }
+  } else {
+    lines.push('- 当前稿件在 6 项工程含金量维度中暂无达到 PASS 线的模块，建议先完成下方减脂与证据补强。');
+  }
+
+  lines.push('', '### Weaknesses & Red Flags');
+  const weaknessLines: string[] = [];
+  for (const fab of lintReport.fabricationAlerts.slice(0, 5)) {
+    weaknessLines.push(`- **[Fact/Parallelism · L${fab.line}]** ${fab.detail}`);
+  }
+  const exceededHits = lintReport.termHits.filter((h) => h.exceeded).slice(0, 6);
+  if (exceededHits.length > 0) {
+    weaknessLines.push(
+      `- **[AI Slop Over-limit]** ${exceededHits.map((h) => `「${h.term}」×${h.count} (上限≤${h.limit})`).join('、')}`,
+    );
+  }
+  for (const st of lintReport.structureAlerts.slice(0, 5)) {
+    weaknessLines.push(`- **[Structure · L${st.line}]** ${st.label} — ${st.detail}`);
+  }
+  if (weaknessLines.length === 0) {
+    lines.push('- 未检出高危虚构注水、超限套话或严重结构截断问题。');
+  } else {
+    lines.push(...weaknessLines);
+  }
+
+  lines.push('', '### Actionable Revision Checklist');
+  if (lintReport.suggestions.length > 0) {
+    for (const sug of lintReport.suggestions) {
+      lines.push(`- [ ] **[${sug.priority.toUpperCase()} · ${sug.category}]** ${sug.title}：${sug.action}`);
+    }
+  } else {
+    lines.push('- [ ] 保持当前硬核写作规范，进入人工终审。');
+  }
+
+  if (deslopComparison) {
+    const compLabel =
+      deslopComparison.compressionPercent >= 0
+        ? `压缩 ${deslopComparison.compressionPercent}%`
+        : `扩写 ${Math.abs(deslopComparison.compressionPercent)}%`;
+    const scoreSign = deslopComparison.scoreDelta >= 0 ? '+' : '';
+    lines.push(
+      '',
+      '## 5. De-Slop Compression & Diff Telemetry',
+      '',
+      `- **字数变化**：${deslopComparison.originalChars} → ${deslopComparison.revisedChars} 字符（${compLabel}）`,
+      `- **反 Slop 体检分跃升**：${deslopComparison.originalScore} (${deslopComparison.originalGrade}) → ${deslopComparison.revisedScore} (${deslopComparison.revisedGrade})（${scoreSign}${deslopComparison.scoreDelta} 分）`,
+      `- **消除套话 / 虚构词**：套话 ${deslopComparison.originalSlopCount} → ${deslopComparison.revisedSlopCount}（净消除 ${deslopComparison.slopEliminated} 处）；虚构标记 ${deslopComparison.originalFabricationCount} → ${deslopComparison.revisedFabricationCount}`,
+      `- **LCS 行级变更**：+${deslopComparison.diff.addedCount} 行 / -${deslopComparison.diff.removedCount} 行 / =${deslopComparison.diff.unchangedCount} 行未变`,
+    );
+  }
+
+  const aiSectionNum = deslopComparison ? 6 : 5;
+  lines.push('', `## ${aiSectionNum}. AI Deep Critic Findings (${LENS_LABELS[lens]})`, '');
+  if (cleanAiOutput) {
+    lines.push(cleanAiOutput);
+  } else {
+    lines.push('_尚未运行 AI 流式拆解透镜；本报告当前完整汇总了 0ms 客户端定量体检与段落信息密度审计结果。_');
+  }
+
+  lines.push('');
+  return lines.join('\n');
+}
