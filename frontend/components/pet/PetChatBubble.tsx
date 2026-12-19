@@ -17,6 +17,393 @@ import {
   resolveInternalSitePath,
 } from './petLinks';
 
+export const PORO_WORKSPACE_MEMOS_KEY = 'devlog:workspace-memos:v1';
+export const PORO_WORKSPACE_MEMOS_EVENT = 'devlog-workspace-memos-changed';
+const MAX_PORO_WORKSPACE_MEMOS = 200;
+const MAX_PORO_MEMO_CHARS = 4000;
+
+export interface PoroWorkspaceMemoItem {
+  id: string;
+  content: string;
+  tags: string[];
+  pinned?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PinPoroMemoInput {
+  question?: string;
+  answer: string;
+  sourcePath?: string;
+  sourceTitle?: string;
+  extraTags?: string[];
+  storage?: Storage | null;
+}
+
+export interface PinPoroMemoResult {
+  status: 'added' | 'duplicate' | 'invalid' | 'error';
+  item: PoroWorkspaceMemoItem | null;
+  memos: PoroWorkspaceMemoItem[];
+}
+
+export interface PoroExportOptions {
+  messages: ReadonlyArray<PetChatMessage>;
+  sessionTitle?: string | null;
+  sourcePath?: string;
+  sourceTitle?: string;
+  includeThinking?: boolean;
+  exportedAt?: Date;
+}
+
+function getSafeStorage(explicit?: Storage | null): Storage | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage;
+    }
+  } catch {
+    // 隐私模式或受限环境静默降级
+  }
+  return null;
+}
+
+function stableMemoHash(input: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function extractPoroMemoTags(content: string, extraTags?: string[]): string[] {
+  const found = new Set<string>();
+  const add = (raw: string) => {
+    const clean = String(raw || '')
+      .trim()
+      .replace(/^#+/, '')
+      .slice(0, 24);
+    if (clean) found.add(clean);
+  };
+  for (const t of extraTags || []) add(t);
+  const hashTagRe = /(?:^|[\s，。；、])#([\u4e00-\u9fffA-Za-z0-9_-]{1,24})/g;
+  let m: RegExpExecArray | null;
+  while ((m = hashTagRe.exec(content || '')) !== null) {
+    if (m[1]) add(m[1]);
+    if (found.size >= 8) break;
+  }
+  return Array.from(found).slice(0, 8);
+}
+
+function isValidPoroMemoRecord(val: unknown): val is PoroWorkspaceMemoItem {
+  if (!val || typeof val !== 'object') return false;
+  const r = val as Record<string, unknown>;
+  return (
+    typeof r.id === 'string' &&
+    r.id.trim().length > 0 &&
+    typeof r.content === 'string' &&
+    r.content.trim().length > 0
+  );
+}
+
+function sortPoroMemos(memos: PoroWorkspaceMemoItem[]): PoroWorkspaceMemoItem[] {
+  return [...memos].sort((a, b) => {
+    if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+    return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+  });
+}
+
+function readSafeWorkspaceMemos(storage: Storage | null): PoroWorkspaceMemoItem[] {
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(PORO_WORKSPACE_MEMOS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const clean: PoroWorkspaceMemoItem[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (!isValidPoroMemoRecord(item) || seen.has(item.id)) continue;
+      seen.add(item.id);
+      const createdAt =
+        typeof item.createdAt === 'string' && item.createdAt ? item.createdAt : new Date().toISOString();
+      const updatedAt =
+        typeof item.updatedAt === 'string' && item.updatedAt ? item.updatedAt : createdAt;
+      clean.push({
+        id: item.id,
+        content: item.content.trim(),
+        tags: Array.isArray(item.tags)
+          ? item.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 8)
+          : [],
+        pinned: Boolean(item.pinned),
+        createdAt,
+        updatedAt,
+      });
+    }
+    return sortPoroMemos(clean).slice(0, MAX_PORO_WORKSPACE_MEMOS);
+  } catch {
+    return [];
+  }
+}
+
+export function findPrecedingUserPrompt(
+  messages: ReadonlyArray<PetChatMessage>,
+  assistantMsgId: string,
+): string {
+  const idx = messages.findIndex((m) => m.id === assistantMsgId);
+  const start = idx >= 0 ? idx - 1 : messages.length - 1;
+  for (let i = start; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') {
+      return (messages[i].content || '').trim();
+    }
+  }
+  return '';
+}
+
+export function buildPoroMemoId(question: string, answer: string, sourcePath?: string): string {
+  const key = `${(sourcePath || '').trim()}::${(question || '').trim()}::${cleanMarkdownForCopy(answer).slice(0, 600)}`;
+  return `memo_poro_${stableMemoHash(key)}`;
+}
+
+export function formatPoroWorkspaceMemoContent(input: {
+  question?: string;
+  answer: string;
+  sourcePath?: string;
+  sourceTitle?: string;
+}): string {
+  const cleanQuestion = (input.question || '').replace(/\s+/g, ' ').trim().slice(0, 280);
+  const cleanAnswer = cleanMarkdownForCopy(input.answer);
+  const cleanPath = (input.sourcePath || '').trim();
+  const cleanTitle = (input.sourceTitle || '')
+    .replace(/\s*[·\-|]\s*(DevLog|千禧博客).*$/i, '')
+    .replace(/[\[\]]/g, '')
+    .trim();
+
+  const headerLines: string[] = [];
+  if (cleanQuestion) {
+    headerLines.push(`**提问**：${cleanQuestion}`);
+  }
+  const footerLine = cleanPath
+    ? `\n\n来源：[${cleanTitle || cleanPath}](${cleanPath})`
+    : '';
+  const prefix = `${headerLines.length ? `${headerLines.join('\n')}\n\n` : ''}**小魄罗解答**：\n`;
+  const maxAnswerLen = Math.max(200, MAX_PORO_MEMO_CHARS - prefix.length - footerLine.length);
+  const clippedAnswer =
+    cleanAnswer.length > maxAnswerLen
+      ? `${cleanAnswer.slice(0, maxAnswerLen - 1).trimEnd()}…`
+      : cleanAnswer;
+
+  return `${prefix}${clippedAnswer}${footerLine}`.slice(0, MAX_PORO_MEMO_CHARS).trim();
+}
+
+/**
+ * 将单条小魄罗 AI 回答幂等钉入 `localStorage['devlog:workspace-memos:v1']`，
+ * 与 `/workspace` 聚合引擎数据结构 100% 对齐，并对损坏 JSON 自动自愈。
+ */
+export function pinPoroAnswerToWorkspaceMemo(input: PinPoroMemoInput): PinPoroMemoResult {
+  const cleanAnswer = cleanMarkdownForCopy(input.answer || '');
+  if (!cleanAnswer) {
+    return { status: 'invalid', item: null, memos: [] };
+  }
+  const storage = getSafeStorage(input.storage);
+  if (!storage) {
+    return { status: 'error', item: null, memos: [] };
+  }
+
+  const existing = readSafeWorkspaceMemos(storage);
+  const id = buildPoroMemoId(input.question || '', cleanAnswer, input.sourcePath);
+  const content = formatPoroWorkspaceMemoContent({
+    question: input.question,
+    answer: cleanAnswer,
+    sourcePath: input.sourcePath,
+    sourceTitle: input.sourceTitle,
+  });
+
+  const duplicate = existing.find((m) => m.id === id || m.content.trim() === content);
+  if (duplicate) {
+    return { status: 'duplicate', item: duplicate, memos: existing };
+  }
+
+  const now = new Date().toISOString();
+  const created: PoroWorkspaceMemoItem = {
+    id,
+    content,
+    tags: extractPoroMemoTags(content, ['小魄罗', ...(input.extraTags || [])]),
+    pinned: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+  const next = sortPoroMemos([created, ...existing]).slice(0, MAX_PORO_WORKSPACE_MEMOS);
+
+  try {
+    storage.setItem(PORO_WORKSPACE_MEMOS_KEY, JSON.stringify(next));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(PORO_WORKSPACE_MEMOS_EVENT, { detail: { memos: next } }));
+    }
+    return { status: 'added', item: created, memos: next };
+  } catch {
+    return { status: 'error', item: null, memos: existing };
+  }
+}
+
+function formatExportDateTime(raw?: Date | string | number | null): string {
+  if (raw == null) return '';
+  const dt = raw instanceof Date ? raw : new Date(raw);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+}
+
+function escapeYamlScalar(value: string): string {
+  return (value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ').trim();
+}
+
+export function buildPoroExportFilename(title?: string | null, date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const datePart = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  const cleanSlug = (title || '')
+    .replace(/\s*[·\-|]\s*(DevLog|千禧博客).*$/i, '')
+    .replace(/[\\/:*?"<>|#%]+/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 36);
+  return cleanSlug ? `poro-memo-${cleanSlug}-${datePart}.md` : `poro-memo-${datePart}.md`;
+}
+
+/**
+ * 将当前小魄罗多轮会话编译为干净的 Obsidian/Logseq 兼容 Markdown 研究问答纪要。
+ * 包含 YAML Frontmatter、时间戳、可选 `<details>` 思考链路折叠块与去重引用汇总。
+ */
+export function compilePoroSessionMarkdown(options: PoroExportOptions): string {
+  const {
+    messages,
+    sessionTitle,
+    sourcePath,
+    sourceTitle,
+    includeThinking = true,
+    exportedAt = new Date(),
+  } = options;
+
+  const hasUserTurn = messages.some((m) => m.role === 'user' && (m.content || '').trim().length > 0);
+  const validMessages = messages.filter((m) => {
+    const hasBody = Boolean((m.content || '').trim() || (m.thinking || '').trim());
+    if (!hasBody) return false;
+    if (hasUserTurn && m.id === '1' && m.role === 'assistant') return false;
+    return true;
+  });
+
+  const cleanSourceTitle = (sourceTitle || '')
+    .replace(/\s*[·\-|]\s*(DevLog|千禧博客).*$/i, '')
+    .trim();
+  const cleanSessionTitle = (sessionTitle || '').trim();
+  const docTitle = cleanSessionTitle || cleanSourceTitle || '小魄罗 AI 研究问答纪要';
+  const userTurnCount = validMessages.filter((m) => m.role === 'user').length;
+  const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+
+  const lines: string[] = [
+    '---',
+    `title: "${escapeYamlScalar(docTitle)}"`,
+    ...(sourcePath ? [`source: "${escapeYamlScalar(sourcePath)}"`] : []),
+    `exported_at: "${exportedAt.toISOString()}"`,
+    `turns: ${userTurnCount}`,
+    'tags:',
+    '  - DevLog',
+    '  - 小魄罗',
+    '  - 研究纪要',
+    '---',
+    '',
+    `# ${docTitle}`,
+    '',
+    `- **导出时间**：${formatExportDateTime(exportedAt)}`,
+    ...(sourcePath
+      ? [`- **所在页面**：[${cleanSourceTitle || sourcePath}](${sourcePath})`]
+      : []),
+    `- **问答轮次**：${userTurnCount} 轮（共 ${validMessages.length} 条记录）`,
+    '',
+  ];
+
+  const allCitations = new Map<string, { label: string; href: string; kind?: string }>();
+  let qNum = 0;
+  let aNum = 0;
+
+  for (const msg of validMessages) {
+    const timeStr = formatExportDateTime(msg.timestamp);
+    const timeSuffix = timeStr ? ` · ${timeStr}` : '';
+    const cleanBody = cleanMarkdownForCopy(msg.content || '');
+
+    if (msg.role === 'user') {
+      qNum += 1;
+      lines.push(`## Q${qNum} · 提问${timeSuffix}`, '');
+      if (msg.attachments && msg.attachments.length > 0) {
+        const names = msg.attachments.map((a) => a.filename || a.kind).join('、');
+        lines.push(`> 📎 附件：${names}`, '');
+      }
+      if (cleanBody) lines.push(cleanBody, '');
+      continue;
+    }
+
+    aNum += 1;
+    lines.push(`## A${aNum} · 小魄罗解答${timeSuffix}`, '');
+
+    if (includeThinking && msg.thinking && msg.thinking.trim()) {
+      lines.push(
+        '<details>',
+        '<summary>🧠 思考链路（点击展开）</summary>',
+        '',
+        cleanMarkdownForCopy(msg.thinking),
+        '',
+        '</details>',
+        '',
+      );
+    }
+
+    if (cleanBody) {
+      lines.push(cleanBody, '');
+    }
+
+    const turnLinks: Array<{ label: string; href: string }> = [];
+    const seenTurn = new Set<string>();
+    for (const cite of extractInternalCitations(cleanBody, origin)) {
+      if (!seenTurn.has(cite.path)) {
+        seenTurn.add(cite.path);
+        turnLinks.push({ label: cite.label, href: cite.path });
+      }
+      if (!allCitations.has(cite.path)) {
+        allCitations.set(cite.path, { label: cite.label, href: cite.path, kind: cite.kindLabel });
+      }
+    }
+    for (const web of msg.webResults || []) {
+      const url = (web.url || '').trim();
+      if (!url || !/^https?:\/\//i.test(url)) continue;
+      const label = (web.title || url).replace(/[\[\]]/g, '').trim() || url;
+      if (!seenTurn.has(url)) {
+        seenTurn.add(url);
+        turnLinks.push({ label, href: url });
+      }
+      if (!allCitations.has(url)) {
+        allCitations.set(url, { label, href: url, kind: '外链' });
+      }
+    }
+    if (turnLinks.length > 0) {
+      lines.push(
+        `> **引用链接**：${turnLinks.map((item) => `[${item.label}](${item.href})`).join(' · ')}`,
+        '',
+      );
+    }
+  }
+
+  if (allCitations.size > 0) {
+    lines.push('---', '', '## 🔗 本次对话引用汇总', '');
+    for (const cite of allCitations.values()) {
+      lines.push(`- [${cite.label}](${cite.href})${cite.kind ? `（${cite.kind}）` : ''}`);
+    }
+    lines.push('');
+  }
+
+  return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+}
+
 // 仅在真正打开桌宠聊天气泡渲染回复时才按需加载 Markdown/KaTeX/Highlight 包
 const MarkdownContent = React.lazy(() => import('../MarkdownContent'));
 
@@ -266,6 +653,8 @@ export interface PetChatBubbleProps {
   showEscalate?: boolean;
   onNavigate?: () => void;
   onToast?: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
+  sourcePath?: string;
+  sourceTitle?: string;
   chainForceExpanded?: boolean | null;
   msgForceCollapsed?: boolean | null;
   collapseVersion?: number;
@@ -282,13 +671,20 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
   showEscalate,
   onNavigate,
   onToast,
+  sourcePath,
+  sourceTitle,
   chainForceExpanded = null,
   msgForceCollapsed = null,
   collapseVersion = 0,
 }) => {
   const isUser = msg.role === 'user';
   const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const [pinnedToWorkspace, setPinnedToWorkspace] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setPinnedToWorkspace(false);
+  }, [msg.id]);
 
   useEffect(() => {
     return () => {
@@ -326,6 +722,29 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
       }, 1800);
     } else {
       onToast?.('复制失败，请手动选中复制', 'error');
+    }
+  };
+
+  const handlePinToWorkspace = () => {
+    const question = findPrecedingUserPrompt(messages, msg.id);
+    const resolvedPath =
+      sourcePath ||
+      (typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '');
+    const resolvedTitle = sourceTitle || (typeof document !== 'undefined' ? document.title : '');
+    const result = pinPoroAnswerToWorkspaceMemo({
+      question,
+      answer: msg.content || '',
+      sourcePath: resolvedPath,
+      sourceTitle: resolvedTitle,
+    });
+    if (result.status === 'added') {
+      setPinnedToWorkspace(true);
+      onToast?.('已钉入 /workspace 研究备忘', 'success');
+    } else if (result.status === 'duplicate') {
+      setPinnedToWorkspace(true);
+      onToast?.('该条回答已在 /workspace 研究备忘中', 'info');
+    } else if (result.status === 'error') {
+      onToast?.('写入研究备忘失败，请检查浏览器存储权限', 'error');
     }
   };
 
@@ -457,27 +876,50 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
 
         {!isUser && Boolean(msg.content?.trim()) && !msg.streaming && (
           <div className="mt-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-600/40 flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              onClick={() => void handleCopyMarkdown()}
-              data-testid="pet-copy-markdown-btn"
-              aria-label={copiedMarkdown ? '已复制 Markdown' : '复制 Markdown'}
-              title="一键复制干净 Markdown 回答原文"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
-                copiedMarkdown
-                  ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                  : 'border-slate-200/80 dark:border-slate-600/60 bg-white/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-300'
-              }`}
-            >
-              {copiedMarkdown ? (
-                <>
-                  <Check className="w-3 h-3 shrink-0" />
-                  <span>已复制 Markdown</span>
-                </>
-              ) : (
-                <span>📋 复制 Markdown</span>
-              )}
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyMarkdown()}
+                data-testid="pet-copy-markdown-btn"
+                aria-label={copiedMarkdown ? '已复制 Markdown' : '复制 Markdown'}
+                title="一键复制干净 Markdown 回答原文"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                  copiedMarkdown
+                    ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                    : 'border-slate-200/80 dark:border-slate-600/60 bg-white/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-300'
+                }`}
+              >
+                {copiedMarkdown ? (
+                  <>
+                    <Check className="w-3 h-3 shrink-0" />
+                    <span>已复制 Markdown</span>
+                  </>
+                ) : (
+                  <span>📋 复制 Markdown</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={handlePinToWorkspace}
+                data-testid="pet-pin-workspace-btn"
+                aria-label={pinnedToWorkspace ? '已存入工作台' : '存入工作台'}
+                title="将该轮问答与当前页面来源钉入 /workspace 研究备忘"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                  pinnedToWorkspace
+                    ? 'border-amber-300/80 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200/80 dark:border-slate-600/60 bg-white/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 hover:border-amber-300 dark:hover:border-amber-500/50 hover:text-amber-600 dark:hover:text-amber-300'
+                }`}
+              >
+                {pinnedToWorkspace ? (
+                  <>
+                    <Check className="w-3 h-3 shrink-0" />
+                    <span>已存入工作台</span>
+                  </>
+                ) : (
+                  <span>📌 存入工作台</span>
+                )}
+              </button>
+            </div>
           </div>
         )}
 

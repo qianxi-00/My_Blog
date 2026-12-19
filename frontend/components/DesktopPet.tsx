@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ChevronsDownUp, ChevronsUpDown, Square } from 'lucide-react';
+import { ChevronsDownUp, ChevronsUpDown, Download, Square } from 'lucide-react';
 import { Icons } from './Icons';
 import { ChatSession, ContextUsage } from '../api/chat';
 import { useConfirm } from './ConfirmDialog';
 import { useToast } from './Toast';
 import { useAuth } from '../contexts/AuthContext';
+import { copyToClipboard } from '../utils/helpers';
+import { downloadMarkdownFile } from '../utils/readerNotes';
 import { ChatComposerExtras } from './chat/ChatComposerExtras';
 import {
   BubbleReason,
@@ -32,7 +34,11 @@ import {
 } from './pet/petConfig';
 import { usePetSessionHistory } from './pet/petHistory';
 import { usePetChatStream } from './pet/usePetChatStream';
-import { PetChatBubble } from './pet/PetChatBubble';
+import {
+  PetChatBubble,
+  buildPoroExportFilename,
+  compilePoroSessionMarkdown,
+} from './pet/PetChatBubble';
 import { PetContextStarters } from './pet/PetContextStarters';
 import { getContextStarterPrompts } from './pet/contextPrompts';
 import { PetHistoryPopover, PetSyncStatusStrip } from './pet/PetHistoryPopover';
@@ -40,6 +46,7 @@ import { PetSkinMenu } from './pet/PetSkinMenu';
 
 // 保持既有导出契约，供单测与外部路由守卫复用
 export { isReadingDetailRoute } from './pet/petConfig';
+export { buildPoroExportFilename, compilePoroSessionMarkdown } from './pet/PetChatBubble';
 
 const DesktopPet: React.FC = () => {
   const { isAuthenticated } = useAuth();
@@ -181,6 +188,44 @@ const DesktopPet: React.FC = () => {
     [location.pathname, pageTitle],
   );
   const isEmptyConversation = messages.length <= 1;
+  const hasExportableConversation = useMemo(
+    () => messages.some((m) => m.role === 'user' && Boolean(m.content?.trim())),
+    [messages],
+  );
+  const currentSourcePath = `${location.pathname}${location.search}`;
+
+  const handleExportResearchMemo = useCallback(
+    async (copyOnly = false) => {
+      if (!hasExportableConversation) {
+        showToast('当前还没有可导出的研究问答内容', 'info');
+        return;
+      }
+      const markdown = compilePoroSessionMarkdown({
+        messages,
+        sessionTitle: session?.title,
+        sourcePath: currentSourcePath,
+        sourceTitle: pageTitle,
+        includeThinking: true,
+      });
+      if (copyOnly) {
+        const copied = await copyToClipboard(markdown);
+        showToast(copied ? '已复制研究问答纪要 Markdown' : '复制失败，请稍后重试', copied ? 'success' : 'error');
+        return;
+      }
+      const filename = buildPoroExportFilename(session?.title || pageTitle);
+      const downloaded = downloadMarkdownFile(filename, markdown);
+      if (downloaded) {
+        showToast('已导出研究问答纪要 (.md)', 'success');
+        return;
+      }
+      const copied = await copyToClipboard(markdown);
+      showToast(
+        copied ? '已复制研究问答纪要 Markdown' : '导出失败，请稍后重试',
+        copied ? 'success' : 'error',
+      );
+    },
+    [hasExportableConversation, messages, session?.title, currentSourcePath, pageTitle, showToast],
+  );
 
   // 打开面板或切换路由时同步 document.title（兼容文章/热点详情页异步加载标题）
   useEffect(() => {
@@ -895,6 +940,18 @@ const DesktopPet: React.FC = () => {
                     className="flex items-center gap-0.5 shrink-0"
                     onPointerDown={(e) => e.stopPropagation()}
                   >
+                    {hasExportableConversation && (
+                      <button
+                        type="button"
+                        onClick={(e) => void handleExportResearchMemo(e.shiftKey)}
+                        data-testid="pet-export-markdown-btn"
+                        className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                        title="导出研究问答纪要 (.md)（按住 Shift 点击可仅复制）"
+                        aria-label="导出研究问答纪要 (.md)"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                    )}
                     {messages.length > 2 && (
                       <button
                         type="button"
@@ -1015,6 +1072,8 @@ const DesktopPet: React.FC = () => {
                     showEscalate={msg.id === lastAssistantId}
                     onNavigate={() => setIsOpen(false)}
                     onToast={showToast}
+                    sourcePath={currentSourcePath}
+                    sourceTitle={pageTitle}
                     chainForceExpanded={chainForceExpanded}
                     msgForceCollapsed={msgForceCollapsed}
                     collapseVersion={collapseVersion}
@@ -1095,6 +1154,19 @@ const DesktopPet: React.FC = () => {
               <span className="text-xs opacity-75 shrink-0">{currentVariant.label}</span>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              {hasExportableConversation && (
+                <button
+                  type="button"
+                  onClick={(e) => void handleExportResearchMemo(e.shiftKey)}
+                  data-testid="pet-export-markdown-btn"
+                  className="hover:bg-white/20 p-1.5 rounded transition-colors"
+                  title="导出研究问答纪要 (.md)（按住 Shift 点击可仅复制）"
+                  aria-label="导出研究问答纪要 (.md)"
+                  onPointerDown={(e) => e.stopPropagation()}
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+              )}
               {messages.length > 2 && (
                 <button
                   type="button"
@@ -1211,6 +1283,8 @@ const DesktopPet: React.FC = () => {
                 messages={messages}
                 showEscalate={msg.id === lastAssistantId}
                 onToast={showToast}
+                sourcePath={currentSourcePath}
+                sourceTitle={pageTitle}
                 chainForceExpanded={chainForceExpanded}
                 msgForceCollapsed={msgForceCollapsed}
                 collapseVersion={collapseVersion}
