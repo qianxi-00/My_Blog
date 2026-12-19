@@ -1102,6 +1102,64 @@ const DOC_TYPE_META: Record<
   },
 };
 
+function decodeBasicHtmlEntities(text: string): string {
+  return text.replace(/&(amp|lt|gt|quot|#39|#x27);/gi, (match, entity: string) => {
+    switch (entity.toLowerCase()) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case '#39':
+      case '#x27':
+        return "'";
+      default:
+        return match;
+    }
+  });
+}
+
+/**
+ * 安全分片渲染 `/api/v1/search` 返回的高亮摘要（纯 JSX 文本节点，零原始 HTML 注入）：
+ * 仅将 `<mark>...</mark>` 片段包裹为 React 高亮元素，其余字符（含解码后的 `<script>`/`<img>` 等）
+ * 始终作为纯 React 文本子节点渲染，天然免疫 XSS。
+ */
+export function renderHighlightedSnippet(snippet: string): React.ReactNode {
+  if (!snippet) return null;
+
+  const nodes: React.ReactNode[] = [];
+  const markRe = /<mark>([\s\S]*?)<\/mark>/gi;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = markRe.exec(snippet)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(decodeBasicHtmlEntities(snippet.slice(lastIndex, match.index)));
+    }
+    const innerText = decodeBasicHtmlEntities(match[1]);
+    nodes.push(
+      <mark
+        key={`m-${keyIdx}`}
+        className="rounded bg-amber-100 px-0.5 font-medium text-amber-900 dark:bg-amber-500/25 dark:text-amber-200"
+      >
+        {innerText}
+      </mark>,
+    );
+    keyIdx += 1;
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (lastIndex < snippet.length) {
+    nodes.push(decodeBasicHtmlEntities(snippet.slice(lastIndex)));
+  }
+
+  return nodes;
+}
+
 const NotFoundPage: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -1446,7 +1504,7 @@ const NotFoundPage: React.FC = () => {
                           </div>
                           {item.snippet && (
                             <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
-                              {item.snippet}
+                              {renderHighlightedSnippet(item.snippet)}
                             </p>
                           )}
                         </div>

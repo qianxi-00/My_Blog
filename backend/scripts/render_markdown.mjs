@@ -110,6 +110,10 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
+function escapeMermaidSourceAttr(str) {
+  return escapeHtml(String(str ?? '').replace(/\r/g, '')).replace(/\n/g, '&#10;');
+}
+
 function stripLeadingFrontmatter(md) {
   return String(md ?? '').replace(LEADING_FRONTMATTER_RE, '');
 }
@@ -1378,17 +1382,18 @@ function createRenderer(allowHtml) {
     if (language === 'mermaid') {
       const diagramSrc = rawCode.trim();
       if (!diagramSrc) return '';
+      const escapedSrc = escapeMermaidSourceAttr(diagramSrc);
       try {
         const rawSvg = renderMermaidSVG(diagramSrc, { transparent: true });
         if (rawSvg && rawSvg.includes('<svg')) {
           env.mermaidCount = (env.mermaidCount || 0) + 1;
           const cleanSvg = sanitizeMermaidSvg(rawSvg, env.mermaidCount);
-          return `<div class="flex justify-center my-8 p-6 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto mermaid-chart-container">${cleanSvg}</div>\n`;
+          return `<div class="flex justify-center my-8 p-6 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto mermaid-chart-container" data-mermaid-source="${escapedSrc}" data-mermaid="${escapedSrc}">${cleanSvg}</div>\n`;
         }
       } catch {
         // Exotic diagram types (pie, timeline, gantt) or malformed syntax -> client lazy fallback
       }
-      return `<div class="mermaid-fallback my-8" data-mermaid="${escapeHtml(diagramSrc)}"></div>\n`;
+      return `<div class="mermaid-fallback my-8" data-mermaid="${escapedSrc}"></div>\n`;
     }
 
     let highlighted;
@@ -1484,6 +1489,7 @@ export {
   stripLeadingFrontmatter,
   preprocessLatexDocument,
   buildHeadingId,
+  escapeMermaidSourceAttr,
 };
 
 const isMainModule =
