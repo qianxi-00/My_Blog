@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Clock, Cloud, LogIn, Trash2 } from 'lucide-react';
+import { Clock, Cloud, LogIn, Search, Trash2, X } from 'lucide-react';
 import { ChatSession, MyChatSessionItem } from '../../api/chat';
 import { formatCompactTokens } from '../chat/ChatComposerExtras';
 import {
@@ -64,6 +64,34 @@ export interface PetHistoryPopoverProps {
   onBatchDeleteBucket: (bucket: SessionBatchDeleteBucket, countHint?: number) => void;
 }
 
+export type SearchableChatSessionItem = MyChatSessionItem & {
+  first_message?: string | null;
+  preview?: string | null;
+};
+
+/**
+ * 0ms 本地瞬时关键词过滤历史会话（支持按会话标题与首句/预览多词匹配；空词原样返回以保留完整时间分组）。
+ */
+export function filterHistorySessions(
+  items: ReadonlyArray<SearchableChatSessionItem> | null | undefined,
+  keyword: string,
+): MyChatSessionItem[] {
+  if (!items || items.length === 0) return [];
+  const trimmed = (keyword || '').trim().toLowerCase();
+  if (!trimmed) return [...items];
+  const tokens = trimmed.split(/\s+/).filter(Boolean);
+  return items.filter((item) => {
+    const haystack = [
+      item.title || '未命名对话',
+      item.first_message || '',
+      item.preview || '',
+    ]
+      .join(' ')
+      .toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+}
+
 export const PetHistoryPopover: React.FC<PetHistoryPopoverProps> = ({
   isMobileSheet = false,
   isAuthenticated,
@@ -77,7 +105,17 @@ export const PetHistoryPopover: React.FC<PetHistoryPopoverProps> = ({
   onDeleteItem,
   onBatchDeleteBucket,
 }) => {
-  const groupedHistory = groupSessionsByTime(historyList || [], 'all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const trimmedQuery = searchQuery.trim();
+  const isFiltering = trimmedQuery.length > 0;
+  const filteredHistory = useMemo(
+    () => filterHistorySessions(historyList, searchQuery),
+    [historyList, searchQuery],
+  );
+  const groupedHistory = useMemo(
+    () => groupSessionsByTime(filteredHistory, 'all'),
+    [filteredHistory],
+  );
 
   return (
     <div
@@ -110,6 +148,40 @@ export const PetHistoryPopover: React.FC<PetHistoryPopoverProps> = ({
         </div>
       </div>
 
+      {!historyLoading && isAuthenticated && historyList && historyList.length > 0 && (
+        <div className="px-1.5 pt-1 pb-1.5">
+          <div className="relative flex items-center">
+            <Search className="w-3 h-3 text-slate-400 absolute left-2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="pet-history-search-input"
+              aria-label="检索历史会话"
+              placeholder="检索历史会话标题 / 首句…"
+              className="w-full rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-800/80 pl-7 pr-6 py-1 text-[11px] text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-sky-400 dark:focus:border-sky-500 transition-colors"
+            />
+            {isFiltering && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                data-testid="pet-history-search-clear"
+                aria-label="清空检索词"
+                title="清空检索词"
+                className="absolute right-1.5 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+          {isFiltering && (
+            <div className="mt-1 px-0.5 text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+              命中 {filteredHistory.length} / {historyList.length} 条会话
+            </div>
+          )}
+        </div>
+      )}
+
       {historyLoading ? (
         <div className="text-xs text-slate-400 px-2 py-3 animate-pulse">加载中…</div>
       ) : !isAuthenticated ? (
@@ -127,9 +199,25 @@ export const PetHistoryPopover: React.FC<PetHistoryPopoverProps> = ({
           </Link>
         </div>
       ) : groupedHistory.length === 0 ? (
-        <div className="text-xs text-slate-400 px-2 py-3">
-          暂无同步历史对话，发一条消息即自动保存
-        </div>
+        isFiltering ? (
+          <div
+            data-testid="pet-history-search-empty"
+            className="text-xs text-slate-400 px-2 py-3 flex items-center justify-between gap-2"
+          >
+            <span className="truncate">未找到包含「{trimmedQuery}」的会话</span>
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="shrink-0 text-[11px] text-sky-600 dark:text-sky-400 hover:underline"
+            >
+              清空
+            </button>
+          </div>
+        ) : (
+          <div className="text-xs text-slate-400 px-2 py-3">
+            暂无同步历史对话，发一条消息即自动保存
+          </div>
+        )
       ) : (
         <div className="space-y-2">
           {groupedHistory.map((group) => (
@@ -138,13 +226,15 @@ export const PetHistoryPopover: React.FC<PetHistoryPopoverProps> = ({
                 <span>
                   {group.label} · {group.items.length}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onBatchDeleteBucket(group.key, group.items.length)}
-                  className="text-[10px] hover:text-rose-500 transition-colors"
-                >
-                  清空本组
-                </button>
+                {!isFiltering && (
+                  <button
+                    type="button"
+                    onClick={() => onBatchDeleteBucket(group.key, group.items.length)}
+                    className="text-[10px] hover:text-rose-500 transition-colors"
+                  >
+                    清空本组
+                  </button>
+                )}
               </div>
               {group.items.map((item) => {
                 const active = activeSession?.id === item.id;
