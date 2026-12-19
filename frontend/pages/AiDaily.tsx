@@ -26,6 +26,7 @@ import {
   getAiDailyIndex,
   getAiSelected,
 } from '../api/aiDaily';
+import { usePageMeta } from '../utils/pageMeta';
 
 export interface AiDailyProps {
   embedded?: boolean;
@@ -239,7 +240,10 @@ const AiSelectedSection: React.FC<{
         </div>
 
         <div className="flex gap-1.5 overflow-x-auto pb-0.5">
-          {SELECTED_TABS.map((tab) => {
+          {SELECTED_TABS.filter((tab) => {
+            const count = selected?.categories?.find((cat) => cat.key === tab.key)?.count || 0;
+            return tab.key === 'all' || count > 0 || activeTab === tab.key;
+          }).map((tab) => {
             const count = selected?.categories?.find((cat) => cat.key === tab.key)?.count || 0;
             const active = activeTab === tab.key;
             return (
@@ -326,6 +330,14 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
   }, []);
   const [selectedPath, setSelectedPath] = useState(initialPath);
   const [openMonths, setOpenMonths] = useState<Record<string, boolean>>({});
+
+  usePageMeta({
+    title: embedded ? 'AI 实时情报中枢 · DevLog' : 'AI 每日情报日报 · DevLog',
+    description: embedded
+      ? undefined
+      : '收盘式回顾每日 AI 行业成稿简报、实时精选流与历史日期归档，每 30 分钟同步更新。',
+    restoreOnUnmount: !embedded,
+  });
 
   useEffect(() => {
     let mounted = true;
@@ -490,6 +502,26 @@ const AiDaily: React.FC<AiDailyProps> = ({ embedded = false }) => {
           </div>
         </header>
       )}
+
+      {/* Quick cross-links to RSS customizer & Tech Radar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          to="/digest"
+          className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+        >
+          <span aria-hidden="true">📡</span>
+          <span>定制专属高信噪比 RSS</span>
+          <ArrowRight className="w-3 h-3 opacity-70" />
+        </Link>
+        <Link
+          to="/radar"
+          className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+        >
+          <span aria-hidden="true">🧭</span>
+          <span>AI 技术雷达</span>
+          <ArrowRight className="w-3 h-3 opacity-70" />
+        </Link>
+      </div>
 
       {!embedded && standaloneTab === 'selected' ? (
         <AiSelectedSection selected={selected} loading={selectedLoading} error={selectedError} />

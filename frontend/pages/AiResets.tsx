@@ -12,6 +12,7 @@ import {
   resetEventTimestamp,
   statusOfReset,
 } from '../components/QuotaResetCards';
+import { usePageMeta } from '../utils/pageMeta';
 
 export interface AiResetsProps {
   embedded?: boolean;
@@ -31,6 +32,14 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
   const [selectedSource, setSelectedSourceState] = useState<string>(
     () => searchParams.get('source') || 'all',
   );
+
+  usePageMeta({
+    title: embedded ? 'AI 实时情报中枢 · DevLog' : '大模型额度重置监控 · DevLog',
+    description: embedded
+      ? undefined
+      : '持续跟踪 Codex、Antigravity、Claude 与 Grok Bot 的公开配额重置及重置卡发放记录。',
+    restoreOnUnmount: !embedded,
+  });
 
   // 同步外部链接跳转带入的 ?source= 参数
   useEffect(() => {

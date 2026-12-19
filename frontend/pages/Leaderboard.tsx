@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
+  ArrowRight,
   BarChart3,
   Check,
   ChevronLeft,
@@ -22,6 +23,7 @@ import {
   LeaderboardModel,
   LeaderboardPayload,
 } from '../api/aiLeaderboard';
+import { usePageMeta } from '../utils/pageMeta';
 
 export interface LeaderboardProps {
   embedded?: boolean;
@@ -143,6 +145,14 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
   const [compareSlugs, setCompareSlugs] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareHint, setCompareHint] = useState('');
+
+  usePageMeta({
+    title: embedded ? 'AI 实时情报中枢 · DevLog' : 'AI 模型综合排行榜 · DevLog',
+    description: embedded
+      ? undefined
+      : '汇总主流大模型公开实测榜单、价格与上下文窗口，支持按开源性与价位筛选及多模型横向对比。',
+    restoreOnUnmount: !embedded,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -331,6 +341,21 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
           </div>
         </header>
       )}
+
+      {/* Benchmarks & VRAM Matcher Cross-Link Banner */}
+      <Link
+        to="/benchmarks"
+        className="no-underline hover:no-underline group flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-primary-200/80 dark:border-primary-500/30 bg-gradient-to-r from-primary-50/90 via-white to-sky-50/80 dark:from-primary-500/10 dark:via-slate-900 dark:to-sky-500/10 px-4 py-3 text-xs sm:text-sm text-slate-800 dark:text-slate-100 hover:border-primary-400 dark:hover:border-primary-400/70 transition-colors"
+      >
+        <span className="font-medium leading-snug">
+          <span aria-hidden="true" className="mr-1.5">🚀</span>
+          需要测试本地 RTX 4090 / H800 能否满血部署？
+        </span>
+        <span className="shrink-0 inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 group-hover:translate-x-0.5 transition-transform">
+          前往 2026 帕累托前沿与显卡显存匹配器
+          <ArrowRight className="w-3.5 h-3.5" />
+        </span>
+      </Link>
 
       {loading && <ListSkeleton rows={4} />}
 
