@@ -7,10 +7,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import MDEditor from '@uiw/react-md-editor';
 import {
+  Braces,
   Check,
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Eye,
   Heart,
   LayoutGrid,
@@ -58,6 +60,8 @@ import {
   AdminToolbar,
 } from '../components/admin/AdminPrimitives';
 import { errorText } from '../utils/errors';
+import { sanitizeCsvCell } from '../utils/aihotTools';
+import { extractPromptVariables } from '../utils/promptTemplates';
 import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import { useTheme } from '../contexts/ThemeContext';
@@ -134,6 +138,145 @@ function resolveSourceBadge(prompt: Prompt) {
   return SOURCE_META.admin;
 }
 
+export type PromptTemplateKindFilter = 'all' | 'parameterized' | 'static';
+
+export interface PromptVariableSummary {
+  count: number;
+  variables: string[];
+  kind: 'parameterized' | 'static';
+}
+
+export function inspectPromptTemplateVariables(
+  content?: string | null,
+): PromptVariableSummary {
+  const extracted = extractPromptVariables(content || '');
+  const variables = extracted.map((v) => v.key);
+  return {
+    count: variables.length,
+    variables,
+    kind: variables.length > 0 ? 'parameterized' : 'static',
+  };
+}
+
+export function filterPromptsClientSide(
+  items: ReadonlyArray<Prompt>,
+  opts: {
+    keyword?: string;
+    category?: string;
+    templateKind?: PromptTemplateKindFilter;
+  },
+): Prompt[] {
+  const kw = (opts.keyword || '').trim().toLowerCase();
+  const cat = opts.category || 'all';
+  const kind = opts.templateKind || 'all';
+
+  return items.filter((item) => {
+    if (cat !== 'all' && item.category !== cat) return false;
+    const summary = inspectPromptTemplateVariables(item.content);
+    if (kind === 'parameterized' && summary.count === 0) return false;
+    if (kind === 'static' && summary.count > 0) return false;
+    if (kw) {
+      const haystack = `${item.title}\n${item.description || ''}\n${item.content}\n${summary.variables.join(' ')}`.toLowerCase();
+      if (!haystack.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+export function buildPromptsCsv(rows: ReadonlyArray<Prompt>): string {
+  const headers = [
+    'ID',
+    '标题',
+    '分类',
+    '状态',
+    '来源',
+    '模板类型',
+    '变量数',
+    '变量列表',
+    '使用次数',
+    '点赞数',
+    '简短描述',
+    'Prompt正文',
+    '创建时间',
+  ];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
+  for (const prompt of rows) {
+    const varSummary = inspectPromptTemplateVariables(prompt.content);
+    const srcBadge = resolveSourceBadge(prompt);
+    const cells = [
+      prompt.id,
+      prompt.title,
+      prompt.category,
+      STATUS_META[prompt.status]?.label || prompt.status,
+      srcBadge.label,
+      varSummary.kind === 'parameterized' ? '参数化模板' : '静态指令',
+      varSummary.count,
+      varSummary.variables.join(' | '),
+      prompt.use_count ?? prompt.usage_count ?? 0,
+      prompt.like_count ?? 0,
+      prompt.description || '',
+      prompt.content,
+      prompt.created_at || '',
+    ];
+    lines.push(cells.map(sanitizeCsvCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildPromptsJson(
+  rows: ReadonlyArray<Prompt>,
+  meta?: { exportedAt?: string },
+): string {
+  let parameterizedCount = 0;
+  let staticCount = 0;
+  const serialized = rows.map((prompt) => {
+    const varSummary = inspectPromptTemplateVariables(prompt.content);
+    if (varSummary.kind === 'parameterized') parameterizedCount += 1;
+    else staticCount += 1;
+    return {
+      id: prompt.id,
+      title: prompt.title,
+      description: prompt.description || '',
+      category: prompt.category,
+      status: prompt.status,
+      source: prompt.source || resolveSourceBadge(prompt).label,
+      template_kind: varSummary.kind,
+      variable_count: varSummary.count,
+      variables: varSummary.variables,
+      use_count: prompt.use_count ?? prompt.usage_count ?? 0,
+      like_count: prompt.like_count ?? 0,
+      content: prompt.content,
+      created_at: prompt.created_at,
+      updated_at: prompt.updated_at,
+    };
+  });
+  return JSON.stringify(
+    {
+      exported_at: meta?.exportedAt || new Date().toISOString(),
+      total: rows.length,
+      summary: {
+        parameterized_count: parameterizedCount,
+        static_count: staticCount,
+      },
+      items: serialized,
+    },
+    null,
+    2,
+  );
+}
+
+function triggerPromptDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 const PromptManager: React.FC = () => {
   const { confirm, confirmDialog } = useConfirm();
   const { showToast } = useToast();
@@ -156,6 +299,7 @@ const PromptManager: React.FC = () => {
   const [statusTab, setStatusTab] = useState<PromptAdminStatusFilter>('all');
   const [sourceFilter, setSourceFilter] = useState<PromptAdminSourceFilter>('all');
   const [category, setCategory] = useState<string>('all');
+  const [templateKind, setTemplateKind] = useState<PromptTemplateKindFilter>('all');
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState<PromptAdminSort>('latest');
@@ -232,6 +376,7 @@ const PromptManager: React.FC = () => {
     setSearchInput('');
     setSearch('');
     setCategory('all');
+    setTemplateKind('all');
     setStatusTab('all');
     setSourceFilter('all');
     setSort('latest');
@@ -393,14 +538,81 @@ const PromptManager: React.FC = () => {
     return map;
   }, [stats]);
 
+  const variableSummaryMap = useMemo(() => {
+    const map = new Map<number, PromptVariableSummary>();
+    for (const p of prompts) {
+      map.set(p.id, inspectPromptTemplateVariables(p.content));
+    }
+    return map;
+  }, [prompts]);
+
+  const templateKindCounts = useMemo(() => {
+    let parameterized = 0;
+    let staticOnly = 0;
+    for (const p of prompts) {
+      const info = variableSummaryMap.get(p.id);
+      if (info && info.count > 0) parameterized += 1;
+      else staticOnly += 1;
+    }
+    return { total: prompts.length, parameterized, staticOnly };
+  }, [prompts, variableSummaryMap]);
+
+  const displayedPrompts = useMemo(
+    () =>
+      filterPromptsClientSide(prompts, {
+        keyword: searchInput,
+        templateKind,
+      }),
+    [prompts, searchInput, templateKind],
+  );
+
+  const editorVariableSummary = useMemo(
+    () => inspectPromptTemplateVariables(formData.content),
+    [formData.content],
+  );
+
+  const handleExportPrompts = useCallback(
+    (format: 'json' | 'csv') => {
+      if (displayedPrompts.length === 0) {
+        showToast('当前视图为空，暂无可导出的提示词', 'error');
+        return;
+      }
+      const dateTag = new Date().toISOString().slice(0, 10);
+      if (format === 'json') {
+        const json = buildPromptsJson(displayedPrompts);
+        triggerPromptDownload(
+          json,
+          `devlog-prompts-backup-${dateTag}.json`,
+          'application/json;charset=utf-8',
+        );
+      } else {
+        const csv = buildPromptsCsv(displayedPrompts);
+        triggerPromptDownload(
+          csv,
+          `devlog-prompts-backup-${dateTag}.csv`,
+          'text/csv;charset=utf-8',
+        );
+      }
+      showToast(
+        `已导出 ${displayedPrompts.length} 条提示词资产备份 (.${format})`,
+        'success',
+      );
+    },
+    [displayedPrompts, showToast],
+  );
+
   const allSelected =
-    prompts.length > 0 && prompts.every((p) => selectedIds.includes(p.id));
+    displayedPrompts.length > 0 && displayedPrompts.every((p) => selectedIds.includes(p.id));
 
   const toggleAll = () => {
     if (allSelected) {
-      setSelectedIds((prev) => prev.filter((id) => !prompts.some((p) => p.id === id)));
+      setSelectedIds((prev) =>
+        prev.filter((id) => !displayedPrompts.some((p) => p.id === id)),
+      );
     } else {
-      setSelectedIds((prev) => Array.from(new Set([...prev, ...prompts.map((p) => p.id)])));
+      setSelectedIds((prev) =>
+        Array.from(new Set([...prev, ...displayedPrompts.map((p) => p.id)])),
+      );
     }
   };
 
@@ -421,7 +633,12 @@ const PromptManager: React.FC = () => {
   );
 
   const hasFilters = Boolean(
-    search || category !== 'all' || statusTab !== 'all' || sourceFilter !== 'all',
+    search ||
+      searchInput.trim() ||
+      category !== 'all' ||
+      templateKind !== 'all' ||
+      statusTab !== 'all' ||
+      sourceFilter !== 'all',
   );
 
   return (
@@ -438,10 +655,34 @@ const PromptManager: React.FC = () => {
         }
         subtitle="实时无缓存管理社区投稿与 Coze 同步提示词，支持批量审核与侧滑 Markdown 实时预览。"
         actions={
-          <Button size="sm" onClick={openCreateDrawer}>
-            <Plus className="w-3.5 h-3.5" />
-            新建 Prompt
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={displayedPrompts.length === 0}
+              onClick={() => handleExportPrompts('json')}
+              title="导出提示词资产库 (.json)"
+              data-testid="prompt-export-json-btn"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 JSON
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={displayedPrompts.length === 0}
+              onClick={() => handleExportPrompts('csv')}
+              title="导出提示词资产库 (.csv)"
+              data-testid="prompt-export-csv-btn"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 CSV
+            </Button>
+            <Button size="sm" onClick={openCreateDrawer}>
+              <Plus className="w-3.5 h-3.5" />
+              新建 Prompt
+            </Button>
+          </div>
         }
       />
 
@@ -580,7 +821,7 @@ const PromptManager: React.FC = () => {
           </>
         }
         actions={
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             {hasFilters && (
               <Button size="sm" variant="ghost" onClick={resetFilters}>
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -661,7 +902,7 @@ const PromptManager: React.FC = () => {
             })}
           </div>
 
-          {prompts.length > 0 && (
+          {displayedPrompts.length > 0 && (
             <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -673,6 +914,51 @@ const PromptManager: React.FC = () => {
             </label>
           )}
         </div>
+
+        {/* Template Kind Quick-Filter (Parameterized vs Static) */}
+        <div
+          data-testid="prompt-template-filter-bar"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: '全部结构', count: templateKindCounts.total },
+                { id: 'parameterized', label: '🧩 参数化模板', count: templateKindCounts.parameterized },
+                { id: 'static', label: '📄 静态指令', count: templateKindCounts.staticOnly },
+              ] as const
+            ).map((opt) => {
+              const active = templateKind === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`prompt-kind-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => setTemplateKind(active && opt.id !== 'all' ? 'all' : opt.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-sky-500/20 text-white dark:text-sky-200 border-slate-900 dark:border-sky-400/50'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/85 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className={`text-[11px] tabular-nums ${active ? 'opacity-85' : 'text-slate-400 dark:text-slate-500'}`}>
+                    {opt.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            当前视图 <strong className="font-semibold text-slate-800 dark:text-slate-200">{displayedPrompts.length}</strong> 条 · 参数化占比{' '}
+            <strong className="font-semibold text-indigo-600 dark:text-indigo-400">
+              {templateKindCounts.total > 0
+                ? `${Math.round((templateKindCounts.parameterized / templateKindCounts.total) * 100)}%`
+                : '0%'}
+            </strong>
+          </div>
+        </div>
       </AdminToolbar>
 
       {/* Content: Grid or List */}
@@ -682,12 +968,12 @@ const PromptManager: React.FC = () => {
             <div key={idx} className="h-52 rounded-xl skeleton" />
           ))}
         </div>
-      ) : prompts.length === 0 ? (
+      ) : displayedPrompts.length === 0 ? (
         <AdminCard>
           <AdminEmptyState
             icon={<Sparkles className="w-5 h-5" />}
             title={statusTab === 'pending' ? '没有待审核的 Prompt' : '暂无匹配的 Prompt'}
-            description="可以调整状态、分类或关键词筛选，或点击右上角新建一条高质量提示词。"
+            description="可以调整状态、分类、模板结构或关键词筛选，或点击右上角新建一条高质量提示词。"
             action={
               hasFilters ? (
                 <Button size="sm" variant="outline" onClick={resetFilters}>
@@ -705,11 +991,14 @@ const PromptManager: React.FC = () => {
       ) : viewMode === 'grid' ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {prompts.map((prompt) => {
+            {displayedPrompts.map((prompt) => {
               const statusMeta = STATUS_META[prompt.status] || STATUS_META.pending;
               const srcBadge = resolveSourceBadge(prompt);
               const selected = selectedIds.includes(prompt.id);
               const usageCount = prompt.use_count ?? prompt.usage_count ?? 0;
+              const varInfo =
+                variableSummaryMap.get(prompt.id) ||
+                inspectPromptTemplateVariables(prompt.content);
 
               return (
                 <div
@@ -747,6 +1036,28 @@ const PromptManager: React.FC = () => {
                           <AdminBadge tone={srcBadge.tone} size="xs">
                             {srcBadge.label}
                           </AdminBadge>
+                          <span
+                            data-testid={`prompt-var-badge-${prompt.id}`}
+                            title={
+                              varInfo.count > 0
+                                ? `参数化模板变量: ${varInfo.variables.join(', ')}`
+                                : '无变量占位符（静态指令）'
+                            }
+                          >
+                            <AdminBadge
+                              tone={varInfo.count > 0 ? 'indigo' : 'slate'}
+                              size="xs"
+                            >
+                              {varInfo.count > 0 ? (
+                                <>
+                                  <Braces className="w-2.5 h-2.5" />
+                                  {varInfo.count} 变量
+                                </>
+                              ) : (
+                                '静态指令'
+                              )}
+                            </AdminBadge>
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -788,7 +1099,7 @@ const PromptManager: React.FC = () => {
                       <span>{new Date(prompt.created_at).toLocaleDateString('zh-CN')}</span>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {prompt.status !== 'approved' && (
                         <button
                           type="button"
@@ -870,11 +1181,14 @@ const PromptManager: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                {prompts.map((prompt) => {
+                {displayedPrompts.map((prompt) => {
                   const statusMeta = STATUS_META[prompt.status] || STATUS_META.pending;
                   const srcBadge = resolveSourceBadge(prompt);
                   const selected = selectedIds.includes(prompt.id);
                   const usageCount = prompt.use_count ?? prompt.usage_count ?? 0;
+                  const varInfo =
+                    variableSummaryMap.get(prompt.id) ||
+                    inspectPromptTemplateVariables(prompt.content);
 
                   return (
                     <tr
@@ -914,6 +1228,28 @@ const PromptManager: React.FC = () => {
                           <AdminBadge tone={srcBadge.tone} size="xs">
                             {srcBadge.label}
                           </AdminBadge>
+                          <span
+                            data-testid={`prompt-var-badge-${prompt.id}`}
+                            title={
+                              varInfo.count > 0
+                                ? `参数化模板变量: ${varInfo.variables.join(', ')}`
+                                : '无变量占位符（静态指令）'
+                            }
+                          >
+                            <AdminBadge
+                              tone={varInfo.count > 0 ? 'indigo' : 'slate'}
+                              size="xs"
+                            >
+                              {varInfo.count > 0 ? (
+                                <>
+                                  <Braces className="w-2.5 h-2.5" />
+                                  {varInfo.count} 变量
+                                </>
+                              ) : (
+                                '静态指令'
+                              )}
+                            </AdminBadge>
+                          </span>
                         </div>
                       </td>
                       <td className={`${TD} whitespace-nowrap`}>
@@ -928,7 +1264,7 @@ const PromptManager: React.FC = () => {
                         {new Date(prompt.created_at).toLocaleDateString('zh-CN')}
                       </td>
                       <td className={`${TD} text-right whitespace-nowrap`}>
-                        <div className="inline-flex items-center gap-1">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1">
                           <button
                             type="button"
                             onClick={() => handleCopyPrompt(prompt)}
@@ -1114,9 +1450,14 @@ const PromptManager: React.FC = () => {
               activeId={drawerTab}
               onChange={(id) => setDrawerTab(id as 'edit' | 'preview')}
             />
-            <span className="text-xs text-slate-400 tabular-nums">
-              {formData.content.length.toLocaleString()} 字符
-            </span>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+              <AdminBadge tone={editorVariableSummary.count > 0 ? 'indigo' : 'slate'} size="xs">
+                {editorVariableSummary.count > 0
+                  ? `参数化 · ${editorVariableSummary.count} 变量`
+                  : '静态指令'}
+              </AdminBadge>
+              <span>{formData.content.length.toLocaleString()} 字符</span>
+            </div>
           </div>
 
           <form id="prompt-drawer-form" onSubmit={handleSubmit} className="space-y-4">
