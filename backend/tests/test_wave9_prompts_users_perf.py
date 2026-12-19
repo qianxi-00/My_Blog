@@ -804,7 +804,10 @@ def test_router_optional_wave9_briefings_mounting():
     assert "/prompts" in base_paths
     assert "/users/{username}" in base_paths
 
+    import app.api.v1 as v1_pkg
+
     prev_briefings = sys.modules.get("app.api.v1.briefings")
+    prev_attr = getattr(v1_pkg, "briefings", None)
     try:
         # 2a) Simulate sibling module `briefings.py` with explicit prefix="/briefings"
         fake_prefixed = types.ModuleType("app.api.v1.briefings")
@@ -816,6 +819,7 @@ def test_router_optional_wave9_briefings_mounting():
 
         fake_prefixed.router = prefixed_router
         sys.modules["app.api.v1.briefings"] = fake_prefixed
+        setattr(v1_pkg, "briefings", fake_prefixed)
         reloaded = importlib.reload(router_mod)
         mounted_paths = {getattr(r, "path", "") for r in reloaded.api_router.routes}
         assert "/briefings/today" in mounted_paths
@@ -831,6 +835,7 @@ def test_router_optional_wave9_briefings_mounting():
 
         fake_unprefixed.router = unprefixed_router
         sys.modules["app.api.v1.briefings"] = fake_unprefixed
+        setattr(v1_pkg, "briefings", fake_unprefixed)
         reloaded2 = importlib.reload(router_mod)
         mounted_paths2 = {getattr(r, "path", "") for r in reloaded2.api_router.routes}
         assert "/briefings/latest" in mounted_paths2
@@ -839,4 +844,9 @@ def test_router_optional_wave9_briefings_mounting():
             sys.modules.pop("app.api.v1.briefings", None)
         else:
             sys.modules["app.api.v1.briefings"] = prev_briefings
+        if prev_attr is None:
+            if hasattr(v1_pkg, "briefings"):
+                delattr(v1_pkg, "briefings")
+        else:
+            setattr(v1_pkg, "briefings", prev_attr)
         importlib.reload(router_mod)

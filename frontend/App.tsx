@@ -64,36 +64,11 @@ const PaperExplorer = lazyWithRetry(() => import('./pages/PaperExplorer'));
 const SystemsCalculator = lazyWithRetry(() => import('./pages/SystemsCalculator'));
 const SeriesCollections = lazyWithRetry(() => import('./pages/SeriesCollections'));
 
-// Wave 9 公共页面（import.meta.glob 零冲突注册，合流时可切换为直接 lazyWithRetry）
-const wave9PageModules = import.meta.glob<{ default: React.ComponentType<any> }>(
-  './pages/{ResearchWorkspace,ModelInspector,WeeklyBriefings,AboutPlatform}.tsx',
-);
-const lazyWave9Page = (name: string) =>
-  lazyWithRetry(async () => {
-    const loader = wave9PageModules[`./pages/${name}.tsx`];
-    if (!loader) {
-      return {
-        default: () => (
-          <div className="min-h-[60vh] flex items-center justify-center px-4 text-center">
-            <div className="space-y-2">
-              <p className="text-base font-semibold text-slate-900 dark:text-white">
-                模块正在总装中
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                ./pages/{name}.tsx
-              </p>
-            </div>
-          </div>
-        ),
-      };
-    }
-    return loader();
-  });
-
-const ResearchWorkspace = lazyWave9Page('ResearchWorkspace');
-const ModelInspector = lazyWave9Page('ModelInspector');
-const WeeklyBriefings = lazyWave9Page('WeeklyBriefings');
-const AboutPlatform = lazyWave9Page('AboutPlatform');
+// Wave 9 公共页面
+const ResearchWorkspace = lazyWithRetry(() => import('./pages/ResearchWorkspace'));
+const ModelInspector = lazyWithRetry(() => import('./pages/ModelInspector'));
+const WeeklyBriefings = lazyWithRetry(() => import('./pages/WeeklyBriefings'));
+const AboutPlatform = lazyWithRetry(() => import('./pages/AboutPlatform'));
 
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
