@@ -13,12 +13,21 @@ import {
   CITATION_FORMAT_META,
   CitationFormat,
   CitationInput,
+  DownloadableCitationFormat,
   OPEN_CITATION_EVENT,
-  buildBibtexFilename,
-  downloadBibtexFile,
+  buildCitationFilename,
+  downloadCitationFile,
   generateAllCitations,
 } from '../utils/citations';
 import { copyToClipboard } from '../utils/helpers';
+
+const DOWNLOADABLE_FORMATS: Partial<
+  Record<CitationFormat, { format: DownloadableCitationFormat; label: string }>
+> = {
+  bibtex: { format: 'bibtex', label: '下载 .bib 文件' },
+  ris: { format: 'ris', label: '下载 .ris 文件' },
+  csljson: { format: 'csljson', label: '下载 .json 文件' },
+};
 
 export interface CitationModalProps {
   /** 受控打开状态（省略时自动以全局事件 `devlog:open-citation` 模式运行） */
@@ -119,16 +128,19 @@ export const CitationModal: React.FC<CitationModalProps> = ({
     }
   }, [citationBundle, activeFormat]);
 
-  const handleDownloadBib = useCallback(() => {
+  const handleDownloadFile = useCallback(() => {
     if (!citationBundle) return;
-    const filename = buildBibtexFilename(citationBundle.meta);
-    downloadBibtexFile(filename, citationBundle.formats.bibtex);
-  }, [citationBundle]);
+    const dl = DOWNLOADABLE_FORMATS[activeFormat];
+    if (!dl) return;
+    const filename = buildCitationFilename(citationBundle.meta, dl.format);
+    downloadCitationFile(filename, citationBundle.formats[dl.format], dl.format);
+  }, [citationBundle, activeFormat]);
 
   if (!effectiveOpen || !citationBundle) return null;
 
   const { meta, formats } = citationBundle;
   const activeMeta = CITATION_FORMAT_META.find((item) => item.key === activeFormat) || CITATION_FORMAT_META[0];
+  const downloadMeta = DOWNLOADABLE_FORMATS[activeFormat];
   const isCopied = copiedFormat === activeFormat;
 
   return (
@@ -246,12 +258,12 @@ export const CitationModal: React.FC<CitationModalProps> = ({
           </div>
         )}
 
-        {/* 5 种格式切换 Tab */}
+        {/* 7 种格式切换 Tab */}
         <div className="px-4 sm:px-6 pt-3.5 space-y-3">
           <div
             role="tablist"
             aria-label="引用格式切换"
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 custom-scrollbar"
+            className="flex flex-wrap items-center gap-1.5"
           >
             {CITATION_FORMAT_META.map((item) => {
               const active = activeFormat === item.key;
@@ -295,14 +307,16 @@ export const CitationModal: React.FC<CitationModalProps> = ({
 
         {/* 底部操作栏 */}
         <div className="px-4 sm:px-6 py-4 mt-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 bg-slate-50/50 dark:bg-slate-950/40">
-          <button
-            type="button"
-            onClick={handleDownloadBib}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
-          >
-            <Download className="w-4 h-4" />
-            <span>下载 .bib 文件</span>
-          </button>
+          {downloadMeta && (
+            <button
+              type="button"
+              onClick={handleDownloadFile}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+            >
+              <Download className="w-4 h-4" />
+              <span>{downloadMeta.label}</span>
+            </button>
+          )}
 
           <div className="flex items-center gap-2 ml-auto">
             <button
