@@ -871,6 +871,57 @@ const HotspotDetail: React.FC = () => {
                       <span aria-hidden="true">🧪</span>
                       <span>打开算法实验室</span>
                     </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent('devlog:open-citation', {
+                            detail: {
+                              type: 'hotspot',
+                              id: hotspot.id,
+                              slug: hotspot.slug,
+                              title: hotspot.title,
+                              publishedAt: hotspot.published_at || hotspot.created_at,
+                              category: hotspot.primary_category,
+                              summary: hotspot.summary,
+                              content: hotspot.analysis_md || hotspot.summary,
+                              sources: hotspot.sources,
+                              url: canonicalUrl,
+                            },
+                          }),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                    >
+                      <span aria-hidden="true">📑</span>
+                      <span>引用本文</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.dispatchEvent(
+                          new CustomEvent('devlog:open-offline-vault', {
+                            detail: {
+                              kind: 'hotspot',
+                              id: hotspot.id,
+                              title: hotspot.title,
+                              slug: hotspot.slug,
+                              summary: hotspot.summary,
+                              category: hotspot.primary_category,
+                              contentMd: hotspot.analysis_md,
+                              renderedHtml: hotspot.rendered_html,
+                              seriesKey: hotspot.series_key,
+                              publishedAt: hotspot.published_at || hotspot.created_at,
+                              autoSave: true,
+                            },
+                          }),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-emerald-300 dark:hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                    >
+                      <span aria-hidden="true">📥</span>
+                      <span>离线缓存</span>
+                    </button>
                   </div>
                 </div>
 

@@ -1033,6 +1033,56 @@ const ArticleDetail: React.FC = () => {
                   <span aria-hidden="true">🧪</span>
                   <span>打开算法实验室</span>
                 </Link>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent('devlog:open-citation', {
+                        detail: {
+                          type: 'article',
+                          id: article.id,
+                          slug: article.slug,
+                          title: article.title,
+                          author: article.author?.username || 'QianXi',
+                          publishedAt: article.published_at || article.created_at,
+                          category: article.category,
+                          summary: article.summary,
+                          content: article.content_md || article.summary,
+                          url: canonicalUrl,
+                        },
+                      }),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                >
+                  <span aria-hidden="true">📑</span>
+                  <span>引用本文</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent('devlog:open-offline-vault', {
+                        detail: {
+                          kind: 'article',
+                          id: article.id,
+                          title: article.title,
+                          slug: article.slug,
+                          summary: article.summary,
+                          category: article.category,
+                          contentMd: article.content_md,
+                          renderedHtml: article.rendered_html,
+                          publishedAt: article.published_at || article.created_at,
+                          autoSave: true,
+                        },
+                      }),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-emerald-300 dark:hover:border-emerald-500/50 hover:text-emerald-600 dark:hover:text-emerald-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                >
+                  <span aria-hidden="true">📥</span>
+                  <span>离线缓存</span>
+                </button>
               </div>
             </div>
 
