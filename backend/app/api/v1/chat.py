@@ -20,8 +20,10 @@ from sqlalchemy.orm import selectinload
 from ...core.database import get_db
 from ...core.deps import get_current_admin, get_optional_user
 from ...core.ratelimit import rate_limit
+from ...models.article import Article, ArticleBody
 from ...models.chat import ChatMessage, ChatQaCache, ChatSession
 from ...models.chat_attachment import ChatAttachment
+from ...models.hot_topic import HotTopic, HotTopicBody
 from ...models.user import User
 from ...schemas.chat import (
     ChatAsrResponse,
@@ -33,6 +35,7 @@ from ...schemas.chat import (
     ChatSessionResponse,
     ChatSessionWithMessages,
     MyChatSessionItem,
+    PaperCriticStreamRequest,
     PromptLabRequest,
     PromptLabResponse,
     PromptLabStreamRequest,
@@ -1342,12 +1345,17 @@ def _stream_magpie_sse(
     enable_thinking: bool,
     temperature: float,
     max_tokens: int,
-    db: AsyncSession,
+    db: Optional[AsyncSession],
     operation_label: str,
+    record_stats: bool = True,
+    meta_payload: Optional[dict[str, Any]] = None,
 ) -> StreamingResponse:
     """统一走 Magpie / resolve_model_endpoints() 的纯只读 SSE 流式生成。"""
 
     async def generate():
+        if meta_payload is not None:
+            yield _sse("meta", meta_payload)
+
         endpoints = resolve_model_endpoints()
         if not endpoints:
             yield _sse("error", {"message": "当前未配置可用的 AI 模型网关，请稍后再试"})
@@ -1434,10 +1442,11 @@ def _stream_magpie_sse(
                 "model": used_model,
             }
 
-        try:
-            await record_ai_call(db)
-        except Exception:
-            logger.warning("%s record_ai_call 失败（不影响流输出）", operation_label, exc_info=True)
+        if record_stats and db is not None:
+            try:
+                await record_ai_call(db)
+            except Exception:
+                logger.warning("%s record_ai_call 失败（不影响流输出）", operation_label, exc_info=True)
 
         yield _sse("usage", usage_payload)
         yield _sse("done", {"ok": True, "model": used_model})
@@ -1507,5 +1516,185 @@ async def prompt_optimize_stream(
         max_tokens=2200,
         db=db,
         operation_label="prompt-optimize/stream",
+    )
+
+
+_PAPER_CRITIC_MAX_CHARS = 12000
+
+_PAPER_CRITIC_LENS_META: dict[str, dict[str, str]] = {
+    "mechanism": {
+        "label": "核心机制与数学假设拆解",
+        "system": (
+            "你是顶会领域主席（NeurIPS / ICML / OSDI）兼资深 AI 系统架构师。"
+            "请以高信息密度、零套话（严禁「首先/其次/最后/赋能/生态/闭环/账本/范式转移/综上所述/值得一提的是」）的中文工程笔记风格，"
+            "深度拆解用户提供的论文或技术稿件。严格基于给定材料作答；材料未提及的数据必须明确写「原文未报告」，严禁编造实验数字。\n\n"
+            "请按以下 Markdown 结构输出：\n"
+            "### 1. 问题定义与形式化符号\n"
+            "- 用简洁的 LaTeX（`$...$` / `$$...$$`）给出核心输入、目标函数或状态转移方程。\n"
+            "### 2. 核心机制与关键设计取舍\n"
+            "- 直击算法/系统之所以有效的底层因果链，点明每一步设计换取了什么收益、付出了什么代价。\n"
+            "### 3. 隐含数学假设与成立条件\n"
+            "- 逐条列出该方法悄悄依赖的前提假设（如分布假设、稀疏度、低秩、通信拓扑、硬件带宽假设）。\n"
+            "### 4. 复杂度与基线对比表\n"
+            "- 用标准 GFM 表格对比时间复杂度、显存/通信开销与关键收益边界。"
+        ),
+    },
+    "reviewer2": {
+        "label": "顶会审稿人（Reviewer #2）致命追问与失效边界",
+        "system": (
+            "你是 NeurIPS / ICML / SOSP 出了名严苛但讲证据的 Reviewer #2。"
+            "请跳过一切客套夸奖，直接针对给定论文或技术稿件做压力测试，严禁空洞泛泛而谈或 AI 套话。\n\n"
+            "请按以下 Markdown 结构输出：\n"
+            "### 1. 致命弱点清单（Major Weaknesses）\n"
+            "- 给出 3~5 个最尖锐、能直接决定 Reject/Accept 的技术质疑，每条必须指出具体论断、逻辑/实验缺口与潜在混淆变量。\n"
+            "### 2. 失效边界与反例构造（Failure Modes）\n"
+            "- 指出该方法在哪些极端条件、长尾分布、序列/集群规模放大或硬件瓶颈下会退化甚至失效。\n"
+            "### 3. 缺失的消融与 Rebuttal 必答题\n"
+            "- 给出 3~4 个作者在 Rebuttal 阶段必须用真实实验或数学证明回答的硬核问题。\n"
+            "### 4. 审稿结论与修补路径\n"
+            "- 用表格给出各维度的审稿打分（新颖性 / 严谨性 / 工程可复现性 / 实验充分度，1-5 分）及最短修补动作。"
+        ),
+    },
+    "deslop": {
+        "label": "去 AI 腔高密度工程脱水改写",
+        "system": (
+            "你是《DevLog》反 AI Slop 终审总编。你的任务是对输入的技术稿件做彻底「工程脱水」："
+            "1）彻底清零 AI 套话与高频水词（账本、闭环、生态、赋能、范式转移、不只是、本质上、换句话说、值得一提的是、护城河、首先/其次/最后、综上所述、总而言之、值得注意的是）；\n"
+            "2）删掉空洞排比、虚构算术（如「笔者构造 / 示例设定，非论文实测」）与冗余铺垫；\n"
+            "3）100% 保留原文全部真实公式、实测数据、代码块与技术因果链，压缩为紧凑、克制、可读性极高的工程师风格。\n\n"
+            "请按以下 Markdown 结构输出：\n"
+            "### 脱水诊断清单\n"
+            "- 用 3~6 条精炼 bullet 指出原文被切除的主要水词、空洞句式与结构病灶，并说明改写策略。\n"
+            "### 高密度精修成稿\n"
+            "- 直接输出可直接复制发布的脱水版 Markdown 正文（段落呼吸感清晰，单段不过长，关键对比用表格/公式表达）。"
+        ),
+    },
+    "blueprint": {
+        "label": "Mermaid 架构图 + Python 核心算法伪代码",
+        "system": (
+            "你是 AI 系统与算法原型工程师。请从给定论文或技术稿件中提炼最核心的工程蓝图：\n"
+            "1）一张规范可渲染的 Mermaid 架构/数据流图（使用 `flowchart TD` 或 `sequenceDiagram`，节点 ID 仅用英文字母数字下划线，中文标签必须用双引号包裹如 `A[\"稀疏路由评分\"]`，严禁 HTML 标签或非法语法）；\n"
+            "2）一段可直接在浏览器 Pyodide Python 沙箱独立运行的 Python 核心算法实现/最小可验证原型（```python 代码块，**仅使用 Python 标准库**如 `math`/`random`/`collections`/`dataclasses`，严禁依赖 `torch`/`numpy` 等未预装重包，并附带 `if __name__ == \"__main__\":` 数值自测与清晰 `print` 输出）；\n"
+            "3）关键超参数与复杂度对照表。\n\n"
+            "严禁任何 AI 套话或虚构论文实测结论（自测代码里的 toy tensor 请明确注释为合成验证输入）。"
+        ),
+    },
+}
+
+
+async def _resolve_paper_critic_source(
+    payload: PaperCriticStreamRequest,
+    db: AsyncSession,
+) -> tuple[str, str, str, bool]:
+    """物理只读解析待拆解正文：优先用户粘贴文本，其次仅允许查站内已发布 article_id / hotspot_id。"""
+    pasted = (payload.content or "").strip()
+    if pasted:
+        title = (payload.title or "").strip() or "用户粘贴稿件"
+        return pasted[:_PAPER_CRITIC_MAX_CHARS], title, "paste", len(pasted) > _PAPER_CRITIC_MAX_CHARS
+
+    if payload.article_id is not None:
+        article = (
+            await db.execute(
+                select(Article).where(
+                    Article.id == payload.article_id,
+                    Article.status == "published",
+                )
+            )
+        ).scalar_one_or_none()
+        if article is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到对应的已发布站内文章")
+
+        body_md = (
+            await db.execute(
+                select(ArticleBody.content_md).where(ArticleBody.article_id == article.id)
+            )
+        ).scalar_one_or_none()
+        raw_text = (body_md or article.content_md or "").strip()
+        if not raw_text:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该站内文章正文为空")
+
+        truncated = len(raw_text) > _PAPER_CRITIC_MAX_CHARS
+        title = (payload.title or "").strip() or (article.title or f"文章 #{article.id}")
+        return raw_text[:_PAPER_CRITIC_MAX_CHARS], title, "article", truncated
+
+    if payload.hotspot_id is not None:
+        topic = (
+            await db.execute(
+                select(HotTopic).where(
+                    HotTopic.id == payload.hotspot_id,
+                    HotTopic.status == "published",
+                )
+            )
+        ).scalar_one_or_none()
+        if topic is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="未找到对应的已发布站内热点")
+
+        body_md = (
+            await db.execute(
+                select(HotTopicBody.analysis_md).where(HotTopicBody.topic_id == topic.id)
+            )
+        ).scalar_one_or_none()
+        raw_text = (body_md or topic.analysis_md or topic.summary or "").strip()
+        if not raw_text:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该站内热点正文为空")
+
+        truncated = len(raw_text) > _PAPER_CRITIC_MAX_CHARS
+        title = (payload.title or "").strip() or (topic.title or f"热点 #{topic.id}")
+        return raw_text[:_PAPER_CRITIC_MAX_CHARS], title, "hotspot", truncated
+
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail="请粘贴正文或选择站内已发布文章/热点",
+    )
+
+
+@router.post(
+    "/paper-critic/stream",
+    dependencies=[Depends(rate_limit("paper_critic_stream", **_LAB_LIMIT))],
+)
+async def paper_critic_stream(
+    payload: PaperCriticStreamRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    """
+    论文/技术稿件四棱镜流式深度拆解台（SSE，100% 物理只读）：
+    - 严禁写数据库（不记录会话/不写统计表）
+    - 严禁外部任意 URL 抓取（仅接受 <=12,000 字符正文或站内已发布 article_id/hotspot_id）
+    - 复用 _LAB_LIMIT 滑动窗口限流与 Magpie OpenAI 兼容 SSE 流式输出
+    """
+    _ = current_user
+    source_text, source_title, source_type, truncated = await _resolve_paper_critic_source(payload, db)
+    lens_cfg = _PAPER_CRITIC_LENS_META[payload.lens]
+
+    user_content = "\n".join([
+        f"【审视透镜】{payload.lens} · {lens_cfg['label']}",
+        f"【稿件标题】{source_title}",
+        f"【正文长度】{len(source_text)} 字符" + ("（已按 12,000 字符上限截断）" if truncated else ""),
+        "",
+        "【待拆解正文】",
+        source_text,
+    ])
+
+    return _stream_magpie_sse(
+        messages=[
+            {"role": "system", "content": lens_cfg["system"]},
+            {"role": "user", "content": user_content},
+        ],
+        enable_thinking=bool(payload.enable_thinking),
+        temperature=float(payload.temperature),
+        max_tokens=int(payload.max_tokens),
+        db=None,
+        operation_label=f"paper-critic/{payload.lens}",
+        record_stats=False,
+        meta_payload={
+            "lens": payload.lens,
+            "lens_label": lens_cfg["label"],
+            "source_type": source_type,
+            "source_title": source_title,
+            "char_count": len(source_text),
+            "truncated": truncated,
+            "readonly": True,
+        },
     )
 
