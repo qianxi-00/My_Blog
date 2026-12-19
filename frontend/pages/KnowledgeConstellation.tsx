@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
+  ArrowLeftRight,
   ArrowRight,
   BookOpen,
   Bot,
@@ -18,6 +19,7 @@ import {
   Maximize2,
   Network,
   RotateCcw,
+  Route,
   Search,
   Sparkles,
   Tag as TagIcon,
@@ -335,6 +337,220 @@ export function filterConstellationGraph(
   return { visibleNodeIds, matchedNodeIds, visibleEdges };
 }
 
+export interface KnowledgeBridgePathResult {
+  found: boolean;
+  startId: string;
+  endId: string;
+  nodeIds: string[];
+  nodes: ConstellationNode[];
+  edges: ConstellationEdge[];
+  hops: number;
+  edgeKeys: Set<string>;
+  nodeIdSet: Set<string>;
+}
+
+const EDGE_KIND_PRIORITY: Record<string, number> = {
+  curriculum_seq: 5,
+  semantic_link: 4,
+  shared_tag: 3,
+  domain_tag: 2,
+  belongs_domain: 1,
+};
+
+export function makeUndirectedEdgeKey(a: string, b: string): string {
+  return a < b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
+}
+
+export function getEdgeKindLabel(kind?: string): string {
+  switch (kind) {
+    case 'curriculum_seq':
+      return '课程递进';
+    case 'semantic_link':
+      return '语义关联';
+    case 'shared_tag':
+      return '共同标签';
+    case 'domain_tag':
+      return '领域枢纽';
+    case 'belongs_domain':
+      return '同属星系';
+    default:
+      return '概念连接';
+  }
+}
+
+/**
+ * 纯前端无向图广度优先搜索（BFS）：计算任意两节点间的最短知识演化桥接路径。
+ * 同跳数下优先探索 curriculum_seq / semantic_link / shared_tag 等强语义边。
+ */
+export function findShortestKnowledgePath(
+  nodes: ReadonlyArray<ConstellationNode>,
+  edges: ReadonlyArray<ConstellationEdge>,
+  startId: string,
+  endId: string,
+): KnowledgeBridgePathResult {
+  const empty: KnowledgeBridgePathResult = {
+    found: false,
+    startId,
+    endId,
+    nodeIds: [],
+    nodes: [],
+    edges: [],
+    hops: -1,
+    edgeKeys: new Set<string>(),
+    nodeIdSet: new Set<string>(),
+  };
+
+  if (!startId || !endId) return empty;
+  const nodeMap = new Map<string, ConstellationNode>();
+  for (const n of nodes) nodeMap.set(n.id, n);
+
+  const startNode = nodeMap.get(startId);
+  const endNode = nodeMap.get(endId);
+  if (!startNode || !endNode) return empty;
+
+  if (startId === endId) {
+    return {
+      found: true,
+      startId,
+      endId,
+      nodeIds: [startId],
+      nodes: [startNode],
+      edges: [],
+      hops: 0,
+      edgeKeys: new Set<string>(),
+      nodeIdSet: new Set<string>([startId]),
+    };
+  }
+
+  const adj = new Map<string, Array<{ peerId: string; edge: ConstellationEdge }>>();
+  const edgePriority = (e: ConstellationEdge) =>
+    (EDGE_KIND_PRIORITY[e.kind] || 0) * 100 + (e.weight || 0);
+
+  for (const edge of edges) {
+    if (edge.source === edge.target) continue;
+    if (!nodeMap.has(edge.source) || !nodeMap.has(edge.target)) continue;
+    if (!adj.has(edge.source)) adj.set(edge.source, []);
+    if (!adj.has(edge.target)) adj.set(edge.target, []);
+    adj.get(edge.source)!.push({ peerId: edge.target, edge });
+    adj.get(edge.target)!.push({ peerId: edge.source, edge });
+  }
+
+  for (const list of adj.values()) {
+    list.sort((a, b) => edgePriority(b.edge) - edgePriority(a.edge));
+  }
+
+  const visited = new Set<string>([startId]);
+  const parent = new Map<string, { prevId: string; edge: ConstellationEdge }>();
+  const queue: string[] = [startId];
+  let head = 0;
+  let found = false;
+
+  while (head < queue.length) {
+    const cur = queue[head++];
+    if (cur === endId) {
+      found = true;
+      break;
+    }
+    const neighbors = adj.get(cur);
+    if (!neighbors) continue;
+    for (const { peerId, edge } of neighbors) {
+      if (visited.has(peerId)) continue;
+      visited.add(peerId);
+      parent.set(peerId, { prevId: cur, edge });
+      queue.push(peerId);
+    }
+  }
+
+  if (!found) return empty;
+
+  const nodeIds: string[] = [];
+  const pathEdges: ConstellationEdge[] = [];
+  let cursor = endId;
+  while (cursor !== startId) {
+    nodeIds.push(cursor);
+    const step = parent.get(cursor);
+    if (!step) return empty;
+    pathEdges.push(step.edge);
+    cursor = step.prevId;
+  }
+  nodeIds.push(startId);
+  nodeIds.reverse();
+  pathEdges.reverse();
+
+  const edgeKeys = new Set<string>();
+  for (let i = 0; i < nodeIds.length - 1; i += 1) {
+    edgeKeys.add(makeUndirectedEdgeKey(nodeIds[i], nodeIds[i + 1]));
+  }
+
+  return {
+    found: true,
+    startId,
+    endId,
+    nodeIds,
+    nodes: nodeIds.map((id) => nodeMap.get(id)!),
+    edges: pathEdges,
+    hops: Math.max(0, nodeIds.length - 1),
+    edgeKeys,
+    nodeIdSet: new Set(nodeIds),
+  };
+}
+
+export function buildBridgePoroPrompt(pathNodes: ReadonlyArray<ConstellationNode>): string {
+  if (pathNodes.length === 0) {
+    return '请帮我梳理站内核心 AI 知识节点之间的演进脉络。';
+  }
+  if (pathNodes.length === 1) {
+    return `请帮我深度解读《${pathNodes[0].title}》的核心原理与前置/进阶关联。`;
+  }
+  const start = pathNodes[0];
+  const end = pathNodes[pathNodes.length - 1];
+  const chain = pathNodes.map((n, i) => `${i + 1}.《${n.title}》`).join(' → ');
+  return `请帮我串联讲解从《${start.title}》演进到《${end.title}》的知识桥接链路（共 ${pathNodes.length - 1} 步跃迁）：${chain}。请重点解释每一步为什么能衔接下一步、关键概念变化以及推荐阅读顺序。`;
+}
+
+export function pickDefaultBridgePair(
+  nodes: ReadonlyArray<ConstellationNode>,
+  edges: ReadonlyArray<ConstellationEdge>,
+): [string, string] | null {
+  const contentNodes = nodes.filter((n) => n.kind !== 'domain' && n.kind !== 'tag');
+  const pool = contentNodes.length >= 2 ? contentNodes : nodes;
+  if (pool.length < 2) return null;
+
+  const findMatch = (keywords: string[]) =>
+    pool.find((n) => {
+      const text = `${n.title} ${n.summary || ''} ${(n.tags || []).join(' ')}`.toLowerCase();
+      return keywords.some((kw) => text.includes(kw));
+    });
+
+  const preferredStart =
+    findMatch(['贝尔曼', 'bellman']) ||
+    findMatch(['强化学习', 'mdp']) ||
+    pool.find((n) => n.kind === 'curriculum') ||
+    pool[0];
+  const preferredEnd =
+    findMatch(['grpo']) ||
+    findMatch(['deepseek-v4', 'deepseek']) ||
+    findMatch(['ppo']) ||
+    pool.find((n) => n.id !== preferredStart.id && n.domain !== preferredStart.domain) ||
+    pool.find((n) => n.id !== preferredStart.id);
+
+  if (preferredStart && preferredEnd && preferredStart.id !== preferredEnd.id) {
+    const check = findShortestKnowledgePath(nodes, edges, preferredStart.id, preferredEnd.id);
+    if (check.found) return [preferredStart.id, preferredEnd.id];
+  }
+
+  for (let i = 0; i < Math.min(pool.length, 10); i += 1) {
+    for (let j = pool.length - 1; j > i && j >= Math.max(0, pool.length - 10); j -= 1) {
+      const check = findShortestKnowledgePath(nodes, edges, pool[i].id, pool[j].id);
+      if (check.found && check.hops >= 2) {
+        return [pool[i].id, pool[j].id];
+      }
+    }
+  }
+
+  return [pool[0].id, pool[1].id];
+}
+
 function getKindMeta(kind: ConstellationNodeKind): { label: string; badgeClass: string } {
   switch (kind) {
     case 'article':
@@ -522,6 +738,10 @@ const KnowledgeConstellation: React.FC = () => {
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [zoomPercent, setZoomPercent] = useState<number>(100);
 
+  // 知识桥接 BFS 寻路仪状态
+  const [bridgeStartId, setBridgeStartId] = useState<string>('');
+  const [bridgeEndId, setBridgeEndId] = useState<string>('');
+
   // 课程打卡状态（localStorage 实时同步）
   const [completedKeys, setCompletedKeys] = useState<string[]>(() => readCompletedLessonKeys());
   const [activeTrackKey, setActiveTrackKey] = useState<string>(initialTrack);
@@ -686,10 +906,69 @@ const KnowledgeConstellation: React.FC = () => {
     return { prev, next, related: related.slice(0, 6) };
   }, [selectedNode, payload, adjacencyMap]);
 
+  // 知识桥接 BFS 最短路径结果
+  const bridgeResult = useMemo<KnowledgeBridgePathResult | null>(() => {
+    if (!payload || !bridgeStartId || !bridgeEndId) return null;
+    return findShortestKnowledgePath(payload.nodes, payload.edges, bridgeStartId, bridgeEndId);
+  }, [payload, bridgeStartId, bridgeEndId]);
+
+  const bridgeActive = Boolean(bridgeResult?.found && bridgeResult.nodeIds.length >= 2);
+
+  // 按类型分组的可选寻路节点（优先展示课程与原创长文）
+  const bridgeOptionGroups = useMemo(() => {
+    if (!payload) return [];
+    const groups: Array<{ label: string; items: ConstellationNode[] }> = [
+      { label: '课程星轨', items: [] },
+      { label: '原创恒星', items: [] },
+      { label: '前沿卫星', items: [] },
+      { label: '技术标签与星系', items: [] },
+    ];
+    for (const n of payload.nodes) {
+      if (n.kind === 'curriculum') groups[0].items.push(n);
+      else if (n.kind === 'article') groups[1].items.push(n);
+      else if (n.kind === 'hotspot') groups[2].items.push(n);
+      else groups[3].items.push(n);
+    }
+    return groups.filter((g) => g.items.length > 0);
+  }, [payload]);
+
+  // 当计算出新桥接路径时，自动缩放平移镜头以完整框住金色光轨
+  useEffect(() => {
+    if (!bridgeResult?.found || bridgeResult.nodeIds.length === 0) return;
+    const pts = bridgeResult.nodeIds
+      .map((id) => nodeMapRef.current.get(id))
+      .filter((n): n is PositionedNode => Boolean(n));
+    if (pts.length === 0) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const spanX = Math.max(220, maxX - minX + 180);
+    const spanY = Math.max(220, maxY - minY + 180);
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const viewW = rect?.width || 800;
+    const viewH = rect?.height || 520;
+    const fitScale = Math.min(1.6, Math.max(0.45, Math.min(viewW / spanX, viewH / spanY) * 0.85));
+
+    camRef.current = { x: -centerX, y: -centerY, scale: fitScale };
+    setZoomPercent(Math.round(fitScale * 100));
+    needsDrawRef.current = true;
+  }, [bridgeResult]);
+
   // 标记需要重绘
   useEffect(() => {
     needsDrawRef.current = true;
-  }, [isDark, domainFilter, kindFilter, searchQuery, selectedNodeId, hoveredNodeId, activeView, completedKeys]);
+  }, [isDark, domainFilter, kindFilter, searchQuery, selectedNodeId, hoveredNodeId, activeView, completedKeys, bridgeResult]);
 
   // 居中聚焦指定节点
   const focusNode = useCallback((nodeId: string, openDrawer = true) => {
@@ -857,7 +1136,7 @@ const KnowledgeConstellation: React.FC = () => {
       }
     };
 
-    const draw = () => {
+    const draw = (nowMs = 0) => {
       const rect = canvas.getBoundingClientRect();
       const dpr = canvas.width / Math.max(1, rect.width);
       const width = rect.width;
@@ -894,6 +1173,11 @@ const KnowledgeConstellation: React.FC = () => {
         (adjacencyMap.get(activeFocusId) || []).forEach((item) => focusNeighborSet.add(item.peerId));
       }
 
+      const hasBridgePath = Boolean(bridgeResult?.found && bridgeResult.nodeIds.length >= 2);
+      const bridgeNodeSet = bridgeResult?.nodeIdSet || null;
+      const bridgeEdgeKeys = bridgeResult?.edgeKeys || null;
+      const pulse = 0.5 + 0.5 * Math.sin(nowMs / 320);
+
       const hasSearch = searchQuery.trim().length > 0;
       const map = nodeMapRef.current;
 
@@ -901,7 +1185,8 @@ const KnowledgeConstellation: React.FC = () => {
       for (const n of simNodesRef.current) {
         if (n.kind !== 'domain' || !filtered.visibleNodeIds.has(n.id)) continue;
         const grad = ctx.createRadialGradient(n.x, n.y, 12, n.x, n.y, 185);
-        grad.addColorStop(0, `${n.colorHex}${isDark ? '24' : '16'}`);
+        const dimFactor = hasBridgePath && !bridgeNodeSet?.has(n.id) ? 0.35 : 1;
+        grad.addColorStop(0, `${n.colorHex}${isDark ? (dimFactor < 1 ? '0d' : '24') : dimFactor < 1 ? '08' : '16'}`);
         grad.addColorStop(1, `${n.colorHex}00`);
         ctx.fillStyle = grad;
         ctx.beginPath();
@@ -909,14 +1194,20 @@ const KnowledgeConstellation: React.FC = () => {
         ctx.fill();
       }
 
-      // 绘制边
+      // 绘制边（普通层；金色桥接光轨在独立顶层绘制以防止被遮挡）
       for (const edge of filtered.visibleEdges) {
         const a = map.get(edge.source);
         const b = map.get(edge.target);
         if (!a || !b) continue;
 
+        if (hasBridgePath && bridgeEdgeKeys?.has(makeUndirectedEdgeKey(edge.source, edge.target))) {
+          continue;
+        }
+
         const isFocusedEdge =
-          activeFocusId !== null && (edge.source === activeFocusId || edge.target === activeFocusId);
+          !hasBridgePath &&
+          activeFocusId !== null &&
+          (edge.source === activeFocusId || edge.target === activeFocusId);
 
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -925,49 +1216,132 @@ const KnowledgeConstellation: React.FC = () => {
         if (edge.kind === 'curriculum_seq') {
           ctx.strokeStyle = isFocusedEdge
             ? '#8b5cf6'
-            : activeFocusId
+            : hasBridgePath
               ? isDark
-                ? 'rgba(139, 92, 246, 0.14)'
-                : 'rgba(139, 92, 246, 0.16)'
-              : isDark
-                ? 'rgba(167, 139, 250, 0.62)'
-                : 'rgba(124, 58, 237, 0.45)';
+                ? 'rgba(139, 92, 246, 0.08)'
+                : 'rgba(139, 92, 246, 0.1)'
+              : activeFocusId
+                ? isDark
+                  ? 'rgba(139, 92, 246, 0.14)'
+                  : 'rgba(139, 92, 246, 0.16)'
+                : isDark
+                  ? 'rgba(167, 139, 250, 0.62)'
+                  : 'rgba(124, 58, 237, 0.45)';
           ctx.lineWidth = isFocusedEdge ? 2.4 / scale : 1.5 / scale;
         } else if (isFocusedEdge) {
           ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.85)' : 'rgba(2, 132, 199, 0.78)';
           ctx.lineWidth = 1.9 / scale;
         } else {
-          const dimmed = activeFocusId !== null || hasSearch;
+          const dimmed = hasBridgePath || activeFocusId !== null || hasSearch;
           ctx.strokeStyle = isDark
             ? dimmed
-              ? 'rgba(148, 163, 184, 0.06)'
+              ? 'rgba(148, 163, 184, 0.045)'
               : 'rgba(148, 163, 184, 0.17)'
             : dimmed
-              ? 'rgba(100, 116, 139, 0.08)'
+              ? 'rgba(100, 116, 139, 0.06)'
               : 'rgba(100, 116, 139, 0.22)';
           ctx.lineWidth = 0.9 / scale;
         }
         ctx.stroke();
       }
 
+      // 独立高亮层：BFS 金色脉冲桥接光轨 + 流动光子
+      if (hasBridgePath && bridgeResult) {
+        const ids = bridgeResult.nodeIds;
+        const travelPhase = (nowMs / 950) % 1;
+        for (let i = 0; i < ids.length - 1; i += 1) {
+          const a = map.get(ids[i]);
+          const b = map.get(ids[i + 1]);
+          if (!a || !b) continue;
+
+          ctx.save();
+          // 外层金色呼吸辉光
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = isDark
+            ? `rgba(251, 191, 36, ${(0.22 + 0.16 * pulse).toFixed(3)})`
+            : `rgba(245, 158, 11, ${(0.24 + 0.16 * pulse).toFixed(3)})`;
+          ctx.lineWidth = (9 + 3.5 * pulse) / scale;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          // 内层高锐度金色光轨
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = isDark ? '#fbbf24' : '#d97706';
+          ctx.lineWidth = 3.2 / scale;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          // 虚线流光
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.setLineDash([7 / scale, 9 / scale]);
+          ctx.lineDashOffset = -(nowMs / 40) / scale;
+          ctx.strokeStyle = isDark ? '#fef3c7' : '#ffffff';
+          ctx.lineWidth = 1.4 / scale;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // 沿 A -> B 行进的脉冲光子
+          const px = a.x + (b.x - a.x) * travelPhase;
+          const py = a.y + (b.y - a.y) * travelPhase;
+          ctx.beginPath();
+          ctx.arc(px, py, 3.8 / scale, 0, Math.PI * 2);
+          ctx.fillStyle = '#fef3c7';
+          ctx.shadowColor = '#f59e0b';
+          ctx.shadowBlur = 10;
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
       // 绘制节点
+      const bridgeOrderMap = new Map<string, number>();
+      if (hasBridgePath && bridgeResult) {
+        bridgeResult.nodeIds.forEach((id, idx) => bridgeOrderMap.set(id, idx));
+      }
+
       for (const n of simNodesRef.current) {
-        if (!filtered.visibleNodeIds.has(n.id)) continue;
+        const isBridgeNode = hasBridgePath && Boolean(bridgeNodeSet?.has(n.id));
+        if (!filtered.visibleNodeIds.has(n.id) && !isBridgeNode) continue;
 
         const isSelected = n.id === selectedNodeId;
         const isHovered = n.id === hoveredNodeId;
         const isNeighbor = activeFocusId ? focusNeighborSet.has(n.id) : true;
         const isSearchHit = hasSearch && filtered.matchedNodeIds.has(n.id);
+        const bridgeStepIdx = bridgeOrderMap.get(n.id);
+        const isBridgeEndpoint =
+          isBridgeNode &&
+          bridgeResult !== null &&
+          (n.id === bridgeResult.startId || n.id === bridgeResult.endId);
 
         let alpha = 1;
-        if (activeFocusId && !isNeighbor) alpha = 0.2;
-        else if (hasSearch && !isSearchHit && n.kind !== 'domain') alpha = 0.22;
+        if (hasBridgePath && !isBridgeNode) alpha = 0.14;
+        else if (!hasBridgePath && activeFocusId && !isNeighbor) alpha = 0.2;
+        else if (!hasBridgePath && hasSearch && !isSearchHit && n.kind !== 'domain') alpha = 0.22;
 
         ctx.save();
         ctx.globalAlpha = alpha;
 
-        // 光晕（原创恒星 / 领域枢纽 / 选中 / 搜索命中）
-        if (n.kind === 'domain' || n.kind === 'article' || isSelected || isHovered || isSearchHit) {
+        // 金色脉冲桥接节点光晕
+        if (isBridgeNode) {
+          ctx.beginPath();
+          ctx.arc(
+            n.x,
+            n.y,
+            n.radius + (isBridgeEndpoint ? 9 + 4 * pulse : 6 + 3 * pulse),
+            0,
+            Math.PI * 2,
+          );
+          ctx.fillStyle = isDark
+            ? `rgba(251, 191, 36, ${(isBridgeEndpoint ? 0.42 : 0.28).toFixed(2)})`
+            : `rgba(245, 158, 11, ${(isBridgeEndpoint ? 0.34 : 0.24).toFixed(2)})`;
+          ctx.fill();
+        } else if (n.kind === 'domain' || n.kind === 'article' || isSelected || isHovered || isSearchHit) {
           ctx.beginPath();
           ctx.arc(n.x, n.y, n.radius + (isSelected || isSearchHit ? 7 : 4.5), 0, Math.PI * 2);
           ctx.fillStyle = `${n.colorHex}${isSelected || isSearchHit ? '44' : '26'}`;
@@ -984,17 +1358,25 @@ const KnowledgeConstellation: React.FC = () => {
           ctx.lineTo(n.x, n.y + r);
           ctx.lineTo(n.x - r, n.y);
           ctx.closePath();
-          ctx.fillStyle = isDark ? '#1e293b' : '#ffffff';
+          ctx.fillStyle = isBridgeNode ? '#fbbf24' : isDark ? '#1e293b' : '#ffffff';
           ctx.fill();
-          ctx.lineWidth = 1.6;
-          ctx.strokeStyle = n.colorHex;
+          ctx.lineWidth = isBridgeNode ? 2.4 : 1.6;
+          ctx.strokeStyle = isBridgeNode ? (isDark ? '#fef3c7' : '#b45309') : n.colorHex;
           ctx.stroke();
         } else {
-          ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-          ctx.fillStyle = n.colorHex;
+          ctx.arc(n.x, n.y, isBridgeEndpoint ? n.radius + 2 : n.radius, 0, Math.PI * 2);
+          ctx.fillStyle = isBridgeEndpoint
+            ? '#f59e0b'
+            : isBridgeNode
+              ? '#fbbf24'
+              : n.colorHex;
           ctx.fill();
 
-          if (n.kind === 'domain') {
+          if (isBridgeNode) {
+            ctx.lineWidth = isBridgeEndpoint ? 3 : 2.2;
+            ctx.strokeStyle = isDark ? '#fef3c7' : '#78350f';
+            ctx.stroke();
+          } else if (n.kind === 'domain') {
             ctx.lineWidth = 2.4;
             ctx.strokeStyle = isDark ? '#0f172a' : '#ffffff';
             ctx.stroke();
@@ -1012,8 +1394,20 @@ const KnowledgeConstellation: React.FC = () => {
           }
         }
 
-        // 课程讲次数字徽标
-        if (n.kind === 'curriculum' && (n.lesson_index || n.lesson_order) && scale >= 0.65) {
+        // 桥接路径序号徽标（A / 1 / 2 / ... / B）
+        if (isBridgeNode && bridgeStepIdx !== undefined && bridgeResult) {
+          const badge =
+            n.id === bridgeResult.startId
+              ? 'A'
+              : n.id === bridgeResult.endId
+                ? 'B'
+                : String(bridgeStepIdx);
+          ctx.fillStyle = isDark ? '#0f172a' : '#ffffff';
+          ctx.font = '800 9px ui-monospace, SFMono-Regular, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(badge, n.x, n.y + 0.5);
+        } else if (n.kind === 'curriculum' && (n.lesson_index || n.lesson_order) && scale >= 0.65) {
           ctx.fillStyle = '#ffffff';
           ctx.font = '700 8px ui-monospace, SFMono-Regular, monospace';
           ctx.textAlign = 'center';
@@ -1021,33 +1415,48 @@ const KnowledgeConstellation: React.FC = () => {
           ctx.fillText(String(n.lesson_index || n.lesson_order), n.x, n.y + 0.5);
         }
 
-        // 节点文字标签（控密度：领域/标签常驻，缩放放大或悬停/选中/搜索命中时显示文章标题）
+        // 节点文字标签（桥接路径上的所有节点强制显示标签）
         const showLabel =
+          isBridgeNode ||
           n.kind === 'domain' ||
           isSelected ||
           isHovered ||
           isSearchHit ||
-          (activeFocusId !== null && isNeighbor && scale >= 0.72) ||
-          (n.kind === 'tag' && scale >= 0.68) ||
-          (n.kind === 'article' && scale >= 1.05) ||
-          scale >= 1.55;
+          (!hasBridgePath && activeFocusId !== null && isNeighbor && scale >= 0.72) ||
+          (!hasBridgePath && n.kind === 'tag' && scale >= 0.68) ||
+          (!hasBridgePath && n.kind === 'article' && scale >= 1.05) ||
+          (!hasBridgePath && scale >= 1.55);
 
         if (showLabel) {
-          const maxChars = n.kind === 'domain' ? 12 : isHovered || isSelected ? 26 : 15;
+          const maxChars = n.kind === 'domain' ? 12 : isHovered || isSelected || isBridgeNode ? 24 : 15;
           const label = n.title.length > maxChars ? `${n.title.slice(0, maxChars)}…` : n.title;
-          const fontSize = n.kind === 'domain' ? 12.5 : isHovered || isSelected ? 11.5 : 10;
-          ctx.font = `${n.kind === 'domain' || isSelected || isHovered ? '600' : '500'} ${fontSize}px system-ui, -apple-system, sans-serif`;
+          const fontSize = n.kind === 'domain' ? 12.5 : isHovered || isSelected || isBridgeNode ? 11.5 : 10;
+          ctx.font = `${n.kind === 'domain' || isSelected || isHovered || isBridgeNode ? '700' : '500'} ${fontSize}px system-ui, -apple-system, sans-serif`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
-          const textY = n.y + n.radius + 5;
+          const textY = n.y + (isBridgeEndpoint ? n.radius + 2 : n.radius) + 5;
 
           // 文字微底衬提升对比度
           const textW = ctx.measureText(label).width;
-          ctx.fillStyle = isDark ? 'rgba(7, 11, 20, 0.78)' : 'rgba(248, 250, 252, 0.86)';
+          ctx.fillStyle = isBridgeNode
+            ? isDark
+              ? 'rgba(69, 26, 3, 0.9)'
+              : 'rgba(255, 251, 235, 0.96)'
+            : isDark
+              ? 'rgba(7, 11, 20, 0.78)'
+              : 'rgba(248, 250, 252, 0.86)';
           ctx.fillRect(n.x - textW / 2 - 4, textY - 1.5, textW + 8, fontSize + 4);
+          if (isBridgeNode) {
+            ctx.strokeStyle = isDark ? 'rgba(251, 191, 36, 0.55)' : 'rgba(217, 119, 6, 0.45)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(n.x - textW / 2 - 4, textY - 1.5, textW + 8, fontSize + 4);
+          }
 
-          ctx.fillStyle =
-            isSelected || isHovered
+          ctx.fillStyle = isBridgeNode
+            ? isDark
+              ? '#fef3c7'
+              : '#78350f'
+            : isSelected || isHovered
               ? isDark
                 ? '#ffffff'
                 : '#0f172a'
@@ -1067,15 +1476,18 @@ const KnowledgeConstellation: React.FC = () => {
       ctx.restore();
     };
 
-    const tick = () => {
+    const tick = (nowMs: number) => {
       if (simTicksRef.current > 0) {
         stepSimulation();
         simTicksRef.current -= 1;
         needsDrawRef.current = true;
       }
+      if (bridgeActive) {
+        needsDrawRef.current = true;
+      }
       if (needsDrawRef.current) {
         needsDrawRef.current = false;
-        draw();
+        draw(nowMs);
       }
       rafRef.current = window.requestAnimationFrame(tick);
     };
@@ -1086,7 +1498,7 @@ const KnowledgeConstellation: React.FC = () => {
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
       ro?.disconnect();
     };
-  }, [activeView, payload, filtered, adjacencyMap, isDark, hoveredNodeId, selectedNodeId, searchQuery, completedKeys]);
+  }, [activeView, payload, filtered, adjacencyMap, isDark, hoveredNodeId, selectedNodeId, searchQuery, completedKeys, bridgeResult, bridgeActive]);
 
   // 滚轮缩放（以指针为中心）
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -1223,6 +1635,42 @@ const KnowledgeConstellation: React.FC = () => {
     const question = extra
       ? `请帮我深度解读《${title}》（${extra}）的核心原理、关键取舍与实战要点。`
       : `请帮我深度解读站内主题《${title}》的核心原理与关联技术脉络。`;
+    window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+  };
+
+  const handleSwapBridge = () => {
+    setBridgeStartId(bridgeEndId);
+    setBridgeEndId(bridgeStartId);
+  };
+
+  const handleClearBridge = () => {
+    setBridgeStartId('');
+    setBridgeEndId('');
+    needsDrawRef.current = true;
+  };
+
+  const handleDemoBridge = () => {
+    if (!payload) return;
+    const pair = pickDefaultBridgePair(payload.nodes, payload.edges);
+    if (!pair) {
+      showToast('当前星图节点不足，无法演示路径寻路', 'info');
+      return;
+    }
+    setBridgeStartId(pair[0]);
+    setBridgeEndId(pair[1]);
+    setSelectedNodeId(null);
+  };
+
+  const handleAskPoroBridge = () => {
+    if (!bridgeResult) return;
+    const question =
+      bridgeResult.found && bridgeResult.nodes.length > 0
+        ? buildBridgePoroPrompt(bridgeResult.nodes)
+        : (() => {
+            const s = payload?.nodes.find((n) => n.id === bridgeStartId);
+            const e = payload?.nodes.find((n) => n.id === bridgeEndId);
+            return `站内知识星图中《${s?.title || bridgeStartId}》与《${e?.title || bridgeEndId}》暂无直接连边，请帮我补全二者之间的概念演化桥梁与推荐过渡阅读顺序。`;
+          })();
     window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
   };
 
@@ -1597,10 +2045,128 @@ const KnowledgeConstellation: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {/* 第三行：知识桥接寻路仪（Shortest Knowledge Bridge BFS） */}
+            <div
+              data-bridge-toolbar="1"
+              className="flex flex-col lg:flex-row lg:items-center gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80"
+            >
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                <Route className="w-3.5 h-3.5 text-amber-500" />
+                <span>知识桥接寻路仪 (BFS)</span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 flex-1 min-w-0">
+                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-amber-500 text-white text-[10px] font-mono font-bold shrink-0">
+                    A
+                  </span>
+                  <select
+                    aria-label="选择知识桥接起点节点 A"
+                    data-bridge-start="1"
+                    value={bridgeStartId}
+                    onChange={(e) => {
+                      setBridgeStartId(e.target.value);
+                      if (e.target.value && bridgeEndId) setSelectedNodeId(null);
+                    }}
+                    disabled={loading || !payload}
+                    className="w-full min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+                  >
+                    <option value="">选择起点 A（如贝尔曼公式 / 基础课程）...</option>
+                    {bridgeOptionGroups.map((group) => (
+                      <optgroup key={group.label} label={group.label}>
+                        {group.items.map((node) => (
+                          <option key={node.id} value={node.id}>
+                            {node.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleSwapBridge}
+                  disabled={!bridgeStartId && !bridgeEndId}
+                  aria-label="交换起点与终点"
+                  title="交换起点与终点"
+                  className="self-center inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-500 hover:text-amber-600 hover:border-amber-400 disabled:opacity-40 transition-colors shrink-0"
+                >
+                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-amber-600 text-white text-[10px] font-mono font-bold shrink-0">
+                    B
+                  </span>
+                  <select
+                    aria-label="选择知识桥接终点节点 B"
+                    data-bridge-end="1"
+                    value={bridgeEndId}
+                    onChange={(e) => {
+                      setBridgeEndId(e.target.value);
+                      if (bridgeStartId && e.target.value) setSelectedNodeId(null);
+                    }}
+                    disabled={loading || !payload}
+                    className="w-full min-w-0 px-2.5 py-1.5 text-xs rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+                  >
+                    <option value="">选择终点 B（如 GRPO / DeepSeek-V4）...</option>
+                    {bridgeOptionGroups.map((group) => (
+                      <optgroup key={group.label} label={group.label}>
+                        {group.items.map((node) => (
+                          <option key={node.id} value={node.id}>
+                            {node.title}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!bridgeStartId && !bridgeEndId ? (
+                  <button
+                    type="button"
+                    data-bridge-demo="1"
+                    onClick={handleDemoBridge}
+                    disabled={loading || !payload || payload.nodes.length < 2}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-amber-300/80 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 disabled:opacity-50 transition-colors"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    <span>示例桥接</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-bridge-clear="1"
+                    onClick={handleClearBridge}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:text-rose-600 hover:border-rose-300 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>清除路径</span>
+                  </button>
+                )}
+                {bridgeResult && (
+                  <span
+                    data-bridge-hops={bridgeResult.found ? String(bridgeResult.hops) : 'none'}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono font-semibold tabular-nums ${
+                      bridgeResult.found
+                        ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 border border-amber-300/70 dark:border-amber-500/40'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {bridgeResult.found ? `${bridgeResult.hops} 步跃迁` : '未连通'}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
-          {/* Canvas 画布容器 + 悬浮缩放控件 + 右侧详情抽屉 */}
-          <div className="relative rounded-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-[#070B14] shadow-sm">
+          {/* Canvas 画布容器 + 可选桥接阶梯侧栏 */}
+          <div className={bridgeResult ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-w-0' : 'min-w-0'}>
+          <div className={`relative rounded-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-[#070B14] shadow-sm ${bridgeResult ? 'lg:col-span-8 min-w-0' : ''}`}>
             {loading ? (
               <div className="h-[460px] sm:h-[580px] lg:h-[640px] flex flex-col items-center justify-center gap-3 p-6">
                 <Skeleton className="w-16 h-16 rounded-full" />
@@ -1865,8 +2431,30 @@ const KnowledgeConstellation: React.FC = () => {
                       )}
                     </div>
 
-                    {/* 底部双行动按钮 */}
+                    {/* 底部行动按钮 */}
                     <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-col gap-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBridgeStartId(selectedNode.id);
+                            showToast(`已设为桥接起点 A：${selectedNode.title.slice(0, 14)}`, 'info');
+                          }}
+                          className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
+                        >
+                          <span>设为起点 A</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBridgeEndId(selectedNode.id);
+                            showToast(`已设为桥接终点 B：${selectedNode.title.slice(0, 14)}`, 'info');
+                          }}
+                          className="inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border border-amber-300/80 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-500/20 transition-colors"
+                        >
+                          <span>设为终点 B</span>
+                        </button>
+                      </div>
                       <Link
                         to={selectedNode.url}
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 no-underline hover:no-underline transition-colors"
@@ -1888,6 +2476,139 @@ const KnowledgeConstellation: React.FC = () => {
                 )}
               </div>
             )}
+          </div>
+
+          {/* 知识桥接阅读阶梯侧栏（桌面右侧并排、移动端自然堆叠于画布下方） */}
+          {bridgeResult && (
+            <aside
+              data-bridge-panel="1"
+              aria-label="最短知识桥接阅读阶梯"
+              className="lg:col-span-4 rounded-2xl border border-amber-300/80 dark:border-amber-500/35 bg-white dark:bg-slate-900 shadow-sm flex flex-col overflow-hidden min-w-0 lg:max-h-[640px]"
+            >
+              <div className="p-4 border-b border-amber-200/70 dark:border-amber-500/20 bg-amber-50/70 dark:bg-amber-500/10 flex items-start justify-between gap-2">
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-900 dark:text-amber-200">
+                      <Route className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                      <span>知识桥接阅读阶梯</span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500 text-white tabular-nums">
+                      {bridgeResult.found ? `${bridgeResult.hops} 步跃迁` : '未连通'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-200/75 leading-relaxed">
+                    {bridgeResult.found
+                      ? bridgeResult.hops === 0
+                        ? '起点与终点为同一知识节点，可换选另一节点探索演化链路。'
+                        : `BFS 已定位从 A 通往 B 的 ${bridgeResult.hops} 步最短概念演化路径，星图已点亮金色脉冲光轨。`
+                      : '当前图谱中这两个节点位于不连通分量，可尝试换选相近枢纽或让小魄罗跨领域串讲。'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleClearBridge}
+                  aria-label="关闭桥接寻路结果"
+                  className="p-1 rounded-lg text-amber-700/70 dark:text-amber-300/70 hover:bg-amber-200/50 dark:hover:bg-amber-500/20 shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-1">
+                {bridgeResult.found ? (
+                  bridgeResult.nodes.map((stepNode, idx) => {
+                    const isFirst = idx === 0;
+                    const isLast = idx === bridgeResult.nodes.length - 1;
+                    const edgeAfter = bridgeResult.edges[idx];
+                    return (
+                      <div key={stepNode.id} className="space-y-1">
+                        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 hover:border-amber-400/80 p-3 transition-colors">
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[10px] font-mono font-bold shrink-0 ${
+                                  isFirst || isLast
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                                }`}
+                              >
+                                {isFirst ? 'A' : isLast ? 'B' : idx}
+                              </span>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${
+                                  getKindMeta(stepNode.kind).badgeClass
+                                }`}
+                              >
+                                {getKindMeta(stepNode.kind).label}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => focusNode(stepNode.id, false)}
+                              title="在星图中聚焦"
+                              className="p-1 rounded text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 shrink-0"
+                            >
+                              <LocateFixed className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
+                          <Link
+                            to={stepNode.url}
+                            className="block text-xs font-semibold text-slate-900 dark:text-slate-100 hover:text-amber-600 dark:hover:text-amber-400 leading-snug break-words"
+                          >
+                            {stepNode.title}
+                          </Link>
+                          <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{
+                                backgroundColor:
+                                  stepNode.color || DEFAULT_DOMAIN_COLORS[stepNode.domain] || '#0ea5e9',
+                              }}
+                            />
+                            <span className="truncate">{stepNode.domain}</span>
+                          </div>
+                        </div>
+
+                        {edgeAfter && (
+                          <div className="flex items-center gap-2 pl-5 py-0.5 text-[10px] font-mono text-amber-700/80 dark:text-amber-300/80">
+                            <span className="w-px h-4 bg-amber-400/70" />
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/25">
+                              ↓ {edgeAfter.label || getEdgeKindLabel(edgeAfter.kind)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                    <p>未检测到从起点 A 到终点 B 的连通路径。</p>
+                    <button
+                      type="button"
+                      onClick={handleDemoBridge}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-500/10"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>切换为可连通示例</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60">
+                <button
+                  type="button"
+                  data-bridge-ask-poro="1"
+                  onClick={handleAskPoroBridge}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-sm transition-colors"
+                >
+                  <Bot className="w-4 h-4" />
+                  <span>让小魄罗串讲这条知识演进链路</span>
+                </button>
+              </div>
+            </aside>
+          )}
           </div>
         </section>
       )}
