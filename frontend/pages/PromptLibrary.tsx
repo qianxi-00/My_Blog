@@ -17,11 +17,14 @@ import {
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Swords,
+  Table2,
   ThumbsUp,
   Trash2,
   TrendingUp,
+  Workflow,
   X,
 } from 'lucide-react';
 import { Button, EmptyState, Modal } from '../components/Shared';
@@ -53,6 +56,10 @@ import {
   readPromptForks,
   stripMarkdownForPreview,
 } from '../utils/promptTemplates';
+import {
+  PromptQualityReport,
+  evaluatePromptQuality,
+} from '../utils/promptChainEngine';
 
 const CATEGORIES: Array<PromptCategory | 'All'> = [
   'All',
@@ -313,7 +320,7 @@ const PromptLibrary: React.FC = () => {
     [diffFork],
   );
 
-  // 缓存每条 Prompt 解析出的变量数，避免重复扫描
+  // 缓存每条 Prompt 解析出的变量数与 0ms 五维结构质量分，避免重复扫描
   const variableCountMap = useMemo(() => {
     const map = new Map<number, number>();
     for (const p of prompts) {
@@ -327,8 +334,26 @@ const PromptLibrary: React.FC = () => {
     return map;
   }, [prompts, topPrompts]);
 
+  const qualityReportMap = useMemo(() => {
+    const map = new Map<number, PromptQualityReport>();
+    for (const p of prompts) {
+      map.set(p.id, evaluatePromptQuality(p.content));
+    }
+    for (const p of topPrompts) {
+      if (!map.has(p.id)) {
+        map.set(p.id, evaluatePromptQuality(p.content));
+      }
+    }
+    return map;
+  }, [prompts, topPrompts]);
+
   const submitFormVars = useMemo(
     () => extractPromptVariables(submitForm.content),
+    [submitForm.content],
+  );
+
+  const submitFormQuality = useMemo(
+    () => evaluatePromptQuality(submitForm.content),
     [submitForm.content],
   );
 
@@ -581,7 +606,7 @@ const PromptLibrary: React.FC = () => {
               AI 提示词工作台
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-              工程化精选 Prompt IDE——支持双路流式 A/B 竞技场、实时词级 Diff、本地 Fork 派生仓、4 语言 SDK 代码生成与 AI 一键润色。
+              工程化精选 Prompt 工作台 4.0——内置 0ms 五维结构评分仪、多步 {'{{prev_output}}'} 链式流式管道、批量变量测试集矩阵、双路 A/B 竞技场、本地 Fork 派生仓与 4 语言 SDK 代码生成。
             </p>
           </div>
 
@@ -833,7 +858,7 @@ const PromptLibrary: React.FC = () => {
               </div>
             ) : (
               <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                点击卡片进入详情页体验 A/B 竞技场、实时 Diff 与 SDK 代码生成
+                点击卡片进入详情页体验多步链式管道、批量测试集矩阵、A/B 竞技场与 SDK 生成
               </div>
             )}
           </div>
@@ -998,6 +1023,7 @@ const PromptLibrary: React.FC = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {visiblePrompts.map((prompt) => {
                 const varCount = variableCountMap.get(prompt.id) || 0;
+                const quality = qualityReportMap.get(prompt.id);
                 const isBookmarked = favoriteSet.has(prompt.id);
                 const isLiked = likedIds.has(prompt.id);
                 const isCopied = copiedId === prompt.id;
@@ -1017,6 +1043,23 @@ const PromptLibrary: React.FC = () => {
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-500/25">
                             <Braces className="w-3 h-3" />
                             <span>含 {varCount} 个变量</span>
+                          </span>
+                        )}
+                        {quality && (
+                          <span
+                            title={`0ms 五维工程结构分：${quality.totalScore}/100（${quality.gradeLabel}）`}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono font-semibold tabular-nums border ${
+                              quality.totalScore >= 72
+                                ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-500/25'
+                                : quality.totalScore >= 55
+                                  ? 'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-500/25'
+                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-slate-200/70 dark:border-slate-800'
+                            }`}
+                          >
+                            <ShieldCheck className="w-3 h-3" />
+                            <span>
+                              {quality.totalScore}·{quality.grade}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -1277,6 +1320,22 @@ const PromptLibrary: React.FC = () => {
                     <span>进入详情页填槽 & 流式试跑</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </Link>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Link
+                      to={`/prompts/${quickPrompt.id}?mode=chain`}
+                      className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-xl border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-medium transition-colors"
+                    >
+                      <Workflow className="w-3.5 h-3.5" />
+                      <span>链式管道</span>
+                    </Link>
+                    <Link
+                      to={`/prompts/${quickPrompt.id}?mode=batch`}
+                      className="inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-xl border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-medium transition-colors"
+                    >
+                      <Table2 className="w-3.5 h-3.5" />
+                      <span>批量测试集</span>
+                    </Link>
+                  </div>
                   <button
                     type="button"
                     onClick={() => handleAskPoro(quickPrompt)}
@@ -1488,6 +1547,31 @@ const PromptLibrary: React.FC = () => {
               placeholder="输入 Prompt 模板，例如：你是一位资深架构师，请评审以下【代码模块】的性能瓶颈，并按 {{输出格式}} 给出重构建议…"
               className="w-full p-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-sm font-mono text-slate-900 dark:text-slate-100 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 resize-y"
             />
+            {submitForm.content.trim().length > 0 && (
+              <div className="mt-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-200">
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>
+                      0ms 结构分：{submitFormQuality.totalScore}/100（{submitFormQuality.grade} ·{' '}
+                      {submitFormQuality.gradeLabel}）
+                    </span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    {submitFormQuality.dimensions.map((d) => (
+                      <span key={d.key}>
+                        {d.shortLabel} {d.score}/{d.maxScore}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                {submitFormQuality.topSuggestions[0] && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    建议：{submitFormQuality.topSuggestions[0]}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </Modal>
