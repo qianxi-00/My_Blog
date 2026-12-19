@@ -68,6 +68,14 @@ const SubscriberManager: React.FC = () => {
   const { confirm, confirmDialog } = useConfirm();
   const { showToast } = useToast();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '订阅管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [subscribers, setSubscribers] = useState<Subscriber[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);

@@ -139,6 +139,14 @@ const PromptManager: React.FC = () => {
   const { showToast } = useToast();
   const { theme } = useTheme();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '提示词管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [stats, setStats] = useState<PromptAdminStats | null>(null);
   const [loading, setLoading] = useState(true);

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import MDEditor from '@uiw/react-md-editor';
 import remarkGfm from 'remark-gfm';
@@ -28,6 +28,14 @@ const HotspotUploadPage: React.FC = () => {
   const navigate = useNavigate();
   const { showToast } = useToast();
   const { theme } = useTheme();
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '热点上传 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
 
   const [submitting, setSubmitting] = useState(false);
   const [title, setTitle] = useState('');

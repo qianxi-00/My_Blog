@@ -34,6 +34,14 @@ const AdminProfile: React.FC = () => {
   const { showToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '个人资料 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [profileData, setProfileData] = useState<Partial<AdminInfo>>({});
   const [passwordData, setPasswordData] = useState({
     oldPassword: '',

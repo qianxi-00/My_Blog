@@ -135,6 +135,14 @@ const HotspotManager: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '热点管理 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   const [items, setItems] = useState<HotTopicListItem[]>([]);
   const [stats, setStats] = useState<HotspotAdminStats | null>(null);
   const [loading, setLoading] = useState(true);

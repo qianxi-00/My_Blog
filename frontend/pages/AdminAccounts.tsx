@@ -2,7 +2,7 @@
  * 用户与权限管理页
  * 两个页签：「全站用户」（统计 + 多维筛选 + Portal 详情抽屉）/「管理员与权限」（仅超管）
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Shield, Users } from 'lucide-react';
 import { AdminAccountsPanel, AdminUserPanel } from '../components/UserAdminPanels';
 import { AdminPageHeader, AdminTabs } from '../components/admin/AdminPrimitives';
@@ -11,6 +11,14 @@ type AccountsTab = 'users' | 'admins';
 
 const AdminAccounts: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AccountsTab>('users');
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '用户与权限 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
 
   return (
     <div className="space-y-5">

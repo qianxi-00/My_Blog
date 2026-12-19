@@ -24,6 +24,14 @@ const AdminLogin: React.FC = () => {
   const { login, logout, isAuthenticated, isAdmin } = useAuth();
   const navigate = useNavigate();
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = '后台登录 · DevLog 后台';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
+
   // 已登录且是管理员 -> 进后台；已登录但不是管理员 -> 回用户中心
   useEffect(() => {
     if (isAuthenticated && !denied.current) {
