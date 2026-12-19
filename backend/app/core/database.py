@@ -206,6 +206,11 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
         ("is_hidden", "BOOLEAN DEFAULT 0"),
         ("report_count", "INTEGER DEFAULT 0"),
         ("is_reported", "BOOLEAN DEFAULT 0"),
+        ("ref_type", "VARCHAR(20)"),
+        ("ref_id", "INTEGER"),
+        ("ref_title", "VARCHAR(240)"),
+        ("thread_kind", "VARCHAR(32)"),
+        ("poll_json", "TEXT"),
     ],
     "forum_posts": [
         ("user_id", "INTEGER"),
@@ -256,6 +261,7 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_chat_attachments_ephemeral_exp", "chat_attachments", "is_ephemeral, expires_at"),
     ("ix_chat_sessions_ephemeral_exp", "chat_sessions", "is_ephemeral, expires_at"),
     ("ix_forum_threads_public_list", "forum_threads", "status, is_hidden, is_pinned DESC, last_post_at DESC"),
+    ("ix_forum_threads_ref", "forum_threads", "ref_type, ref_id, status, is_hidden"),
     ("ix_content_reactions_target", "content_reactions", "target_type, target_id"),
 ]
 
@@ -382,6 +388,14 @@ async def ensure_schema_columns() -> None:
             text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_content_reactions_target_actor "
                 "ON content_reactions (target_type, target_id, reaction_type, actor_hash)"
+            )
+        )
+
+        # forum_poll_votes 复合唯一索引（幂等兜底，防止历史库缺失唯一约束导致同一访客重复投票）
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_forum_poll_vote_thread_actor "
+                "ON forum_poll_votes (thread_id, actor_hash)"
             )
         )
 

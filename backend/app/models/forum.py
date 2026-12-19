@@ -98,6 +98,13 @@ class ForumThread(Base):
     report_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_reported: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # Wave 4 极客论坛 2.0：双向原文溯源 + 帖型标签 + 技术立场投票
+    ref_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True, index=True)
+    ref_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    ref_title: Mapped[Optional[str]] = mapped_column(String(240), nullable=True)
+    thread_kind: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, index=True)
+    poll_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     last_post_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     last_post_id: Mapped[Optional[int]] = mapped_column(
         Integer,
@@ -313,3 +320,29 @@ class ForumReport(Base):
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="pending", nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+
+
+class ForumPollVote(Base):
+    """论坛技术立场投票记录表（脱敏 actor_hash 防刷，零明文 IP）"""
+
+    __tablename__ = "forum_poll_votes"
+    __table_args__ = (
+        UniqueConstraint("thread_id", "actor_hash", name="uq_forum_poll_vote_thread_actor"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    thread_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("forum_threads.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    option_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=func.now(), nullable=False)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime,
+        default=func.now(),
+        onupdate=func.now(),
+        nullable=True,
+    )

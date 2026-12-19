@@ -6,7 +6,12 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'reac
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  ArrowUpRight,
   Award,
+  BarChart3,
+  BookOpen,
+  Bot,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -15,6 +20,7 @@ import {
   EyeOff,
   Flag,
   Flame,
+  Link2,
   Loader2,
   Lock,
   LogIn,
@@ -30,7 +36,10 @@ import {
   Trash2,
   Unlock,
   X,
+  Zap,
 } from 'lucide-react';
+import api from '../api/config';
+import { invalidateCache } from '../utils/swrCache';
 import Avatar from '../components/Avatar';
 import { useConfirm } from '../components/ConfirmDialog';
 import ForumMarkdownEditor from '../components/ForumMarkdownEditor';
@@ -49,7 +58,6 @@ import {
   ForumPost,
   ForumThreadDetail,
   getForumCategories,
-  getForumThread,
   getForumThreadPosts,
   replyForumThread,
   reportPost,
@@ -105,6 +113,47 @@ const renderRoleBadge = (role?: string | null, isAdminPost?: boolean) => {
   return null;
 };
 
+interface ForumPollOption {
+  index: number;
+  label: string;
+  votes: number;
+  percent: number;
+}
+
+interface ForumPollData {
+  question: string;
+  options: ForumPollOption[];
+  total_votes: number;
+  viewer_vote: number | null;
+}
+
+interface ForumThreadDetailV2 extends ForumThreadDetail {
+  ref_type?: 'article' | 'hotspot' | null;
+  ref_id?: number | null;
+  ref_title?: string | null;
+  thread_kind?: string | null;
+  poll?: ForumPollData | null;
+}
+
+const THREAD_KIND_BADGE_MAP: Record<string, { cls: string; dot: string }> = {
+  架构思辨: {
+    cls: 'border-indigo-200/90 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300',
+    dot: 'bg-indigo-500',
+  },
+  论文复现: {
+    cls: 'border-sky-200/90 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300',
+    dot: 'bg-sky-500',
+  },
+  性能调优: {
+    cls: 'border-amber-200/90 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300',
+    dot: 'bg-amber-500',
+  },
+  开源Show: {
+    cls: 'border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300',
+    dot: 'bg-emerald-500',
+  },
+};
+
 interface ReportTarget {
   type: 'thread' | 'post';
   id: number;
@@ -119,10 +168,12 @@ const ForumThreadDetailPage: React.FC = () => {
   const { showToast } = useToast();
   const { confirm, confirmDialog } = useConfirm();
 
-  const [thread, setThread] = useState<ForumThreadDetail | null>(null);
+  const [thread, setThread] = useState<ForumThreadDetailV2 | null>(null);
   const [posts, setPosts] = useState<ForumPost[]>([]);
   const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [loading, setLoading] = useState(true);
+  const [votingOption, setVotingOption] = useState<number | null>(null);
+  const [revealPollStats, setRevealPollStats] = useState(false);
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -160,11 +211,15 @@ const ForumThreadDetailPage: React.FC = () => {
       if (!Number.isFinite(threadId)) return;
       if (!silent) setLoading(true);
       try {
-        const [t, p] = await Promise.all([
-          getForumThread(threadId),
+        const [tRes, p] = await Promise.all([
+          api.get<ForumThreadDetailV2>(`/forum/threads/${threadId}`),
           getForumThreadPosts(threadId, { page: targetPage, page_size: 30 }),
         ]);
+        const t = tRes.data;
         setThread(t);
+        if (t.poll && t.poll.viewer_vote !== null) {
+          setRevealPollStats(true);
+        }
         setPosts(p.data);
         setTotalPosts(p.total);
         setTotalPages(Math.max(1, p.total_pages || 1));
@@ -208,6 +263,58 @@ const ForumThreadDetailPage: React.FC = () => {
   );
   const canManageThread = isAdmin || isThreadOwner;
   const canAcceptBest = isAdmin || isThreadOwner;
+
+  // 技术立场投票表态
+  const handleVotePoll = async (optionIndex: number) => {
+    if (!thread || !thread.poll || votingOption !== null) return;
+    setVotingOption(optionIndex);
+    try {
+      const res = await api.post<ForumPollData>(`/forum/threads/${thread.id}/poll-vote`, {
+        option_index: optionIndex,
+      });
+      setThread((prev) => (prev ? { ...prev, poll: res.data } : prev));
+      setRevealPollStats(true);
+      invalidateCache('forum:threads:');
+      const chosen = res.data.options.find((o) => o.index === optionIndex)?.label;
+      showToast(chosen ? `已表态支持「${chosen}」` : '投票成功', 'success');
+    } catch (err: any) {
+      showToast(errorText(err, '投票提交失败，请稍后重试'), 'error');
+    } finally {
+      setVotingOption(null);
+    }
+  };
+
+  // 邀请小魄罗参与技术思辨（携带主帖核心议题、关联原文与投票选项）
+  const handleInvitePoroDebate = () => {
+    if (!thread) return;
+    const excerpt = (firstPost?.content || '')
+      .replace(/```[\s\S]*?```/g, '[代码块]')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 320);
+    const parts: string[] = [
+      `请以资深系统架构师视角，参与社区技术思辨讨论《${thread.title}》`,
+    ];
+    if (thread.thread_kind) {
+      parts.push(`（帖型：${thread.thread_kind}）`);
+    }
+    if (thread.ref_title) {
+      parts.push(`，该议题关联原文《${thread.ref_title}》`);
+    }
+    if (thread.poll && thread.poll.options.length >= 2) {
+      const optNames = thread.poll.options.map((o) => o.label).join(' / ');
+      parts.push(`。社区正在就「${thread.poll.question}」在 [${optNames}] 间进行路线投票`);
+    }
+    if (excerpt) {
+      parts.push(`。\n\n主帖核心内容摘要：${excerpt}`);
+    }
+    parts.push('\n\n请从工程权衡、隐藏瓶颈、适用边界与反方质疑 4 个维度给出犀利、结构化的技术分析。');
+    window.dispatchEvent(
+      new CustomEvent('poro-ask', {
+        detail: { question: parts.join('') },
+      }),
+    );
+  };
 
   // 点赞主题
   const handleToggleThreadLike = async () => {
@@ -600,9 +707,14 @@ const ForumThreadDetailPage: React.FC = () => {
       >
         {/* Accepted header strip */}
         {isAccepted && (
-          <div className="mb-4 flex items-center gap-2 rounded-lg border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/80 dark:bg-emerald-950/40 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-            <CheckCircle2 className="h-4 w-4 shrink-0" />
-            <span>已采纳为最佳回答</span>
+          <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-emerald-300/80 dark:border-emerald-700/70 bg-emerald-50/90 dark:bg-emerald-950/50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+            <span className="inline-flex items-center gap-2">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>最佳解答 · 绿色认证</span>
+            </span>
+            <span className="text-[11px] font-normal text-emerald-600 dark:text-emerald-400">
+              已被楼主/管理员采纳
+            </span>
           </div>
         )}
 
@@ -922,6 +1034,49 @@ const ForumThreadDetailPage: React.FC = () => {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Main Column */}
         <div className="xl:col-span-9 min-w-0 space-y-5">
+          {/* Source Article / Hotspot Traceability Banner */}
+          {thread.ref_type && thread.ref_id && (
+            <div className="rounded-xl border border-primary-200/80 dark:border-primary-800/70 bg-gradient-to-r from-primary-50/80 via-sky-50/40 to-white dark:from-primary-950/45 dark:via-slate-900 dark:to-slate-900 px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-primary-700 dark:text-primary-300">
+                    {thread.ref_type === 'article' ? (
+                      <BookOpen className="h-3.5 w-3.5" />
+                    ) : (
+                      <Zap className="h-3.5 w-3.5 text-amber-500" />
+                    )}
+                    <span>
+                      原文双向溯源 · {thread.ref_type === 'article' ? '原创文章' : 'AI 热点'}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
+                    《{thread.ref_title || `#${thread.ref_id}`}》
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Link
+                    to={
+                      thread.ref_type === 'article'
+                        ? `/articles/${thread.ref_id}`
+                        : `/hotspots/${thread.ref_id}`
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg bg-primary-500 hover:bg-primary-600 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+                  >
+                    阅读原文
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </Link>
+                  <Link
+                    to={`/forum?ref_type=${thread.ref_type}&ref_id=${thread.ref_id}`}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-300 transition-colors"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    同原文讨论
+                  </Link>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Thread Header Card */}
           <header className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
             <div className="flex flex-wrap items-center gap-1.5 mb-3">
@@ -931,6 +1086,23 @@ const ForumThreadDetailPage: React.FC = () => {
               >
                 {thread.category_name || '未分类'}
               </Link>
+              {thread.thread_kind && (
+                <Link
+                  to={`/forum?tag=${encodeURIComponent(thread.thread_kind)}`}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-medium transition-opacity hover:opacity-85 ${
+                    THREAD_KIND_BADGE_MAP[thread.thread_kind]?.cls ||
+                    'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {THREAD_KIND_BADGE_MAP[thread.thread_kind] && (
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${THREAD_KIND_BADGE_MAP[thread.thread_kind].dot}`}
+                    />
+                  )}
+                  {thread.thread_kind}
+                </Link>
+              )}
               {thread.is_pinned && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-primary-200/90 dark:border-primary-800/70 bg-primary-50 dark:bg-primary-950/60 px-2 py-0.5 text-xs font-medium text-primary-700 dark:text-primary-300">
                   <Pin className="h-3 w-3" />
@@ -1005,7 +1177,16 @@ const ForumThreadDetailPage: React.FC = () => {
               </div>
 
               {/* Header quick actions */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleInvitePoroDebate}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200/90 dark:border-indigo-800/70 bg-indigo-50/80 dark:bg-indigo-950/50 px-3 py-1.5 text-xs font-medium text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-900/60 transition-colors motion-reduce:transition-none"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>邀请小魄罗参与技术思辨</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => void handleToggleThreadLike()}
@@ -1139,6 +1320,145 @@ const ForumThreadDetailPage: React.FC = () => {
 
           {/* Main Post (Floor #1) */}
           {firstPost && renderFloorCard(firstPost, true)}
+
+          {/* Interactive Tech Stance Poll Card */}
+          {thread.poll && thread.poll.options.length >= 2 && (
+            <section
+              aria-label="技术立场投票"
+              className="rounded-xl border border-violet-200/80 dark:border-violet-800/60 bg-white dark:bg-slate-900 p-5 sm:p-6 shadow-sm"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2 mb-4">
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-violet-600 dark:text-violet-400">
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>技术路线立场投票 · Stance Poll</span>
+                  </div>
+                  <h2 className="mt-1 text-base font-semibold text-slate-900 dark:text-slate-50 break-words">
+                    {thread.poll.question}
+                  </h2>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="inline-flex items-center rounded-full border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-2.5 py-0.5 text-xs font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    {thread.poll.total_votes} 票
+                  </span>
+                  {thread.poll.viewer_vote === null && thread.poll.total_votes > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRevealPollStats((v) => !v)}
+                      className="text-[11px] font-medium text-violet-600 dark:text-violet-400 hover:underline"
+                    >
+                      {revealPollStats ? '隐藏占比' : '查看占比'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const showBars = revealPollStats || thread.poll!.viewer_vote !== null;
+                const maxVotes = Math.max(0, ...thread.poll!.options.map((o) => o.votes));
+                return (
+                  <div className="space-y-2.5">
+                    {thread.poll!.options.map((opt) => {
+                      const isSelected = thread.poll!.viewer_vote === opt.index;
+                      const isLeading = showBars && maxVotes > 0 && opt.votes === maxVotes;
+                      const isVotingThis = votingOption === opt.index;
+
+                      return (
+                        <button
+                          key={opt.index}
+                          type="button"
+                          disabled={votingOption !== null}
+                          onClick={() => void handleVotePoll(opt.index)}
+                          aria-pressed={isSelected}
+                          className={`group relative w-full overflow-hidden rounded-xl border px-3.5 py-3 text-left transition-colors motion-reduce:transition-none ${
+                            isSelected
+                              ? 'border-violet-500 dark:border-violet-400 ring-1 ring-violet-500/25 bg-violet-50/40 dark:bg-violet-950/30'
+                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/40 hover:border-violet-300 dark:hover:border-violet-700'
+                          }`}
+                        >
+                          {/* Animated Progress Fill */}
+                          <div
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute inset-y-0 left-0 transition-all duration-500 ease-out motion-reduce:transition-none ${
+                              isSelected
+                                ? 'bg-violet-500/18 dark:bg-violet-500/25'
+                                : isLeading
+                                  ? 'bg-primary-500/12 dark:bg-primary-500/20'
+                                  : 'bg-slate-200/60 dark:bg-slate-800/60'
+                            }`}
+                            style={{ width: showBars ? `${Math.min(100, Math.max(0, opt.percent))}%` : '0%' }}
+                          />
+
+                          <div className="relative flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`inline-flex h-5 w-5 items-center justify-center rounded-full border text-[10px] font-mono shrink-0 transition-colors ${
+                                  isSelected
+                                    ? 'border-violet-500 bg-violet-500 text-white'
+                                    : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 dark:text-slate-400 group-hover:border-violet-400'
+                                }`}
+                              >
+                                {isVotingThis ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : isSelected ? (
+                                  <Check className="h-3 w-3" />
+                                ) : (
+                                  String.fromCharCode(65 + opt.index)
+                                )}
+                              </span>
+                              <span
+                                className={`text-sm font-medium break-words ${
+                                  isSelected
+                                    ? 'text-violet-900 dark:text-violet-100'
+                                    : 'text-slate-800 dark:text-slate-200'
+                                }`}
+                              >
+                                {opt.label}
+                              </span>
+                              {isLeading && (
+                                <span className="hidden sm:inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium bg-primary-50 dark:bg-primary-950/70 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/70 shrink-0">
+                                  领先
+                                </span>
+                              )}
+                            </div>
+
+                            {showBars ? (
+                              <div className="flex items-center gap-2 font-mono text-xs tabular-nums shrink-0">
+                                <span className="text-slate-500 dark:text-slate-400">
+                                  {opt.votes} 票
+                                </span>
+                                <span
+                                  className={`min-w-[3.25rem] text-right font-semibold ${
+                                    isSelected
+                                      ? 'text-violet-700 dark:text-violet-300'
+                                      : 'text-slate-700 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {opt.percent.toFixed(1)}%
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-violet-600 dark:group-hover:text-violet-400 shrink-0">
+                                点击表态
+                              </span>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500">
+                <span>
+                  {thread.poll.viewer_vote !== null
+                    ? '你已完成表态，可点击其他选项随时切换技术立场。'
+                    : '点击任意选项即可即时表态并展开路线占比（支持登录与匿名脱敏防刷）。'}
+                </span>
+              </div>
+            </section>
+          )}
 
           {/* Thread Geek Emoji Reactions */}
           <ReactionBar targetType="forum_thread" targetId={thread.id} compact />
@@ -1383,6 +1703,24 @@ const ForumThreadDetailPage: React.FC = () => {
                 </dd>
               </div>
             </dl>
+          </div>
+
+          <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/30 p-4">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+              <Bot className="h-4 w-4 text-indigo-500" />
+              <span>AI 协同思辨</span>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              让小魄罗结合本帖议题、关联原文与路线投票，给出架构权衡与反方视角。
+            </p>
+            <button
+              type="button"
+              onClick={handleInvitePoroDebate}
+              className="mt-3 w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-2 text-xs font-medium text-white shadow-sm transition-colors"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              🤖 邀请小魄罗参与技术思辨
+            </button>
           </div>
 
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">

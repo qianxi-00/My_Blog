@@ -1,16 +1,27 @@
 /**
- * ForumHome — 技术社区主页
- * Linear / Technical Editorial 双栏布局：左侧版块与社区公约，右侧排序/状态筛选、搜索与讨论流
+ * ForumHome — 极客技术社区 2.0 主页
+ * Hacker News × GitHub Discussions × Linear 风格：
+ * - 顶部实时社区脉搏指标卡（讨论总数、已采纳议题、投票思辨、活跃领域）
+ * - 5 维排序切换（热门思辨 / 最新 / 最近活跃 / 待解答 / 已采纳）
+ * - 帖型彩色徽章筛选（架构思辨 / 论文复现 / 性能调优 / 开源Show）
+ * - 原文双向关联直达胶囊与按关联原文筛选横幅
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
+  ArrowUpRight,
+  BarChart3,
+  BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Code2,
   Eye,
   Flame,
+  HelpCircle,
+  Layers,
+  Link2,
   Lock,
   MessageCircle,
   MessageSquarePlus,
@@ -20,37 +31,120 @@ import {
   Sparkles,
   ThumbsUp,
   X,
+  Zap,
 } from 'lucide-react';
+import api, { PaginatedResponse } from '../api/config';
+import { ForumCategory, getForumCategories, toggleThreadLike } from '../api/forum';
 import Avatar from '../components/Avatar';
 import { ListSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../contexts/AuthContext';
-import {
-  ForumCategory,
-  ForumSolvedFilter,
-  ForumSortMode,
-  ForumThreadListItem,
-  getForumCategories,
-  getForumThreads,
-  toggleThreadLike,
-} from '../api/forum';
 import { errorText } from '../utils/errors';
 
-const SORT_OPTIONS: Array<{ value: ForumSortMode; label: string }> = [
-  { value: 'latest_activity', label: '最新活跃' },
-  { value: 'latest', label: '最新发布' },
-  { value: 'hottest', label: '最热' },
-  { value: 'most_replies', label: '最多回复' },
+type ForumV2Sort = 'hot' | 'latest' | 'active' | 'unanswered' | 'solved';
+type ThreadKind = '架构思辨' | '论文复现' | '性能调优' | '开源Show';
+
+interface ForumThreadV2 {
+  id: number;
+  category_id: number;
+  category_name?: string | null;
+  category_slug?: string | null;
+  title: string;
+  reply_count: number;
+  view_count: number;
+  like_count: number;
+  viewer_liked?: boolean;
+  is_pinned?: boolean;
+  is_locked?: boolean;
+  is_featured?: boolean;
+  is_solved?: boolean;
+  is_hidden?: boolean;
+  accepted_post_id?: number | null;
+  ref_type?: 'article' | 'hotspot' | null;
+  ref_id?: number | null;
+  ref_title?: string | null;
+  thread_kind?: string | null;
+  has_poll?: boolean;
+  poll_total_votes?: number;
+  hot_score?: number | null;
+  last_post_at?: string | null;
+  user_id?: number | null;
+  username?: string | null;
+  author_nickname: string;
+  author_display_name?: string | null;
+  author_avatar?: string | null;
+  author_role?: string | null;
+  edited_at?: string | null;
+  created_at: string;
+}
+
+interface ForumPulse {
+  total_threads: number;
+  solved_threads: number;
+  unanswered_threads: number;
+  poll_threads: number;
+  active_categories: number;
+  total_replies: number;
+  kind_counts: Record<string, number>;
+}
+
+const SORT_TABS: Array<{
+  value: ForumV2Sort;
+  label: string;
+  icon: React.ReactNode;
+}> = [
+  { value: 'hot', label: '热门思辨', icon: <Flame className="h-3.5 w-3.5 text-orange-500" /> },
+  { value: 'latest', label: '最新', icon: <Clock className="h-3.5 w-3.5 text-sky-500" /> },
+  { value: 'active', label: '最近活跃', icon: <MessageCircle className="h-3.5 w-3.5 text-indigo-500" /> },
+  { value: 'unanswered', label: '待解答', icon: <HelpCircle className="h-3.5 w-3.5 text-amber-500" /> },
+  { value: 'solved', label: '已采纳', icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" /> },
 ];
 
-type StatusFilter = 'all' | 'featured' | 'unsolved' | 'solved';
+const THREAD_KIND_META: Record<
+  ThreadKind,
+  { badgeCls: string; activePillCls: string; dotCls: string }
+> = {
+  架构思辨: {
+    badgeCls:
+      'border-indigo-200/90 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300',
+    activePillCls:
+      'border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300',
+    dotCls: 'bg-indigo-500',
+  },
+  论文复现: {
+    badgeCls:
+      'border-sky-200/90 dark:border-sky-800/70 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300',
+    activePillCls:
+      'border-sky-400 dark:border-sky-600 bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300',
+    dotCls: 'bg-sky-500',
+  },
+  性能调优: {
+    badgeCls:
+      'border-amber-200/90 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300',
+    activePillCls:
+      'border-amber-400 dark:border-amber-600 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300',
+    dotCls: 'bg-amber-500',
+  },
+  开源Show: {
+    badgeCls:
+      'border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300',
+    activePillCls:
+      'border-emerald-400 dark:border-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300',
+    dotCls: 'bg-emerald-500',
+  },
+};
 
-const STATUS_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
-  { value: 'all', label: '全部' },
-  { value: 'featured', label: '精华' },
-  { value: 'unsolved', label: '未解决' },
-  { value: 'solved', label: '已解决' },
-];
+const THREAD_KINDS: ThreadKind[] = ['架构思辨', '论文复现', '性能调优', '开源Show'];
+
+const normalizeSort = (raw: string | null): ForumV2Sort => {
+  const val = (raw || 'hot').trim().toLowerCase();
+  if (val === 'hottest' || val === 'hot') return 'hot';
+  if (val === 'latest') return 'latest';
+  if (val === 'latest_activity' || val === 'active') return 'active';
+  if (val === 'unanswered') return 'unanswered';
+  if (val === 'solved') return 'solved';
+  return 'hot';
+};
 
 const formatRelativeTime = (iso?: string | null): string => {
   if (!iso) return '';
@@ -86,13 +180,44 @@ const renderRoleBadge = (role?: string | null) => {
   return null;
 };
 
+const renderKindBadge = (kind?: string | null, onClick?: () => void) => {
+  if (!kind) return null;
+  const meta = THREAD_KIND_META[kind as ThreadKind];
+  const cls =
+    meta?.badgeCls ||
+    'border-slate-200/80 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300';
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onClick();
+        }}
+        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-85 ${cls}`}
+      >
+        {meta && <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${meta.dotCls}`} />}
+        {kind}
+      </button>
+    );
+  }
+  return (
+    <span className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${cls}`}>
+      {meta && <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${meta.dotCls}`} />}
+      {kind}
+    </span>
+  );
+};
+
 const ForumHome: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { isAuthenticated } = useAuth();
   const { showToast } = useToast();
 
   const [categories, setCategories] = useState<ForumCategory[]>([]);
-  const [threads, setThreads] = useState<ForumThreadListItem[]>([]);
+  const [pulse, setPulse] = useState<ForumPulse | null>(null);
+  const [threads, setThreads] = useState<ForumThreadV2[]>([]);
   const [loading, setLoading] = useState(true);
   const [totalPages, setTotalPages] = useState(1);
   const [total, setTotal] = useState(0);
@@ -100,34 +225,31 @@ const ForumHome: React.FC = () => {
 
   // URL 参数解析
   const categoryIdParam = searchParams.get('category_id');
-  const selectedCategoryId = categoryIdParam && Number.isFinite(Number(categoryIdParam))
-    ? Number(categoryIdParam)
-    : undefined;
+  const selectedCategoryId =
+    categoryIdParam && Number.isFinite(Number(categoryIdParam))
+      ? Number(categoryIdParam)
+      : undefined;
 
-  const sortParam = (searchParams.get('sort') || 'latest_activity') as ForumSortMode;
-  const sort: ForumSortMode = SORT_OPTIONS.some((o) => o.value === sortParam)
-    ? sortParam
-    : 'latest_activity';
+  const sort: ForumV2Sort = normalizeSort(searchParams.get('sort'));
+  const tagParam = (searchParams.get('tag') || '').trim();
+  const featuredOnly = searchParams.get('featured') === '1';
+  const refTypeParam =
+    searchParams.get('ref_type') === 'article' || searchParams.get('ref_type') === 'hotspot'
+      ? (searchParams.get('ref_type') as 'article' | 'hotspot')
+      : undefined;
+  const refIdRaw = Number(searchParams.get('ref_id') || '');
+  const refIdParam = refTypeParam && Number.isFinite(refIdRaw) && refIdRaw > 0 ? refIdRaw : undefined;
 
-  const statusParam: StatusFilter =
-    searchParams.get('featured') === '1'
-      ? 'featured'
-      : searchParams.get('solved') === 'solved'
-        ? 'solved'
-        : searchParams.get('solved') === 'unsolved'
-          ? 'unsolved'
-          : 'all';
-
-  const qParam = searchParams.get('q') || '';
+  const searchQueryParam = (searchParams.get('search') || searchParams.get('q') || '').trim();
   const pageParam = Math.max(1, Number(searchParams.get('page') || '1') || 1);
 
-  const [qInput, setQInput] = useState(qParam);
+  const [qInput, setQInput] = useState(searchQueryParam);
 
   useEffect(() => {
-    setQInput(qParam);
-  }, [qParam]);
+    setQInput(searchQueryParam);
+  }, [searchQueryParam]);
 
-  // 加载版块列表
+  // 加载版块列表与社区脉搏指标
   useEffect(() => {
     let alive = true;
     getForumCategories()
@@ -135,6 +257,14 @@ const ForumHome: React.FC = () => {
         if (alive) setCategories(cats);
       })
       .catch(() => {});
+
+    api
+      .get<ForumPulse>('/forum/pulse')
+      .then((res) => {
+        if (alive) setPulse(res.data);
+      })
+      .catch(() => {});
+
     return () => {
       alive = false;
     };
@@ -145,27 +275,25 @@ const ForumHome: React.FC = () => {
     let alive = true;
     setLoading(true);
 
-    const solvedQuery: ForumSolvedFilter =
-      statusParam === 'solved'
-        ? 'solved'
-        : statusParam === 'unsolved'
-          ? 'unsolved'
-          : 'all';
-
-    getForumThreads({
-      page: pageParam,
-      page_size: 15,
-      category_id: selectedCategoryId,
-      q: qParam || undefined,
-      sort,
-      solved: solvedQuery,
-      featured: statusParam === 'featured' ? true : undefined,
-    })
+    api
+      .get<PaginatedResponse<ForumThreadV2>>('/forum/threads', {
+        params: {
+          page: pageParam,
+          page_size: 15,
+          category_id: selectedCategoryId,
+          search: searchQueryParam || undefined,
+          tag: tagParam || undefined,
+          ref_type: refTypeParam,
+          ref_id: refIdParam,
+          sort,
+          featured: featuredOnly ? true : undefined,
+        },
+      })
       .then((res) => {
         if (!alive) return;
-        setThreads(res.data);
-        setTotal(res.total);
-        setTotalPages(Math.max(1, res.total_pages || 1));
+        setThreads(res.data.data || []);
+        setTotal(res.data.total || 0);
+        setTotalPages(Math.max(1, res.data.total_pages || 1));
       })
       .catch((err) => {
         if (!alive) return;
@@ -178,17 +306,33 @@ const ForumHome: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [pageParam, selectedCategoryId, qParam, sort, statusParam, showToast]);
+  }, [
+    pageParam,
+    selectedCategoryId,
+    searchQueryParam,
+    tagParam,
+    refTypeParam,
+    refIdParam,
+    sort,
+    featuredOnly,
+    showToast,
+  ]);
 
   const totalAllThreads = useMemo(
-    () => categories.reduce((sum, c) => sum + (c.thread_count || 0), 0),
-    [categories],
+    () => pulse?.total_threads ?? categories.reduce((sum, c) => sum + (c.thread_count || 0), 0),
+    [pulse, categories],
   );
 
   const selectedCategory = useMemo(
     () => categories.find((c) => c.id === selectedCategoryId) || null,
     [categories, selectedCategoryId],
   );
+
+  const solveRate = useMemo(() => {
+    const tCount = pulse?.total_threads ?? 0;
+    if (tCount <= 0) return 0;
+    return Math.round(((pulse?.solved_threads ?? 0) / tCount) * 100);
+  }, [pulse]);
 
   const updateParams = useCallback(
     (mutator: (next: URLSearchParams) => void) => {
@@ -207,22 +351,35 @@ const ForumHome: React.FC = () => {
     });
   };
 
-  const setSort = (nextSort: ForumSortMode) => {
+  const setSort = (nextSort: ForumV2Sort) => {
     updateParams((next) => {
-      if (nextSort === 'latest_activity') next.delete('sort');
+      if (nextSort === 'hot') next.delete('sort');
       else next.set('sort', nextSort);
+      next.delete('solved');
       next.delete('page');
     });
   };
 
-  const setStatus = (nextStatus: StatusFilter) => {
+  const setTag = (nextTag?: string) => {
     updateParams((next) => {
-      next.delete('featured');
-      next.delete('solved');
-      if (nextStatus === 'featured') next.set('featured', '1');
-      else if (nextStatus === 'solved' || nextStatus === 'unsolved') {
-        next.set('solved', nextStatus);
-      }
+      if (!nextTag || nextTag === tagParam) next.delete('tag');
+      else next.set('tag', nextTag);
+      next.delete('page');
+    });
+  };
+
+  const toggleFeatured = () => {
+    updateParams((next) => {
+      if (featuredOnly) next.delete('featured');
+      else next.set('featured', '1');
+      next.delete('page');
+    });
+  };
+
+  const clearRefFilter = () => {
+    updateParams((next) => {
+      next.delete('ref_type');
+      next.delete('ref_id');
       next.delete('page');
     });
   };
@@ -239,13 +396,14 @@ const ForumHome: React.FC = () => {
     e.preventDefault();
     updateParams((next) => {
       const trimmed = qInput.trim();
-      if (!trimmed) next.delete('q');
-      else next.set('q', trimmed);
+      next.delete('q');
+      if (!trimmed) next.delete('search');
+      else next.set('search', trimmed);
       next.delete('page');
     });
   };
 
-  const handleLikeToggle = async (e: React.MouseEvent, thread: ForumThreadListItem) => {
+  const handleLikeToggle = async (e: React.MouseEvent, thread: ForumThreadV2) => {
     e.preventDefault();
     e.stopPropagation();
 
@@ -280,26 +438,38 @@ const ForumHome: React.FC = () => {
     return pages;
   }, [pageParam, totalPages]);
 
-  const newThreadUrl = selectedCategoryId
-    ? `/forum/new?category_id=${selectedCategoryId}`
-    : '/forum/new';
+  const newThreadUrl = useMemo(() => {
+    const p = new URLSearchParams();
+    if (selectedCategoryId) p.set('category_id', String(selectedCategoryId));
+    if (tagParam && THREAD_KINDS.includes(tagParam as ThreadKind)) p.set('thread_kind', tagParam);
+    if (refTypeParam && refIdParam) {
+      p.set('ref_type', refTypeParam);
+      p.set('ref_id', String(refIdParam));
+    }
+    const qs = p.toString();
+    return qs ? `/forum/new?${qs}` : '/forum/new';
+  }, [selectedCategoryId, tagParam, refTypeParam, refIdParam]);
+
+  const hasActiveFilters = Boolean(
+    searchQueryParam || tagParam || selectedCategoryId || featuredOnly || refTypeParam,
+  );
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 overflow-x-hidden">
       {/* Header strip */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 sm:pb-6 mb-5 sm:mb-6 border-b border-slate-200/80 dark:border-slate-800">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 mb-5 border-b border-slate-200/80 dark:border-slate-800">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-slate-50">
-              技术社区
+              极客技术社区
             </h1>
-            <span className="inline-flex items-center rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 px-2 py-0.5 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {total} 篇讨论
+            <span className="inline-flex items-center gap-1 rounded-md border border-primary-200/80 dark:border-primary-800/70 bg-primary-50/70 dark:bg-primary-950/50 px-2 py-0.5 text-[11px] font-mono text-primary-700 dark:text-primary-300">
+              2.0 · Stance Polls
             </span>
           </div>
           <p className="mt-1.5 text-sm text-slate-500 dark:text-slate-400">
             {selectedCategory?.description ||
-              '探讨工程架构、AI 模型研究、开源实践与问答互助，欢迎用 Markdown 分享代码与思路。'}
+              '聚焦架构思辨、论文复现、性能调优与开源 Show——支持技术路线投票、原文双向溯源与小魄罗协同分析。'}
           </p>
         </div>
 
@@ -308,9 +478,101 @@ const ForumHome: React.FC = () => {
           className="inline-flex items-center justify-center gap-2 rounded-lg bg-primary-500 hover:bg-primary-600 active:bg-primary-700 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors motion-reduce:transition-none shrink-0"
         >
           <MessageSquarePlus className="h-4 w-4" />
-          发起讨论
+          发起技术讨论
         </Link>
       </div>
+
+      {/* Real-time Community Pulse Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span>讨论总数</span>
+            <MessageCircle className="h-3.5 w-3.5 text-primary-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
+              {totalAllThreads}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+              {pulse?.total_replies ?? 0} 条回复
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span>已解决议题</span>
+            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
+              {pulse?.solved_threads ?? 0}
+            </span>
+            <span className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+              {solveRate}% 采纳率
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span>立场投票思辨</span>
+            <BarChart3 className="h-3.5 w-3.5 text-indigo-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
+              {pulse?.poll_threads ?? 0}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+              场技术路线表态
+            </span>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-slate-400">
+            <span>活跃领域</span>
+            <Layers className="h-3.5 w-3.5 text-amber-500" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
+              {pulse?.active_categories ?? categories.length}
+            </span>
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+              个技术版块
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Reference Filter Banner (when filtering by linked article/hotspot) */}
+      {refTypeParam && refIdParam && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-primary-200/80 dark:border-primary-800/70 bg-primary-50/70 dark:bg-primary-950/35 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-2 min-w-0 text-primary-800 dark:text-primary-200">
+            <Link2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              正在查看关联{refTypeParam === 'article' ? '原创文章' : ' AI 热点'} #{refIdParam} 的专题讨论
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to={refTypeParam === 'article' ? `/articles/${refIdParam}` : `/hotspots/${refIdParam}`}
+              className="inline-flex items-center gap-1 font-medium text-primary-700 dark:text-primary-300 hover:underline"
+            >
+              回到原文
+              <ArrowUpRight className="h-3 w-3" />
+            </Link>
+            <button
+              type="button"
+              onClick={clearRefFilter}
+              className="inline-flex items-center gap-1 rounded-md border border-primary-300/80 dark:border-primary-700 bg-white/80 dark:bg-slate-900 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:bg-white"
+            >
+              <X className="h-3 w-3" />
+              清除
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mobile horizontal category strip */}
       <div className="lg:hidden mb-4 flex items-center gap-1.5 max-w-full overflow-x-auto pb-1.5 custom-scrollbar">
@@ -415,20 +677,20 @@ const ForumHome: React.FC = () => {
           {/* Community Guidelines Card */}
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              社区讨论公约
+              极客思辨公约
             </div>
             <ul className="mt-3 space-y-2.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
               <li className="flex items-start gap-2">
                 <Code2 className="h-3.5 w-3.5 text-primary-500 shrink-0 mt-0.5" />
-                <span>提问时尽量附上最小复现代码、版本信息与报错上下文。</span>
+                <span>附上最小复现代码、基准指标或论文引用，让争论落在事实与权衡上。</span>
               </li>
               <li className="flex items-start gap-2">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                <span>问题解决后欢迎采纳最佳回答，帮助后来者快速定位方案。</span>
+                <BarChart3 className="h-3.5 w-3.5 text-indigo-500 shrink-0 mt-0.5" />
+                <span>发帖可附带 2~5 项技术路线立场投票，直观量化社区工程共识。</span>
               </li>
               <li className="flex items-start gap-2">
-                <ShieldCheck className="h-3.5 w-3.5 text-slate-400 shrink-0 mt-0.5" />
-                <span>保持理性、友善与建设性交流；Markdown 默认禁用原始 HTML。</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                <span>问题解决后采纳最佳回答；Markdown 默认禁用原始 HTML。</span>
               </li>
             </ul>
           </div>
@@ -438,42 +700,43 @@ const ForumHome: React.FC = () => {
         <section className="lg:col-span-9 min-w-0 space-y-4">
           {/* Top Filter Bar */}
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              {/* Sort tabs */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              {/* 5-Dim Sort Tabs */}
               <div
                 role="tablist"
-                aria-label="排序方式"
+                aria-label="排序与视图"
                 className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-0.5 self-start overflow-x-auto max-w-full"
               >
-                {SORT_OPTIONS.map((opt) => (
+                {SORT_TABS.map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
                     role="tab"
                     aria-selected={sort === opt.value}
                     onClick={() => setSort(opt.value)}
-                    className={`shrink-0 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    className={`shrink-0 inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none ${
                       sort === opt.value
                         ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-50 shadow-sm'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
-                    {opt.label}
+                    {opt.icon}
+                    <span>{opt.label}</span>
                   </button>
                 ))}
               </div>
 
               {/* Search input */}
-              <form onSubmit={onSubmitSearch} className="relative w-full sm:w-64">
+              <form onSubmit={onSubmitSearch} className="relative w-full md:w-60 shrink-0">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
                   value={qInput}
                   onChange={(e) => setQInput(e.target.value)}
-                  placeholder="搜索讨论标题..."
+                  placeholder="搜索议题或关联原文..."
                   className="w-full rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 pl-8 pr-8 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:bg-white dark:focus:bg-slate-950 transition-colors motion-reduce:transition-none"
                 />
-                {(qInput || qParam) && (
+                {(qInput || searchQueryParam) && (
                   <button
                     type="button"
                     aria-label="清空搜索"
@@ -481,6 +744,7 @@ const ForumHome: React.FC = () => {
                       setQInput('');
                       updateParams((next) => {
                         next.delete('q');
+                        next.delete('search');
                         next.delete('page');
                       });
                     }}
@@ -492,35 +756,60 @@ const ForumHome: React.FC = () => {
               </form>
             </div>
 
-            {/* Status pills */}
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+            {/* Thread Kind Pills + Featured Toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
               <div className="flex flex-wrap items-center gap-1.5">
-                {STATUS_OPTIONS.map((opt) => {
-                  const active = statusParam === opt.value;
+                <button
+                  type="button"
+                  onClick={() => setTag(undefined)}
+                  className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    !tagParam
+                      ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  全部帖型
+                </button>
+                {THREAD_KINDS.map((kind) => {
+                  const active = tagParam === kind;
+                  const meta = THREAD_KIND_META[kind];
+                  const cnt = pulse?.kind_counts?.[kind];
                   return (
                     <button
-                      key={opt.value}
+                      key={kind}
                       type="button"
-                      onClick={() => setStatus(opt.value)}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      onClick={() => setTag(kind)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
                         active
-                          ? 'border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/60 text-primary-700 dark:text-primary-300'
+                          ? meta.activePillCls
                           : 'border-slate-200/80 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
-                      {opt.value === 'featured' && <Sparkles className="h-3 w-3" />}
-                      {opt.value === 'solved' && <CheckCircle2 className="h-3 w-3" />}
-                      {opt.label}
+                      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${meta.dotCls}`} />
+                      <span>{kind}</span>
+                      {typeof cnt === 'number' && cnt > 0 && (
+                        <span className="font-mono text-[10px] opacity-70">{cnt}</span>
+                      )}
                     </button>
                   );
                 })}
+                <button
+                  type="button"
+                  onClick={toggleFeatured}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    featuredOnly
+                      ? 'border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:border-amber-300 dark:hover:border-amber-700'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  仅看精华
+                </button>
               </div>
 
-              {qParam && (
-                <span className="text-xs text-slate-500 dark:text-slate-400 break-all">
-                  关键词：<span className="font-medium text-slate-800 dark:text-slate-200">“{qParam}”</span>
-                </span>
-              )}
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                共 {total} 条
+              </span>
             </div>
           </div>
 
@@ -533,6 +822,12 @@ const ForumHome: React.FC = () => {
                 const authorName = t.author_display_name || t.author_nickname;
                 const activityTime = formatRelativeTime(t.last_post_at || t.created_at);
                 const isLiking = !!likingIds[t.id];
+                const refLink =
+                  t.ref_type && t.ref_id
+                    ? t.ref_type === 'article'
+                      ? `/articles/${t.ref_id}`
+                      : `/hotspots/${t.ref_id}`
+                    : null;
 
                 return (
                   <article
@@ -547,6 +842,13 @@ const ForumHome: React.FC = () => {
                           置顶
                         </span>
                       )}
+                      {t.thread_kind && renderKindBadge(t.thread_kind, () => setTag(t.thread_kind!))}
+                      {t.has_poll && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-violet-200/90 dark:border-violet-800/70 bg-violet-50 dark:bg-violet-950/40 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                          <BarChart3 className="h-3 w-3" />
+                          投票{t.poll_total_votes ? ` · ${t.poll_total_votes}` : ''}
+                        </span>
+                      )}
                       {t.is_featured && (
                         <span className="inline-flex items-center gap-1 rounded-md border border-amber-200/90 dark:border-amber-800/70 bg-amber-50 dark:bg-amber-950/40 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                           <Flame className="h-3 w-3" />
@@ -556,7 +858,7 @@ const ForumHome: React.FC = () => {
                       {t.is_solved && (
                         <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/40 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
                           <CheckCircle2 className="h-3 w-3" />
-                          已解决
+                          已采纳
                         </span>
                       )}
                       {t.is_locked && (
@@ -584,6 +886,30 @@ const ForumHome: React.FC = () => {
                     >
                       {t.title}
                     </Link>
+
+                    {/* Linked Article / Hotspot Direct Capsule */}
+                    {refLink && (
+                      <div className="mt-2.5">
+                        <Link
+                          to={refLink}
+                          onClick={(e) => e.stopPropagation()}
+                          className="inline-flex items-center gap-1.5 max-w-full rounded-full border border-slate-200/90 dark:border-slate-700/80 bg-slate-50/90 dark:bg-slate-950/70 px-2.5 py-1 text-[11px] text-slate-600 dark:text-slate-300 hover:border-primary-400 dark:hover:border-primary-600 hover:text-primary-700 dark:hover:text-primary-300 transition-colors motion-reduce:transition-none"
+                        >
+                          {t.ref_type === 'article' ? (
+                            <BookOpen className="h-3 w-3 text-primary-500 shrink-0" />
+                          ) : (
+                            <Zap className="h-3 w-3 text-amber-500 shrink-0" />
+                          )}
+                          <span className="shrink-0 font-medium text-slate-400 dark:text-slate-500">
+                            {t.ref_type === 'article' ? '关联文章' : '关联热点'}
+                          </span>
+                          <span className="truncate font-medium">
+                            {t.ref_title || `#${t.ref_id}`}
+                          </span>
+                          <ArrowUpRight className="h-3 w-3 shrink-0 opacity-70" />
+                        </Link>
+                      </div>
+                    )}
 
                     {/* Bottom meta + stats row */}
                     <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
@@ -656,12 +982,12 @@ const ForumHome: React.FC = () => {
                 当前筛选下暂无讨论
               </h2>
               <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                {qParam || statusParam !== 'all' || selectedCategoryId
-                  ? '试试切换筛选条件，或者直接发起一个新话题。'
-                  : '社区刚刚启程，欢迎发起第一个技术讨论。'}
+                {hasActiveFilters
+                  ? '试试切换筛选条件，或者直接发起一个新的技术议题。'
+                  : '社区刚刚启程，欢迎发起第一个技术思辨话题。'}
               </p>
               <div className="mt-5 flex items-center justify-center gap-2.5">
-                {(qParam || statusParam !== 'all' || selectedCategoryId) && (
+                {hasActiveFilters && (
                   <button
                     type="button"
                     onClick={() => setSearchParams(new URLSearchParams())}
@@ -706,9 +1032,7 @@ const ForumHome: React.FC = () => {
                   >
                     1
                   </button>
-                  {pageNumbers[0] > 2 && (
-                    <span className="px-1 text-xs text-slate-400">…</span>
-                  )}
+                  {pageNumbers[0] > 2 && <span className="px-1 text-xs text-slate-400">…</span>}
                 </>
               )}
 
