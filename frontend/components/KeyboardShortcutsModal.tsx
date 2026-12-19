@@ -81,8 +81,8 @@ const ACTION_SHORTCUTS = [
   {
     id: 'cmd-k',
     keys: ['⌘', 'K'],
-    label: '全站搜索与命令面板',
-    desc: 'BM25 倒排检索、随机漫游与快捷跳转',
+    label: '全站搜索、四域分面与 v6 子透镜直达',
+    desc: 'BM25 倒排检索、0.2ms 概念直答及 PD / MTP / 证书 / 304 / ADR 等 0ms 深链',
     icon: Search,
     event: 'cmd-palette-open',
   },
@@ -102,6 +102,54 @@ const ACTION_SHORTCUTS = [
     icon: Keyboard,
     event: TOGGLE_SHORTCUTS_EVENT,
   },
+] as const;
+
+export const CONTEXTUAL_SHORTCUT_GROUPS = [
+  {
+    id: 'reader-zen',
+    title: '沉浸阅读与排版',
+    items: [
+      { keys: ['Alt', 'Z'], desc: '切换 Zen 沉浸专注阅读模式（隐藏侧栏与悬浮工具）' },
+      { keys: ['Esc'], desc: '关闭排版设置面板或退出模态窗口' },
+    ],
+  },
+  {
+    id: 'lightbox',
+    title: '图片与架构图灯箱',
+    items: [
+      { keys: ['←', '→'], desc: '在文章/热点高清大图灯箱中巡航切换上一张 / 下一张' },
+      { keys: ['+', '-', '0'], desc: '放大、缩小或重置矢量图/图片缩放比例' },
+      { keys: ['Esc'], desc: '关闭全屏灯箱并返回当前阅读位置' },
+    ],
+  },
+  {
+    id: 'exam-deck',
+    title: '统考考场与闪卡测验',
+    items: [
+      { keys: ['1', '–', '4'], desc: '统考/测验模式快捷作答选项；闪卡翻面后直接 SM-2 评分' },
+      { keys: ['Space', '/', 'Enter'], desc: '翻转记忆闪卡或快速进入测验下一题' },
+      { keys: ['←', '→'], desc: '切换上一题 / 下一题或浏览相邻闪卡' },
+    ],
+  },
+  {
+    id: 'cmdk-flow',
+    title: '命令面板 (⌘K) 效率流',
+    items: [
+      { keys: ['Tab', '/', '⇧Tab'], desc: '在「全部 / 原创长文 / 论文精读 / Prompt / 论坛」间秒切分域' },
+      { keys: ['↑', '↓', 'Enter'], desc: '键盘巡航高亮列表，回车 0ms 直达 v6 子透镜或目标文章' },
+    ],
+  },
+] as const;
+
+export const DEEP_LENS_QUICK_LINKS = [
+  { path: '/deck?mode=exam', label: '通关统考与证书', query: '证书' },
+  { path: '/calculators?tab=pd-disagg', label: 'PD 分离仿真器', query: 'PD' },
+  { path: '/calculators?tab=quant', label: '量化损益计算器', query: 'quant' },
+  { path: '/inspector?lens=paged-kv', label: 'PagedAttention 块', query: 'paged' },
+  { path: '/inspector?lens=mtp-tree', label: 'MTP 树状投机解码', query: 'MTP' },
+  { path: '/radar#radar-stack-builder', label: 'CTO 技术栈 ADR', query: 'ADR' },
+  { path: '/benchmarks#api-bill-simulator', label: '月度 API 账单', query: '账单' },
+  { path: '/observatory', label: 'HTTP 304 观测台', query: '304' },
 ] as const;
 
 export function isEditableElement(target: EventTarget | null): boolean {
@@ -453,6 +501,80 @@ const KeyboardShortcutsModal: React.FC = () => {
                       </button>
                     );
                   })}
+                </div>
+              </section>
+
+              {/* 上下文阅读、灯箱与考场快捷键 */}
+              <section className="space-y-2.5" data-testid="contextual-shortcuts-section">
+                <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">
+                  阅读器、灯箱与考场快捷键 (CONTEXTUAL)
+                </h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {CONTEXTUAL_SHORTCUT_GROUPS.map((group) => (
+                    <div
+                      key={group.id}
+                      className="rounded-xl border border-slate-200/70 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-900/50 p-3 space-y-2"
+                    >
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        {group.title}
+                      </div>
+                      <div className="space-y-1.5">
+                        {group.items.map((item) => (
+                          <div
+                            key={item.desc}
+                            className="flex items-start justify-between gap-2 text-[11px] leading-relaxed"
+                          >
+                            <span className="text-slate-500 dark:text-slate-400 min-w-0">
+                              {item.desc}
+                            </span>
+                            <span className="inline-flex items-center gap-0.5 shrink-0 font-mono">
+                              {item.keys.map((k, idx) =>
+                                k === '/' || k === '–' ? (
+                                  <span key={`${k}-${idx}`} className="text-slate-400 text-[10px] px-0.5">
+                                    {k}
+                                  </span>
+                                ) : (
+                                  <kbd
+                                    key={`${k}-${idx}`}
+                                    className="min-w-[20px] h-[20px] px-1 inline-flex items-center justify-center rounded border border-slate-300/80 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 text-[10px] font-semibold"
+                                  >
+                                    {k}
+                                  </kbd>
+                                ),
+                              )}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* ⌘K v6 高阶子透镜速达 */}
+              <section className="space-y-2.5" data-testid="deep-lens-shortcuts-section">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-[11px] font-mono font-semibold uppercase tracking-[0.12em] text-slate-500 dark:text-slate-400">
+                    ⌘K 高阶子透镜 0ms 速达 (DEEP LENSES)
+                  </h3>
+                  <span className="text-[10.5px] font-mono text-slate-400 dark:text-slate-500">
+                    在 ⌘K 中直接输入关键词
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {DEEP_LENS_QUICK_LINKS.map((link) => (
+                    <button
+                      key={link.path}
+                      type="button"
+                      onClick={() => navigateWithTransition(link.path)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/60 hover:border-sky-300 dark:hover:border-sky-500/50 hover:bg-sky-50/50 dark:hover:bg-sky-500/10 text-[11.5px] text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      <kbd className="px-1 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 border border-sky-200/80 dark:border-sky-500/35 text-sky-700 dark:text-sky-300 font-mono text-[10px] font-semibold">
+                        {link.query}
+                      </kbd>
+                      <span>{link.label}</span>
+                    </button>
+                  ))}
                 </div>
               </section>
             </div>
