@@ -1,29 +1,34 @@
-"""开放订阅与 AI Agent 发现端点（根路径挂载）
+"""开放订阅与 AI Agent 发现端点（根路径与 /api/v1/feeds 别名挂载）
 
-- GET /feed.xml     —— RSS 2.0（最新 30 篇已发布文章 + 30 篇已发布热点按发布时间降序合并）
-- GET /rss.xml      —— RSS 2.0 别名直出（消除软 404）
-- GET /atom.xml     —— Atom 1.0 订阅源（RFC 4287，消除软 404）
-- GET /feed.json    —— JSON Feed 1.1（https://jsonfeed.org/version/1.1）
-- GET /sitemap.xml  —— 全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）
-- GET /llms.txt     —— 面向 AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 提示词库 + 最新热点）
+- GET /feed.xml                 —— RSS 2.0（最新 30 篇已发布文章 + 30 篇已发布热点按发布时间降序合并）
+- GET /rss.xml                  —— RSS 2.0 别名直出（消除软 404）
+- GET /atom.xml                 —— Atom 1.0 订阅源（RFC 4287，消除软 404）
+- GET /feed.json                —— JSON Feed 1.1（https://jsonfeed.org/version/1.1）
+- GET /feed/custom.xml          —— 个性化定制 RSS 2.0（别名 /api/v1/feeds/custom.xml）
+- GET /feed/custom.json         —— 个性化定制 JSON Feed 1.1（别名 /api/v1/feeds/custom.json）
+- GET /sitemap.xml              —— 全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）
+- GET /llms.txt                 —— 面向 AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 提示词库 + 最新热点）
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 from datetime import datetime, timezone
 from email.utils import format_datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import APIRouter, Depends, Response
-from sqlalchemy import desc, func, select
+from fastapi import APIRouter, Depends, Query, Response
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.config import settings
 from ...core.database import get_db
+from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article
 from ...models.forum import ForumThread
 from ...models.hot_topic import HotTopic
@@ -33,8 +38,13 @@ from ...models.settings import SiteSetting
 router = APIRouter(tags=["Open Feeds"])
 
 FEED_CACHE_CONTROL = "public, max-age=300, s-maxage=600"
+CUSTOM_FEED_CACHE_TTL = 120
+CUSTOM_FEED_CACHE_CONTROL = f"public, max-age={CUSTOM_FEED_CACHE_TTL}, s-maxage={CUSTOM_FEED_CACHE_TTL}"
 DEFAULT_SITE_ORIGIN = "https://blog.qianxi7988.me"
 _XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_CUSTOM_FEED_MAX_CSV_ITEMS = 12
+_CUSTOM_FEED_MAX_TOKEN_LEN = 48
+_CUSTOM_FEED_MAX_QUERY_LEN = 80
 
 
 def _resolve_site_origin() -> str:
@@ -301,6 +311,538 @@ async def get_json_feed(db: AsyncSession = Depends(get_db)) -> Response:
     )
 
 
+def _sanitize_csv_tokens(raw: Optional[str], *, max_items: int = _CUSTOM_FEED_MAX_CSV_ITEMS) -> List[str]:
+    """清洗逗号分隔查询参数：去控制字符、空白、重复项并限长限个数。"""
+    if not raw:
+        return []
+    tokens: List[str] = []
+    seen: set[str] = set()
+    for part in str(raw).split(","):
+        cleaned = _clean_text(part, max_len=_CUSTOM_FEED_MAX_TOKEN_LEN)
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        tokens.append(cleaned)
+        if len(tokens) >= max_items:
+            break
+    return tokens
+
+
+def _sanitize_search_query(raw: Optional[str]) -> str:
+    """清洗关键词查询，移除控制字符并折叠空白。"""
+    if not raw:
+        return ""
+    cleaned = _XML_ILLEGAL_CTRL_RE.sub("", str(raw))
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if len(cleaned) > _CUSTOM_FEED_MAX_QUERY_LEN:
+        cleaned = cleaned[:_CUSTOM_FEED_MAX_QUERY_LEN].strip()
+    return cleaned
+
+
+def _escape_like_pattern(term: str) -> str:
+    """转义 SQL LIKE 通配符，防止 % / _ 被误解析。"""
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _build_custom_feed_params(
+    *,
+    include_originals: bool,
+    include_hotspots: bool,
+    curriculum_only: bool,
+    categories: Optional[str],
+    topic_tag: Optional[str],
+    series_key: Optional[str],
+    min_score: Optional[int],
+    q: Optional[str],
+    limit: int,
+) -> Dict[str, Any]:
+    cat_list = _sanitize_csv_tokens(categories)
+    tag_list = _sanitize_csv_tokens(topic_tag)
+    series_list = _sanitize_csv_tokens(series_key, max_items=8)
+    query_str = _sanitize_search_query(q)
+    safe_min_score: Optional[int] = int(min_score) if (min_score is not None and min_score > 0) else None
+    safe_limit = max(1, min(100, int(limit)))
+    return {
+        "include_originals": bool(include_originals),
+        "include_hotspots": bool(include_hotspots),
+        "curriculum_only": bool(curriculum_only),
+        "categories": cat_list,
+        "topic_tags": tag_list,
+        "series_keys": series_list,
+        "min_score": safe_min_score,
+        "q": query_str,
+        "limit": safe_limit,
+    }
+
+
+def _build_canonical_query_string(params: Dict[str, Any]) -> str:
+    pairs: List[Tuple[str, str]] = []
+    if not params["include_originals"]:
+        pairs.append(("include_originals", "false"))
+    if not params["include_hotspots"]:
+        pairs.append(("include_hotspots", "false"))
+    if params["curriculum_only"]:
+        pairs.append(("curriculum_only", "true"))
+    if params["categories"]:
+        pairs.append(("categories", ",".join(params["categories"])))
+    if params["topic_tags"]:
+        pairs.append(("topic_tag", ",".join(params["topic_tags"])))
+    if params["series_keys"]:
+        pairs.append(("series_key", ",".join(params["series_keys"])))
+    if params["min_score"] is not None:
+        pairs.append(("min_score", str(params["min_score"])))
+    if params["q"]:
+        pairs.append(("q", params["q"]))
+    if params["limit"] != 30:
+        pairs.append(("limit", str(params["limit"])))
+    return urlencode(pairs)
+
+
+def _describe_custom_filters(params: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    if params["include_originals"] and not params["include_hotspots"]:
+        parts.append("仅原创深度")
+    elif params["include_hotspots"] and not params["include_originals"]:
+        parts.append("仅AI专栏" if params["curriculum_only"] else "仅AI精读")
+    elif params["curriculum_only"]:
+        parts.append("原创+教学专栏")
+    if params["categories"]:
+        parts.append("/".join(params["categories"][:3]))
+    if params["topic_tags"]:
+        parts.append("#" + "/".join(params["topic_tags"][:2]))
+    if params["series_keys"]:
+        parts.append("专栏:" + ",".join(params["series_keys"][:2]))
+    if params["min_score"] is not None:
+        parts.append(f"≥{params['min_score']}分")
+    if params["q"]:
+        parts.append(f"关键词:{params['q'][:16]}")
+    return " · ".join(parts) if parts else "全站定制流"
+
+
+def _custom_feed_cache_key(fmt: str, self_path: str, params: Dict[str, Any]) -> str:
+    canonical = json.dumps({"p": params, "path": self_path}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
+    return f"feeds:custom:{fmt}:{digest}"
+
+
+async def _load_custom_feed_entries(
+    db: AsyncSession,
+    origin: str,
+    params: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """纯只读标量 SQL 加载定制化订阅条目（按发布时间降序合并，严禁加载大正文列）。"""
+    limit = params["limit"]
+    categories: List[str] = params["categories"]
+    topic_tags: List[str] = params["topic_tags"]
+    series_keys: List[str] = params["series_keys"]
+    min_score: Optional[int] = params["min_score"]
+    query_str: str = params["q"]
+    like_pat = _escape_like_pattern(query_str) if query_str else None
+
+    entries: List[Dict[str, Any]] = []
+
+    if params["include_originals"]:
+        art_stmt = select(
+            Article.id,
+            Article.title,
+            Article.summary,
+            Article.category,
+            Article.published_at,
+            Article.created_at,
+        ).where(Article.status == "published")
+
+        if categories:
+            art_stmt = art_stmt.where(Article.category.in_(categories))
+        if like_pat:
+            art_stmt = art_stmt.where(
+                or_(
+                    Article.title.ilike(like_pat, escape="\\"),
+                    Article.summary.ilike(like_pat, escape="\\"),
+                    Article.category.ilike(like_pat, escape="\\"),
+                )
+            )
+        art_stmt = art_stmt.order_by(
+            desc(Article.published_at),
+            desc(Article.created_at),
+            desc(Article.id),
+        ).limit(limit)
+
+        art_rows = (await db.execute(art_stmt)).all()
+        for row in art_rows:
+            pub = _ensure_utc(row.published_at or row.created_at)
+            cat = _clean_text(row.category, max_len=64) or "原创技术"
+            entries.append(
+                {
+                    "kind": "article",
+                    "item_id": int(row.id),
+                    "title": row.title,
+                    "link": f"{origin}/articles/{row.id}",
+                    "guid": f"{origin}/articles/{row.id}",
+                    "pub_dt": pub,
+                    "category": cat,
+                    "topic_tag": None,
+                    "series_key": None,
+                    "series_title": None,
+                    "lesson_order": None,
+                    "review_score": None,
+                    "description": row.summary or row.title,
+                    "tags": [t for t in ("原创长文", cat) if t],
+                }
+            )
+
+    if params["include_hotspots"]:
+        ht_stmt = select(
+            HotTopic.id,
+            HotTopic.title,
+            HotTopic.summary,
+            HotTopic.primary_category,
+            HotTopic.topic_tag,
+            HotTopic.series_key,
+            HotTopic.series_title,
+            HotTopic.lesson_order,
+            HotTopic.review_score,
+            HotTopic.published_at,
+            HotTopic.created_at,
+        ).where(HotTopic.status == "published")
+
+        if params["curriculum_only"]:
+            ht_stmt = ht_stmt.where(HotTopic.series_key.is_not(None), HotTopic.series_key != "")
+        if series_keys:
+            ht_stmt = ht_stmt.where(HotTopic.series_key.in_(series_keys))
+        if categories:
+            ht_stmt = ht_stmt.where(HotTopic.primary_category.in_(categories))
+        if topic_tags:
+            ht_stmt = ht_stmt.where(HotTopic.topic_tag.in_(topic_tags))
+        if min_score is not None:
+            ht_stmt = ht_stmt.where(
+                HotTopic.review_score.is_not(None),
+                HotTopic.review_score >= min_score,
+            )
+        if like_pat:
+            ht_stmt = ht_stmt.where(
+                or_(
+                    HotTopic.title.ilike(like_pat, escape="\\"),
+                    HotTopic.summary.ilike(like_pat, escape="\\"),
+                    HotTopic.primary_category.ilike(like_pat, escape="\\"),
+                    HotTopic.topic_tag.ilike(like_pat, escape="\\"),
+                    HotTopic.series_title.ilike(like_pat, escape="\\"),
+                )
+            )
+
+        ht_stmt = ht_stmt.order_by(
+            desc(HotTopic.published_at),
+            desc(HotTopic.created_at),
+            desc(HotTopic.id),
+        ).limit(limit)
+
+        ht_rows = (await db.execute(ht_stmt)).all()
+        for row in ht_rows:
+            pub = _ensure_utc(row.published_at or row.created_at)
+            cat = _clean_text(row.primary_category, max_len=64) or "AI 热点"
+            ttag = _clean_text(row.topic_tag, max_len=40) or None
+            skey = _clean_text(row.series_key, max_len=64) or None
+            stitle = _clean_text(row.series_title, max_len=120) or None
+            score = int(row.review_score) if row.review_score is not None else None
+            tags_dedup: List[str] = []
+            for candidate in (cat, ttag, stitle):
+                if candidate and candidate not in tags_dedup:
+                    tags_dedup.append(candidate)
+            entries.append(
+                {
+                    "kind": "hotspot",
+                    "item_id": int(row.id),
+                    "title": row.title,
+                    "link": f"{origin}/hotspots/{row.id}",
+                    "guid": f"{origin}/hotspots/{row.id}",
+                    "pub_dt": pub,
+                    "category": cat,
+                    "topic_tag": ttag,
+                    "series_key": skey,
+                    "series_title": stitle,
+                    "lesson_order": int(row.lesson_order) if row.lesson_order is not None else None,
+                    "review_score": score,
+                    "description": row.summary or row.title,
+                    "tags": tags_dedup,
+                }
+            )
+
+    entries.sort(key=lambda item: (item["pub_dt"], item["item_id"]), reverse=True)
+    return entries[:limit]
+
+
+async def _render_custom_rss_feed(
+    db: AsyncSession,
+    *,
+    self_path: str,
+    params: Dict[str, Any],
+) -> Response:
+    cache_key = _custom_feed_cache_key("rss", self_path, params)
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        raw_bytes, _etag = cached
+        return Response(
+            content=raw_bytes,
+            media_type="application/rss+xml; charset=utf-8",
+            headers={
+                "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
+                "X-Feed-Cache": "HIT",
+            },
+        )
+
+    origin = _resolve_site_origin()
+    site_title, _site_desc = await _load_site_meta(db)
+    entries = await _load_custom_feed_entries(db, origin, params)
+    filter_summary = _describe_custom_filters(params)
+    qs = _build_canonical_query_string(params)
+    self_url = f"{origin}{self_path}" + (f"?{qs}" if qs else "")
+    last_build = _rfc2822(entries[0]["pub_dt"] if entries else datetime.now(timezone.utc))
+
+    lines: List[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">',
+        "  <channel>",
+        f"    <title>{_xml_text(f'{site_title} · 定制订阅（{filter_summary}）', max_len=240)}</title>",
+        f"    <link>{_xml_text(origin)}/digest</link>",
+        f"    <description>{_xml_text(f'高信噪比个性化技术订阅流：{filter_summary}', max_len=400)}</description>",
+        "    <language>zh-CN</language>",
+        f"    <lastBuildDate>{last_build}</lastBuildDate>",
+        f'    <atom:link href="{_xml_text(self_url)}" rel="self" type="application/rss+xml" />',
+    ]
+
+    for item in entries:
+        badges: List[str] = []
+        if item["kind"] == "article":
+            badges.append("原创")
+        if item["review_score"] is not None:
+            badges.append(f"质量{item['review_score']}分")
+        if item["series_title"]:
+            order_part = f" 第{item['lesson_order']}讲" if item["lesson_order"] is not None else ""
+            badges.append(f"专栏:{item['series_title']}{order_part}")
+        desc_prefix = f"[{' · '.join(badges)}] " if badges else ""
+        full_desc = f"{desc_prefix}{_clean_text(item['description'], max_len=520)}"
+
+        lines.append("    <item>")
+        lines.append(f"      <title>{_xml_text(item['title'], max_len=240)}</title>")
+        lines.append(f"      <link>{_xml_text(item['link'])}</link>")
+        lines.append(f'      <guid isPermaLink="true">{_xml_text(item["guid"])}</guid>')
+        lines.append(f"      <pubDate>{_rfc2822(item['pub_dt'])}</pubDate>")
+        for tag in item.get("tags") or []:
+            lines.append(f"      <category>{_xml_text(tag, max_len=64)}</category>")
+        lines.append(f"      <description>{_xml_text(full_desc, max_len=600)}</description>")
+        lines.append("    </item>")
+
+    lines.append("  </channel>")
+    lines.append("</rss>")
+    xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    await cache_set_bytes(cache_key, xml_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
+
+    return Response(
+        content=xml_bytes,
+        media_type="application/rss+xml; charset=utf-8",
+        headers={
+            "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
+            "X-Feed-Cache": "MISS",
+        },
+    )
+
+
+async def _render_custom_json_feed(
+    db: AsyncSession,
+    *,
+    self_path: str,
+    params: Dict[str, Any],
+) -> Response:
+    cache_key = _custom_feed_cache_key("json", self_path, params)
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        raw_bytes, _etag = cached
+        return Response(
+            content=raw_bytes,
+            media_type="application/feed+json; charset=utf-8",
+            headers={
+                "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
+                "X-Feed-Cache": "HIT",
+            },
+        )
+
+    origin = _resolve_site_origin()
+    site_title, _site_desc = await _load_site_meta(db)
+    entries = await _load_custom_feed_entries(db, origin, params)
+    filter_summary = _describe_custom_filters(params)
+    qs = _build_canonical_query_string(params)
+    self_url = f"{origin}{self_path}" + (f"?{qs}" if qs else "")
+    rss_url = f"{origin}/api/v1/feeds/custom.xml" + (f"?{qs}" if qs else "")
+    json_url = f"{origin}/api/v1/feeds/custom.json" + (f"?{qs}" if qs else "")
+
+    items: List[Dict[str, Any]] = []
+    for item in entries:
+        summary_text = _clean_text(item["description"], max_len=600)
+        entry_obj: Dict[str, Any] = {
+            "id": item["guid"],
+            "url": item["link"],
+            "title": _clean_text(item["title"], max_len=240),
+            "summary": summary_text,
+            "content_text": summary_text,
+            "date_published": _rfc3339(item["pub_dt"]),
+            "_devlog": {
+                "kind": item["kind"],
+                "item_id": item["item_id"],
+                "category": item["category"],
+                "topic_tag": item["topic_tag"],
+                "review_score": item["review_score"],
+                "series_key": item["series_key"],
+                "series_title": item["series_title"],
+                "lesson_order": item["lesson_order"],
+            },
+        }
+        if item.get("tags"):
+            entry_obj["tags"] = item["tags"]
+        items.append(entry_obj)
+
+    payload: Dict[str, Any] = {
+        "version": "https://jsonfeed.org/version/1.1",
+        "title": f"{site_title} · 定制订阅（{filter_summary}）",
+        "home_page_url": f"{origin}/digest",
+        "feed_url": self_url,
+        "description": f"高信噪比个性化技术订阅流：{filter_summary}",
+        "language": "zh-CN",
+        "authors": [{"name": "千禧", "url": f"{origin}/"}],
+        "items": items,
+        "_devlog_meta": {
+            "total_items": len(items),
+            "filter_summary": filter_summary,
+            "filters": params,
+            "rss_url": rss_url,
+            "json_url": json_url,
+            "generated_at": _rfc3339(datetime.now(timezone.utc)),
+        },
+    }
+    body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    await cache_set_bytes(cache_key, body_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
+
+    return Response(
+        content=body_bytes,
+        media_type="application/feed+json; charset=utf-8",
+        headers={
+            "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
+            "X-Feed-Cache": "MISS",
+        },
+    )
+
+
+@router.get("/feed/custom.xml")
+async def get_custom_rss_feed(
+    include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
+    include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
+    curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
+    categories: Optional[str] = Query(default=None, max_length=300, description="逗号分隔分类过滤"),
+    topic_tag: Optional[str] = Query(default=None, max_length=240, description="逗号分隔主题标签过滤"),
+    series_key: Optional[str] = Query(default=None, max_length=240, description="逗号分隔教学专栏键"),
+    min_score: Optional[int] = Query(default=None, ge=0, le=100, description="热点最低反 Slop 质量分"),
+    q: Optional[str] = Query(default=None, max_length=80, description="关键词过滤"),
+    limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """个性化高信噪比定制 RSS 2.0 订阅源（120s 参数化缓存）。"""
+    params = _build_custom_feed_params(
+        include_originals=include_originals,
+        include_hotspots=include_hotspots,
+        curriculum_only=curriculum_only,
+        categories=categories,
+        topic_tag=topic_tag,
+        series_key=series_key,
+        min_score=min_score,
+        q=q,
+        limit=limit,
+    )
+    return await _render_custom_rss_feed(db, self_path="/feed/custom.xml", params=params)
+
+
+@router.get("/api/v1/feeds/custom.xml")
+async def get_custom_rss_feed_api_alias(
+    include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
+    include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
+    curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
+    categories: Optional[str] = Query(default=None, max_length=300, description="逗号分隔分类过滤"),
+    topic_tag: Optional[str] = Query(default=None, max_length=240, description="逗号分隔主题标签过滤"),
+    series_key: Optional[str] = Query(default=None, max_length=240, description="逗号分隔教学专栏键"),
+    min_score: Optional[int] = Query(default=None, ge=0, le=100, description="热点最低反 Slop 质量分"),
+    q: Optional[str] = Query(default=None, max_length=80, description="关键词过滤"),
+    limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """个性化定制 RSS 2.0 订阅源（/api/v1 代理友好别名，120s 参数化缓存）。"""
+    params = _build_custom_feed_params(
+        include_originals=include_originals,
+        include_hotspots=include_hotspots,
+        curriculum_only=curriculum_only,
+        categories=categories,
+        topic_tag=topic_tag,
+        series_key=series_key,
+        min_score=min_score,
+        q=q,
+        limit=limit,
+    )
+    return await _render_custom_rss_feed(db, self_path="/api/v1/feeds/custom.xml", params=params)
+
+
+@router.get("/feed/custom.json")
+async def get_custom_json_feed(
+    include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
+    include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
+    curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
+    categories: Optional[str] = Query(default=None, max_length=300, description="逗号分隔分类过滤"),
+    topic_tag: Optional[str] = Query(default=None, max_length=240, description="逗号分隔主题标签过滤"),
+    series_key: Optional[str] = Query(default=None, max_length=240, description="逗号分隔教学专栏键"),
+    min_score: Optional[int] = Query(default=None, ge=0, le=100, description="热点最低反 Slop 质量分"),
+    q: Optional[str] = Query(default=None, max_length=80, description="关键词过滤"),
+    limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """个性化高信噪比定制 JSON Feed 1.1 订阅源（120s 参数化缓存）。"""
+    params = _build_custom_feed_params(
+        include_originals=include_originals,
+        include_hotspots=include_hotspots,
+        curriculum_only=curriculum_only,
+        categories=categories,
+        topic_tag=topic_tag,
+        series_key=series_key,
+        min_score=min_score,
+        q=q,
+        limit=limit,
+    )
+    return await _render_custom_json_feed(db, self_path="/feed/custom.json", params=params)
+
+
+@router.get("/api/v1/feeds/custom.json")
+async def get_custom_json_feed_api_alias(
+    include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
+    include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
+    curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
+    categories: Optional[str] = Query(default=None, max_length=300, description="逗号分隔分类过滤"),
+    topic_tag: Optional[str] = Query(default=None, max_length=240, description="逗号分隔主题标签过滤"),
+    series_key: Optional[str] = Query(default=None, max_length=240, description="逗号分隔教学专栏键"),
+    min_score: Optional[int] = Query(default=None, ge=0, le=100, description="热点最低反 Slop 质量分"),
+    q: Optional[str] = Query(default=None, max_length=80, description="关键词过滤"),
+    limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """个性化定制 JSON Feed 1.1 订阅源（/api/v1 代理友好别名，120s 参数化缓存）。"""
+    params = _build_custom_feed_params(
+        include_originals=include_originals,
+        include_hotspots=include_hotspots,
+        curriculum_only=curriculum_only,
+        categories=categories,
+        topic_tag=topic_tag,
+        series_key=series_key,
+        min_score=min_score,
+        q=q,
+        limit=limit,
+    )
+    return await _render_custom_json_feed(db, self_path="/api/v1/feeds/custom.json", params=params)
+
+
 @router.get("/sitemap.xml")
 async def get_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
     """全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）。"""
@@ -314,6 +856,9 @@ async def get_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
         ("/constellation", "daily", "0.8"),
         ("/lab", "weekly", "0.8"),
         ("/observatory", "daily", "0.7"),
+        ("/compare", "daily", "0.8"),
+        ("/deck", "daily", "0.8"),
+        ("/digest", "weekly", "0.8"),
         ("/aihot", "hourly", "0.8"),
         ("/ai-daily", "hourly", "0.7"),
         ("/ai-weekly", "daily", "0.7"),
@@ -530,6 +1075,9 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
         f"- [Neural Knowledge Constellation]({origin}/constellation): 全站神经知识星图与 5 条 AI 教学专栏 56 讲学习路径",
         f"- [Algorithm & Memory Lab]({origin}/lab): 浏览器端交互实验沙箱（Muon / GRPO / FlashAttention / KV-Cache / Pyodide）",
         f"- [AI Engineering Observatory]({origin}/observatory): Agentic-SAG2 只读超图指标、反 Slop 质量分布与开放协议遥测",
+        f"- [Tech & Paper Battle]({origin}/compare): 站内深度论文与架构双栏横评对比台",
+        f"- [Knowledge SRS Deck]({origin}/deck): 间隔重复知识闪卡与 SRS 主动回忆复习台",
+        f"- [Custom Geek Digest]({origin}/digest): 个性化高信噪比 AI 订阅流定制台（按分类/标签/专栏/质量分生成专属 RSS、JSON Feed 与 OPML 订阅包）",
         f"- [AI Intelligence Hub]({origin}/aihot): AIHOT 精选动态流、48h 热点榜、主题追踪、日报周报、模型榜与额度重置监控",
         f"- [Prompts]({origin}/prompts): 精选 AI 提示词工作台与 A/B 竞技场（变量填槽、双路流式盲测、实时 Diff 与 SDK 代码生成）",
         f"- [Forum]({origin}/forum): 技术社区讨论与问答",
@@ -539,6 +1087,8 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
         f"- [RSS 2.0 Feed]({origin}/feed.xml): 最新已发布文章与 AI 热点订阅源（别名 `{origin}/rss.xml`）",
         f"- [Atom 1.0 Feed]({origin}/atom.xml): RFC 4287 标准 Atom 订阅源",
         f"- [JSON Feed 1.1]({origin}/feed.json): 结构化 JSON Feed 1.1 订阅源",
+        f"- [Custom RSS 2.0 Feed]({origin}/feed/custom.xml): 个性化过滤 RSS 2.0（同源 API 别名 `{origin}/api/v1/feeds/custom.xml`，支持 `include_originals`、`include_hotspots`、`curriculum_only`、`series_key`、`categories`、`topic_tag`、`min_score`、`q`、`limit`，120s 参数化缓存）",
+        f"- [Custom JSON Feed 1.1]({origin}/feed/custom.json): 个性化过滤 JSON Feed 1.1（同源 API 别名 `{origin}/api/v1/feeds/custom.json`，支持同上筛选参数并返回 `_devlog` 质量分/专栏扩展元数据）",
         f"- [XML Sitemap]({origin}/sitemap.xml): 全量站点地图（含全部原创文章、热点精读、提示词、公开论坛主题与交互实验页）",
         f"- [Unified Search API]({origin}/api/v1/search?q=RAG): 全站只读 FTS5 BM25 统一检索 API",
         f"- [Knowledge Graph API]({origin}/api/v1/stats/knowledge-graph): 全站知识图谱与教学专栏拓扑 JSON",
