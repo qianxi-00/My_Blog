@@ -689,3 +689,211 @@ export function triggerTextFileDownload(
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+// ============================================================================
+// 纯前端确定性四选一智能组卷引擎（Active Quiz Arena）
+// ============================================================================
+
+export type QuizOptionLabel = 'A' | 'B' | 'C' | 'D';
+
+export const QUIZ_OPTION_LABELS: readonly QuizOptionLabel[] = ['A', 'B', 'C', 'D'] as const;
+
+export interface QuizOption {
+  label: QuizOptionLabel;
+  text: string;
+  cardId: string;
+  isCorrect: boolean;
+}
+
+export interface QuizQuestion {
+  card: FlashcardItem;
+  prompt: string;
+  correctText: string;
+  explanation: string;
+  options: QuizOption[];
+  correctIndex: number;
+}
+
+function hashSeedToUint32(seed: string | number): number {
+  const str = String(seed);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function createMulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleWithRng<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function normalizeConclusionText(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 提炼卡片的核心结论文本，作为测验选项正文（优先 key_insight，其次清洗后的 answer）。
+ */
+export function extractCardCoreConclusion(card: FlashcardItem): string {
+  const insight = (card.key_insight || '').trim().replace(/\s+/g, ' ');
+  if (insight.length >= 4) {
+    return insight.length > 140 ? `${insight.slice(0, 139)}…` : insight;
+  }
+  const raw = (card.answer || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[#>*_`]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!raw) return '';
+  return raw.length > 140 ? `${raw.slice(0, 139)}…` : raw;
+}
+
+function scoreDistractorCandidate(
+  target: FlashcardItem,
+  candidate: FlashcardItem,
+  targetTags: Set<string>,
+): number {
+  let score = 0;
+  if (candidate.deck_track && candidate.deck_track === target.deck_track) {
+    score += 100;
+  }
+  for (const tag of candidate.tags || []) {
+    if (targetTags.has(tag.trim().toLowerCase())) {
+      score += 25;
+    }
+  }
+  if (candidate.difficulty && candidate.difficulty === target.difficulty) {
+    score += 10;
+  }
+  if (candidate.source_type === target.source_type) {
+    score += 5;
+  }
+  return score;
+}
+
+/**
+ * 纯前端确定性智能组卷引擎：
+ * - 优先从同领域（deck_track）与相近标签（tags）的其余卡片核心结论中抽取高迷惑性干扰项
+ * - 相同输入 `(cards, count, seed)` 始终生成完全一致的题目顺序与 ABCD 选项排布
+ * - 支持传入可选 `distractorPool`（如按赛道筛选出题时，跨全库补足 4 个不重复选项）
+ */
+export function generateQuizRound(
+  cards: FlashcardItem[],
+  count: number = 10,
+  seed?: string | number,
+  distractorPool?: FlashcardItem[],
+): QuizQuestion[] {
+  const safeCount = Math.max(0, Math.floor(count));
+  if (safeCount === 0) return [];
+
+  const targetPool = cards.filter(
+    (card) => Boolean(card?.question?.trim()) && Boolean(extractCardCoreConclusion(card)),
+  );
+  if (targetPool.length === 0) return [];
+
+  const candidateSource = (distractorPool && distractorPool.length > 0 ? distractorPool : cards)
+    .filter((card) => Boolean(extractCardCoreConclusion(card)));
+
+  // 合并并按 id 去重，确保候选池至少包含全部出题卡
+  const poolMap = new Map<string, { card: FlashcardItem; conclusion: string; norm: string }>();
+  for (const card of [...candidateSource, ...targetPool]) {
+    if (!poolMap.has(card.id)) {
+      const conclusion = extractCardCoreConclusion(card);
+      if (conclusion) {
+        poolMap.set(card.id, { card, conclusion, norm: normalizeConclusionText(conclusion) });
+      }
+    }
+  }
+
+  const allEntries = Array.from(poolMap.values());
+  const distinctConclusionCount = new Set(allEntries.map((e) => e.norm)).size;
+  if (distinctConclusionCount < 2) return [];
+
+  const effectiveSeed =
+    seed !== undefined
+      ? hashSeedToUint32(seed)
+      : hashSeedToUint32(`${safeCount}|${targetPool.map((c) => c.id).join(',')}`);
+  const rng = createMulberry32(effectiveSeed);
+
+  const selectedTargets = shuffleWithRng(targetPool, rng).slice(
+    0,
+    Math.min(safeCount, targetPool.length),
+  );
+
+  const questions: QuizQuestion[] = [];
+  for (const target of selectedTargets) {
+    const targetEntry = poolMap.get(target.id);
+    if (!targetEntry) continue;
+
+    const targetTags = new Set(
+      (target.tags || []).map((t) => t.trim().toLowerCase()).filter(Boolean),
+    );
+
+    const rankedCandidates = allEntries
+      .filter((entry) => entry.card.id !== target.id && entry.norm !== targetEntry.norm)
+      .map((entry) => ({
+        entry,
+        score: scoreDistractorCandidate(target, entry.card, targetTags) + rng(),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    const chosenDistractors: typeof allEntries = [];
+    const usedNorms = new Set<string>([targetEntry.norm]);
+    for (const item of rankedCandidates) {
+      if (usedNorms.has(item.entry.norm)) continue;
+      usedNorms.add(item.entry.norm);
+      chosenDistractors.push(item.entry);
+      if (chosenDistractors.length === 3) break;
+    }
+
+    if (chosenDistractors.length === 0) continue;
+
+    const rawOptions = shuffleWithRng(
+      [
+        { text: targetEntry.conclusion, cardId: target.id, isCorrect: true },
+        ...chosenDistractors.map((d) => ({
+          text: d.conclusion,
+          cardId: d.card.id,
+          isCorrect: false,
+        })),
+      ],
+      rng,
+    );
+
+    const options: QuizOption[] = rawOptions.map((opt, idx) => ({
+      ...opt,
+      label: QUIZ_OPTION_LABELS[idx],
+    }));
+    const correctIndex = options.findIndex((o) => o.isCorrect);
+
+    questions.push({
+      card: target,
+      prompt: target.question,
+      correctText: targetEntry.conclusion,
+      explanation: target.answer,
+      options,
+      correctIndex,
+    });
+  }
+
+  return questions;
+}

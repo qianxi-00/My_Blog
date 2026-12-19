@@ -12,6 +12,7 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Target,
   X,
 } from 'lucide-react';
 import {
@@ -29,6 +30,16 @@ import { copyToClipboard } from '../utils/helpers';
 import { useToast } from '../components/Toast';
 
 const DEFAULT_SITE_TITLE = '千禧的个人博客 — AI 与大模型实战笔记';
+
+const CLUSTER_TO_DECK_FILTER: Record<GlossaryClusterId | 'all', string> = {
+  all: 'all',
+  optimizers: 'foundations',
+  'rl-post-training': 'rl-combo',
+  'attention-inference': 'llm-arch-inference',
+  'retrieval-agents': 'agent-engineering',
+  'embodied-world-models': 'embodied-zero-to-vla',
+  'systems-infra': 'all',
+};
 
 const DIFFICULTY_META: Record<GlossaryDifficulty, { label: string; cls: string }> = {
   foundation: {
@@ -431,6 +442,13 @@ const TechGlossary: React.FC = () => {
 
   const hasActiveFilter = query.trim().length > 0 || activeCluster !== 'all' || activeLetter !== 'all';
 
+  const quizDeckHref = useMemo(() => {
+    const mappedFilter = CLUSTER_TO_DECK_FILTER[activeCluster] || 'all';
+    return mappedFilter === 'all'
+      ? '/deck?mode=quiz'
+      : `/deck?mode=quiz&filter=${encodeURIComponent(mappedFilter)}`;
+  }, [activeCluster]);
+
   return (
     <div className="min-h-screen overflow-x-clip pb-24">
       <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-6 sm:pt-8 space-y-6">
@@ -456,6 +474,14 @@ const TechGlossary: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link
+                to={quizDeckHref}
+                data-testid="glossary-quiz-link"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition-colors no-underline hover:no-underline"
+              >
+                <Target className="w-3.5 h-3.5" />
+                🎯 随机抽考本领域核心概念
+              </Link>
               <Link
                 to="/lab"
                 className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 dark:bg-primary-600 hover:bg-slate-800 dark:hover:bg-primary-500 text-white px-3.5 py-2 text-xs font-semibold transition-colors no-underline hover:no-underline"
