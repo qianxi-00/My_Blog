@@ -55,6 +55,11 @@ import {
   readRoadmapExtraKeys,
   toggleRoadmapNodeCompleted,
 } from '../utils/studyCalendar';
+import {
+  READING_POS_STORAGE_KEY,
+  readAllReadingPositions,
+  type ReadingPositionEntry,
+} from '../utils/readingPosition';
 
 // ============================================================================
 // 类型契约（与 GET /api/v1/collections/bookshelf 精确对齐）
@@ -154,6 +159,13 @@ export interface MonographProgressSummary {
   completed: number;
   total: number;
   percent: number;
+}
+
+export interface MonographResumeTarget {
+  chapter: MonographChapter;
+  reason: 'in-progress' | 'next-unread' | 'review';
+  scrollPercent?: number;
+  label: string;
 }
 
 export interface MonographOfflineCacheProgress {
@@ -266,6 +278,93 @@ export function getNextUnreadChapter(
   if (chapters.length === 0) return null;
   const firstUnread = chapters.find((ch) => !isChapterCompleted(ch, curriculumKeys, extraKeys));
   return firstUnread ?? chapters[0];
+}
+
+/**
+ * 容错读取本地阅读进度历史（devlog:reading-pos:v1），损坏 JSON 或隐私模式静默返回空数组。
+ */
+export function safeReadReadingPositions(): ReadingPositionEntry[] {
+  try {
+    return readAllReadingPositions();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 智能定位专著下一讲续读目标：
+ * 1. 优先返回「尚未打卡完成」且在本地阅读历史中最近在读（10%~92%）的章节；
+ * 2. 否则返回本册第一篇尚未研读的章节；
+ * 3. 全册已通关时返回第 1 章用于系统重温。
+ */
+export function resolveSmartResumeTarget(
+  monograph: Pick<MonographVolume, 'kind' | 'chapters'>,
+  curriculumKeys: ReadonlySet<string>,
+  extraKeys: ReadonlySet<string>,
+  readingPositions: ReadonlyArray<ReadingPositionEntry> = [],
+): MonographResumeTarget | null {
+  const chapters = monograph.chapters || [];
+  if (chapters.length === 0) return null;
+
+  const posMap = new Map<string, ReadingPositionEntry>();
+  for (const entry of readingPositions) {
+    if (entry && typeof entry.key === 'string' && entry.key) {
+      posMap.set(entry.key, entry);
+    }
+  }
+
+  let bestInProgress: { chapter: MonographChapter; entry: ReadingPositionEntry } | null = null;
+  let firstUnread: MonographChapter | null = null;
+  let completedCount = 0;
+
+  for (const ch of chapters) {
+    if (isChapterCompleted(ch, curriculumKeys, extraKeys)) {
+      completedCount += 1;
+      continue;
+    }
+    if (!firstUnread) {
+      firstUnread = ch;
+    }
+    const candidateKey = `${ch.kind}:${ch.entity_id}`;
+    const entry = posMap.get(ch.chapter_id) ?? posMap.get(candidateKey);
+    if (
+      entry &&
+      (!bestInProgress || (entry.updatedAt || 0) > (bestInProgress.entry.updatedAt || 0))
+    ) {
+      bestInProgress = { chapter: ch, entry };
+    }
+  }
+
+  const formatChapterTag = (ch: MonographChapter) =>
+    monograph.kind === 'curriculum'
+      ? `第 ${ch.lesson_index} 讲`
+      : `第 ${ch.chapter_number} 章`;
+
+  if (bestInProgress) {
+    return {
+      chapter: bestInProgress.chapter,
+      reason: 'in-progress',
+      scrollPercent: bestInProgress.entry.percent,
+      label: `继续研读${formatChapterTag(bestInProgress.chapter)} (${bestInProgress.entry.percent}%)`,
+    };
+  }
+
+  if (firstUnread) {
+    return {
+      chapter: firstUnread,
+      reason: 'next-unread',
+      label:
+        completedCount > 0
+          ? `继续研读下一讲 · ${formatChapterTag(firstUnread)}`
+          : `开始研读 · ${formatChapterTag(firstUnread)}`,
+    };
+  }
+
+  return {
+    chapter: chapters[0],
+    reason: 'review',
+    label: `已通关 · 重温${formatChapterTag(chapters[0])}`,
+  };
 }
 
 export function toggleChapterProgress(
@@ -606,6 +705,661 @@ export function triggerMarkdownFileDownload(filename: string, content: string): 
     return false;
   }
   const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return true;
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
+}
+
+// ============================================================================
+// Wave 15: 单文件自包含离线学术电子书 (.html) 编译器（严格 HTML 实体转义 + @media print）
+// ============================================================================
+
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+  '`': '&#96;',
+};
+
+const HTML_ESCAPE_RE = /[&<>"'`]/g;
+
+/**
+ * 严格单趟 HTML 实体转义：杜绝标题、摘要、标签、思考题中的任何 HTML/XSS 注入。
+ */
+export function escapeHtml(raw: unknown): string {
+  return String(raw ?? '').replace(HTML_ESCAPE_RE, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+}
+
+/**
+ * 安全链接协议白名单消毒：仅放行 http://、https:// 或站内相对路径 /...，拦截 javascript:/data:/vbscript:。
+ */
+export function sanitizeEbookHref(url: string, siteOrigin: string): string {
+  const raw = String(url ?? '').trim();
+  if (!raw) return '#';
+  if (/^https?:\/\//i.test(raw)) {
+    return raw;
+  }
+  if (raw.startsWith('/') && !raw.startsWith('//')) {
+    const cleanOrigin = siteOrigin.replace(/\/+$/, '');
+    return `${cleanOrigin}${raw}`;
+  }
+  return '#';
+}
+
+/**
+ * 生成安全的《离线学术电子书 (.html)》下载文件名。
+ */
+export function buildMonographEbookFilename(
+  monograph: Pick<MonographVolume, 'volume_code' | 'title'>,
+): string {
+  const code = String(monograph.volume_code || 'MONOGRAPH')
+    .replace(/[^a-zA-Z0-9]+/g, '')
+    .toUpperCase();
+  const safeTitle = String(monograph.title || '技术专著')
+    .replace(/[\\/:*?"<>|\r\n]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48);
+  return `${code || 'DEVLOG'}-${safeTitle || 'monograph'}-离线学术电子书.html`;
+}
+
+export type CompileEbookOptions = BuildSyllabusMarkdownOptions;
+
+/**
+ * 编译单文件自包含、零外部脚本、支持 @media print PDF 打印排版的离线学术电子书 (.html)。
+ * 安全铁律：所有动态文本 100% 经过 escapeHtml，所有外链 100% 经过 sanitizeEbookHref + escapeHtml，
+ * 且输出文档包含 0 个 <script> 标签与 0 个内联事件处理器。
+ */
+export function compileMonographOfflineEbookHtml(
+  syllabus: MonographSyllabusResponse,
+  options: CompileEbookOptions = {},
+): string {
+  const { monograph, syllabus_stats: stats, chapters } = syllabus;
+  const origin =
+    options.siteOrigin ||
+    (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'https://blog.qianxi7988.me');
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const exportedAt = (options.exportedAt || new Date().toISOString()).slice(0, 19).replace('T', ' ');
+  const currSet = options.curriculumKeys ?? new Set<string>();
+  const extraSet = options.extraKeys ?? new Set<string>();
+  const checkedQs = options.checkedQuestionIds ?? new Set<string>();
+
+  const palette = ACCENT_PALETTES[monograph.accent] || ACCENT_PALETTES.violet;
+
+  let completedCount = 0;
+  for (const ch of chapters) {
+    if (isChapterCompleted(ch, currSet, extraSet)) {
+      completedCount += 1;
+    }
+  }
+  const progressPct = chapters.length > 0 ? Math.min(100, Math.round((completedCount / chapters.length) * 100)) : 0;
+  const bookHref = sanitizeEbookHref(`/collections?book=${encodeURIComponent(monograph.id)}`, cleanOrigin);
+
+  const safeTitle = escapeHtml(monograph.title);
+  const safeEnglishTitle = escapeHtml(monograph.english_title);
+  const safeSubtitle = escapeHtml(monograph.subtitle);
+  const safeDescription = escapeHtml(monograph.description);
+  const safeVolumeCode = escapeHtml(monograph.volume_code);
+  const safeEditionCode = escapeHtml(monograph.edition_code);
+  const safeDiscipline = escapeHtml(monograph.discipline);
+  const safeDifficulty = escapeHtml(monograph.difficulty);
+  const safeWordsLabel = escapeHtml(stats.total_words_label);
+  const safeExportedAt = escapeHtml(exportedAt);
+  const safeBookHref = escapeHtml(bookHref);
+
+  const topTagsHtml =
+    stats.top_tags.length > 0
+      ? `<div class="tag-row">${stats.top_tags
+          .map((t) => `<span class="chip">#${escapeHtml(t)}</span>`)
+          .join('')}</div>`
+      : '';
+
+  const tocItemsHtml =
+    chapters.length === 0
+      ? `<p class="empty-note">本册专著尚无已发布章节，内容持续排产中。</p>`
+      : `<ol class="toc-list">${chapters
+          .map((ch, idx) => {
+            const done = isChapterCompleted(ch, currSet, extraSet);
+            const anchorId = `chapter-${idx + 1}`;
+            const code =
+              monograph.kind === 'curriculum'
+                ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+                : `CH. ${String(ch.chapter_number).padStart(2, '0')}`;
+            const scoreBadge =
+              typeof ch.review_score === 'number' && Number.isFinite(ch.review_score)
+                ? ` · 审稿 ${escapeHtml(ch.review_score)} 分`
+                : '';
+            return `<li class="toc-item ${done ? 'is-done' : ''}">
+  <a class="toc-link" href="#${anchorId}">
+    <span class="toc-status" aria-label="${done ? '已研读' : '未研读'}">${done ? '✓' : '○'}</span>
+    <span class="toc-code">${escapeHtml(code)}</span>
+    <span class="toc-title">${escapeHtml(ch.title)}</span>
+    <span class="toc-meta">${escapeHtml(ch.word_count_label)} · 约 ${escapeHtml(ch.read_time_minutes)} 分钟${scoreBadge}</span>
+  </a>
+</li>`;
+          })
+          .join('\n')}</ol>`;
+
+  const chaptersHtml =
+    chapters.length === 0
+      ? ''
+      : chapters
+          .map((ch, idx) => {
+            const done = isChapterCompleted(ch, currSet, extraSet);
+            const anchorId = `chapter-${idx + 1}`;
+            const code =
+              monograph.kind === 'curriculum'
+                ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+                : `CH. ${String(ch.chapter_number).padStart(2, '0')}`;
+            const sourceLabel =
+              ch.intro_source === 'ai_intro'
+                ? '站长采纳导读'
+                : ch.intro_source === 'key_points'
+                  ? '专栏核心要点'
+                  : '章节提要';
+            const permalink = escapeHtml(sanitizeEbookHref(ch.url, cleanOrigin));
+            const tagsHtml =
+              ch.tags.length > 0
+                ? `<div class="chapter-tags">${ch.tags
+                    .map((t) => `<span class="chip">#${escapeHtml(t)}</span>`)
+                    .join('')}</div>`
+                : '';
+            const goalHtml = ch.learning_goal
+              ? `<div class="goal-box"><strong>学习目标：</strong>${escapeHtml(ch.learning_goal)}</div>`
+              : '';
+            const extraInsights =
+              ch.key_insights.length > 1 ||
+              (ch.key_insights.length === 1 && ch.key_insights[0] !== ch.executive_summary)
+                ? ch.key_insights
+                : [];
+            const insightsListHtml =
+              extraInsights.length > 0
+                ? `<ul class="insight-list">${extraInsights
+                    .map((pt) => `<li>${escapeHtml(pt)}</li>`)
+                    .join('')}</ul>`
+                : '';
+            const feynmanHtml =
+              ch.feynman_questions.length > 0
+                ? `<div class="feynman-box">
+  <div class="box-title">费曼自测思考题（合上原文能否讲清？）</div>
+  <ol class="feynman-list">${ch.feynman_questions
+    .map((q, qIdx) => {
+      const qKey = `${ch.chapter_id}::q${qIdx}`;
+      const checked = checkedQs.has(qKey);
+      return `<li class="${checked ? 'q-checked' : ''}"><span class="q-mark">${checked ? '[✓]' : '[ ]'}</span> ${escapeHtml(q)}</li>`;
+    })
+    .join('')}</ol>
+</div>`
+                : '';
+
+            return `<article class="chapter-card" id="${anchorId}">
+  <header class="chapter-header">
+    <div class="chapter-meta-row">
+      <span class="chapter-badge">${escapeHtml(code)}</span>
+      <span class="meta-pill">${escapeHtml(sourceLabel)}</span>
+      <span class="meta-pill">${escapeHtml(ch.word_count_label)} · 约 ${escapeHtml(ch.read_time_minutes)} 分钟</span>
+      ${typeof ch.review_score === 'number' && Number.isFinite(ch.review_score) ? `<span class="meta-pill meta-score">审稿 ${escapeHtml(ch.review_score)} 分</span>` : ''}
+      <span class="meta-pill ${done ? 'meta-done' : ''}">${done ? '✓ 已研读' : '○ 待研读'}</span>
+    </div>
+    <h2 class="chapter-title">${escapeHtml(ch.title)}</h2>
+    ${tagsHtml}
+  </header>
+  ${goalHtml}
+  <section class="summary-box">
+    <div class="box-title">30s 核心导读与结论</div>
+    <p class="exec-summary">${escapeHtml(ch.executive_summary)}</p>
+    ${insightsListHtml}
+  </section>
+  ${feynmanHtml}
+  <footer class="chapter-footer">
+    <a class="permalink" href="${permalink}" target="_blank" rel="noopener noreferrer">在线阅读完整原文：${permalink}</a>
+  </footer>
+</article>`;
+          })
+          .join('\n');
+
+  let appendixCounter = 0;
+  const appendixItems: string[] = [];
+  for (const ch of chapters) {
+    const code =
+      monograph.kind === 'curriculum'
+        ? `L${String(ch.lesson_index).padStart(2, '0')}`
+        : `CH${String(ch.chapter_number).padStart(2, '0')}`;
+    ch.feynman_questions.forEach((q, qIdx) => {
+      appendixCounter += 1;
+      const qKey = `${ch.chapter_id}::q${qIdx}`;
+      const checked = checkedQs.has(qKey);
+      appendixItems.push(
+        `<li class="${checked ? 'q-checked' : ''}"><span class="q-mark">${checked ? '[✓]' : '[ ]'}</span> <strong>${escapeHtml(code)}-Q${appendixCounter}</strong>：${escapeHtml(q)}</li>`,
+      );
+    });
+  }
+
+  const appendixHtml =
+    appendixItems.length > 0
+      ? `<section class="appendix-section" id="feynman-appendix">
+  <h2 class="section-heading">附录 · 全书费曼终极自检清单（共 ${appendixItems.length} 题）</h2>
+  <p class="appendix-intro">合上原文与推导，逐题用自己的话讲通机制、成立前提与工程失效边界；全部勾通即完成本册专著内化。</p>
+  <ol class="appendix-list">${appendixItems.join('\n')}</ol>
+</section>`
+      : '';
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="generator" content="DevLog Press Offline Academic Ebook Compiler" />
+  <title>《${safeTitle}》· 离线学术电子书 | DevLog Press</title>
+  <style>
+    :root {
+      --accent: ${palette.band};
+      --accent-deep: ${palette.deep};
+      --accent-soft: ${palette.soft};
+      --paper: #fcfbf9;
+      --surface: #ffffff;
+      --ink: #111827;
+      --ink-muted: #4b5563;
+      --border: #e5e7eb;
+      --code-bg: #f3f4f6;
+      --goal-bg: #f0f9ff;
+      --goal-border: #bae6fd;
+      --summary-bg: #fffbeb;
+      --summary-border: #fde68a;
+      --feynman-bg: #f5f3ff;
+      --feynman-border: #ddd6fe;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #0b1120;
+        --surface: #111827;
+        --ink: #f3f4f6;
+        --ink-muted: #9ca3af;
+        --border: #1f2937;
+        --code-bg: #1e293b;
+        --goal-bg: #082f49;
+        --goal-border: #0369a1;
+        --summary-bg: #271b08;
+        --summary-border: #78350f;
+        --feynman-bg: #1e1538;
+        --feynman-border: #4c1d95;
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      padding: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Noto Serif SC", "Source Han Serif SC", Georgia, "PingFang SC", "Microsoft YaHei", serif;
+      line-height: 1.75;
+      -webkit-font-smoothing: antialiased;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 24px;
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      font-size: 13px;
+      border-bottom: 2px solid var(--accent);
+    }
+    .topbar-links { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+    .topbar a { color: #e2e8f0; text-decoration: none; font-weight: 600; }
+    .topbar a:hover { color: #ffffff; text-decoration: underline; }
+    .print-hint {
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+    .book-shell {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 32px 24px 72px;
+    }
+    .cover-page {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left: 12px solid var(--accent);
+      border-radius: 16px;
+      padding: 40px 36px;
+      margin-bottom: 36px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+    }
+    .cover-kicker {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 12px;
+    }
+    .cover-title {
+      margin: 0 0 8px;
+      font-size: 32px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+    }
+    .cover-en {
+      margin: 0 0 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: var(--ink-muted);
+    }
+    .cover-subtitle {
+      margin: 0 0 16px;
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .cover-desc {
+      margin: 0 0 24px;
+      font-size: 14px;
+      color: var(--ink-muted);
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 20px;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    .stat-cell {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--paper);
+    }
+    .stat-label { font-size: 11px; color: var(--ink-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+    .stat-val { font-size: 16px; font-weight: 700; margin-top: 2px; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+      margin: 8px 0 16px;
+    }
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+      width: ${progressPct}%;
+    }
+    .tag-row, .chapter-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+    .chip {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+    .section-heading {
+      font-size: 20px;
+      margin: 0 0 16px;
+      padding-bottom: 8px;
+      border-bottom: 2px solid var(--accent);
+      letter-spacing: -0.01em;
+    }
+    .toc-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-bottom: 36px;
+    }
+    .toc-list { list-style: none; margin: 0; padding: 0; }
+    .toc-item { border-bottom: 1px dashed var(--border); }
+    .toc-item:last-child { border-bottom: none; }
+    .toc-link {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px;
+      padding: 10px 4px;
+      color: var(--ink);
+      text-decoration: none;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    .toc-link:hover .toc-title { color: var(--accent); text-decoration: underline; }
+    .toc-status { font-family: ui-monospace, monospace; font-weight: 700; color: var(--accent); }
+    .toc-code { font-family: ui-monospace, monospace; font-size: 12px; font-weight: 700; color: var(--ink-muted); min-width: 64px; }
+    .toc-title { flex: 1; font-size: 14px; font-weight: 600; }
+    .toc-meta { font-family: ui-monospace, monospace; font-size: 11px; color: var(--ink-muted); }
+    .chapter-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-bottom: 24px;
+    }
+    .chapter-meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      margin-bottom: 8px;
+    }
+    .chapter-badge {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #ffffff;
+      font-weight: 700;
+    }
+    .meta-pill {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--code-bg);
+      color: var(--ink-muted);
+    }
+    .meta-score { color: #b45309; font-weight: 600; }
+    .meta-done { color: #059669; font-weight: 600; }
+    .chapter-title { margin: 4px 0 8px; font-size: 21px; line-height: 1.35; }
+    .goal-box, .summary-box, .feynman-box {
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-top: 14px;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+    }
+    .goal-box { background: var(--goal-bg); border: 1px solid var(--goal-border); }
+    .summary-box { background: var(--summary-bg); border: 1px solid var(--summary-border); }
+    .feynman-box { background: var(--feynman-bg); border: 1px solid var(--feynman-border); }
+    .box-title {
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      margin-bottom: 8px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .exec-summary { margin: 0 0 8px; }
+    .insight-list, .feynman-list, .appendix-list { margin: 6px 0 0; padding-left: 20px; }
+    .insight-list li, .feynman-list li, .appendix-list li { margin-bottom: 6px; }
+    .q-mark { font-family: ui-monospace, monospace; font-weight: 700; margin-right: 4px; }
+    .q-checked { opacity: 0.72; }
+    .chapter-footer {
+      margin-top: 16px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      word-break: break-all;
+    }
+    .permalink { color: var(--accent); text-decoration: none; }
+    .permalink:hover { text-decoration: underline; }
+    .appendix-section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px 30px;
+      margin-top: 32px;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      font-size: 14px;
+    }
+    .appendix-intro { color: var(--ink-muted); margin-top: 0; }
+    .colophon {
+      margin-top: 40px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      text-align: center;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+    .colophon a { color: var(--accent); }
+    @media (max-width: 640px) {
+      .cover-page, .toc-section, .chapter-card, .appendix-section { padding: 20px 18px; }
+      .cover-title { font-size: 24px; }
+      .stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media print {
+      @page { size: A4; margin: 18mm 16mm; }
+      :root {
+        --paper: #ffffff;
+        --surface: #ffffff;
+        --ink: #0f172a;
+        --ink-muted: #475569;
+        --border: #cbd5e1;
+        --code-bg: #f8fafc;
+        --goal-bg: #f0f9ff;
+        --summary-bg: #fffbeb;
+        --feynman-bg: #f5f3ff;
+      }
+      body {
+        background: #ffffff !important;
+        color: #0f172a !important;
+        font-size: 10.5pt;
+        print-color-adjust: exact;
+        -webkit-print-color-adjust: exact;
+      }
+      .no-print { display: none !important; }
+      .book-shell { max-width: 100%; padding: 0; }
+      .cover-page {
+        box-shadow: none;
+        page-break-after: always;
+        break-after: page;
+      }
+      .toc-section {
+        page-break-after: always;
+        break-after: page;
+      }
+      .chapter-card, .goal-box, .summary-box, .feynman-box {
+        break-inside: avoid;
+        page-break-inside: avoid;
+      }
+      a { color: #0f172a; text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+  <nav class="topbar no-print" aria-label="电子书阅读导航">
+    <div class="topbar-links">
+      <strong>DevLog Press · ${safeVolumeCode}</strong>
+      <a href="#cover">封面</a>
+      <a href="#toc">全书目录 (${stats.chapter_count})</a>
+      ${appendixItems.length > 0 ? '<a href="#feynman-appendix">费曼自检清单</a>' : ''}
+      <a href="${safeBookHref}" target="_blank" rel="noopener noreferrer">在线书架 ↗</a>
+    </div>
+    <span class="print-hint">提示：按 Ctrl / Cmd + P 可直接导出 A4 印刷级 PDF</span>
+  </nav>
+
+  <main class="book-shell">
+    <section class="cover-page" id="cover">
+      <div class="cover-kicker">${safeVolumeCode} · ${safeEditionCode} · ${safeDiscipline}</div>
+      <h1 class="cover-title">《${safeTitle}》</h1>
+      ${safeEnglishTitle ? `<p class="cover-en">${safeEnglishTitle}</p>` : ''}
+      <p class="cover-subtitle">${safeSubtitle}</p>
+      ${safeDescription ? `<p class="cover-desc">${safeDescription}</p>` : ''}
+
+      <div class="stats-grid">
+        <div class="stat-cell">
+          <div class="stat-label">章节体量</div>
+          <div class="stat-val">${stats.chapter_count} 章</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-label">收录总字数</div>
+          <div class="stat-val">${safeWordsLabel}</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-label">预计学时</div>
+          <div class="stat-val">${escapeHtml(stats.total_estimated_hours)} h</div>
+        </div>
+        <div class="stat-cell">
+          <div class="stat-label">研读进度</div>
+          <div class="stat-val">${completedCount}/${chapters.length} (${progressPct}%)</div>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-label="当前研读进度 ${progressPct}%">
+        <div class="progress-fill"></div>
+      </div>
+      <div class="chapter-meta-row">
+        <span class="meta-pill">难度：${safeDifficulty}</span>
+        <span class="meta-pill">${stats.total_insights} 条 30s 核心洞见</span>
+        <span class="meta-pill">${stats.total_feynman_questions} 道费曼自测思考题</span>
+      </div>
+      ${topTagsHtml}
+    </section>
+
+    <section class="toc-section" id="toc">
+      <h2 class="section-heading">全书章节知识递进目录</h2>
+      ${tocItemsHtml}
+    </section>
+
+    <section class="chapters-section" id="chapters">
+      ${chaptersHtml}
+    </section>
+
+    ${appendixHtml}
+
+    <footer class="colophon">
+      Compiled offline by DevLog Press · <a href="${safeBookHref}" target="_blank" rel="noopener noreferrer">${safeBookHref}</a> · ${safeExportedAt}
+    </footer>
+  </main>
+</body>
+</html>
+`;
+}
+
+export function triggerHtmlFileDownload(filename: string, htmlContent: string): boolean {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return false;
+  }
+  const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
   const objectUrl = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement('a');
@@ -978,6 +1732,61 @@ const MonographCoverSvg: React.FC<MonographCoverSvgProps> = ({ monograph, compac
   );
 };
 
+interface MonographProgressRingProps {
+  percent: number;
+  bandColor: string;
+  label: string;
+}
+
+const MonographProgressRing: React.FC<MonographProgressRingProps> = ({
+  percent,
+  bandColor,
+  label,
+}) => {
+  const safePct = Math.max(0, Math.min(100, Math.round(percent || 0)));
+  const radius = 15;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - safePct / 100);
+
+  return (
+    <div
+      className="relative w-10 h-10 shrink-0 flex items-center justify-center"
+      role="progressbar"
+      aria-valuenow={safePct}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label}
+    >
+      <svg viewBox="0 0 38 38" className="w-10 h-10 -rotate-90" aria-hidden="true">
+        <circle
+          cx="19"
+          cy="19"
+          r={radius}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3.2"
+          className="text-slate-200 dark:text-slate-800"
+        />
+        <circle
+          cx="19"
+          cy="19"
+          r={radius}
+          fill="none"
+          stroke={bandColor}
+          strokeWidth="3.2"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          className="transition-all duration-300"
+        />
+      </svg>
+      <span className="absolute text-[9.5px] font-mono font-bold text-slate-800 dark:text-slate-100">
+        {safePct}%
+      </span>
+    </div>
+  );
+};
+
 // ============================================================================
 // 主页面组件：SeriesCollections（严格保证所有 Hook 位于任何早返回之前）
 // ============================================================================
@@ -1002,13 +1811,16 @@ const SeriesCollections: React.FC = () => {
 
   const [curriculumKeys, setCurriculumKeys] = useState<string[]>(() => readCompletedLessonKeys());
   const [extraKeys, setExtraKeys] = useState<string[]>(() => readRoadmapExtraKeys());
+  const [readingPositions, setReadingPositions] = useState<ReadingPositionEntry[]>(() =>
+    safeReadReadingPositions(),
+  );
   const [vaultItems, setVaultItems] = useState<OfflineVaultItemMeta[]>(() => readVaultIndex());
 
   const [cachingProgress, setCachingProgress] = useState<MonographOfflineCacheProgress | null>(null);
   const [singleCachingKey, setSingleCachingKey] = useState<string | null>(null);
   const cacheAbortRef = useRef<AbortController | null>(null);
 
-  // Wave 11: 全书精华教学大纲（Executive Syllabus）与一键导出状态（全部声明在早返回之前）
+  // Wave 11 & Wave 15: 全书精华教学大纲、Markdown 讲义导出与离线学术电子书 (.html) 编译状态（全部声明在早返回之前）
   const [drawerView, setDrawerView] = useState<DrawerViewMode>(() =>
     searchParams.get('view') === 'syllabus' ? 'syllabus' : 'toc',
   );
@@ -1016,6 +1828,7 @@ const SeriesCollections: React.FC = () => {
   const [syllabusLoadingId, setSyllabusLoadingId] = useState<string | null>(null);
   const [syllabusError, setSyllabusError] = useState<string | null>(null);
   const [exportingBookId, setExportingBookId] = useState<string | null>(null);
+  const [compilingEbookBookId, setCompilingEbookBookId] = useState<string | null>(null);
   const [syllabusUnreadOnly, setSyllabusUnreadOnly] = useState<boolean>(false);
   const [checkedFeynmanIds, setCheckedFeynmanIds] = useState<Record<string, boolean>>({});
   const syllabusCacheRef = useRef<Record<string, MonographSyllabusResponse>>({});
@@ -1038,17 +1851,25 @@ const SeriesCollections: React.FC = () => {
     void loadBookshelf();
   }, [loadBookshelf]);
 
-  // 双向实时同步 learningProgress / studyCalendar / offlineVault 事件
+  // 双向实时同步 learningProgress / studyCalendar / readingPosition / offlineVault 事件
   useEffect(() => {
     const onLearningChange = () => setCurriculumKeys(readCompletedLessonKeys());
     const onRoadmapChange = () => setExtraKeys(readRoadmapExtraKeys());
     const onVaultChange = () => setVaultItems(readVaultIndex());
+    const onReadingPosSync = (e?: StorageEvent) => {
+      if (!e || e.key === null || e.key === READING_POS_STORAGE_KEY) {
+        setReadingPositions(safeReadReadingPositions());
+      }
+    };
+    const onFocus = () => setReadingPositions(safeReadReadingPositions());
     window.addEventListener(LEARNING_PROGRESS_EVENT, onLearningChange);
     window.addEventListener(ROADMAP_PROGRESS_EVENT, onRoadmapChange);
     window.addEventListener(OFFLINE_VAULT_CHANGED_EVENT, onVaultChange);
     window.addEventListener('storage', onLearningChange);
     window.addEventListener('storage', onRoadmapChange);
     window.addEventListener('storage', onVaultChange);
+    window.addEventListener('storage', onReadingPosSync);
+    window.addEventListener('focus', onFocus);
     return () => {
       window.removeEventListener(LEARNING_PROGRESS_EVENT, onLearningChange);
       window.removeEventListener(ROADMAP_PROGRESS_EVENT, onRoadmapChange);
@@ -1056,6 +1877,8 @@ const SeriesCollections: React.FC = () => {
       window.removeEventListener('storage', onLearningChange);
       window.removeEventListener('storage', onRoadmapChange);
       window.removeEventListener('storage', onVaultChange);
+      window.removeEventListener('storage', onReadingPosSync);
+      window.removeEventListener('focus', onFocus);
     };
   }, []);
 
@@ -1287,6 +2110,35 @@ const SeriesCollections: React.FC = () => {
     [exportingBookId, fetchMonographSyllabus, curriculumSet, extraSet, checkedFeynmanSet, showToast],
   );
 
+  const handleCompileOfflineEbook = useCallback(
+    async (book: MonographVolume) => {
+      if (compilingEbookBookId) return;
+      setCompilingEbookBookId(book.id);
+      try {
+        const syllabus = await fetchMonographSyllabus(book.id);
+        if (!syllabus) {
+          showToast('获取全书大纲失败，无法编译离线学术电子书', 'error');
+          return;
+        }
+        const html = compileMonographOfflineEbookHtml(syllabus, {
+          curriculumKeys: curriculumSet,
+          extraKeys: extraSet,
+          checkedQuestionIds: checkedFeynmanSet,
+        });
+        const filename = buildMonographEbookFilename(book);
+        const ok = triggerHtmlFileDownload(filename, html);
+        if (ok) {
+          showToast(`已编译《${book.title}》离线学术电子书（${filename}），支持离线阅读与 PDF 打印`, 'success');
+        } else {
+          showToast('当前环境不支持自动下载离线电子书', 'info');
+        }
+      } finally {
+        setCompilingEbookBookId(null);
+      }
+    },
+    [compilingEbookBookId, fetchMonographSyllabus, curriculumSet, extraSet, checkedFeynmanSet, showToast],
+  );
+
   const handleCopySyllabusMarkdown = useCallback(
     async (book: MonographVolume) => {
       const syllabus = await fetchMonographSyllabus(book.id);
@@ -1473,9 +2325,10 @@ const SeriesCollections: React.FC = () => {
   const activeBookProgress = activeBook
     ? computeMonographProgress(activeBook, curriculumSet, extraSet)
     : null;
-  const activeNextChapter = activeBook
-    ? getNextUnreadChapter(activeBook, curriculumSet, extraSet)
+  const activeResumeTarget = activeBook
+    ? resolveSmartResumeTarget(activeBook, curriculumSet, extraSet, readingPositions)
     : null;
+  const activeNextChapter = activeResumeTarget?.chapter ?? null;
   const activeBookCachedCount = activeBook
     ? activeBook.chapters.filter((ch) => vaultKeySet.has(makeVaultKey(ch.kind, ch.entity_id))).length
     : 0;
@@ -1675,10 +2528,17 @@ const SeriesCollections: React.FC = () => {
             {filteredMonographs.map((book) => {
               const palette = ACCENT_PALETTES[book.accent] || ACCENT_PALETTES.violet;
               const prog = computeMonographProgress(book, curriculumSet, extraSet);
+              const resumeTarget = resolveSmartResumeTarget(
+                book,
+                curriculumSet,
+                extraSet,
+                readingPositions,
+              );
               const cachedCount = book.chapters.filter((ch) =>
                 vaultKeySet.has(makeVaultKey(ch.kind, ch.entity_id)),
               ).length;
               const isSelected = activeBookId === book.id;
+              const isCompilingEbook = compilingEbookBookId === book.id;
 
               return (
                 <article
@@ -1746,73 +2606,125 @@ const SeriesCollections: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* 本地已读进度百分比条 */}
-                    <div className="mt-auto pt-2 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                          <BookMarked className="w-3.5 h-3.5" />
-                          已读 {prog.completed}/{prog.total} 章
-                          {cachedCount > 0 && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono">
-                              <Download className="w-2.5 h-2.5" />
-                              离线 {cachedCount}
+                    {/* 实时通关研读进度环 + 进度条（只读联动 learningProgress & readingPosition） */}
+                    <div className="mt-auto pt-3 border-t border-slate-100 dark:border-slate-800/80 flex items-center gap-3">
+                      <MonographProgressRing
+                        percent={prog.percent}
+                        bandColor={palette.band}
+                        label={`《${book.title}》研读进度 ${prog.percent}%`}
+                      />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                          <span
+                            data-monograph-progress-text={book.id}
+                            className="text-slate-700 dark:text-slate-200 font-medium flex items-center gap-1.5"
+                          >
+                            <BookMarked className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span>
+                              已研读 {prog.completed} / {prog.total} 章 ({prog.percent}%)
                             </span>
-                          )}
-                        </span>
-                        <span className={`font-mono font-semibold ${palette.textCls}`}>
-                          {prog.percent}%
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${palette.barCls}`}
-                          style={{ width: `${prog.percent}%` }}
-                        />
+                          </span>
+                          <div className="flex items-center gap-1">
+                            {resumeTarget?.reason === 'in-progress' && resumeTarget.scrollPercent && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 text-[10px] font-mono">
+                                在读 {resumeTarget.scrollPercent}%
+                              </span>
+                            )}
+                            {prog.total > 0 && prog.completed >= prog.total && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono font-semibold">
+                                已通关
+                              </span>
+                            )}
+                            {cachedCount > 0 && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-[10px] font-mono">
+                                <Download className="w-2.5 h-2.5" />
+                                离线 {cachedCount}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${palette.barCls}`}
+                            style={{ width: `${prog.percent}%` }}
+                          />
+                        </div>
                       </div>
                     </div>
                   </button>
 
-                  {/* 卡片底栏快捷操作 */}
-                  <div className="px-5 py-3 bg-slate-50/80 dark:bg-slate-950/50 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openBookDrawer(book.id)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-violet-600 dark:hover:text-violet-400 transition"
-                    >
-                      <BookOpen className="w-3.5 h-3.5" />
-                      展开目录 ({book.chapter_count})
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                  {/* 卡片底栏快捷操作：智能一键续读 + 编译离线电子书 + 精华大纲 + 离线整册 */}
+                  <div className="px-5 py-3 bg-slate-50/80 dark:bg-slate-950/50 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5">
+                    {resumeTarget && (
+                      <div className="flex items-center justify-between gap-2">
+                        <Link
+                          to={resumeTarget.chapter.url}
+                          data-resume-monograph={book.id}
+                          title={`一键直达：${resumeTarget.chapter.title}`}
+                          className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition truncate"
+                        >
+                          <Play className="w-3 h-3 fill-current shrink-0" />
+                          <span className="truncate">{resumeTarget.label}</span>
+                        </Link>
+                        <button
+                          type="button"
+                          data-compile-ebook={book.id}
+                          title="本地编译单文件离线学术电子书 (.html)，支持断网阅读与 PDF 打印"
+                          onClick={() => void handleCompileOfflineEbook(book)}
+                          disabled={Boolean(compilingEbookBookId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/80 dark:bg-indigo-950/40 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:border-indigo-400 dark:hover:border-indigo-500 disabled:opacity-50 transition shrink-0"
+                        >
+                          {isCompilingEbook ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <FileDown className="w-3 h-3" />
+                          )}
+                          电子书 .html
+                        </button>
+                      </div>
+                    )}
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        data-open-syllabus={book.id}
-                        title="一屏速览全书 30s 精华大纲与费曼自测思考题"
-                        onClick={() => openBookDrawer(book.id, 'syllabus')}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:border-amber-400 dark:hover:border-amber-500 transition"
+                        onClick={() => openBookDrawer(book.id)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-violet-600 dark:hover:text-violet-400 transition"
                       >
-                        <ListChecks className="w-3 h-3" />
-                        精华大纲
+                        <BookOpen className="w-3.5 h-3.5" />
+                        展开目录 ({book.chapter_count})
+                        <ArrowRight className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        title="整册打包存入离线飞行阅读仓"
-                        onClick={() => void handleCacheWholeMonograph(book)}
-                        disabled={Boolean(cachingProgress)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-400 dark:hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 disabled:opacity-50 transition"
-                      >
-                        <Download className="w-3 h-3" />
-                        离线整册
-                      </button>
-                      <Link
-                        to="/deck"
-                        title="前往刷该主题 SRS 闪卡"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-violet-400 dark:hover:border-violet-500 hover:text-violet-700 dark:hover:text-violet-300 transition"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        闪卡
-                      </Link>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-open-syllabus={book.id}
+                          title="一屏速览全书 30s 精华大纲与费曼自测思考题"
+                          onClick={() => openBookDrawer(book.id, 'syllabus')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:border-amber-400 dark:hover:border-amber-500 transition"
+                        >
+                          <ListChecks className="w-3 h-3" />
+                          精华大纲
+                        </button>
+                        <button
+                          type="button"
+                          title="整册打包存入离线飞行阅读仓"
+                          onClick={() => void handleCacheWholeMonograph(book)}
+                          disabled={Boolean(cachingProgress)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-emerald-400 dark:hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-300 disabled:opacity-50 transition"
+                        >
+                          <Download className="w-3 h-3" />
+                          离线整册
+                        </button>
+                        <Link
+                          to="/deck"
+                          title="前往刷该主题 SRS 闪卡"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-violet-400 dark:hover:border-violet-500 hover:text-violet-700 dark:hover:text-violet-300 transition"
+                        >
+                          <Sparkles className="w-3 h-3" />
+                          闪卡
+                        </Link>
+                      </div>
                     </div>
                   </div>
                 </article>
@@ -1960,6 +2872,21 @@ const SeriesCollections: React.FC = () => {
                     <FileDown className="w-3.5 h-3.5" />
                   )}
                   一键导出《全书精华学习讲义 (.md)》
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="drawer-compile-ebook-html"
+                  onClick={() => void handleCompileOfflineEbook(activeBook)}
+                  disabled={compilingEbookBookId === activeBook.id}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-300 dark:border-indigo-700/80 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-900 dark:text-indigo-200 text-xs sm:text-sm font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-950/70 disabled:opacity-60 transition"
+                >
+                  {compilingEbookBookId === activeBook.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <BookOpen className="w-3.5 h-3.5" />
+                  )}
+                  📖 编译离线学术电子书 (.html)
                 </button>
 
                 <Link
@@ -2126,20 +3053,36 @@ const SeriesCollections: React.FC = () => {
                             </p>
                           </div>
 
-                          <button
-                            type="button"
-                            data-testid="syllabus-panel-export-md"
-                            onClick={() => void handleExportSyllabusMarkdown(activeBook)}
-                            disabled={exportingBookId === activeBook.id}
-                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition shrink-0"
-                          >
-                            {exportingBookId === activeBook.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <FileDown className="w-3.5 h-3.5" />
-                            )}
-                            导出整书讲义 (.md)
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              data-testid="syllabus-panel-compile-ebook"
+                              onClick={() => void handleCompileOfflineEbook(activeBook)}
+                              disabled={compilingEbookBookId === activeBook.id}
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-800 dark:text-indigo-200 text-xs font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-950/80 disabled:opacity-60 transition shrink-0"
+                            >
+                              {compilingEbookBookId === activeBook.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <BookOpen className="w-3.5 h-3.5" />
+                              )}
+                              编译离线电子书 (.html)
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="syllabus-panel-export-md"
+                              onClick={() => void handleExportSyllabusMarkdown(activeBook)}
+                              disabled={exportingBookId === activeBook.id}
+                              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition shrink-0"
+                            >
+                              {exportingBookId === activeBook.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <FileDown className="w-3.5 h-3.5" />
+                              )}
+                              导出整书讲义 (.md)
+                            </button>
+                          </div>
                         </div>
 
                         {activeSyllabus.syllabus_stats.top_tags.length > 0 && (

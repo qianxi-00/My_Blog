@@ -19,11 +19,11 @@ import math
 import re
 from typing import Any, Dict, List, Optional, Pattern, Sequence, Set, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.cache import build_public_json_response
+from ...core.cache import build_public_json_response, loads_bytes, local_cache
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article, ArticleBody, ArticleTag, Tag
@@ -31,6 +31,50 @@ from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicTag
 from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS, TRACKS_BY_KEY
 
 router = APIRouter(prefix="/collections", tags=["Collections"])
+
+# 公开书架与大纲字节缓存策略（复用 LocalVersionedBytesCache，SQLite PRAGMA data_version 跨进程写自动失效）
+# 保持 max-age=120 兼容 Wave 8 / Wave 11 既有公开缓存契约，s-maxage=300 / swr=600 对齐全站 CDN 策略
+COLLECTIONS_PUBLIC_MAX_AGE = 120
+COLLECTIONS_PUBLIC_S_MAXAGE = 300
+COLLECTIONS_PUBLIC_SWR = 600
+COLLECTIONS_CACHE_TTL = 120
+COLLECTIONS_BOOKSHELF_CACHE_KEY = "collections:v1:bookshelf"
+
+
+def _build_public_collections_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出专著书架与教学大纲的公开缓存响应（Cache-Control + Weak ETag + 304 Not Modified）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=COLLECTIONS_PUBLIC_MAX_AGE,
+        s_maxage=COLLECTIONS_PUBLIC_S_MAXAGE,
+        swr=COLLECTIONS_PUBLIC_SWR,
+    )
+
+
+def invalidate_collections_cache() -> None:
+    """主动清理本进程内所有专著书架、单册详情与教学大纲字节缓存。"""
+    local_cache.delete_pattern("collections:*")
+
+
+async def _get_or_load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
+    """优先复用 LocalVersionedBytesCache 中的书架快照，避免单册/大纲冷加载重复扫库。"""
+    hit = await cache_get_bytes(COLLECTIONS_BOOKSHELF_CACHE_KEY)
+    if hit is not None:
+        try:
+            parsed = loads_bytes(hit[0])
+            if isinstance(parsed, dict) and isinstance(parsed.get("monographs"), list):
+                return parsed
+        except Exception:
+            pass
+    payload = await _load_bookshelf_payload(db)
+    await cache_set_bytes(COLLECTIONS_BOOKSHELF_CACHE_KEY, payload, ttl=COLLECTIONS_CACHE_TTL)
+    return payload
 
 # ---------------------------------------------------------------------------
 # 边界安全关键词匹配器（短 ASCII 词必须匹配词边界，避免 URL/Template 误命中 rl/mla）
@@ -833,15 +877,18 @@ async def get_collections_bookshelf(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 9 部数字技术专著与 AI 体系化专栏书架（纯标量只读 SQL，120s 缓存 + 弱 ETag/304）。"""
-    cache_key = "collections:v1:bookshelf"
-    hit = await cache_get_bytes(cache_key)
+    """获取 9 部数字技术专著与 AI 体系化专栏书架（纯标量只读 SQL，LocalVersionedBytesCache + Weak ETag/304）。"""
+    hit = await cache_get_bytes(COLLECTIONS_BOOKSHELF_CACHE_KEY)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return _build_public_collections_response(request, hit[0], hit[1])
 
     payload = await _load_bookshelf_payload(db)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(
+        COLLECTIONS_BOOKSHELF_CACHE_KEY,
+        payload,
+        ttl=COLLECTIONS_CACHE_TTL,
+    )
+    return _build_public_collections_response(request, raw_bytes, etag)
 
 
 @router.get("/bookshelf/{monograph_id}")
@@ -850,16 +897,16 @@ async def get_monograph_detail(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """按专著 ID 获取单部数字专著详情与完整目录（120s 缓存 + 弱 ETag/304）。"""
+    """按专著 ID 获取单部数字专著详情与完整目录（LocalVersionedBytesCache + Weak ETag/304，404 不缓存）。"""
     if monograph_id not in ALL_MONOGRAPH_IDS:
         raise HTTPException(status_code=404, detail="未找到对应的数字专著")
 
     cache_key = f"collections:v1:monograph:{monograph_id}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return _build_public_collections_response(request, hit[0], hit[1])
 
-    full_payload = await _load_bookshelf_payload(db)
+    full_payload = await _get_or_load_bookshelf_payload(db)
     monograph = next((m for m in full_payload["monographs"] if m["id"] == monograph_id), None)
     if monograph is None:
         raise HTTPException(status_code=404, detail="未找到对应的数字专著")
@@ -869,8 +916,8 @@ async def get_monograph_detail(
         "summary": full_payload["summary"],
         "generated_at": full_payload["generated_at"],
     }
-    raw_bytes, etag = await cache_set_bytes(cache_key, single_payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(cache_key, single_payload, ttl=COLLECTIONS_CACHE_TTL)
+    return _build_public_collections_response(request, raw_bytes, etag)
 
 
 # ---------------------------------------------------------------------------
@@ -1142,7 +1189,7 @@ async def _load_monograph_syllabus_payload(
     monograph_id: str,
 ) -> Optional[Dict[str, Any]]:
     """纯标量只读 SQL 聚合单部专著全书精华教学大纲（Executive Syllabus，零正文大字段、零 PII）。"""
-    full_payload = await _load_bookshelf_payload(db)
+    full_payload = await _get_or_load_bookshelf_payload(db)
     monograph = next((m for m in full_payload["monographs"] if m["id"] == monograph_id), None)
     if monograph is None:
         return None
@@ -1327,18 +1374,18 @@ async def get_monograph_syllabus(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
-    """获取单部数字专著的全书精华教学大纲（Executive Syllabus：30s 核心结论 + 费曼思考题，120s 缓存 + 弱 ETag/304）。"""
+    """获取单部数字专著的全书精华教学大纲（Executive Syllabus，LocalVersionedBytesCache + Weak ETag/304，404 不缓存）。"""
     if monograph_id not in ALL_MONOGRAPH_IDS:
         raise HTTPException(status_code=404, detail="未找到对应的数字专著")
 
     cache_key = f"collections:v1:syllabus:{monograph_id}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return _build_public_collections_response(request, hit[0], hit[1])
 
     payload = await _load_monograph_syllabus_payload(db, monograph_id)
     if payload is None:
         raise HTTPException(status_code=404, detail="未找到对应的数字专著")
 
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=COLLECTIONS_CACHE_TTL)
+    return _build_public_collections_response(request, raw_bytes, etag)
