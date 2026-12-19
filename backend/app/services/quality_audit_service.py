@@ -38,9 +38,13 @@ logger = logging.getLogger(__name__)
 _IMG_MD_RE = re.compile(r"!\[[^\]]*\]\([^)\s]+\)")
 _IMG_HTML_RE = re.compile(r"<img\b[^>]*\bsrc=", re.IGNORECASE)
 _TABLE_SEP_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
+_GFM_TABLE_SEP_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)+\|?[ \t]*$")
 _MERMAID_RE = re.compile(r"```\s*mermaid\b", re.IGNORECASE)
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _FENCE_LINE_RE = re.compile(r"(?m)^[ \t]*```([^\r\n`]*)")
+
+HOTSPOT_SHORT_BODY_CHARS = 4500
+ARTICLE_SHORT_BODY_CHARS = 1500
 
 RADAR_CLICHE_THRESHOLDS: Dict[str, int] = {
     "账本": 4,
@@ -117,6 +121,54 @@ def count_non_mermaid_code_blocks(md: str) -> int:
     return count
 
 
+def count_mermaid_blocks(md: Optional[str]) -> int:
+    """线性扫描 Markdown 正文中的 Mermaid 架构图围栏块数量。"""
+    text_md = md or ""
+    if "```" not in text_md:
+        return 0
+    in_fence = False
+    count = 0
+    for m in _FENCE_LINE_RE.finditer(text_md):
+        lang = (m.group(1) or "").strip().split()[0].lower() if (m.group(1) or "").strip() else ""
+        if not in_fence:
+            in_fence = True
+            if lang == "mermaid":
+                count += 1
+        else:
+            in_fence = False
+    return count
+
+
+def count_gfm_tables(md: Optional[str]) -> int:
+    """统计正文中的真实 GFM 对比表格数量（剥离围栏代码块防误报，需含表头与 ≥2 列分隔行）。"""
+    text_md = md or ""
+    if "|" not in text_md or "-" not in text_md:
+        return 0
+    outside_lines: List[str] = []
+    in_fence = False
+    for line in text_md.splitlines():
+        if _FENCE_LINE_RE.match(line):
+            in_fence = not in_fence
+            outside_lines.append("")
+            continue
+        if not in_fence:
+            outside_lines.append(line)
+    count = 0
+    for idx in range(1, len(outside_lines)):
+        curr = outside_lines[idx]
+        prev = outside_lines[idx - 1]
+        if _GFM_TABLE_SEP_RE.match(curr) and "|" in prev and prev.strip() and not _GFM_TABLE_SEP_RE.match(prev):
+            count += 1
+    return count
+
+
+def count_body_chars(md: Optional[str]) -> int:
+    """统计正文有效字数（中文优先计 CJK 字符，纯英文回退非空白字符数）。"""
+    text_md = md or ""
+    cjk_count = len(_CJK_RE.findall(text_md))
+    return cjk_count if cjk_count > 0 else len(re.sub(r"\s+", "", text_md))
+
+
 def has_structured_hotspot_intro(key_points_json: Any) -> bool:
     """判断热点是否具备 30 秒结构化导读要点。"""
     if not key_points_json:
@@ -153,6 +205,9 @@ def scan_item_defects(
     clean_summary = (summary or "").strip()
     summary_len = len(clean_summary)
     code_block_count = count_non_mermaid_code_blocks(text_md)
+    mermaid_count = count_mermaid_blocks(text_md)
+    table_count = count_gfm_tables(text_md)
+    char_count = count_body_chars(text_md)
 
     cliche_counts = {word: text_md.count(word) for word in RADAR_CLICHE_THRESHOLDS}
     cliche_hits = [
@@ -240,6 +295,9 @@ def scan_item_defects(
         "review_score": review_score,
         "summary_len": summary_len,
         "code_block_count": code_block_count,
+        "mermaid_count": mermaid_count,
+        "table_count": table_count,
+        "char_count": char_count,
         "cliche_counts": cliche_counts,
         "defects": defects,
         "defect_codes": [d["code"] for d in defects],
@@ -387,6 +445,10 @@ def compute_quality_radar_report(
 
     clean_slop_items = 0
     with_code_items = 0
+    with_mermaid_items = 0
+    with_table_items = 0
+    missing_mermaid_items = 0
+    short_body_items = 0
     good_summary_items = 0
 
     anomalies_all: List[Dict[str, Any]] = []
@@ -433,6 +495,14 @@ def compute_quality_radar_report(
             clean_slop_items += 1
         if "no_code_block" not in codes:
             with_code_items += 1
+        if scanned["mermaid_count"] > 0:
+            with_mermaid_items += 1
+        else:
+            missing_mermaid_items += 1
+        if scanned["table_count"] > 0:
+            with_table_items += 1
+        if scanned["char_count"] < HOTSPOT_SHORT_BODY_CHARS:
+            short_body_items += 1
         if "short_summary" not in codes:
             good_summary_items += 1
         if scanned["defects"]:
@@ -465,6 +535,14 @@ def compute_quality_radar_report(
             clean_slop_items += 1
         if "no_code_block" not in codes:
             with_code_items += 1
+        if scanned["mermaid_count"] > 0:
+            with_mermaid_items += 1
+        else:
+            missing_mermaid_items += 1
+        if scanned["table_count"] > 0:
+            with_table_items += 1
+        if scanned["char_count"] < ARTICLE_SHORT_BODY_CHARS:
+            short_body_items += 1
         if "short_summary" not in codes:
             good_summary_items += 1
         if scanned["defects"]:
@@ -476,6 +554,28 @@ def compute_quality_radar_report(
 
     def _pct(num: int, den: int) -> float:
         return round((num / den) * 100.0, 1) if den > 0 else 100.0
+
+    def _safe_pct(num: int, den: int) -> float:
+        return round((num / den) * 100.0, 1) if den > 0 else 0.0
+
+    structural_coverage = {
+        "sample_size": total_items,
+        "hotspot_sample_size": total_hotspots,
+        "with_mermaid_count": with_mermaid_items,
+        "with_mermaid_pct": _safe_pct(with_mermaid_items, total_items),
+        "with_table_count": with_table_items,
+        "with_table_pct": _safe_pct(with_table_items, total_items),
+        "with_code_block_count": with_code_items,
+        "with_code_block_pct": _safe_pct(with_code_items, total_items),
+        "excellent_90_plus_count": score_bands["excellent_90_plus"],
+        "excellent_90_plus_pct": _safe_pct(score_bands["excellent_90_plus"], total_hotspots),
+        "defect_breakdown": {
+            "no_code_block": defect_counts["no_code_block"],
+            "no_mermaid": missing_mermaid_items,
+            "cliche_overuse": defect_counts["cliche_overuse"],
+            "short_body": short_body_items,
+        },
+    }
 
     tag_total_covered = hotspot_tagged + article_tagged
     intro_total_covered = hotspot_with_intro + article_with_intro
@@ -552,6 +652,7 @@ def compute_quality_radar_report(
             "article_intro_covered": article_with_intro,
             "article_intro_pct": _pct(article_with_intro, total_articles),
         },
+        "structural_coverage": structural_coverage,
         "defect_counts": defect_counts,
         "anomalies_total": len(filtered_anomalies),
         "anomalies": filtered_anomalies[:limit],
@@ -938,6 +1039,7 @@ async def run_content_quality_radar(
         "totals": report["totals"],
         "score_bands": report["score_bands"],
         "coverage": report["coverage"],
+        "structural_coverage": report["structural_coverage"],
         "defect_counts": report["defect_counts"],
         "storage": storage,
         "anomalies_total": report["anomalies_total"],
