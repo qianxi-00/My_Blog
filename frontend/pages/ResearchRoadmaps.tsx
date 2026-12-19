@@ -9,6 +9,8 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Circle,
   Clock,
   Compass,
@@ -20,15 +22,20 @@ import {
   FileText,
   Flame,
   FlaskConical,
+  GitBranch,
   GraduationCap,
+  HelpCircle,
   Layers,
   Lock,
+  Medal,
   MessageSquare,
+  Navigation,
   RotateCcw,
   Sparkles,
   Target,
   Trophy,
   Workflow,
+  X,
   Zap,
 } from 'lucide-react';
 import api from '../api/config';
@@ -50,12 +57,18 @@ import {
   RoadmapTrackProgress,
   RoadmapsApiResponse,
   STUDY_SCHEDULE_MODES,
+  StageSelfCheckItem,
   StudyScheduleMode,
+  buildRoadmapAchievementPosterPayload,
   buildStudyPlan,
+  computeRoadmapMasteryStats,
+  computeRoadmapNodeDependencies,
   computeRoadmapTrackProgress,
+  findNextRecommendedNode,
   formatLocalDateYmd,
   generateStudyPlanIcs,
   generateStudyPlanMarkdown,
+  getStageSelfCheckQuestions,
   isRoadmapNodeCompleted,
   readRoadmapExtraKeys,
   toggleRoadmapNodeCompleted,
@@ -239,6 +252,9 @@ const ResearchRoadmaps: React.FC = () => {
   const [startSlotIdx, setStartSlotIdx] = useState<number>(3); // 默认 20:00
   const [skipCompleted, setSkipCompleted] = useState<boolean>(true);
   const [copiedMd, setCopiedMd] = useState<boolean>(false);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [expandedSelfCheckStages, setExpandedSelfCheckStages] = useState<Record<string, boolean>>({});
 
   const fetchTracks = useCallback(async () => {
     setLoading(true);
@@ -317,6 +333,38 @@ const ResearchRoadmaps: React.FC = () => {
     if (!activeTrack) return null;
     return trackProgressMap[activeTrack.id] ?? null;
   }, [activeTrack, trackProgressMap]);
+
+  const activeMasteryStats = useMemo(() => {
+    if (!activeTrack) return null;
+    return computeRoadmapMasteryStats(activeTrack, curriculumKeySet, extraKeySet);
+  }, [activeTrack, curriculumKeySet, extraKeySet]);
+
+  const nextRecommendedTarget = useMemo(() => {
+    if (!activeTrack) return null;
+    return findNextRecommendedNode(activeTrack, curriculumKeySet, extraKeySet);
+  }, [activeTrack, curriculumKeySet, extraKeySet]);
+
+  const focusedNodeId = hoveredNodeId ?? selectedNodeId;
+
+  const focusedDependency = useMemo(() => {
+    if (!activeTrack || !focusedNodeId) return null;
+    return computeRoadmapNodeDependencies(activeTrack, focusedNodeId);
+  }, [activeTrack, focusedNodeId]);
+
+  const focusedPrerequisiteSet = useMemo(
+    () => new Set(focusedDependency?.prerequisiteIds ?? []),
+    [focusedDependency],
+  );
+
+  const focusedUnlockSet = useMemo(
+    () => new Set(focusedDependency?.unlockIds ?? []),
+    [focusedDependency],
+  );
+
+  useEffect(() => {
+    setHoveredNodeId(null);
+    setSelectedNodeId(null);
+  }, [activeTrack?.id]);
 
   const activeStudyPlan = useMemo(() => {
     if (!activeTrack) return null;
@@ -441,6 +489,89 @@ const ResearchRoadmaps: React.FC = () => {
       return node.kind === nodeFilter;
     },
     [nodeFilter],
+  );
+
+  const scrollRoadmapNodeIntoView = useCallback((nodeId: string) => {
+    if (typeof document === 'undefined') return;
+    const focusEl = () => {
+      const candidates = Array.from(document.querySelectorAll<HTMLElement>('[data-roadmap-node]'));
+      const matched = candidates.find((el) => el.getAttribute('data-roadmap-node') === nodeId);
+      if (matched && typeof matched.scrollIntoView === 'function') {
+        matched.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(focusEl);
+    } else {
+      focusEl();
+    }
+  }, []);
+
+  const handleFocusNodeById = useCallback(
+    (nodeId: string) => {
+      setHoveredNodeId(null);
+      setSelectedNodeId(nodeId);
+      if (nodeFilter !== 'all') {
+        setNodeFilter('all');
+      }
+      scrollRoadmapNodeIntoView(nodeId);
+    },
+    [nodeFilter, scrollRoadmapNodeIntoView],
+  );
+
+  const handleLocateNextRecommended = useCallback(() => {
+    if (!activeTrack) return;
+    if (!nextRecommendedTarget) {
+      showToast(`🎉 「${activeTrack.title}」已全线通关，快去生成满星认证海报吧！`, 'success');
+      return;
+    }
+    const targetNode = nextRecommendedTarget.node;
+    if (!matchesNodeFilter(targetNode, false)) {
+      setNodeFilter('all');
+    }
+    setHoveredNodeId(null);
+    setSelectedNodeId(targetNode.node_id);
+    scrollRoadmapNodeIntoView(targetNode.node_id);
+    showToast(
+      `🎯 已定位下一攻坚节点：Stage ${nextRecommendedTarget.stageNumber}《${targetNode.title.slice(0, 20)}》`,
+      'success',
+    );
+  }, [activeTrack, matchesNodeFilter, nextRecommendedTarget, scrollRoadmapNodeIntoView, showToast]);
+
+  const handleOpenCertificatePoster = useCallback(
+    (focusStageTitle?: string) => {
+      if (!activeTrack) return;
+      const origin =
+        typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+          ? window.location.origin
+          : undefined;
+      const detail = buildRoadmapAchievementPosterPayload(
+        activeTrack,
+        curriculumKeySet,
+        extraKeySet,
+        { baseUrl: origin, focusStageTitle },
+      );
+      window.dispatchEvent(new CustomEvent('devlog:open-share-poster', { detail }));
+      showToast(`🏅 已打开「${activeTrack.title}」${detail.category}`, 'success');
+    },
+    [activeTrack, curriculumKeySet, extraKeySet, showToast],
+  );
+
+  const handleToggleStageSelfCheck = useCallback((stageId: string) => {
+    setExpandedSelfCheckStages((prev) => ({
+      ...prev,
+      [stageId]: !prev[stageId],
+    }));
+  }, []);
+
+  const handleAskPoroStageSelfCheck = useCallback(
+    (track: RoadmapTrack, stageTitle: string, questions: StageSelfCheckItem[]) => {
+      const qList = questions.map((item, i) => `${i + 1}. ${item.question}`).join('\n');
+      const question = `我正在复盘 DevLog 研究路线图「${track.title}」的 ${stageTitle}。请作为严格但清晰的 AI 导师，围绕下面这几个核心自检问题对我逐一抽考并给出简明评分要点：\n${qList}`;
+      window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+      showToast(`已唤醒小魄罗抽考 ${stageTitle}`, 'success');
+    },
+    [showToast],
   );
 
   // ===== 早返回：加载态 / 错误态（所有 Hook 已在上方调用完毕） =====
@@ -850,6 +981,32 @@ const ResearchRoadmaps: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              data-testid="locate-next-node-btn"
+              onClick={handleLocateNextRecommended}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-primary-300/80 dark:border-primary-700/80 bg-primary-50/80 hover:bg-primary-100/80 dark:bg-primary-950/40 dark:hover:bg-primary-900/50 text-primary-700 dark:text-primary-300 transition-colors"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              {nextRecommendedTarget ? '🎯 一键定位下一个推荐攻坚节点' : '🏆 本路线已全线通关'}
+            </button>
+            <button
+              type="button"
+              data-testid="open-roadmap-poster-btn"
+              onClick={() => handleOpenCertificatePoster()}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                activeMasteryStats?.milestoneUnlocked
+                  ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/80'
+              }`}
+            >
+              <Medal className="w-3.5 h-3.5" />
+              {activeMasteryStats?.progress.badgeUnlocked
+                ? '🏅 生成路线通关认证海报'
+                : activeMasteryStats?.milestoneUnlocked
+                  ? '🏅 生成阶段通关认证海报'
+                  : '🏅 生成路线攻坚认证海报'}
+            </button>
+            <button
+              type="button"
               onClick={() => setPlannerOpen((v) => !v)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors"
             >
@@ -861,7 +1018,7 @@ const ResearchRoadmaps: React.FC = () => {
 
         {/* 路线完成度条 + 节点筛选胶囊 */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-4 border-t border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
             <div className="w-40 sm:w-52 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
               <div
                 className={`h-full rounded-full transition-all duration-300 ${activeAccent.bar}`}
@@ -871,6 +1028,12 @@ const ResearchRoadmaps: React.FC = () => {
             <span className="text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
               已通关 <strong>{activeProgress?.completed ?? 0}</strong> /{' '}
               {activeProgress?.total ?? activeTrack.stats.total_nodes}（{activeProgress?.percent ?? 0}%）
+              {activeMasteryStats && (
+                <span className="ml-2 text-slate-400 dark:text-slate-500">
+                  · 阶段里程碑 {activeMasteryStats.completedStageCount}/{activeMasteryStats.totalActiveStages}
+                  {' · '}累计约 {activeMasteryStats.completedHours}h
+                </span>
+              )}
             </span>
           </div>
 
@@ -892,14 +1055,172 @@ const ResearchRoadmaps: React.FC = () => {
           </div>
         </div>
 
+        {/* ==================== 先修/后继知识依赖脉络焦点条 ==================== */}
+        {focusedDependency ? (
+          <div
+            data-testid="dependency-focus-banner"
+            className="rounded-xl border border-primary-200/80 dark:border-primary-800/70 bg-primary-50/40 dark:bg-primary-950/25 p-3.5 sm:p-4 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-primary-600 text-white shrink-0">
+                  <GitBranch className="w-3 h-3" />
+                  依赖链路聚焦
+                </span>
+                <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                  Stage {focusedDependency.target.stageNumber} · {focusedDependency.target.node.title}
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedNodeId === focusedDependency.target.node.node_id ? '（已锁定，点击卡片或清除可取消）' : '（悬停预览中，点击卡片锁定）'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {nextRecommendedTarget &&
+                  nextRecommendedTarget.node.node_id !== focusedDependency.target.node.node_id && (
+                    <button
+                      type="button"
+                      onClick={handleLocateNextRecommended}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-primary-300/80 dark:border-primary-700 text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-950/50 transition-colors"
+                    >
+                      🎯 跳转下一推荐节点
+                    </button>
+                  )}
+                {selectedNodeId && (
+                  <button
+                    type="button"
+                    data-testid="clear-dependency-focus-btn"
+                    onClick={() => {
+                      setSelectedNodeId(null);
+                      setHoveredNodeId(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                    清除聚焦
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {/* ⬅ 建议先修基石节点 */}
+              <div
+                data-testid="dependency-prereq-list"
+                className="rounded-lg border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/60 dark:bg-amber-950/20 p-2.5 space-y-1.5"
+              >
+                <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                  ⬅ 建议先修基石节点（{focusedDependency.prerequisites.length}）
+                </div>
+                {focusedDependency.prerequisites.length === 0 ? (
+                  <p className="text-[11px] text-amber-700/80 dark:text-amber-400/80">
+                    本节点为当前路线的零门槛起点，无需前置先修即可直接开启。
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {focusedDependency.prerequisites.map((ref) => {
+                      const done = isRoadmapNodeCompleted(ref.node, curriculumKeySet, extraKeySet);
+                      return (
+                        <button
+                          key={ref.node.node_id}
+                          type="button"
+                          onClick={() => handleFocusNodeById(ref.node.node_id)}
+                          className="inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md text-[11px] font-medium bg-white dark:bg-slate-900 border border-amber-300/80 dark:border-amber-700/70 text-slate-800 dark:text-slate-200 hover:border-amber-500 transition-colors"
+                        >
+                          <span className="font-mono text-[10px] text-amber-700 dark:text-amber-400 shrink-0">
+                            S{ref.stageNumber}
+                          </span>
+                          {done && <Check className="w-3 h-3 text-emerald-500 shrink-0" />}
+                          <span className="truncate">{ref.node.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* ➡ 解锁后续高阶节点 */}
+              <div
+                data-testid="dependency-unlock-list"
+                className="rounded-lg border border-indigo-200/80 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/20 p-2.5 space-y-1.5"
+              >
+                <div className="text-[11px] font-bold text-indigo-800 dark:text-indigo-300">
+                  ➡ 解锁后续高阶节点（{focusedDependency.unlocks.length}）
+                </div>
+                {focusedDependency.unlocks.length === 0 ? (
+                  <p className="text-[11px] text-indigo-700/80 dark:text-indigo-400/80">
+                    本节点为该路线终局实战/巩固节点，拿下即可冲刺满星通关勋章！
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {focusedDependency.unlocks.map((ref) => {
+                      const done = isRoadmapNodeCompleted(ref.node, curriculumKeySet, extraKeySet);
+                      return (
+                        <button
+                          key={ref.node.node_id}
+                          type="button"
+                          onClick={() => handleFocusNodeById(ref.node.node_id)}
+                          className="inline-flex items-center gap-1 max-w-full px-2 py-1 rounded-md text-[11px] font-medium bg-white dark:bg-slate-900 border border-indigo-300/80 dark:border-indigo-700/70 text-slate-800 dark:text-slate-200 hover:border-indigo-500 transition-colors"
+                        >
+                          <span className="font-mono text-[10px] text-indigo-700 dark:text-indigo-400 shrink-0">
+                            S{ref.stageNumber}
+                          </span>
+                          {done && <Check className="w-3 h-3 text-emerald-500 shrink-0" />}
+                          <span className="truncate">{ref.node.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div
+            data-testid="dependency-idle-banner"
+            className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5 text-xs"
+          >
+            <div className="flex items-start sm:items-center gap-2 min-w-0 text-slate-600 dark:text-slate-300">
+              <GitBranch className="w-4 h-4 text-primary-500 shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
+                {nextRecommendedTarget ? (
+                  <span>
+                    <strong className="text-slate-900 dark:text-white">下一推荐攻坚：</strong>
+                    Stage {nextRecommendedTarget.stageNumber} ·《{nextRecommendedTarget.node.title}》
+                    <span className="text-slate-500 dark:text-slate-400 ml-1.5">
+                      （{nextRecommendedTarget.reason}）
+                    </span>
+                  </span>
+                ) : (
+                  <span>
+                    <strong className="text-emerald-700 dark:text-emerald-400">全线通关达成！</strong>
+                    悬停或点击任意节点卡片，即可透视其「⬅ 建议先修基石」与「➡ 解锁后续高阶」脉络。
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="locate-next-node-inline-btn"
+              onClick={handleLocateNextRecommended}
+              className="inline-flex items-center justify-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-primary-600 dark:text-primary-400 hover:border-primary-400 shrink-0 transition-colors"
+            >
+              🎯 从当前进度一键定位下一个推荐攻坚节点
+            </button>
+          </div>
+        )}
+
         {/* ==================== 地铁线路图 / 4 阶段先修技能树 ==================== */}
         <div className="relative pt-2 space-y-6">
           {activeTrack.stages.map((stage, stageIdx) => {
             const stageProg = activeProgress?.stageStats[stage.stage_id];
+            const stageMastered =
+              Boolean(stageProg) && (stageProg?.total ?? 0) > 0 && stageProg?.completed === stageProg?.total;
             const visibleNodes = stage.nodes.filter((node) =>
               matchesNodeFilter(node, isRoadmapNodeCompleted(node, curriculumKeySet, extraKeySet)),
             );
             const isLastStage = stageIdx === activeTrack.stages.length - 1;
+            const stageSelfChecks = getStageSelfCheckQuestions(activeTrack.id, stage);
+            const isSelfCheckOpen = Boolean(expandedSelfCheckStages[stage.stage_id]);
 
             return (
               <div key={stage.stage_id} className="relative pl-6 sm:pl-9">
@@ -914,28 +1235,49 @@ const ResearchRoadmaps: React.FC = () => {
                 {/* 阶段站点圆点 */}
                 <div
                   aria-hidden="true"
-                  className={`absolute left-0 sm:left-1 top-1.5 w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-mono font-bold text-white ring-4 ${activeAccent.dot}`}
+                  className={`absolute left-0 sm:left-1 top-1.5 w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-mono font-bold text-white ring-4 ${
+                    stageMastered ? 'bg-emerald-500 ring-emerald-500/25' : activeAccent.dot
+                  }`}
                 >
-                  {stage.stage_number}
+                  {stageMastered ? <Check className="w-3.5 h-3.5" /> : stage.stage_number}
                 </div>
 
                 {/* 阶段头 */}
                 <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-4 sm:p-5 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <div>
-                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                        {stage.title}
-                      </h3>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                          {stage.title}
+                        </h3>
+                        {stageMastered && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800">
+                            <Trophy className="w-3 h-3" />
+                            阶段已通关
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                         {stage.subtitle}
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 shrink-0 font-mono">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 shrink-0 font-mono">
                       <span>
                         {stageProg?.completed ?? 0}/{stageProg?.total ?? stage.node_count} 已完成
                       </span>
                       <span>·</span>
                       <span>约 {stage.estimated_minutes}m</span>
+                      {stageMastered && (
+                        <button
+                          type="button"
+                          data-stage-poster-btn={stage.stage_id}
+                          onClick={() => handleOpenCertificatePoster(stage.title)}
+                          className="font-sans inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/70 transition-colors"
+                        >
+                          <Medal className="w-3 h-3" />
+                          颁发阶段认证海报
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -951,15 +1293,44 @@ const ResearchRoadmaps: React.FC = () => {
                       {visibleNodes.map((node) => {
                         const completed = isRoadmapNodeCompleted(node, curriculumKeySet, extraKeySet);
                         const kindMeta = KIND_BADGE_STYLES[node.kind] ?? KIND_BADGE_STYLES.article;
+                        const isFocused = focusedNodeId === node.node_id;
+                        const isPrereq = !isFocused && focusedPrerequisiteSet.has(node.node_id);
+                        const isUnlock = !isFocused && focusedUnlockSet.has(node.node_id);
+                        const isRecommendedNext =
+                          nextRecommendedTarget?.node.node_id === node.node_id;
+                        const dependencyRole = isFocused
+                          ? 'focused'
+                          : isPrereq
+                            ? 'prerequisite'
+                            : isUnlock
+                              ? 'unlock'
+                              : focusedNodeId
+                                ? 'dimmed'
+                                : 'normal';
+
+                        const cardStateClass = isFocused
+                          ? 'ring-2 ring-primary-500/80 border-primary-400 dark:border-primary-500 bg-primary-50/40 dark:bg-primary-950/30 shadow-md'
+                          : isPrereq
+                            ? 'ring-2 ring-amber-400/70 border-amber-400 dark:border-amber-500/80 bg-amber-50/50 dark:bg-amber-950/25 shadow-sm'
+                            : isUnlock
+                              ? 'ring-2 ring-indigo-400/70 border-indigo-400 dark:border-indigo-500/80 bg-indigo-50/50 dark:bg-indigo-950/25 shadow-sm'
+                              : completed
+                                ? `border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20 ${focusedNodeId ? 'opacity-60 hover:opacity-100' : ''}`
+                                : `border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 ${focusedNodeId ? 'opacity-60 hover:opacity-100' : ''}`;
+
                         return (
                           <div
                             key={node.node_id}
                             data-roadmap-node={node.node_id}
-                            className={`group rounded-xl border p-3.5 transition-all flex flex-col justify-between gap-3 ${
-                              completed
-                                ? 'border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20'
-                                : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
-                            }`}
+                            data-dependency-role={dependencyRole}
+                            onMouseEnter={() => setHoveredNodeId(node.node_id)}
+                            onMouseLeave={() =>
+                              setHoveredNodeId((curr) => (curr === node.node_id ? null : curr))
+                            }
+                            onClick={() =>
+                              setSelectedNodeId((curr) => (curr === node.node_id ? null : node.node_id))
+                            }
+                            className={`group cursor-pointer rounded-xl border p-3.5 transition-all flex flex-col justify-between gap-3 ${cardStateClass}`}
                           >
                             <div className="flex items-start gap-2.5">
                               {/* 打卡切换按钮 */}
@@ -968,7 +1339,10 @@ const ResearchRoadmaps: React.FC = () => {
                                 data-toggle-node={node.node_id}
                                 aria-label={completed ? `取消通关 ${node.title}` : `标记通关 ${node.title}`}
                                 aria-pressed={completed}
-                                onClick={() => handleToggleNode(node, activeTrack)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleToggleNode(node, activeTrack);
+                                }}
                                 className={`mt-0.5 shrink-0 transition-colors ${
                                   completed
                                     ? 'text-emerald-600 dark:text-emerald-400'
@@ -990,6 +1364,26 @@ const ResearchRoadmaps: React.FC = () => {
                                     {kindMeta.icon}
                                     {node.badge}
                                   </span>
+                                  {isFocused && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary-600 text-white">
+                                      🎯 当前聚焦节点
+                                    </span>
+                                  )}
+                                  {isPrereq && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/90 text-white">
+                                      ⬅ 建议先修基石节点
+                                    </span>
+                                  )}
+                                  {isUnlock && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-600 text-white">
+                                      ➡ 解锁后续高阶节点
+                                    </span>
+                                  )}
+                                  {!isFocused && !isPrereq && !isUnlock && isRecommendedNext && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-primary-50 text-primary-700 border border-primary-200 dark:bg-primary-950/60 dark:text-primary-300 dark:border-primary-800">
+                                      🎯 推荐下一攻坚
+                                    </span>
+                                  )}
                                   {!node.published && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400">
                                       排期中
@@ -1002,6 +1396,7 @@ const ResearchRoadmaps: React.FC = () => {
 
                                 <Link
                                   to={node.url}
+                                  onClick={(e) => e.stopPropagation()}
                                   className={`block text-sm font-semibold leading-snug hover:text-primary-600 dark:hover:text-primary-400 transition-colors ${
                                     completed
                                       ? 'text-slate-600 dark:text-slate-300'
@@ -1029,7 +1424,10 @@ const ResearchRoadmaps: React.FC = () => {
                               <div className="flex items-center gap-2 shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => handleAskPoroNode(activeTrack, stage.title, node)}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAskPoroNode(activeTrack, stage.title, node);
+                                  }}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-500 hover:text-primary-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-primary-400 dark:hover:bg-slate-800 transition-colors"
                                 >
                                   <Sparkles className="w-3 h-3" />
@@ -1037,6 +1435,7 @@ const ResearchRoadmaps: React.FC = () => {
                                 </button>
                                 <Link
                                   to={node.url}
+                                  onClick={(e) => e.stopPropagation()}
                                   className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 hover:underline"
                                 >
                                   进入学习
@@ -1047,6 +1446,76 @@ const ResearchRoadmaps: React.FC = () => {
                           </div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {/* 阶段核心自检问题速览折叠卡 */}
+                  {stageSelfChecks.length > 0 && (
+                    <div
+                      data-stage-selfcheck={stage.stage_id}
+                      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 overflow-hidden"
+                    >
+                      <button
+                        type="button"
+                        data-toggle-selfcheck={stage.stage_id}
+                        aria-expanded={isSelfCheckOpen}
+                        onClick={() => handleToggleStageSelfCheck(stage.stage_id)}
+                        className="w-full flex items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <HelpCircle className="w-4 h-4 text-primary-500 shrink-0" />
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+                            阶段核心自检问题速览（{stageSelfChecks.length} 问 · 通关检验）
+                          </span>
+                        </div>
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                          {isSelfCheckOpen ? '收起自检' : '展开自检'}
+                          {isSelfCheckOpen ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </span>
+                      </button>
+
+                      {isSelfCheckOpen && (
+                        <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                          {stageSelfChecks.map((item, qIdx) => (
+                            <div
+                              key={item.id}
+                              className="rounded-lg bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800/80 p-3 space-y-1.5"
+                            >
+                              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+                                <span className="inline-block mr-1.5 font-mono text-primary-600 dark:text-primary-400">
+                                  Q{qIdx + 1}.
+                                </span>
+                                {item.question}
+                              </p>
+                              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                                <strong className="text-emerald-700 dark:text-emerald-400">
+                                  通关核对要点：
+                                </strong>
+                                {item.keyPoint}
+                              </p>
+                            </div>
+                          ))}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              能不看笔记清晰口述以上要点，即可放心勾选本阶段节点通关。
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAskPoroStageSelfCheck(activeTrack, stage.title, stageSelfChecks)
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-primary-50 hover:bg-primary-100 dark:bg-primary-950/50 dark:hover:bg-primary-900/60 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-800/60 transition-colors"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              让小魄罗抽考本阶段
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
