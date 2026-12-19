@@ -1,8 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import MDEditor from '@uiw/react-md-editor';
 import remarkGfm from 'remark-gfm';
-import { ArrowLeft, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { Button } from '../components/Shared';
 import {
   AdminBadge,
@@ -13,6 +23,210 @@ import { createHotspot, HotspotCreatePayload } from '../api/hotspots';
 import { useToast } from '../components/Toast';
 import { useTheme } from '../contexts/ThemeContext';
 import { errorText } from '../utils/errors';
+import { lintTechDraft, SlopLintReport } from '../utils/slopLinter';
+import {
+  evaluateRefereeScorecard,
+  RefereeDecision,
+  RefereeScorecard,
+} from '../utils/refereeScorecard';
+import { healHotspotMarkdown } from './HotspotEditor';
+
+export const HOTSPOT_MIN_MERMAID = 2;
+export const HOTSPOT_MIN_TABLES = 2;
+
+export interface UploadHealStats {
+  totalFixes: number;
+  spacingFixed: number;
+  blankLinesFixed: number;
+  unclosedMathFixed: number;
+  tableSeparatorFixed: number;
+  fakeLinksRemoved: number;
+}
+
+export interface UploadGateReport {
+  isEmpty: boolean;
+  chineseChars: number;
+  mermaidCount: number;
+  tableCount: number;
+  codeBlockCount: number;
+  mermaidPass: boolean;
+  tablePass: boolean;
+  slopScore: number;
+  slopGrade: SlopLintReport['grade'];
+  refereeScore: number;
+  refereeDecision: RefereeDecision;
+  fakeLinksCount: number;
+  unclosedMathFixed: number;
+  tableSeparatorFixed: number;
+  pendingFixes: number;
+  passedRequiredGates: boolean;
+  lintReport: SlopLintReport;
+  referee: RefereeScorecard;
+}
+
+const FAKE_MD_LINK_RE =
+  /\[([^\]]+)\]\(\s*(?:curriculum:\/\/[^\s)]*|https?:\/\/(?:www\.)?example\.(?:com|org|net)(?:\/[^\s)]*)?)\s*\)/gi;
+const FAKE_BARE_URL_RE =
+  /(?:curriculum:\/\/[^\s)>\]]+|https?:\/\/(?:www\.)?example\.(?:com|org|net)(?:\/[^\s)>\]]*)?)/gi;
+
+function stripFakeLinksInLine(line: string): { line: string; removed: number } {
+  if (!/(?:curriculum:\/\/|example\.(?:com|org|net))/i.test(line)) {
+    return { line, removed: 0 };
+  }
+  let removed = 0;
+  // Preserve inline code spans `...` verbatim
+  const next = line
+    .split(/(`[^`\n]+`)/g)
+    .map((seg, idx) => {
+      if (idx % 2 === 1 || !seg) return seg;
+      let cleaned = seg.replace(FAKE_MD_LINK_RE, (_m, label: string) => {
+        removed += 1;
+        return label.trim();
+      });
+      cleaned = cleaned.replace(FAKE_BARE_URL_RE, () => {
+        removed += 1;
+        return '';
+      });
+      if (cleaned !== seg) {
+        cleaned = cleaned.replace(/[ \t]{2,}/g, ' ').replace(/[ \t]+([，。；：、！？,.])/g, '$1');
+      }
+      return cleaned;
+    })
+    .join('');
+  return { line: next, removed };
+}
+
+/**
+ * 跳过围栏代码块与行内代码，剥离残留的 curriculum:// 与 example.com 假链接
+ */
+export function stripFakeReferenceLinks(markdown: string): {
+  cleaned: string;
+  removedCount: number;
+} {
+  if (!markdown) return { cleaned: markdown || '', removedCount: 0 };
+  const normalized = markdown.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  let removedCount = 0;
+
+  const out = lines.map((line) => {
+    if (!fenceChar) {
+      const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+      if (openFence) {
+        fenceChar = openFence[1][0];
+        fenceLen = openFence[1].length;
+        return line;
+      }
+    } else {
+      if (new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`).test(line)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      return line;
+    }
+    const res = stripFakeLinksInLine(line);
+    removedCount += res.removed;
+    return res.line;
+  });
+
+  if (removedCount === 0) {
+    return { cleaned: markdown, removedCount: 0 };
+  }
+  return { cleaned: out.join('\n'), removedCount };
+}
+
+/**
+ * 入库前一键排版自愈：
+ * 1. 跳过代码块剥离残留 curriculum:// 与 example.com 假链接
+ * 2. 复用 HotspotEditor.healHotspotMarkdown 修复未闭合 $$、对齐 GFM 表格分隔行、规范中英数空格与冗余空行
+ */
+export function healHotspotUploadMarkdown(markdown: string): {
+  healed: string;
+  changed: boolean;
+  stats: UploadHealStats;
+} {
+  const emptyStats: UploadHealStats = {
+    totalFixes: 0,
+    spacingFixed: 0,
+    blankLinesFixed: 0,
+    unclosedMathFixed: 0,
+    tableSeparatorFixed: 0,
+    fakeLinksRemoved: 0,
+  };
+  if (!markdown) return { healed: markdown || '', changed: false, stats: emptyStats };
+
+  const linkRes = stripFakeReferenceLinks(markdown);
+  const mdRes = healHotspotMarkdown(linkRes.cleaned);
+  const stats: UploadHealStats = {
+    totalFixes: mdRes.stats.totalFixes + linkRes.removedCount,
+    spacingFixed: mdRes.stats.spacingFixed,
+    blankLinesFixed: mdRes.stats.blankLinesFixed,
+    unclosedMathFixed: mdRes.stats.unclosedMathFixed,
+    tableSeparatorFixed: mdRes.stats.tableSeparatorFixed,
+    fakeLinksRemoved: linkRes.removedCount,
+  };
+  const normalizedOrig = markdown.replace(/\r\n/g, '\n');
+  const healed = stats.totalFixes > 0 ? mdRes.healed : markdown;
+  return {
+    healed,
+    changed: stats.totalFixes > 0 && healed.replace(/\r\n/g, '\n') !== normalizedOrig,
+    stats,
+  };
+}
+
+/**
+ * 0ms 计算热点入库准入门禁体检报告（只读复用 slopLinter 与 refereeScorecard）
+ */
+export function evaluateUploadGate(markdown: string): UploadGateReport {
+  const lintReport = lintTechDraft(markdown);
+  const referee = evaluateRefereeScorecard(markdown, { lintReport });
+  const healPreview = healHotspotUploadMarkdown(markdown);
+  const mermaidCount = lintReport.stats.mermaidCount;
+  const tableCount = lintReport.stats.tableCount;
+  const mermaidPass = mermaidCount >= HOTSPOT_MIN_MERMAID;
+  const tablePass = tableCount >= HOTSPOT_MIN_TABLES;
+  const fakeLinksCount = healPreview.stats.fakeLinksRemoved;
+  const unclosedMathFixed = healPreview.stats.unclosedMathFixed;
+  const tableSeparatorFixed = healPreview.stats.tableSeparatorFixed;
+
+  return {
+    isEmpty: lintReport.isEmpty,
+    chineseChars: lintReport.stats.chineseChars,
+    mermaidCount,
+    tableCount,
+    codeBlockCount: lintReport.stats.codeBlockCount,
+    mermaidPass,
+    tablePass,
+    slopScore: lintReport.score,
+    slopGrade: lintReport.grade,
+    refereeScore: referee.overallScore,
+    refereeDecision: referee.decision,
+    fakeLinksCount,
+    unclosedMathFixed,
+    tableSeparatorFixed,
+    pendingFixes: healPreview.stats.totalFixes,
+    passedRequiredGates:
+      !lintReport.isEmpty &&
+      mermaidPass &&
+      tablePass &&
+      fakeLinksCount === 0 &&
+      unclosedMathFixed === 0 &&
+      tableSeparatorFixed === 0,
+    lintReport,
+    referee,
+  };
+}
+
+function formatUploadHealToast(stats: UploadHealStats): string {
+  const parts: string[] = [];
+  if (stats.unclosedMathFixed > 0) parts.push(`公式闭合 ${stats.unclosedMathFixed} 处`);
+  if (stats.tableSeparatorFixed > 0) parts.push(`表格对齐 ${stats.tableSeparatorFixed} 处`);
+  if (stats.fakeLinksRemoved > 0) parts.push(`假链接清理 ${stats.fakeLinksRemoved} 处`);
+  if (stats.spacingFixed > 0) parts.push(`中英数空格 ${stats.spacingFixed} 处`);
+  if (stats.blankLinesFixed > 0) parts.push(`冗余空行 ${stats.blankLinesFixed} 处`);
+  return `已自愈 ${stats.totalFixes} 处入库隐患（${parts.join(' · ')}），可随时撤销`;
+}
 
 const STANDARD_CATEGORIES = ['AI模型', 'AI基础设施', 'AI应用', 'AI安全', 'AI产品'];
 
@@ -50,6 +264,8 @@ const HotspotUploadPage: React.FC = () => {
   const [publishedAt, setPublishedAt] = useState(nowLocalInput());
   const [upsertStrategy, setUpsertStrategy] = useState<'error' | 'update'>('error');
   const [tagsInput, setTagsInput] = useState('AI, 热点');
+  const [lastPreHealMd, setLastPreHealMd] = useState<string | null>(null);
+  const [showScorecardDrawer, setShowScorecardDrawer] = useState(false);
   const [sourcesJson, setSourcesJson] = useState(
     JSON.stringify(
       [
@@ -82,6 +298,34 @@ const HotspotUploadPage: React.FC = () => {
       2,
     ),
   );
+
+  const deferredAnalysisMd = useDeferredValue(analysisMd);
+  const gateReport = useMemo(
+    () => evaluateUploadGate(deferredAnalysisMd),
+    [deferredAnalysisMd],
+  );
+
+  const handleSelfHeal = useCallback(() => {
+    if (!analysisMd.trim()) {
+      showToast('请先输入或粘贴热点正文 Markdown 再执行自愈', 'info');
+      return;
+    }
+    const result = healHotspotUploadMarkdown(analysisMd);
+    if (!result.changed || result.stats.totalFixes === 0) {
+      showToast('当前正文公式、表格与链接已规范，无需自愈', 'info');
+      return;
+    }
+    setLastPreHealMd(analysisMd);
+    setAnalysisMd(result.healed);
+    showToast(formatUploadHealToast(result.stats), 'success');
+  }, [analysisMd, showToast]);
+
+  const handleUndoSelfHeal = useCallback(() => {
+    if (lastPreHealMd === null) return;
+    setAnalysisMd(lastPreHealMd);
+    setLastPreHealMd(null);
+    showToast('已撤销最近一次入库前自愈', 'info');
+  }, [lastPreHealMd, showToast]);
 
   const tags = useMemo(
     () =>
@@ -221,8 +465,251 @@ const HotspotUploadPage: React.FC = () => {
             </div>
           </AdminCard>
 
+          <div data-testid="upload-quality-gate-card">
+          <AdminCard padding="md" className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <ShieldCheck
+                  className={`w-4 h-4 shrink-0 ${
+                    gateReport.passedRequiredGates
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : gateReport.isEmpty
+                        ? 'text-slate-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  入库准入门禁体检（0ms）
+                </h2>
+                <AdminBadge
+                  tone={
+                    gateReport.isEmpty
+                      ? 'slate'
+                      : gateReport.passedRequiredGates
+                        ? 'emerald'
+                        : 'amber'
+                  }
+                  size="xs"
+                  dot
+                >
+                  {gateReport.isEmpty
+                    ? '待输入正文'
+                    : gateReport.passedRequiredGates
+                      ? '准入达标'
+                      : '待补强/修复'}
+                </AdminBadge>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="upload-self-heal-btn"
+                  onClick={handleSelfHeal}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-700 text-white transition-colors"
+                  title="跳过代码块，修复未闭合 $$ 公式、对齐 GFM 表格分隔行列数，并剥离残留 curriculum:// 与 example.com 假链接"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>入库前排版与公式/表格自愈</span>
+                  {gateReport.pendingFixes > 0 && (
+                    <span className="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">
+                      {gateReport.pendingFixes}
+                    </span>
+                  )}
+                </button>
+                {lastPreHealMd !== null && (
+                  <button
+                    type="button"
+                    data-testid="upload-undo-heal-btn"
+                    onClick={handleUndoSelfHeal}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-amber-400 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    撤销
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="upload-scorecard-toggle"
+                  onClick={() => setShowScorecardDrawer((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-sky-400 transition-colors"
+                >
+                  {showScorecardDrawer ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                  五维审稿
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">中文字数</div>
+                <div
+                  data-testid="gate-chinese-chars"
+                  className="mt-0.5 text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100"
+                >
+                  {gateReport.chineseChars.toLocaleString()}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">建议 ≥ 4,800</div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>Mermaid 图</span>
+                  {gateReport.mermaidPass ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                </div>
+                <div
+                  data-testid="gate-mermaid-count"
+                  className={`mt-0.5 text-base font-semibold tabular-nums ${
+                    gateReport.mermaidPass
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {gateReport.mermaidCount} / {HOTSPOT_MIN_MERMAID}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">口径 ≥ 2 张</div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>GFM 表格</span>
+                  {gateReport.tablePass ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                  )}
+                </div>
+                <div
+                  data-testid="gate-table-count"
+                  className={`mt-0.5 text-base font-semibold tabular-nums ${
+                    gateReport.tablePass
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  {gateReport.tableCount} / {HOTSPOT_MIN_TABLES}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">口径 ≥ 2 张</div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">代码块</div>
+                <div
+                  data-testid="gate-codeblock-count"
+                  className="mt-0.5 text-base font-semibold tabular-nums text-slate-900 dark:text-slate-100"
+                >
+                  {gateReport.codeBlockCount}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">非 Mermaid</div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">反 Slop 纯净分</div>
+                <div
+                  data-testid="gate-slop-score"
+                  className={`mt-0.5 text-base font-semibold tabular-nums ${
+                    gateReport.isEmpty
+                      ? 'text-slate-400'
+                      : gateReport.slopScore >= 76
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : gateReport.slopScore >= 62
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {gateReport.isEmpty ? '—' : `${gateReport.slopScore} (${gateReport.slopGrade})`}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500">满分 100</div>
+              </div>
+
+              <div className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">NeurIPS 评级</div>
+                <div
+                  data-testid="gate-referee-score"
+                  className="mt-0.5 text-base font-semibold tabular-nums text-indigo-600 dark:text-indigo-400"
+                >
+                  {gateReport.isEmpty ? '—' : `${gateReport.refereeScore}/10`}
+                </div>
+                <div className="text-[10.5px] text-slate-400 dark:text-slate-500 truncate" title={gateReport.refereeDecision}>
+                  {gateReport.isEmpty ? '待评估' : gateReport.refereeDecision}
+                </div>
+              </div>
+            </div>
+
+            {(gateReport.fakeLinksCount > 0 ||
+              gateReport.unclosedMathFixed > 0 ||
+              gateReport.tableSeparatorFixed > 0) && (
+              <div
+                data-testid="gate-issues-bar"
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
+                {gateReport.unclosedMathFixed > 0 && (
+                  <AdminBadge tone="rose" size="xs">
+                    未闭合 $$ 公式 ({gateReport.unclosedMathFixed})
+                  </AdminBadge>
+                )}
+                {gateReport.tableSeparatorFixed > 0 && (
+                  <AdminBadge tone="rose" size="xs">
+                    表格分隔行待对齐 ({gateReport.tableSeparatorFixed})
+                  </AdminBadge>
+                )}
+                {gateReport.fakeLinksCount > 0 && (
+                  <AdminBadge tone="amber" size="xs">
+                    残留假链接 curriculum:// 或 example.com ({gateReport.fakeLinksCount})
+                  </AdminBadge>
+                )}
+              </div>
+            )}
+
+            {showScorecardDrawer && (
+              <div
+                data-testid="upload-scorecard-drawer"
+                className="pt-2.5 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2"
+              >
+                {gateReport.referee.dimensions.map((dim) => (
+                  <div
+                    key={dim.id}
+                    className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                        {dim.shortLabel}
+                      </span>
+                      <span className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                        {dim.score}/10
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          dim.status === 'strong'
+                            ? 'bg-emerald-500'
+                            : dim.status === 'acceptable'
+                              ? 'bg-sky-500'
+                              : 'bg-amber-500'
+                        }`}
+                        style={{ width: `${dim.score * 10}%` }}
+                      />
+                    </div>
+                    <p className="text-[10.5px] leading-snug text-slate-500 dark:text-slate-400">
+                      {dim.labelZh}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </AdminCard>
+          </div>
+
           <AdminCard padding="none" className="overflow-hidden">
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
               <span className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 热点正文 Markdown <span className="text-rose-500">*</span>
               </span>

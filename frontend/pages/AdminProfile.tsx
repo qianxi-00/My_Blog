@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  AlertTriangle,
   Camera,
+  Check,
   CheckCircle2,
   ExternalLink,
   Globe,
@@ -9,6 +11,8 @@ import {
   Mail,
   Save,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   Tv,
   User as UserIcon,
 } from 'lucide-react';
@@ -25,6 +29,153 @@ import {
   AdminCard,
   AdminPageHeader,
 } from '../components/admin/AdminPrimitives';
+
+export type PasswordStrengthTier = 'empty' | 'weak' | 'medium' | 'strong' | 'military';
+
+export interface PasswordEntropyResult {
+  tier: PasswordStrengthTier;
+  label: '未输入' | '弱' | '中' | '强' | '军工级';
+  entropyBits: number;
+  percent: number;
+  isCommonWeak: boolean;
+  warnings: string[];
+  checks: {
+    minLength12: boolean;
+    hasLower: boolean;
+    hasUpper: boolean;
+    hasDigit: boolean;
+    hasSymbol: boolean;
+    noCommonWeak: boolean;
+  };
+}
+
+const COMMON_WEAK_PASSWORDS = [
+  'password',
+  'passw0rd',
+  'p@ssword',
+  '123456',
+  '12345678',
+  '123456789',
+  'qwerty',
+  'admin',
+  'admin123',
+  'root',
+  'letmein',
+  'welcome',
+  'iloveyou',
+  'abc123',
+  '111111',
+  '000000',
+  'dragon',
+  'monkey',
+  'qianxi',
+  'devlog',
+];
+
+const SEQUENTIAL_OR_REPEAT_RE =
+  /(.)\1{3,}|012345|123456|234567|345678|456789|abcdef|qwerty/i;
+
+/**
+ * 0ms 管理员密码熵值与安全强度评估（纯函数，不改变后端提交接口契约）
+ */
+export function evaluateAdminPasswordEntropy(password: string): PasswordEntropyResult {
+  const pwd = password || '';
+  if (!pwd) {
+    return {
+      tier: 'empty',
+      label: '未输入',
+      entropyBits: 0,
+      percent: 0,
+      isCommonWeak: false,
+      warnings: [],
+      checks: {
+        minLength12: false,
+        hasLower: false,
+        hasUpper: false,
+        hasDigit: false,
+        hasSymbol: false,
+        noCommonWeak: true,
+      },
+    };
+  }
+
+  const hasLower = /[a-z]/.test(pwd);
+  const hasUpper = /[A-Z]/.test(pwd);
+  const hasDigit = /\d/.test(pwd);
+  const hasSymbol = /[^A-Za-z0-9\s]/.test(pwd);
+  const hasNonAscii = /[^\x00-\x7F]/.test(pwd);
+  const minLength12 = pwd.length >= 12;
+
+  const lowerPwd = pwd.toLowerCase();
+  const matchedCommon = COMMON_WEAK_PASSWORDS.some((w) => lowerPwd.includes(w));
+  const hasPattern = SEQUENTIAL_OR_REPEAT_RE.test(pwd);
+  const isCommonWeak = matchedCommon || hasPattern;
+
+  let poolSize = 0;
+  if (hasLower) poolSize += 26;
+  if (hasUpper) poolSize += 26;
+  if (hasDigit) poolSize += 10;
+  if (hasSymbol) poolSize += 32;
+  if (hasNonAscii) poolSize += 100;
+  if (poolSize === 0) poolSize = 10;
+
+  const uniqueChars = new Set(pwd).size;
+  const repeatFactor = 0.45 + 0.55 * (uniqueChars / pwd.length);
+  let entropyBits = Math.round(pwd.length * Math.log2(poolSize) * repeatFactor);
+  if (isCommonWeak) {
+    entropyBits = Math.min(entropyBits, 28);
+  }
+
+  const classCount = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length;
+  const warnings: string[] = [];
+  if (matchedCommon) warnings.push('检测到常见弱口令片段，极易被字典攻击破解');
+  if (hasPattern) warnings.push('检测到连续字符或 4 位以上重复字符，熵值已降权');
+  if (pwd.length < 8) warnings.push('长度不足 8 位，不满足后端最低要求');
+  else if (!minLength12) warnings.push('建议提升至 12 位及以上以抵御离线暴力破解');
+
+  let tier: PasswordStrengthTier;
+  let label: PasswordEntropyResult['label'];
+  let percent: number;
+
+  if (isCommonWeak || pwd.length < 8 || entropyBits < 36) {
+    tier = 'weak';
+    label = '弱';
+    percent = Math.min(25, Math.max(12, Math.round((entropyBits / 36) * 25)));
+  } else if (entropyBits < 56) {
+    tier = 'medium';
+    label = '中';
+    percent = 50;
+  } else if (
+    minLength12 &&
+    entropyBits >= 76 &&
+    (classCount === 4 || (pwd.length >= 16 && classCount >= 3))
+  ) {
+    tier = 'military';
+    label = '军工级';
+    percent = 100;
+  } else {
+    tier = 'strong';
+    label = '强';
+    percent = 75;
+  }
+
+  return {
+    tier,
+    label,
+    entropyBits,
+    percent,
+    isCommonWeak,
+    warnings,
+    checks: {
+      minLength12,
+      hasLower,
+      hasUpper,
+      hasDigit,
+      hasSymbol,
+      noCommonWeak: !isCommonWeak,
+    },
+  };
+}
 
 const inputClass =
   'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 disabled:opacity-60 transition-colors';
@@ -51,6 +202,26 @@ const AdminProfile: React.FC = () => {
   const [savingProfile, setSavingProfile] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
+
+  const passwordEntropy = useMemo(
+    () => evaluateAdminPasswordEntropy(passwordData.newPassword),
+    [passwordData.newPassword],
+  );
+  const confirmMatches =
+    passwordData.confirmPassword.length > 0 &&
+    passwordData.newPassword === passwordData.confirmPassword;
+  const profileCompletion = useMemo(() => {
+    const fields = [
+      profileData.display_name,
+      profileData.email,
+      profileData.avatar_url,
+      profileData.bio,
+      profileData.website,
+      profileData.github,
+    ];
+    const filled = fields.filter((v) => Boolean(v && String(v).trim())).length;
+    return Math.round((filled / fields.length) * 100);
+  }, [profileData]);
 
   useEffect(() => {
     if (admin) {
@@ -483,15 +654,25 @@ const AdminProfile: React.FC = () => {
 
           {/* 安全与密码设置 */}
           <AdminCard padding="md">
-            <div className="flex items-center gap-2 pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
-              <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
-                  账号安全与修改密码
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  建议使用 8 位以上包含大小写字母、数字与特殊符号的强密码
-                </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 mb-5 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50">
+                    账号安全与修改密码
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    建议使用 12 位以上包含大小写字母、数字与特殊符号的强密码（后端最低 8 位）
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <AdminBadge tone={admin?.email_verified ? 'emerald' : 'amber'} size="xs" dot>
+                  {admin?.email_verified ? '邮箱已验证' : '邮箱待验证'}
+                </AdminBadge>
+                <AdminBadge tone="slate" size="xs">
+                  资料完整度 {profileCompletion}%
+                </AdminBadge>
               </div>
             </div>
 
@@ -519,12 +700,11 @@ const AdminProfile: React.FC = () => {
                   <PasswordInput
                     required
                     minLength={8}
-                    showStrength
                     value={passwordData.newPassword}
                     onChange={(e) =>
                       setPasswordData({ ...passwordData, newPassword: e.target.value })
                     }
-                    placeholder="至少 8 位字符"
+                    placeholder="建议 ≥ 12 位字符"
                     autoComplete="new-password"
                   />
                 </div>
@@ -542,10 +722,128 @@ const AdminProfile: React.FC = () => {
                     placeholder="再次输入新密码"
                     autoComplete="new-password"
                   />
+                  {passwordData.confirmPassword.length > 0 && (
+                    <p
+                      data-testid="password-confirm-status"
+                      className={`mt-1.5 text-[11px] font-medium ${
+                        confirmMatches
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {confirmMatches ? '两次新密码一致' : '两次新密码不一致'}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <div className="flex justify-end pt-2">
+              <div
+                data-testid="password-entropy-meter"
+                className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                    {passwordEntropy.tier === 'military' ? (
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : passwordEntropy.tier === 'weak' ? (
+                      <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
+                    ) : (
+                      <Shield className="w-3.5 h-3.5 text-sky-500" />
+                    )}
+                    <span>密码熵值与安全强度评估</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      估计熵值：{passwordEntropy.entropyBits} bits
+                    </span>
+                    <span data-testid="password-strength-label">
+                      <AdminBadge
+                        tone={
+                          passwordEntropy.tier === 'military'
+                            ? 'emerald'
+                            : passwordEntropy.tier === 'strong'
+                              ? 'sky'
+                              : passwordEntropy.tier === 'medium'
+                                ? 'amber'
+                                : passwordEntropy.tier === 'weak'
+                                  ? 'rose'
+                                  : 'slate'
+                        }
+                        size="xs"
+                      >
+                        {passwordEntropy.label}
+                      </AdminBadge>
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  role="progressbar"
+                  aria-label="密码安全强度"
+                  aria-valuenow={passwordEntropy.percent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+                >
+                  <div
+                    data-testid="password-entropy-bar"
+                    className={`h-full rounded-full transition-all duration-200 ${
+                      passwordEntropy.tier === 'military'
+                        ? 'bg-emerald-500'
+                        : passwordEntropy.tier === 'strong'
+                          ? 'bg-sky-500'
+                          : passwordEntropy.tier === 'medium'
+                            ? 'bg-amber-500'
+                            : passwordEntropy.tier === 'weak'
+                              ? 'bg-rose-500'
+                              : 'bg-transparent'
+                    }`}
+                    style={{ width: `${passwordEntropy.percent}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+                  {[
+                    { ok: passwordEntropy.checks.minLength12, text: '长度 ≥ 12 位' },
+                    { ok: passwordEntropy.checks.hasUpper, text: '含大写字母' },
+                    { ok: passwordEntropy.checks.hasLower, text: '含小写字母' },
+                    { ok: passwordEntropy.checks.hasDigit, text: '含数字' },
+                    { ok: passwordEntropy.checks.hasSymbol, text: '含特殊符号' },
+                    { ok: passwordEntropy.checks.noCommonWeak, text: '无常见弱口令/重复' },
+                  ].map((item) => (
+                    <span
+                      key={item.text}
+                      className={`inline-flex items-center gap-1 ${
+                        item.ok
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      <Check className={`w-3 h-3 ${item.ok ? 'opacity-100' : 'opacity-35'}`} />
+                      {item.text}
+                    </span>
+                  ))}
+                </div>
+
+                {passwordEntropy.warnings.length > 0 && (
+                  <div
+                    data-testid="password-weak-warnings"
+                    className="space-y-1 pt-1 border-t border-slate-200/60 dark:border-slate-800/80"
+                  >
+                    {passwordEntropy.warnings.map((warn) => (
+                      <p
+                        key={warn}
+                        className="flex items-center gap-1.5 text-[11px] text-amber-700 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="w-3 h-3 shrink-0" />
+                        <span>{warn}</span>
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap justify-end pt-2">
                 <button
                   type="submit"
                   disabled={savingPassword}
