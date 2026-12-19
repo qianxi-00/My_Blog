@@ -5,6 +5,8 @@ import { Button, EmptyState } from '../components/Shared';
 import { CardSkeleton } from '../components/Skeleton';
 import { getArticles, getTags, prefetchArticleDetail, ArticleListItem, Tag } from '../api/articles';
 import { getFileUrl } from '../api/config';
+import JsonLdSchema, { buildCollectionPageJsonLd, getSiteOrigin } from '../components/JsonLdSchema';
+import { DEFAULT_SITE_TITLE } from '../utils/pageMeta';
 
 const ArticleList: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -100,6 +102,43 @@ const ArticleList: React.FC = () => {
 
   const hasFilter = Boolean(selectedTag || searchQuery);
 
+  useEffect(() => {
+    const prevTitle = document.title;
+    if (searchQuery) {
+      document.title = `搜索“${searchQuery}” · 原创深度长文 · DevLog`;
+    } else if (selectedTag) {
+      document.title = `#${selectedTag} · 原创深度长文 · DevLog`;
+    } else {
+      document.title = '原创深度长文 · DevLog';
+    }
+    return () => {
+      document.title = prevTitle || DEFAULT_SITE_TITLE;
+    };
+  }, [searchQuery, selectedTag]);
+
+  const collectionJsonLd = useMemo(() => {
+    const origin = getSiteOrigin();
+    const listUrl = selectedTag
+      ? `${origin}/articles?tag=${encodeURIComponent(selectedTag)}`
+      : `${origin}/articles`;
+    return buildCollectionPageJsonLd({
+      name: selectedTag ? `#${selectedTag} · 原创深度长文` : '原创深度长文 · DevLog',
+      url: listUrl,
+      description: '千禧的原创 AI / 大模型原理拆解与工程实战长文目录。',
+      items: articles.slice(0, 20).map((article) => ({
+        name: article.title,
+        url: `${origin}/articles/${article.id}`,
+        description: article.summary || undefined,
+        datePublished: article.published_at || undefined,
+      })),
+    });
+  }, [articles, selectedTag]);
+
+  const applyQuickSort = (nextSort: 'time' | 'views' | 'likes') => {
+    setSortBy(nextSort);
+    setSortOrder('desc');
+  };
+
   const pageStats = useMemo(() => {
     const views = articles.reduce((sum, article) => sum + Number(article.view_count || 0), 0);
     const likes = articles.reduce((sum, article) => sum + Number(article.like_count || 0), 0);
@@ -122,6 +161,7 @@ const ArticleList: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-12">
+      <JsonLdSchema id="articles-collection-jsonld" data={collectionJsonLd} />
       {/* Editorial Header */}
       <section className="mb-8 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
@@ -165,6 +205,58 @@ const ArticleList: React.FC = () => {
       <div className="flex flex-col xl:flex-row gap-8">
         {/* Main Column */}
         <div className="flex-1 min-w-0">
+          {/* Quick Filter Capsules */}
+          <div className="flex flex-wrap items-center gap-2 mb-3" role="group" aria-label="文章快捷筛选">
+            {([
+              { key: 'time' as const, label: '🆕 最新发布' },
+              { key: 'views' as const, label: '🔥 热读精选' },
+              { key: 'likes' as const, label: '❤️ 高赞口碑' },
+            ]).map((pill) => {
+              const active = sortBy === pill.key && sortOrder === 'desc';
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => applyQuickSort(pill.key)}
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+            {tags.slice(0, 4).map((tag) => {
+              const active = selectedTag === tag.name;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    const next = new URLSearchParams(searchParams);
+                    if (active) {
+                      next.delete('tag');
+                    } else {
+                      next.set('tag', tag.name);
+                    }
+                    setSearchParams(next);
+                  }}
+                  className={`xl:hidden px-2.5 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-primary-600 text-white border-primary-600'
+                      : 'bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800'
+                  }`}
+                >
+                  #{tag.name}
+                </button>
+              );
+            })}
+          </div>
+
           {/* Search & Sort Toolbar */}
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <form onSubmit={handleSearchSubmit} className="relative flex-1 max-w-md">

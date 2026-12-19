@@ -16,6 +16,12 @@ import {
   LearningPathOverview,
   prefetchHotspotDetail,
 } from '../api/hotspots';
+import JsonLdSchema, {
+  buildCollectionPageJsonLd,
+  buildCourseJsonLd,
+  getSiteOrigin,
+} from '../components/JsonLdSchema';
+import { DEFAULT_SITE_TITLE } from '../utils/pageMeta';
 
 type TimeRange = 'all' | 'today' | 'week' | 'month';
 
@@ -747,6 +753,9 @@ const HotspotsList: React.FC = () => {
   const selectedCategory = searchParams.get('category') || 'all';
   const selectedSource = searchParams.get('source') || searchParams.get('source_type') || 'all';
   const selectedArchive = searchParams.get('archive') || 'all';
+  const qualityFilter = searchParams.get('quality') || '';
+  const highScoreOnly = qualityFilter === '90plus';
+  const curriculumOnly = searchParams.get('curriculum') === '1' || Boolean(selectedSeriesKey);
 
   useEffect(() => {
     setSearchInput(search);
@@ -845,6 +854,9 @@ const HotspotsList: React.FC = () => {
       page_size: PAGE_SIZE,
       status: 'published',
       sort,
+      sort_by: highScoreOnly ? 'review_score' : undefined,
+      sort_order: highScoreOnly ? 'desc' : undefined,
+      curriculum_only: curriculumOnly && !selectedSeriesKey ? true : undefined,
       series_key: selectedSeriesKey || undefined,
       primary_category: selectedCategory !== 'all' ? selectedCategory : undefined,
       source: selectedSource !== 'all' ? selectedSource : undefined,
@@ -870,7 +882,7 @@ const HotspotsList: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [page, sort, selectedSeriesKey, selectedCategory, selectedSource, search, resolvedDates.from, resolvedDates.to]);
+  }, [page, sort, highScoreOnly, curriculumOnly, selectedSeriesKey, selectedCategory, selectedSource, search, resolvedDates.from, resolvedDates.to]);
 
   useEffect(() => {
     if (!loading && page > totalPages) {
@@ -882,6 +894,65 @@ const HotspotsList: React.FC = () => {
     () => (learningPaths?.tracks || []).find((track) => track.series_key === selectedSeriesKey) || null,
     [learningPaths, selectedSeriesKey],
   );
+
+  // 高分殿堂快筛：服务端按 review_score 降序返回后，前端进一步精准锁定 >= 90 分条目
+  const visibleItems = useMemo(() => {
+    if (!highScoreOnly) return items;
+    return items.filter((item) => Number(item.review_score ?? 0) >= 90);
+  }, [items, highScoreOnly]);
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    if (selectedSeriesKey) {
+      document.title = `${activeTrack?.title || selectedSeriesKey} · 五维教学专栏 · DevLog`;
+    } else if (highScoreOnly) {
+      document.title = '90+ 殿堂高分 · AI 前沿论文精读 · DevLog';
+    } else if (curriculumOnly) {
+      document.title = '五维教学专栏 · AI 前沿论文精读 · DevLog';
+    } else if (search.trim()) {
+      document.title = `搜索“${search.trim()}” · AI 前沿论文精读 · DevLog`;
+    } else {
+      document.title = 'AI 前沿论文精读 · DevLog';
+    }
+    return () => {
+      document.title = prevTitle || DEFAULT_SITE_TITLE;
+    };
+  }, [activeTrack?.title, curriculumOnly, highScoreOnly, search, selectedSeriesKey]);
+
+  const jsonLdPayload = useMemo(() => {
+    const origin = getSiteOrigin();
+    const listUrl = selectedSeriesKey
+      ? `${origin}/hotspots?series_key=${encodeURIComponent(selectedSeriesKey)}`
+      : `${origin}/hotspots`;
+    const collection = buildCollectionPageJsonLd({
+      name: activeTrack?.title
+        ? `${activeTrack.title} · 五维教学专栏`
+        : 'AI 前沿论文精读 · DevLog',
+      url: listUrl,
+      description:
+        activeTrack?.description ||
+        '聚合 arXiv 前沿论文、开源仓库与核心行业发布，提供结构化深度解读与五维教学专栏。',
+      items: visibleItems.slice(0, 20).map((item) => ({
+        name: item.title,
+        url: `${origin}/hotspots/${item.id}`,
+        description: item.summary || undefined,
+        datePublished: item.published_at || item.topic_date || undefined,
+      })),
+    });
+    if (activeTrack) {
+      return [
+        collection,
+        buildCourseJsonLd({
+          name: activeTrack.title,
+          description: activeTrack.description || activeTrack.subtitle || 'DevLog AI 系统教学专栏',
+          url: listUrl,
+          numberOfLessons: activeTrack.total_lessons,
+          educationalLevel: activeTrack.difficulty_level || undefined,
+        }),
+      ];
+    }
+    return collection;
+  }, [activeTrack, selectedSeriesKey, visibleItems]);
 
   const categoryStats = useMemo<StatItem[]>(() => {
     return (meta?.category_counts || [])
@@ -991,6 +1062,8 @@ const HotspotsList: React.FC = () => {
   const hasActiveFilters = Boolean(
     search.trim() ||
       selectedSeriesKey ||
+      highScoreOnly ||
+      curriculumOnly ||
       selectedCategory !== 'all' ||
       selectedSource !== 'all' ||
       selectedArchive !== 'all' ||
@@ -1000,6 +1073,7 @@ const HotspotsList: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 md:py-10 space-y-5 sm:space-y-6">
+      <JsonLdSchema id="hotspots-collection-jsonld" data={jsonLdPayload} />
       {/* Editorial Hero (Full Light/Dark Parity) */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
         <div className="p-4 sm:p-6 md:p-8 flex flex-col lg:flex-row lg:items-end justify-between gap-5 sm:gap-6">
@@ -1120,6 +1194,79 @@ const HotspotsList: React.FC = () => {
         </section>
       )}
 
+      {/* Quick Filter Capsules */}
+      <div
+        className="flex flex-wrap items-center gap-2"
+        role="group"
+        aria-label="热点高信噪比快捷筛选"
+      >
+        <button
+          type="button"
+          aria-pressed={!hasActiveFilters}
+          onClick={handleReset}
+          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+            !hasActiveFilters
+              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40'
+          }`}
+        >
+          全部精读
+        </button>
+        <button
+          type="button"
+          aria-pressed={highScoreOnly}
+          onClick={() =>
+            updateQuery({
+              quality: highScoreOnly ? null : '90plus',
+              page: null,
+            })
+          }
+          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+            highScoreOnly
+              ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30 hover:bg-amber-50 dark:hover:bg-amber-500/10'
+          }`}
+        >
+          🏆 90+ 殿堂高分
+        </button>
+        <button
+          type="button"
+          aria-pressed={curriculumOnly && !selectedSeriesKey}
+          onClick={() =>
+            updateQuery({
+              curriculum: curriculumOnly && !selectedSeriesKey ? null : '1',
+              series_key: null,
+              page: null,
+            })
+          }
+          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+            curriculumOnly
+              ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-primary-700 dark:text-primary-300 border-primary-200/80 dark:border-primary-500/30 hover:bg-primary-50 dark:hover:bg-primary-500/10'
+          }`}
+        >
+          📚 五维教学专栏
+        </button>
+        <button
+          type="button"
+          aria-pressed={sort === 'hottest' && !highScoreOnly}
+          onClick={() =>
+            updateQuery({
+              sort: sort === 'hottest' ? 'latest' : 'hottest',
+              quality: null,
+              page: null,
+            })
+          }
+          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+            sort === 'hottest' && !highScoreOnly
+              ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-500/40'
+          }`}
+        >
+          🔥 热度飙升
+        </button>
+      </div>
+
       <HotspotFilters
         search={searchInput}
         onSearchChange={handleSearchInputChange}
@@ -1147,26 +1294,44 @@ const HotspotsList: React.FC = () => {
                 <CardSkeleton key={idx} />
               ))}
             </div>
-          ) : items.length === 0 ? (
+          ) : visibleItems.length === 0 ? (
             <EmptyState
               icon={<Icons.TrendingUp className="w-5 h-5" />}
-              title={selectedSeriesKey ? '该教学专栏首讲正在排期生成中' : '当前筛选条件下暂无热点'}
+              title={
+                highScoreOnly
+                  ? '本页暂未命中 90+ 殿堂高分论文'
+                  : selectedSeriesKey
+                    ? '该教学专栏首讲正在排期生成中'
+                    : '当前筛选条件下暂无热点'
+              }
               description={
-                selectedSeriesKey
-                  ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
-                  : '尝试放宽时间范围或清除部分筛选条件'
+                highScoreOnly
+                  ? '已按审稿分降序检索；可点击重置筛选查看全部已发布高质精读'
+                  : selectedSeriesKey
+                    ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
+                    : '尝试放宽时间范围或清除部分筛选条件'
               }
             />
           ) : (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                  本页 <span className="font-semibold text-slate-900 dark:text-white">{items.length}</span> 条 · 共{' '}
+                  本页 <span className="font-semibold text-slate-900 dark:text-white">{visibleItems.length}</span> 条 · 共{' '}
                   <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条 ·{' '}
-                  {selectedSeriesKey ? '按讲次顺序排列' : dateRangeLabel}
+                  {highScoreOnly ? '90+ 殿堂高分优先' : selectedSeriesKey ? '按讲次顺序排列' : dateRangeLabel}
                 </div>
                 {hasActiveFilters && (
                   <div className="flex flex-wrap gap-1.5 text-xs">
+                    {highScoreOnly && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-500/25">
+                        殿堂高分 ≥90
+                      </span>
+                    )}
+                    {curriculumOnly && !selectedSeriesKey && (
+                      <span className="px-2 py-0.5 rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
+                        五维教学专栏
+                      </span>
+                    )}
                     {selectedSeriesKey && (
                       <span className="px-2 py-0.5 rounded-md bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20">
                         专栏：{activeTrack?.title || selectedSeriesKey}
@@ -1197,7 +1362,7 @@ const HotspotsList: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {items.map((item, index) => {
+                {visibleItems.map((item, index) => {
                   const sourceBadges = getCardSourceBadges(item);
                   const globalRank = (page - 1) * PAGE_SIZE + index + 1;
                   const diffBadge = formatDifficultyLabel(item.difficulty_level);
@@ -1233,6 +1398,17 @@ const HotspotsList: React.FC = () => {
                             <span className="px-2 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 tabular-nums">
                               热度 {getHeatScore(item)}
                             </span>
+                            {item.review_score != null && Number(item.review_score) >= 85 && (
+                              <span
+                                className={`px-2 py-0.5 rounded border font-semibold tabular-nums ${
+                                  Number(item.review_score) >= 90
+                                    ? 'border-amber-300/80 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                    : 'border-emerald-200/80 dark:border-emerald-500/25 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                审稿 {Math.round(Number(item.review_score))}
+                              </span>
+                            )}
                           </div>
                           <span className="text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">
                             {formatDisplayDate(item.published_at || item.topic_date)}
