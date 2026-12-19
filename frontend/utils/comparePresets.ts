@@ -1,7 +1,7 @@
 /**
  * AI 架构与论文横向对决矩阵引擎（/compare）预设数据与纯函数工具
  *
- * 覆盖 6 大 2026 巅峰技术路线一键对决 + 五维 SVG 雷达图几何 + Markdown 导出 +
+ * 覆盖 8 大 2026 巅峰技术路线一键对决（Wave 5 经典 6 套 + Wave 11 量化/沙箱 2 套，构成 2×4 满格方阵）+ 五维 SVG 雷达图几何 + Markdown 导出 +
  * 小魄罗深度选型裁决 Prompt 构造 + URL `?preset=` / `?ids=` 编解码。
  */
 
@@ -72,7 +72,9 @@ export type ComparePresetId =
   | 'attention-kv'
   | 'enterprise-retrieval'
   | 'inference-scheduling'
-  | 'embodied-policy';
+  | 'embodied-policy'
+  | 'low-precision-quant'
+  | 'agent-security-harness';
 
 export interface CompareContender {
   id: string;
@@ -93,6 +95,12 @@ export interface CompareDimensionRow {
   winnerIds?: string[];
 }
 
+export interface CompareCtaLink {
+  to: string;
+  label: string;
+  variant?: 'inspector' | 'blueprint';
+}
+
 export interface ComparePreset {
   id: ComparePresetId;
   title: string;
@@ -102,6 +110,7 @@ export interface ComparePreset {
   verdict: string;
   searchKeywords: string[];
   labPresetId?: string;
+  ctaLink?: CompareCtaLink;
   contenders: CompareContender[];
   dimensions: CompareDimensionRow[];
 }
@@ -844,13 +853,271 @@ export const COMPARE_PRESETS: ReadonlyArray<ComparePreset> = [
   },
 ];
 
+/**
+ * Wave 11 新增的 2 套巅峰路线预设：
+ * 保持 COMPARE_PRESETS（经典 6 套、每套 3 选手）100% 向后兼容 wave5-compare.test.ts，
+ * 同时通过 ALL_COMPARE_PRESETS 向 /compare 提供完美对称的 2×4 = 8 满格方阵。
+ */
+export const WAVE11_EXTRA_PRESETS: ReadonlyArray<ComparePreset> = [
+  {
+    id: 'low-precision-quant',
+    title: '大模型低精度训练与推理量化对决',
+    shortTitle: '低精度量化',
+    category: '量化与数值精度',
+    tagline: 'BF16 全精度基线 vs FP8 分块训练 vs INT4 (AWQ/GPTQ) vs KV-Cache 动态量化',
+    verdict:
+      '训练与高并发 Prefill 在 Hopper/Blackwell 集群首选 FP8（E4M3/E5M2 细粒度 Tile/Block 缩放 + 高精度累加），兼顾 1.5~1.8× 吞吐与近无损收敛；显存受限或端侧部署权重优先 INT4 AWQ/GPTQ（压缩 ~75%）；超长上下文高并发 Decode 必须叠加 KV-Cache FP8/INT4 动态量化打破带宽墙。',
+    searchKeywords: ['FP8', 'BF16', 'INT4', 'AWQ', 'GPTQ', 'E4M3', 'E5M2', '量化', 'KV-Cache'],
+    labPresetId: 'llm-memory-roofline',
+    ctaLink: {
+      to: '/inspector',
+      label: '位级浮点解剖仪',
+      variant: 'inspector',
+    },
+    contenders: [
+      {
+        id: 'bf16',
+        name: 'BF16 全精度基线',
+        shortName: 'BF16 基线',
+        badge: '无损黄金基准',
+        color: '#0ea5e9',
+        positioning: '1-bit 符号 + 8-bit 指数 + 7-bit 尾数，拥有与 FP32 一致的动态范围，是现代训练与精度回归基准。',
+        bestFor: '消费卡/短周期微调、对 Loss Spike 零容忍的新架构验证与量化精度标尺。',
+        avoidWhen: '超大规模集群预算吃紧，或 70B+ 推理权重与长上下文 KV 显存已成硬瓶颈。',
+        radar: { convergence: 98, memory: 42, simplicity: 98, scalability: 70, maturity: 99 },
+      },
+      {
+        id: 'fp8-block',
+        name: 'FP8 (E4M3/E5M2 细粒度分块训练)',
+        shortName: 'FP8 分块',
+        badge: 'Hopper/Blackwell 主力',
+        color: '#8b5cf6',
+        positioning: '前向用 E4M3 保精度、反向梯度用 E5M2 保动态范围，配合 1×128 / 128×128 Tile 缩放抑制异常值。',
+        bestFor: 'H100/H200/B200 万卡级预训练与高并发 Prefill，压榨 Tensor Core 原生 2× 算力。',
+        avoidWhen: '在无原生 FP8 张量核的老一代卡（Ampere/消费卡）上模拟量化会反而降速。',
+        radar: { convergence: 93, memory: 76, simplicity: 70, scalability: 96, maturity: 86 },
+      },
+      {
+        id: 'int4-awq',
+        name: 'INT4 (AWQ/GPTQ 激活感知权重量化)',
+        shortName: 'INT4 AWQ/GPTQ',
+        badge: '显存压缩王',
+        color: '#10b981',
+        positioning: 'W4A16 仅压缩静态权重：GPTQ 基于二阶 Hessian 误差补偿，AWQ 保护显著激活通道免受量化裁剪。',
+        bestFor: '单卡 24G 跑 32B 模型、边缘端侧部署与 Memory-Bound 低 Batch 解码提速。',
+        avoidWhen: '高 Batch Compute-Bound 吞吐场景或未经校准直接套用至多跳长思维链数学模型。',
+        radar: { convergence: 78, memory: 96, simplicity: 74, scalability: 88, maturity: 94 },
+      },
+      {
+        id: 'kv-quant',
+        name: 'KV-Cache FP8/INT4 动态量化',
+        shortName: 'KV 动态量化',
+        badge: '长文本高并发利器',
+        color: '#f59e0b',
+        positioning: '不改权重，仅在推理期按 Token/Head 动态量化常驻 KV-Cache，与权重量化及 GQA/MLA 正交叠加。',
+        bestFor: '32K~128K+ 超长上下文、多轮 Agent 长历史高并发 Decode 集群。',
+        avoidWhen: '未启用 per-head/per-token 细粒度缩放时，极长推理链的注意力分布易发生漂移。',
+        radar: { convergence: 86, memory: 92, simplicity: 78, scalability: 95, maturity: 84 },
+      },
+    ],
+    dimensions: [
+      {
+        key: 'format',
+        label: '位宽与数值格式',
+        values: {
+          bf16: '16-bit 浮点（1+8+7），动态范围 ≈ FP32',
+          'fp8-block': '8-bit 浮点：E4M3（1+4+3）/ E5M2（1+5+2）+ Tile/Block Scale',
+          'int4-awq': '4-bit 整数（Group Size 128 非对称量化 + FP16 缩放/零点）',
+          'kv-quant': 'KV 张量 FP8（E4M3）或 INT4/INT8（Per-Token/Head 动态缩放）',
+        },
+        winnerIds: ['int4-awq'],
+      },
+      {
+        key: 'lossless_boundary',
+        label: '精度无损边界',
+        values: {
+          bf16: '绝对黄金基线，零量化截断误差',
+          'fp8-block': '分块缩放 + FP32 累加下相对 BF16 Loss 差 < 0.1%~0.3%',
+          'int4-awq': '通用问答近无损；强推理数学/代码基准常掉点 1~3 分需回归评测',
+          'kv-quant': 'FP8 KV 几乎无损；INT4 KV 在 >64K 大海捞针需配合离群通道保护',
+        },
+        winnerIds: ['bf16', 'fp8-block'],
+      },
+      {
+        key: 'memory_saving',
+        label: '显存与带宽节省',
+        values: {
+          bf16: '1× 基准（70B 权重约 140GB）',
+          'fp8-block': '激活/权重/通信带宽降 ~50%（主权重仍常驻 FP32）',
+          'int4-awq': '权重体积直降 ~75%（70B 权重约 36GB~40GB）',
+          'kv-quant': 'KV-Cache 显存压缩 50%~75%，并发槽位翻 2~4×',
+        },
+        winnerIds: ['int4-awq', 'kv-quant'],
+      },
+      {
+        key: 'hardware',
+        label: '硬件与算子要求',
+        values: {
+          bf16: 'Ampere (A100/RTX 30+) 及以上全线原生高速支持',
+          'fp8-block': '强依赖 Hopper (H100/H200) / Blackwell (B200) 原生 FP8 Tensor Core',
+          'int4-awq': '通用 CUDA/消费卡友好，依赖 Marlin / ExLlamaV2 融合反量化内核',
+          'kv-quant': 'SGLang/vLLM/FlashInfer 原生支持，Hopper 上 FP8 KV 吞吐最优',
+        },
+        winnerIds: ['bf16', 'int4-awq'],
+      },
+      {
+        key: 'throughput',
+        label: '训练 / 推理吞吐收益',
+        values: {
+          bf16: '基准吞吐（1.0×）',
+          'fp8-block': '训练端到端提速 1.5~1.8×，Prefill 大矩阵吞吐接近 2×',
+          'int4-awq': '低 Batch 解码提速 2~3×（带宽受限区），超大 Batch 收益收敛',
+          'kv-quant': '长上下文高并发 Decode 吞吐提升 1.4~2.2×',
+        },
+        winnerIds: ['fp8-block', 'int4-awq'],
+      },
+      {
+        key: 'stack',
+        label: '2026 生产工具链',
+        values: {
+          bf16: 'PyTorch / Megatron / FSDP2 原生默认',
+          'fp8-block': 'DeepSeek-V3 分块配方 / Transformer Engine / DeepGEMM / TorchAO',
+          'int4-awq': 'AutoAWQ / GPTQModel / vLLM Marlin / llama.cpp GGUF',
+          'kv-quant': 'vLLM `--kv-cache-dtype fp8` / SGLang FP8 KV / KIVI',
+        },
+        winnerIds: ['fp8-block', 'kv-quant'],
+      },
+    ],
+  },
+  {
+    id: 'agent-security-harness',
+    title: '生产级 AI Agent 工具安全与编排架构对决',
+    shortTitle: 'Agent 安全编排',
+    category: 'Agent 安全与编排',
+    tagline: '裸 LLM Function Calling vs LangGraph 有状态图编排 vs MCP + 四层物理只读沙箱',
+    verdict:
+      '轻量脚本与单次调用可用裸 Function Calling；涉及多步状态回溯、人工审批与长周期流水线必选 LangGraph 有状态图 Harness；一旦对外开放或触碰核心语料/数据库，必须落地 MCP 标准化协议 + 四层物理只读容器沙箱（DevLog 现役生产方案），将安全防线从提示词软约束下沉到 OS 内核与挂载边界。',
+    searchKeywords: ['MCP', 'LangGraph', 'Agent', '沙箱', '只读', 'Harness', 'Function Calling', '安全'],
+    ctaLink: {
+      to: '/about',
+      label: 'DevLog 架构蓝图',
+      variant: 'blueprint',
+    },
+    contenders: [
+      {
+        id: 'raw-fc',
+        name: '裸 LLM Function Calling',
+        shortName: '裸 FC 循环',
+        badge: '极简原型基线',
+        color: '#0ea5e9',
+        positioning: '以 while 循环直接解析模型输出的 JSON tool_calls 并在主进程内执行回调函数。',
+        bestFor: '内部一次性自动化脚本、单轮工具调用 Demo 与极速概念验证。',
+        avoidWhen: '面对不可信用户输入、多步骤易错流水线或任何具备写/删权限的生产资源。',
+        radar: { convergence: 62, memory: 90, simplicity: 96, scalability: 46, maturity: 92 },
+      },
+      {
+        id: 'langgraph-harness',
+        name: 'LangGraph 有状态图编排 Harness',
+        shortName: 'LangGraph Harness',
+        badge: '工业编排主力',
+        color: '#8b5cf6',
+        positioning: '以显式有向状态图、条件边、Checkpointer 持久化与中断审批（HITL）将不确定 LLM 关进确定性流程。',
+        bestFor: '复杂多阶段工作流（如写稿-结构闸-审稿-发布闭环）、需断点恢复与人机协同的生产业务。',
+        avoidWhen: '误以为图编排本身等于进程级安全沙箱——若节点直接持主库/密钥仍存在注入越权面。',
+        radar: { convergence: 88, memory: 78, simplicity: 72, scalability: 92, maturity: 90 },
+      },
+      {
+        id: 'mcp-ro-sandbox',
+        name: 'MCP 协议 + 四层物理只读容器沙箱 (DevLog 架构)',
+        shortName: 'MCP 只读沙箱',
+        badge: 'DevLog 生产实证',
+        color: '#10b981',
+        positioning: '以 MCP 解耦工具契约，并叠加 `--read-only` 根盘、`--cap-drop=ALL`、仅 `:ro` 脱敏语料卷与 PreToolUse 白名单守卫。',
+        bestFor: '公网/企业级问答 Agent、只读知识分析工作台与高安全敏感环境的工具调用隔离。',
+        avoidWhen: '必须直接修改业务主库的场景（需拆出独立人工审批写通道，严禁放宽只读沙箱）。',
+        radar: { convergence: 92, memory: 82, simplicity: 66, scalability: 95, maturity: 86 },
+      },
+    ],
+    dimensions: [
+      {
+        key: 'isolation',
+        label: '安全隔离度（防注入越权）',
+        values: {
+          'raw-fc': '极弱（与主服务同进程共享权限，提示词注入可直接触发越权）',
+          'langgraph-harness': '中（逻辑层闸门与人工中断可控，但进程/文件系统仍共享宿主边界）',
+          'mcp-ro-sandbox': '极强（容器只读根盘 + cap-drop ALL + :ro 挂载 + 代码级白名单 4 层硬防线）',
+        },
+        winnerIds: ['mcp-ro-sandbox'],
+      },
+      {
+        key: 'observability',
+        label: '可观测性与审计回放',
+        values: {
+          'raw-fc': '弱（仅依赖零散应用日志，难还原多跳上下文与分支决策）',
+          'langgraph-harness': '极强（原生节点轨迹、Checkpointer 时光回溯与状态快照）',
+          'mcp-ro-sandbox': '强（结构化 MCP 调用审计 + 内网Token鉴权 + 独立资源配额监控）',
+        },
+        winnerIds: ['langgraph-harness', 'mcp-ro-sandbox'],
+      },
+      {
+        key: 'orchestration',
+        label: '状态控制与失败恢复',
+        values: {
+          'raw-fc': '易陷入死循环、超时失控或参数幻觉反复失败',
+          'langgraph-harness': '强确定性（最大步数、硬校验结构闸、局部重试与断点续跑）',
+          'mcp-ro-sandbox': '强隔离（容器 OOM/超时不牵连主站，配合上层状态机实现双重稳态）',
+        },
+        winnerIds: ['langgraph-harness'],
+      },
+      {
+        key: 'overhead',
+        label: '吞吐与系统延迟开销',
+        values: {
+          'raw-fc': '最低（纯进程内函数调用，<1ms 胶水耗时）',
+          'langgraph-harness': '低~中（状态图调度与 Checkpointer 序列化约 5~25ms/步）',
+          'mcp-ro-sandbox': '中低（内网 HTTP/MCP 跨容器往返 2~15ms，换取硬安全边界极划算）',
+        },
+        winnerIds: ['raw-fc'],
+      },
+      {
+        key: 'credential_boundary',
+        label: '密钥与数据库最小权限',
+        values: {
+          'raw-fc': '差（默认继承主服务全部 `.env` 与可写 DB 连接）',
+          'langgraph-harness': '中（需开发者自觉在节点间裁剪敏感上下文与工具句柄）',
+          'mcp-ro-sandbox': '极佳（零主库挂载、零业务/搜索/SMTP 密钥注入，仅见脱敏 `?mode=ro` 语料）',
+        },
+        winnerIds: ['mcp-ro-sandbox'],
+      },
+      {
+        key: 'stack',
+        label: '2026 生产落地组合',
+        values: {
+          'raw-fc': 'OpenAI / Anthropic SDK 原生 tool_use 循环',
+          'langgraph-harness': 'LangGraph StateGraph + 结构闸（DevLog 写稿流水线现役）',
+          'mcp-ro-sandbox': 'Claude Agent SDK + MCP + Docker 四层只读沙箱（DevLog 问答现役）',
+        },
+        winnerIds: ['mcp-ro-sandbox', 'langgraph-harness'],
+      },
+    ],
+  },
+];
+
+/**
+ * 全部 8 套 2026 巅峰对决预设（2×4 完美对称满格矩阵）
+ */
+export const ALL_COMPARE_PRESETS: ReadonlyArray<ComparePreset> = [
+  ...COMPARE_PRESETS,
+  ...WAVE11_EXTRA_PRESETS,
+];
+
 export function isComparePresetId(value: string | null | undefined): value is ComparePresetId {
   if (!value) return false;
-  return COMPARE_PRESETS.some((p) => p.id === value);
+  return ALL_COMPARE_PRESETS.some((p) => p.id === value);
 }
 
 export function getComparePreset(id: string | null | undefined): ComparePreset {
-  const found = COMPARE_PRESETS.find((p) => p.id === id);
+  const found = ALL_COMPARE_PRESETS.find((p) => p.id === id);
   return found ?? COMPARE_PRESETS[0];
 }
 

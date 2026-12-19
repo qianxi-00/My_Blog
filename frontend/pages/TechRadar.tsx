@@ -31,6 +31,10 @@ import api from '../api/config';
 import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import {
+  ComparePresetId,
+  getComparePreset,
+} from '../utils/comparePresets';
+import {
   BLIP_STATUS_LABEL,
   EVOLUTION_TRACKS,
   EvolutionMilestone,
@@ -42,6 +46,7 @@ import {
   RADAR_RINGS,
   RING_MAP,
   RadarBlipMerged,
+  RadarBlipStatic,
   RadarMilestoneLink,
   RadarOverviewPayload,
   RadarQuadrantId,
@@ -56,6 +61,27 @@ import {
   matchesBlipFilter,
   mergeBlipsWithLive,
 } from '../utils/radarData';
+
+/**
+ * Wave 11 /radar → /compare 深链精准映射：
+ * 将 FP8 量化、KV 量化、端侧低比特直连至新增「低精度量化」对决预设；
+ * 将 MCP 只读沙箱、Agent 状态机 Harness 等直连至新增「Agent 安全编排」对决预设。
+ */
+const BLIP_COMPARE_PRESET_OVERRIDE: Readonly<Record<string, ComparePresetId>> = {
+  'fp8-mixed-precision': 'low-precision-quant',
+  'kv-cache-quant-prefix': 'low-precision-quant',
+  'edge-npu-gguf': 'low-precision-quant',
+  'mcp-tool-protocol': 'agent-security-harness',
+  'structured-agent-harness': 'agent-security-harness',
+  'computer-use-gui-agent': 'agent-security-harness',
+  'unconstrained-multi-agent-chat': 'agent-security-harness',
+};
+
+export function resolveRadarBlipComparePreset(
+  blip: Pick<RadarBlipStatic, 'id' | 'comparePresetId'>,
+): ComparePresetId | undefined {
+  return BLIP_COMPARE_PRESET_OVERRIDE[blip.id] ?? blip.comparePresetId;
+}
 
 // ============================================================================
 // 1. 原生 SVG 四象限 × 四环极坐标技术雷达（60fps 零外部图表库依赖）
@@ -1192,6 +1218,16 @@ const TechRadar: React.FC = () => {
     [mergedBlips, selectedBlipId],
   );
 
+  const selectedComparePresetId = useMemo(
+    () => resolveRadarBlipComparePreset(selectedBlip),
+    [selectedBlip],
+  );
+
+  const selectedComparePreset = useMemo(
+    () => (selectedComparePresetId ? getComparePreset(selectedComparePresetId) : null),
+    [selectedComparePresetId],
+  );
+
   const syncUrlParams = useCallback(
     (patch: Record<string, string | null>) => {
       const next = new URLSearchParams(searchParams);
@@ -1760,14 +1796,15 @@ const TechRadar: React.FC = () => {
                 {/* 联动操作按钮组：/compare + /lab + poro-ask */}
                 <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 space-y-2">
                   <div className="grid grid-cols-2 gap-2">
-                    {selectedBlip.comparePresetId ? (
+                    {selectedComparePresetId && selectedComparePreset ? (
                       <Link
-                        to={`/compare?preset=${selectedBlip.comparePresetId}`}
+                        to={`/compare?preset=${selectedComparePresetId}`}
                         data-radar-compare-link="1"
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 hover:border-primary-400 dark:hover:border-primary-500 transition-colors"
+                        title={`前往 /compare 对决：${selectedComparePreset.title}`}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-800 dark:text-slate-100 hover:border-primary-400 dark:hover:border-primary-500 transition-colors truncate"
                       >
-                        <Scale className="w-3.5 h-3.5 text-primary-500" />
-                        去 /compare 对决
+                        <Scale className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                        <span className="truncate">对决：{selectedComparePreset.shortTitle}</span>
                       </Link>
                     ) : (
                       <Link
