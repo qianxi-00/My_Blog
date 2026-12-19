@@ -200,9 +200,12 @@ const AiHotFeedTab: React.FC<AiHotFeedTabProps> = React.memo(
             </div>
           </div>
 
-          {/* Category Pills */}
+          {/* Category Pills (hide zero-count secondary categories unless actively selected) */}
           <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-            {FEED_CATEGORIES.map((cat) => {
+            {FEED_CATEGORIES.filter(
+              (cat) =>
+                cat.key === 'all' || feedCategoryCounts[cat.key] > 0 || feedCategory === cat.key
+            ).map((cat) => {
               const active = feedCategory === cat.key;
               const count = feedCategoryCounts[cat.key];
               return (

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   Calendar,
   ChevronLeft,
@@ -17,6 +18,7 @@ import {
   getAiMonthly,
   getAiWeekly,
 } from '../api/aiExtras';
+import { usePageMeta } from '../utils/pageMeta';
 
 export interface AiWeeklyProps {
   embedded?: boolean;
@@ -92,6 +94,14 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pageIndex, setPageIndex] = useState(0);
+
+  usePageMeta({
+    title: embedded ? 'AI 实时情报中枢 · DevLog' : 'AI 周报与月度趋势 · DevLog',
+    description: embedded
+      ? undefined
+      : '按周与按月汇总 AI 领域关键进展与趋势复盘，分节分页阅读并保留最近 12 期归档。',
+    restoreOnUnmount: !embedded,
+  });
 
   useEffect(() => {
     let alive = true;
@@ -199,6 +209,26 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
           </p>
         </header>
       )}
+
+      {/* Quick cross-links to RSS customizer & Tech Radar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Link
+          to="/digest"
+          className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+        >
+          <span aria-hidden="true">📡</span>
+          <span>定制专属高信噪比 RSS</span>
+          <ArrowRight className="w-3 h-3 opacity-70" />
+        </Link>
+        <Link
+          to="/radar"
+          className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-full border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+        >
+          <span aria-hidden="true">🧭</span>
+          <span>AI 技术雷达</span>
+          <ArrowRight className="w-3 h-3 opacity-70" />
+        </Link>
+      </div>
 
       {loading && <ListSkeleton rows={3} />}
 
