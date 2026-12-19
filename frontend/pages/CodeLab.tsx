@@ -10,13 +10,17 @@ import {
   Code2,
   Copy,
   Cpu,
+  Download,
   FlaskConical,
+  FolderOpen,
   Gauge,
   GitBranch,
   Grid3X3,
   Layers,
+  Link2,
   Play,
   RotateCcw,
+  Save,
   Scale,
   Search,
   Share2,
@@ -25,6 +29,9 @@ import {
   Sparkles,
   Square,
   Terminal,
+  Trash2,
+  Upload,
+  X,
   Zap,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -35,12 +42,26 @@ import {
   PyodideRuntimeState,
   PyodideSandboxController,
   SandboxExecutionResult,
-  buildCodeLabUrl,
   decodeCodeFromUrl,
   normalizeLabLanguage,
   readStoredLabSnippet,
   runJavaScriptInWorker,
 } from '../utils/codeSandboxWorker';
+import {
+  LabSnippet,
+  VAULT_MAX_ITEMS,
+  buildLabShareLink,
+  decodeSharePayload,
+  deleteLabSnippet,
+  downloadVaultJsonFile,
+  formatVaultTimestamp,
+  importVaultBundle,
+  loadLabSnippets,
+  parseTagsInput,
+  saveLabSnippet,
+  serializeVaultBundle,
+  touchLabSnippet,
+} from '../utils/personalSnippets';
 import {
   ALL_LAB_PRESETS,
   DEFAULT_SAG2_DOCS,
@@ -1573,16 +1594,22 @@ interface PlaygroundPanelProps {
   code: string;
   lang: LabLanguage;
   sourceLabel?: string;
+  vaultCount: number;
   onCodeChange: (code: string) => void;
   onLangChange: (lang: LabLanguage) => void;
+  onToggleVault: () => void;
+  onQuickSaveSnippet: () => void;
 }
 
 const PlaygroundPanel: React.FC<PlaygroundPanelProps> = ({
   code,
   lang,
   sourceLabel,
+  vaultCount,
   onCodeChange,
   onLangChange,
+  onToggleVault,
+  onQuickSaveSnippet,
 }) => {
   const { showToast } = useToast();
   const [running, setRunning] = useState(false);
@@ -1636,12 +1663,24 @@ const PlaygroundPanel: React.FC<PlaygroundPanelProps> = ({
   }, [lang]);
 
   const handleShareUrl = async () => {
-    const rel = buildCodeLabUrl(code, lang, sourceLabel);
-    const full = `${window.location.origin}${rel}`;
-    const ok = await copyToClipboard(full);
+    const shareRes = buildLabShareLink(window.location.origin, {
+      lang,
+      code,
+      title: sourceLabel,
+    });
+    if (!shareRes) {
+      showToast('当前脚本为空或超出直链安全长度上限，建议使用「导出 .json」分享', 'error');
+      return;
+    }
+    const ok = await copyToClipboard(shareRes.url);
     if (ok) {
       setCopiedShare(true);
-      showToast('已复制可复现分享链接到剪贴板', 'success');
+      showToast(
+        shareRes.tooLong
+          ? '复现直链已复制（脚本较长，部分旧浏览器可能截断 URL）'
+          : '已复制可复现直链到剪贴板（免登录直达运行）',
+        'success',
+      );
       window.setTimeout(() => setCopiedShare(false), 1800);
     }
   };
@@ -1708,11 +1747,31 @@ const PlaygroundPanel: React.FC<PlaygroundPanelProps> = ({
 
           <button
             type="button"
+            data-testid="playground-quick-save-btn"
+            onClick={onQuickSaveSnippet}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+          >
+            <Save className="w-3.5 h-3.5" />
+            存入实验夹
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleVault}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            实验夹 ({vaultCount})
+          </button>
+
+          <button
+            type="button"
+            data-testid="playground-copy-share-btn"
             onClick={handleShareUrl}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
           >
             {copiedShare ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Share2 className="w-3.5 h-3.5" />}
-            {copiedShare ? '已复制链接' : '分享 URL'}
+            {copiedShare ? '已复制直链' : '🔗 复制复现直链'}
           </button>
 
           {running ? (
@@ -2755,36 +2814,103 @@ const CodeLab: React.FC = () => {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const initialPreset = useMemo<LabPresetId>(() => {
-    const p = searchParams.get('preset');
-    if (isLabPresetId(p)) return p;
-    if (searchParams.get('code') || searchParams.get('sid') || searchParams.get('lang')) {
-      return 'playground';
+  const initialUrlState = useMemo(() => {
+    const rawShare = searchParams.get('share');
+    if (rawShare) {
+      const decoded = decodeSharePayload(rawShare);
+      if (decoded && decoded.kind === 'lab') {
+        return {
+          preset: 'playground' as LabPresetId,
+          lang: decoded.lang,
+          code: decoded.code,
+          sourceLabel: decoded.title || '复现直链',
+          title: decoded.title || '',
+          tags: (decoded.tags ?? []).join(', '),
+        };
+      }
+      return {
+        preset: 'playground' as LabPresetId,
+        lang: 'javascript' as LabLanguage,
+        code: PLAYGROUND_STARTERS[0].code,
+        sourceLabel: undefined as string | undefined,
+        title: '',
+        tags: '',
+      };
     }
-    return 'muon-vs-adamw';
-  }, [searchParams]);
 
-  const [activePreset, setActivePreset] = useState<LabPresetId>(initialPreset);
-  const [pgLang, setPgLang] = useState<LabLanguage>('javascript');
-  const [pgCode, setPgCode] = useState<string>(PLAYGROUND_STARTERS[0].code);
-  const [sourceLabel, setSourceLabel] = useState<string | undefined>(undefined);
+    const p = searchParams.get('preset');
+    let preset: LabPresetId = 'muon-vs-adamw';
+    if (isLabPresetId(p)) {
+      preset = p;
+    } else if (searchParams.get('code') || searchParams.get('sid') || searchParams.get('lang')) {
+      preset = 'playground';
+    }
+    return {
+      preset,
+      lang: 'javascript' as LabLanguage,
+      code: PLAYGROUND_STARTERS[0].code,
+      sourceLabel: undefined as string | undefined,
+      title: '',
+      tags: '',
+    };
+    // 仅首次挂载读取初始 URL 视图，后续变更由下方 effect 统一响应
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [activePreset, setActivePreset] = useState<LabPresetId>(initialUrlState.preset);
+  const [pgLang, setPgLang] = useState<LabLanguage>(initialUrlState.lang);
+  const [pgCode, setPgCode] = useState<string>(initialUrlState.code);
+  const [sourceLabel, setSourceLabel] = useState<string | undefined>(initialUrlState.sourceLabel);
   const [exportingPng, setExportingPng] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [copiedLabShare, setCopiedLabShare] = useState(false);
+
+  // Wave 14：本地个人实验代码保险箱（devlog:lab-snippets:v1，上限 50 LRU）
+  const [labVault, setLabVault] = useState<LabSnippet[]>(() => loadLabSnippets());
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [snippetTitleInput, setSnippetTitleInput] = useState<string>(initialUrlState.title);
+  const [snippetTagsInput, setSnippetTagsInput] = useState<string>(initialUrlState.tags);
 
   const panelContainerRef = useRef<HTMLDivElement | null>(null);
   const snapshotRef = useRef<LabExportSnapshot | null>(null);
+  const vaultImportInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAppliedShareRef = useRef<string | null>(null);
 
   useEffect(() => {
     document.title = '交互科学实验室 · DevLog';
   }, []);
 
-  // 响应外部带参跳转（如文章代码块点击「🧪 实验」进入 /lab?lang=python&code=...）
+  // 响应外部带参跳转（支持 /lab?share=... 免后端直链与文章代码块 /lab?lang=python&code=...）
   useEffect(() => {
+    const shareParam = searchParams.get('share');
     const sid = searchParams.get('sid');
     const codeParam = searchParams.get('code');
     const langParam = searchParams.get('lang');
     const fromParam = searchParams.get('from') || undefined;
     const presetParam = searchParams.get('preset');
+
+    if (shareParam) {
+      if (lastAppliedShareRef.current === shareParam) return;
+      lastAppliedShareRef.current = shareParam;
+      const decoded = decodeSharePayload(shareParam);
+      if (decoded && decoded.kind === 'lab') {
+        setActivePreset('playground');
+        setPgLang(decoded.lang);
+        setPgCode(decoded.code);
+        setSourceLabel(decoded.title || '复现直链');
+        setSnippetTitleInput(decoded.title || '');
+        setSnippetTagsInput((decoded.tags ?? []).join(', '));
+        showToast(
+          `已从复现直链自动回填实验${decoded.title ? `「${decoded.title}」` : ''}`,
+          'success',
+        );
+      } else {
+        showToast('复现直链无效或超出安全长度上限，已保留当前代码', 'error');
+      }
+      return;
+    }
+
+    lastAppliedShareRef.current = null;
 
     if (sid) {
       const stored = readStoredLabSnippet(sid);
@@ -2815,7 +2941,7 @@ const CodeLab: React.FC = () => {
         setPgLang(normLang);
       }
     }
-  }, [searchParams]);
+  }, [searchParams, showToast]);
 
   const selectPreset = useCallback(
     (id: LabPresetId) => {
@@ -2826,6 +2952,7 @@ const CodeLab: React.FC = () => {
         next.delete('code');
         next.delete('sid');
         next.delete('from');
+        next.delete('share');
       }
       setSearchParams(next, { replace: true });
     },
@@ -2835,6 +2962,148 @@ const CodeLab: React.FC = () => {
   const currentMeta = useMemo(
     () => ALL_LAB_PRESETS.find((p) => p.id === activePreset) ?? ALL_LAB_PRESETS[0],
     [activePreset],
+  );
+
+  const resolveShareableScript = useCallback(() => {
+    if (activePreset === 'playground') {
+      return {
+        lang: pgLang,
+        code: pgCode,
+        title: snippetTitleInput.trim() || sourceLabel || `${pgLang === 'python' ? 'Python' : 'JS'} 实验脚本`,
+        tags: parseTagsInput(snippetTagsInput),
+      };
+    }
+    return {
+      lang: currentMeta.playgroundLang,
+      code: currentMeta.playgroundSnippet,
+      title: snippetTitleInput.trim() || currentMeta.shortTitle,
+      tags: parseTagsInput(snippetTagsInput).length > 0
+        ? parseTagsInput(snippetTagsInput)
+        : [currentMeta.badge, currentMeta.category],
+    };
+  }, [activePreset, pgLang, pgCode, snippetTitleInput, snippetTagsInput, sourceLabel, currentMeta]);
+
+  const handleSaveToVault = useCallback(() => {
+    const target = resolveShareableScript();
+    const { saved, items } = saveLabSnippet({
+      title: target.title,
+      lang: target.lang,
+      code: target.code,
+      tags: target.tags,
+    });
+    if (!saved) {
+      showToast('当前实验代码为空，无法存入实验夹', 'error');
+      return;
+    }
+    setLabVault(items);
+    setSnippetTitleInput('');
+    setSnippetTagsInput('');
+    setVaultOpen(true);
+    showToast(`已保存「${saved.title}」到本地实验夹（${items.length}/${VAULT_MAX_ITEMS}）`, 'success');
+  }, [resolveShareableScript, showToast]);
+
+  const handleLoadVaultSnippet = useCallback(
+    (snippet: LabSnippet) => {
+      const next = touchLabSnippet(snippet.id);
+      setLabVault(next);
+      setActivePreset('playground');
+      setPgLang(snippet.lang);
+      setPgCode(snippet.code);
+      setSourceLabel(snippet.title);
+      setSnippetTitleInput(snippet.title);
+      setSnippetTagsInput(snippet.tags.join(', '));
+      showToast(`已载入实验「${snippet.title}」到沙箱`, 'info');
+    },
+    [showToast],
+  );
+
+  const handleDeleteVaultSnippet = useCallback(
+    (snippet: LabSnippet) => {
+      const next = deleteLabSnippet(snippet.id);
+      setLabVault(next);
+      showToast(`已从实验夹移除「${snippet.title}」`, 'info');
+    },
+    [showToast],
+  );
+
+  const handleCopyLabShareLink = useCallback(async () => {
+    const target = resolveShareableScript();
+    const shareRes = buildLabShareLink(window.location.origin, {
+      lang: target.lang,
+      code: target.code,
+      title: target.title,
+      tags: target.tags,
+    });
+    if (!shareRes) {
+      showToast('当前脚本为空或超出直链安全长度上限，请使用「导出 .json」备份分享', 'error');
+      return;
+    }
+    const ok = await copyToClipboard(shareRes.url);
+    if (ok) {
+      setCopiedLabShare(true);
+      showToast(
+        shareRes.tooLong
+          ? '复现直链已复制（代码较长，部分旧浏览器可能截断 URL）'
+          : `已复制「${target.title}」复现直链（免后端直开运行）`,
+        'success',
+      );
+      window.setTimeout(() => setCopiedLabShare(false), 1800);
+    }
+  }, [resolveShareableScript, showToast]);
+
+  const handleCopySnippetShareLink = useCallback(
+    async (snippet: LabSnippet) => {
+      const shareRes = buildLabShareLink(window.location.origin, {
+        lang: snippet.lang,
+        code: snippet.code,
+        title: snippet.title,
+        tags: snippet.tags,
+        note: snippet.note || undefined,
+      });
+      if (!shareRes) {
+        showToast('该脚本超出 URL 安全长度上限，请使用导出 JSON 分享', 'error');
+        return;
+      }
+      const ok = await copyToClipboard(shareRes.url);
+      if (ok) {
+        showToast(`已复制「${snippet.title}」的复现直链`, 'success');
+      }
+    },
+    [showToast],
+  );
+
+  const handleExportVaultJson = useCallback(() => {
+    const jsonText = serializeVaultBundle();
+    const ok = downloadVaultJsonFile(jsonText, 'devlog-lab-studio-vault');
+    if (ok) {
+      showToast('已导出实验夹与蓝图合并备份包（.json）', 'success');
+    } else {
+      showToast('当前环境不支持文件下载', 'error');
+    }
+  }, [showToast]);
+
+  const handleImportVaultFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = importVaultBundle(text);
+        if (!res.ok) {
+          showToast(res.error || '备份文件导入失败', 'error');
+          return;
+        }
+        setLabVault(res.labSnippets);
+        showToast(
+          `导入成功：新增/合并 ${res.importedLab} 条实验脚本、${res.importedStudio} 条工坊蓝图`,
+          'success',
+        );
+      } catch {
+        showToast('读取备份文件失败，请确认文件为有效 UTF-8 JSON', 'error');
+      }
+    },
+    [showToast],
   );
 
   const openCurrentInPlayground = () => {
@@ -2913,6 +3182,33 @@ const CodeLab: React.FC = () => {
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
+                data-testid="lab-vault-toggle-btn"
+                aria-expanded={vaultOpen}
+                onClick={() => setVaultOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                  vaultOpen
+                    ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400'
+                }`}
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span>💾 我的实验夹 ({labVault.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="lab-copy-share-link-btn"
+                onClick={handleCopyLabShareLink}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+              >
+                {copiedLabShare ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5" />
+                )}
+                <span>{copiedLabShare ? '已复制复现直链' : '🔗 复制复现直链'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => selectPreset('playground')}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 transition-opacity"
               >
@@ -2928,6 +3224,174 @@ const CodeLab: React.FC = () => {
               </Link>
             </div>
           </div>
+
+          {/* 个人实验代码保险箱折叠面板（零后端 localStorage LRU + JSON 导出/导入） */}
+          {vaultOpen && (
+            <div
+              data-testid="lab-vault-panel"
+              className="mt-4 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    💾 我的本地实验夹（LRU {labVault.length} / {VAULT_MAX_ITEMS}）
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    仅存本机浏览器 · 支持跨设备 .json 合并迁移与免登录直链分享
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="lab-vault-export-btn"
+                    onClick={handleExportVaultJson}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    导出 .json
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lab-vault-import-btn"
+                    onClick={() => vaultImportInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    导入 .json
+                  </button>
+                  <input
+                    ref={vaultImportInputRef}
+                    type="file"
+                    accept="application/json,.json"
+                    data-testid="lab-vault-import-input"
+                    onChange={handleImportVaultFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    aria-label="收起我的实验夹"
+                    onClick={() => setVaultOpen(false)}
+                    className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* 一键存入当前实验代码 */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  type="text"
+                  data-testid="lab-vault-title-input"
+                  value={snippetTitleInput}
+                  onChange={(e) => setSnippetTitleInput(e.target.value)}
+                  placeholder={
+                    activePreset === 'playground'
+                      ? `脚本标题（留空默认：${sourceLabel || (pgLang === 'python' ? 'Python 实验脚本' : 'JS 实验脚本')}）`
+                      : `脚本标题（将保存「${currentMeta.shortTitle}」配套脚本）`
+                  }
+                  className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500"
+                />
+                <input
+                  type="text"
+                  data-testid="lab-vault-tags-input"
+                  value={snippetTagsInput}
+                  onChange={(e) => setSnippetTagsInput(e.target.value)}
+                  placeholder="标签（逗号分隔，如 GRPO, Python）"
+                  className="sm:w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500"
+                />
+                <button
+                  type="button"
+                  data-testid="lab-vault-save-btn"
+                  onClick={handleSaveToVault}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary-600 hover:bg-primary-500 text-white px-4 py-2 text-xs font-semibold shadow-sm transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>保存当前代码</span>
+                </button>
+              </div>
+
+              {/* 已保存脚本列表 */}
+              {labVault.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                  实验夹暂无记录。点击「保存当前代码」即可将编辑器脚本安全持久化到本地保险箱，随时秒级回填或生成免登录复现直链。
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-0.5">
+                  {labVault.map((item) => (
+                    <div
+                      key={item.id}
+                      data-testid="lab-vault-item"
+                      data-snippet-id={item.id}
+                      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 flex flex-col gap-2 min-w-0"
+                    >
+                      <div className="flex items-start justify-between gap-2 min-w-0">
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                                item.lang === 'python'
+                                  ? 'bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300'
+                                  : 'bg-sky-100 dark:bg-sky-900/50 text-sky-800 dark:text-sky-300'
+                              }`}
+                            >
+                              {item.lang === 'python' ? 'Python' : 'JS'}
+                            </span>
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400 font-mono">
+                            <span>{formatVaultTimestamp(item.updatedAt)}</span>
+                            <span>· {item.code.split('\n').length} 行</span>
+                            {item.tags.slice(0, 3).map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-1.5 py-0.2 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            data-testid="lab-vault-load-btn"
+                            onClick={() => handleLoadVaultSnippet(item)}
+                            className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 dark:bg-primary-600 hover:opacity-90 text-white transition-opacity"
+                          >
+                            载入
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="lab-vault-share-btn"
+                            title="复制此脚本复现直链"
+                            onClick={() => handleCopySnippetShareLink(item)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600"
+                          >
+                            <Link2 className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="lab-vault-delete-btn"
+                            title="删除此脚本"
+                            onClick={() => handleDeleteVaultSnippet(item)}
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:border-rose-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                      <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 truncate">
+                        {item.code.split('\n')[0] || item.code.slice(0, 80)}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* 12 大前沿实验 4×3 / 3×4 / 2×6 零缺角满格对称矩阵 */}
@@ -3065,8 +3529,11 @@ const CodeLab: React.FC = () => {
                   code={pgCode}
                   lang={pgLang}
                   sourceLabel={sourceLabel}
+                  vaultCount={labVault.length}
                   onCodeChange={setPgCode}
                   onLangChange={setPgLang}
+                  onToggleVault={() => setVaultOpen((prev) => !prev)}
+                  onQuickSaveSnippet={handleSaveToVault}
                 />
               )}
             </div>
