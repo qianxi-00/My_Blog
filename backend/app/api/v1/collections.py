@@ -12,10 +12,12 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timezone
+import json
 import math
 import re
-from typing import Any, Dict, List, Optional, Pattern, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Pattern, Sequence, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import case, func, select
@@ -868,4 +870,475 @@ async def get_monograph_detail(
         "generated_at": full_payload["generated_at"],
     }
     raw_bytes, etag = await cache_set_bytes(cache_key, single_payload, ttl=120)
+    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+
+
+# ---------------------------------------------------------------------------
+# Wave 11: 全书精华教学大纲（Executive Syllabus：30s 核心结论 + 费曼自测思考题）
+# ---------------------------------------------------------------------------
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_LEADING_BULLET_RE = re.compile(r"^(?:[-*•·]+|\d+[.)、])\s*")
+_TITLE_PREFIX_RE = re.compile(
+    r"^(?:【[^】]+】\s*(?:第?\s*\d{1,2}\s*[章讲节篇课.、:：\-\s]*)?|第\s*\d{1,2}\s*[章讲节篇课]\s*[:：\-—\s]*)"
+)
+
+
+def _clean_syllabus_text(value: Any, max_len: int = 280) -> str:
+    """清理空白、Markdown 粗体/列表符并安全截断。"""
+    text = str(value or "").replace("**", "").replace("__", "").strip()
+    text = _WHITESPACE_RE.sub(" ", text)
+    text = _LEADING_BULLET_RE.sub("", text).strip()
+    if not text:
+        return ""
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1].rstrip("，,、;；:： ") + "…"
+
+
+def _strip_chapter_prefix(title: str) -> str:
+    cleaned = _TITLE_PREFIX_RE.sub("", str(title or "").strip()).strip()
+    return cleaned or str(title or "").strip()
+
+
+def _split_executive_insights(summary: str, limit: int = 4) -> List[str]:
+    """将一段 30s 导读摘要拆解为高密度可执行要点。"""
+    cleaned = _clean_syllabus_text(summary, 600)
+    if not cleaned:
+        return []
+    parts = [p.strip() for p in re.split(r"[。；;\n]+", cleaned) if p.strip()]
+    insights: List[str] = []
+    seen: Set[str] = set()
+    for part in parts:
+        item = _clean_syllabus_text(part, 220)
+        if len(item) >= 8 and item not in seen:
+            seen.add(item)
+            insights.append(item)
+            if len(insights) >= limit:
+                break
+    if not insights:
+        insights.append(_clean_syllabus_text(cleaned, 220))
+    return insights
+
+
+def _parse_adopted_ai_intro(raw: Optional[str], adopted: bool) -> Tuple[str, List[str]]:
+    """严格遵循红线：仅当 ai_intro_adopted=True 时解析 Article.ai_intro，未采纳绝不泄出。"""
+    if not adopted or not raw:
+        return "", []
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return "", []
+    if not isinstance(parsed, dict):
+        return "", []
+
+    intro_summary = _clean_syllabus_text(parsed.get("summary") or "", 600)
+    raw_qs = parsed.get("questions")
+    questions: List[str] = []
+    if isinstance(raw_qs, list):
+        seen: Set[str] = set()
+        for q in raw_qs:
+            if isinstance(q, dict):
+                q_text = _clean_syllabus_text(q.get("question") or q.get("text") or "", 200)
+            elif isinstance(q, str):
+                q_text = _clean_syllabus_text(q, 200)
+            else:
+                continue
+            if len(q_text) >= 6 and q_text not in seen:
+                seen.add(q_text)
+                questions.append(q_text)
+                if len(questions) >= 4:
+                    break
+    return intro_summary, questions
+
+
+def _extract_curriculum_key_points(
+    raw: Any,
+    *,
+    points_limit: int = 5,
+    questions_limit: int = 4,
+) -> Tuple[List[str], List[str], List[str]]:
+    """安全提取 HotTopic.key_points_json 中的 points、显式 questions 与补充标签（忽略内部流水线键）。"""
+    if raw is None:
+        return [], [], []
+    obj = raw
+    if isinstance(raw, str):
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            text = _clean_syllabus_text(raw, 220)
+            return ([text] if text else []), [], []
+
+    point_candidates: List[Any] = []
+    question_candidates: List[Any] = []
+    tag_candidates: List[Any] = []
+
+    if isinstance(obj, list):
+        point_candidates = obj
+    elif isinstance(obj, dict):
+        for key in ("points", "key_points", "items", "highlights", "takeaways"):
+            val = obj.get(key)
+            if isinstance(val, list):
+                point_candidates = val
+                break
+        for q_key in ("feynman_questions", "questions"):
+            q_val = obj.get(q_key)
+            if isinstance(q_val, list):
+                question_candidates = q_val
+                break
+        for t_key in ("tags", "keywords"):
+            t_val = obj.get(t_key)
+            if isinstance(t_val, list):
+                tag_candidates.extend(t_val)
+
+    points: List[str] = []
+    seen_pts: Set[str] = set()
+    for item in point_candidates:
+        if isinstance(item, dict):
+            text = _clean_syllabus_text(
+                item.get("text") or item.get("title") or item.get("point") or "", 240
+            )
+        elif isinstance(item, (str, int, float)):
+            text = _clean_syllabus_text(item, 240)
+        else:
+            continue
+        if len(text) >= 4 and text not in seen_pts:
+            seen_pts.add(text)
+            points.append(text)
+            if len(points) >= points_limit:
+                break
+
+    questions: List[str] = []
+    seen_qs: Set[str] = set()
+    for item in question_candidates:
+        if isinstance(item, dict):
+            q_text = _clean_syllabus_text(item.get("question") or item.get("text") or "", 200)
+        elif isinstance(item, str):
+            q_text = _clean_syllabus_text(item, 200)
+        else:
+            continue
+        if len(q_text) >= 6 and q_text not in seen_qs:
+            seen_qs.add(q_text)
+            questions.append(q_text)
+            if len(questions) >= questions_limit:
+                break
+
+    extra_tags: List[str] = []
+    seen_tags: Set[str] = set()
+    for item in tag_candidates:
+        if not isinstance(item, str):
+            continue
+        tag = _clean_syllabus_text(item, 28)
+        if tag and len(tag) <= 28 and tag.lower() not in seen_tags:
+            seen_tags.add(tag.lower())
+            extra_tags.append(tag)
+            if len(extra_tags) >= 4:
+                break
+
+    return points, questions, extra_tags
+
+
+def _normalize_syllabus_tags(
+    raw_tags: Sequence[str],
+    *,
+    fallback_category: Optional[str] = None,
+    limit: int = 5,
+) -> List[str]:
+    result: List[str] = []
+    seen: Set[str] = set()
+    for raw in raw_tags:
+        t = _clean_syllabus_text(raw, 28)
+        if not t or len(t) > 28:
+            continue
+        low = t.lower()
+        if low not in seen:
+            seen.add(low)
+            result.append(t)
+            if len(result) >= limit:
+                return result
+    if not result and fallback_category:
+        fb = _clean_syllabus_text(fallback_category, 28)
+        if fb:
+            result.append(fb)
+    return result
+
+
+def _extract_focus_phrase(insight: str, max_len: int = 44) -> str:
+    """从一条核心要点中提炼紧凑概念锚点，用于构造自然流畅的费曼叩问。"""
+    cleaned = _clean_syllabus_text(insight, 120)
+    if not cleaned:
+        return ""
+    for sep in ("：", ":", "——", "—"):
+        idx = cleaned.find(sep)
+        if 4 <= idx <= max_len:
+            return cleaned[:idx].strip()
+    for sep in ("，", ",", "；", ";", "。"):
+        idx = cleaned.find(sep)
+        if 6 <= idx <= max_len:
+            return cleaned[:idx].strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip("，,、 ") + "…"
+
+
+def _synthesize_feynman_questions(
+    *,
+    title: str,
+    insights: Sequence[str],
+    tags: Sequence[str],
+    learning_goal: Optional[str] = None,
+    limit: int = 3,
+) -> List[str]:
+    """当章节尚未显式配置费曼思考题时，基于核心要点、标题与技术标签生成高价值自测叩问。"""
+    core_title = _strip_chapter_prefix(title)
+    short_title = core_title if len(core_title) <= 36 else core_title[:35] + "…"
+    focuses: List[str] = []
+    seen_focus: Set[str] = set()
+    for ins in insights:
+        phrase = _extract_focus_phrase(ins)
+        if phrase and phrase.lower() not in seen_focus:
+            seen_focus.add(phrase.lower())
+            focuses.append(phrase)
+
+    questions: List[str] = []
+    if focuses:
+        questions.append(
+            f"不看原文推导，你能否用通俗直觉与核心公式向初学者讲清「{focuses[0]}」的底层机制与成立前提？"
+        )
+    elif learning_goal:
+        goal_focus = _extract_focus_phrase(learning_goal, 48)
+        questions.append(
+            f"合上讲义后，你能否围绕「{goal_focus}」手算或口述一个完整闭环来验证自己真正理解了本章？"
+        )
+    else:
+        questions.append(
+            f"不看原文，你能否用自己的话在 3 分钟内讲清「{short_title}」试图解决的核心问题与关键推导？"
+        )
+
+    if len(focuses) >= 2:
+        questions.append(
+            f"在「{short_title}」中，「{focuses[1]}」解决了什么关键瓶颈？若移除这一设计会出现什么失效模式？"
+        )
+    elif len(tags) >= 2:
+        tag_pair = " / ".join(tags[:3])
+        questions.append(
+            f"请对比说明本章核心概念（{tag_pair}）之间的演进关系、取舍权衡与工程适用边界。"
+        )
+    else:
+        questions.append(
+            f"若将「{short_title}」迁移到真实工程或极端边界条件下，最容易踩坑的假设是什么？该如何验证？"
+        )
+
+    if len(focuses) >= 3 and limit >= 3:
+        questions.append(
+            f"结合实战场景，当围绕「{focuses[2]}」做系统选型或调参时，你会如何量化评估其收益与代价？"
+        )
+
+    return questions[:limit]
+
+
+async def _load_monograph_syllabus_payload(
+    db: AsyncSession,
+    monograph_id: str,
+) -> Optional[Dict[str, Any]]:
+    """纯标量只读 SQL 聚合单部专著全书精华教学大纲（Executive Syllabus，零正文大字段、零 PII）。"""
+    full_payload = await _load_bookshelf_payload(db)
+    monograph = next((m for m in full_payload["monographs"] if m["id"] == monograph_id), None)
+    if monograph is None:
+        return None
+
+    raw_chapters: List[Dict[str, Any]] = list(monograph.get("chapters") or [])
+    entity_ids = [int(ch["entity_id"]) for ch in raw_chapters]
+
+    article_intro_map: Dict[int, Tuple[Optional[str], bool]] = {}
+    hotspot_kp_map: Dict[int, Any] = {}
+    lesson_goals_map: Dict[int, str] = {}
+
+    if monograph["kind"] == "original" and entity_ids:
+        # 纯标量列投影：严禁读取 Article.content_md / content_html / toc_html，严格 published-only
+        a_rows = (
+            await db.execute(
+                select(Article.id, Article.ai_intro, Article.ai_intro_adopted).where(
+                    Article.id.in_(entity_ids),
+                    Article.status == "published",
+                )
+            )
+        ).all()
+        for aid, ai_intro, adopted in a_rows:
+            article_intro_map[int(aid)] = (ai_intro, bool(adopted))
+
+    elif monograph["kind"] == "curriculum":
+        s_key = monograph.get("series_key")
+        if s_key and s_key in TRACKS_BY_KEY:
+            for lesson in TRACKS_BY_KEY[s_key].get("lessons", []):
+                lesson_goals_map[int(lesson["lesson_order"])] = str(lesson.get("learning_goal") or "").strip()
+
+        if entity_ids:
+            # 纯标量列投影：严禁读取 HotTopic.analysis_md，严格 published-only
+            h_rows = (
+                await db.execute(
+                    select(HotTopic.id, HotTopic.key_points_json).where(
+                        HotTopic.id.in_(entity_ids),
+                        HotTopic.status == "published",
+                    )
+                )
+            ).all()
+            for hid, kp_json in h_rows:
+                hotspot_kp_map[int(hid)] = kp_json
+
+    syllabus_chapters: List[Dict[str, Any]] = []
+    tag_counter: Counter[str] = Counter()
+    tag_canonical: Dict[str, str] = {}
+    enriched_chapters = 0
+    total_insights = 0
+    total_feynman_questions = 0
+
+    for ch in raw_chapters:
+        eid = int(ch["entity_id"])
+        base_summary = _clean_syllabus_text(ch.get("summary") or "", 420)
+        raw_tags = list(ch.get("tags") or [])
+        learning_goal: Optional[str] = None
+
+        if ch["kind"] == "article":
+            ai_intro_raw, adopted = article_intro_map.get(eid, (None, False))
+            adopted_summary, adopted_questions = _parse_adopted_ai_intro(ai_intro_raw, adopted)
+
+            if adopted_summary:
+                executive_summary = adopted_summary
+                key_insights = _split_executive_insights(adopted_summary, limit=4)
+                intro_source = "ai_intro"
+            else:
+                executive_summary = base_summary or f"原创技术深度长文 · {ch['category']}"
+                key_insights = _split_executive_insights(executive_summary, limit=3)
+                intro_source = "summary"
+
+            norm_tags = _normalize_syllabus_tags(raw_tags, fallback_category=ch.get("category"))
+            if adopted_questions:
+                feynman_questions = adopted_questions
+                questions_source = "ai_intro"
+            else:
+                feynman_questions = _synthesize_feynman_questions(
+                    title=ch["title"],
+                    insights=key_insights,
+                    tags=norm_tags,
+                    limit=2,
+                )
+                questions_source = "generated"
+
+            if intro_source == "ai_intro" or questions_source == "ai_intro":
+                enriched_chapters += 1
+
+        else:
+            lesson_idx = int(ch.get("lesson_index") or ch.get("chapter_number") or 0)
+            learning_goal = lesson_goals_map.get(lesson_idx) or None
+            kp_points, kp_questions, kp_tags = _extract_curriculum_key_points(
+                hotspot_kp_map.get(eid), points_limit=5, questions_limit=4
+            )
+            norm_tags = _normalize_syllabus_tags(
+                raw_tags + kp_tags,
+                fallback_category=ch.get("category"),
+            )
+
+            if kp_points:
+                executive_summary = base_summary or kp_points[0]
+                key_insights = kp_points
+                intro_source = "key_points"
+                enriched_chapters += 1
+            else:
+                executive_summary = base_summary or learning_goal or f"{monograph['title']} · 第 {lesson_idx} 讲"
+                key_insights = _split_executive_insights(executive_summary, limit=3)
+                intro_source = "summary"
+
+            if kp_questions:
+                feynman_questions = kp_questions
+                questions_source = "key_points"
+            else:
+                feynman_questions = _synthesize_feynman_questions(
+                    title=ch["title"],
+                    insights=key_insights,
+                    tags=norm_tags,
+                    learning_goal=learning_goal,
+                    limit=3 if len(key_insights) >= 3 else 2,
+                )
+                questions_source = "generated"
+
+        for tag in norm_tags:
+            low = tag.lower()
+            tag_counter[low] += 1
+            tag_canonical.setdefault(low, tag)
+
+        total_insights += len(key_insights)
+        total_feynman_questions += len(feynman_questions)
+
+        syllabus_chapters.append(
+            {
+                "chapter_id": ch["chapter_id"],
+                "entity_id": eid,
+                "kind": ch["kind"],
+                "chapter_number": ch["chapter_number"],
+                "lesson_index": ch["lesson_index"],
+                "title": ch["title"],
+                "slug": ch.get("slug"),
+                "url": ch["url"],
+                "category": ch["category"],
+                "tags": norm_tags,
+                "word_count": ch["word_count"],
+                "word_count_label": _format_words_label(ch["word_count"]),
+                "read_time_minutes": ch["read_time_minutes"],
+                "difficulty_level": ch["difficulty_level"],
+                "review_score": ch.get("review_score"),
+                "series_key": ch.get("series_key"),
+                "progress_key": ch["progress_key"],
+                "published_at": ch.get("published_at"),
+                "executive_summary": executive_summary,
+                "key_insights": key_insights,
+                "feynman_questions": feynman_questions,
+                "intro_source": intro_source,
+                "questions_source": questions_source,
+                "learning_goal": learning_goal,
+            }
+        )
+
+    top_tags = [tag_canonical[low] for low, _ in tag_counter.most_common(10)]
+    monograph_meta = {k: v for k, v in monograph.items() if k != "chapters"}
+
+    return {
+        "monograph": monograph_meta,
+        "syllabus_stats": {
+            "chapter_count": len(syllabus_chapters),
+            "planned_chapters": int(monograph["planned_chapters"]),
+            "total_words": int(monograph["total_words"]),
+            "total_words_label": monograph["total_words_label"],
+            "total_read_minutes": int(monograph["total_read_minutes"]),
+            "total_estimated_hours": float(monograph["total_estimated_hours"]),
+            "enriched_chapters": enriched_chapters,
+            "total_insights": total_insights,
+            "total_feynman_questions": total_feynman_questions,
+            "top_tags": top_tags,
+        },
+        "chapters": syllabus_chapters,
+        "generated_at": full_payload["generated_at"],
+    }
+
+
+@router.get("/bookshelf/{monograph_id}/syllabus")
+async def get_monograph_syllabus(
+    monograph_id: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """获取单部数字专著的全书精华教学大纲（Executive Syllabus：30s 核心结论 + 费曼思考题，120s 缓存 + 弱 ETag/304）。"""
+    if monograph_id not in ALL_MONOGRAPH_IDS:
+        raise HTTPException(status_code=404, detail="未找到对应的数字专著")
+
+    cache_key = f"collections:v1:syllabus:{monograph_id}"
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+
+    payload = await _load_monograph_syllabus_payload(db, monograph_id)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="未找到对应的数字专著")
+
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
     return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)

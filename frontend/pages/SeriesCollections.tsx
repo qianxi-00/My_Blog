@@ -9,18 +9,25 @@ import {
   Circle,
   Clock,
   Compass,
+  Copy,
   Download,
   ExternalLink,
+  FileDown,
   FileText,
   GraduationCap,
   HardDriveDownload,
+  HelpCircle,
   Layers,
   Library,
+  Lightbulb,
+  ListChecks,
+  ListOrdered,
   Loader2,
   Play,
   RotateCcw,
   Search,
   Sparkles,
+  Tag as TagIcon,
   X,
 } from 'lucide-react';
 import api from '../api/config';
@@ -157,7 +164,55 @@ export interface MonographOfflineCacheProgress {
   currentTitle?: string;
 }
 
+export interface MonographSyllabusChapter {
+  chapter_id: string;
+  entity_id: number;
+  kind: 'article' | 'hotspot';
+  chapter_number: number;
+  lesson_index: number;
+  title: string;
+  slug?: string | null;
+  url: string;
+  category: string;
+  tags: string[];
+  word_count: number;
+  word_count_label: string;
+  read_time_minutes: number;
+  difficulty_level: string;
+  review_score?: number | null;
+  series_key?: string | null;
+  progress_key: string;
+  published_at?: string | null;
+  executive_summary: string;
+  key_insights: string[];
+  feynman_questions: string[];
+  intro_source: 'ai_intro' | 'key_points' | 'summary';
+  questions_source: 'ai_intro' | 'key_points' | 'generated';
+  learning_goal?: string | null;
+}
+
+export interface MonographSyllabusStats {
+  chapter_count: number;
+  planned_chapters: number;
+  total_words: number;
+  total_words_label: string;
+  total_read_minutes: number;
+  total_estimated_hours: number;
+  enriched_chapters: number;
+  total_insights: number;
+  total_feynman_questions: number;
+  top_tags: string[];
+}
+
+export interface MonographSyllabusResponse {
+  monograph: Omit<MonographVolume, 'chapters'>;
+  syllabus_stats: MonographSyllabusStats;
+  chapters: MonographSyllabusChapter[];
+  generated_at: string;
+}
+
 type ShelfFilter = 'all' | 'original' | 'curriculum';
+type DrawerViewMode = 'toc' | 'syllabus';
 
 // ============================================================================
 // 纯函数工具（导出供单测与复用）
@@ -304,6 +359,266 @@ export async function cacheMonographToOfflineVault(
   await Promise.all(workers);
 
   return { saved, failedIds, cancelled };
+}
+
+/**
+ * 生成安全的《全书精华学习讲义 (.md)》下载文件名（适配 Obsidian / Notion / Windows / macOS）。
+ */
+export function buildMonographGuideFilename(
+  monograph: Pick<MonographVolume, 'volume_code' | 'title'>,
+): string {
+  const code = String(monograph.volume_code || 'MONOGRAPH')
+    .replace(/[^a-zA-Z0-9]+/g, '')
+    .toUpperCase();
+  const safeTitle = String(monograph.title || '技术专著')
+    .replace(/[\\/:*?"<>|\r\n]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48);
+  return `${code || 'DEVLOG'}-${safeTitle || 'study-guide'}-全书精读讲义.md`;
+}
+
+function escapeYamlString(value: string): string {
+  return String(value || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/"/g, '\\"')
+    .replace(/\r?\n/g, ' ')
+    .trim();
+}
+
+function resolveChapterPermalink(url: string, siteOrigin: string): string {
+  const cleanOrigin = siteOrigin.replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(url)) return url;
+  const pathPart = url.startsWith('/') ? url : `/${url}`;
+  return `${cleanOrigin}${pathPart}`;
+}
+
+export interface BuildSyllabusMarkdownOptions {
+  siteOrigin?: string;
+  curriculumKeys?: ReadonlySet<string>;
+  extraKeys?: ReadonlySet<string>;
+  checkedQuestionIds?: ReadonlySet<string>;
+  exportedAt?: string;
+}
+
+/**
+ * 将后端 Executive Syllabus 载荷渲染为可直接导入 Obsidian / Notion 或打印装订的《全书精华学习讲义 (.md)》。
+ */
+export function buildMonographSyllabusMarkdown(
+  syllabus: MonographSyllabusResponse,
+  options: BuildSyllabusMarkdownOptions = {},
+): string {
+  const { monograph, syllabus_stats: stats, chapters } = syllabus;
+  const origin =
+    options.siteOrigin ||
+    (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'https://blog.qianxi7988.me');
+  const cleanOrigin = origin.replace(/\/+$/, '');
+  const exportedAt = (options.exportedAt || new Date().toISOString()).slice(0, 19).replace('T', ' ');
+  const currSet = options.curriculumKeys ?? new Set<string>();
+  const extraSet = options.extraKeys ?? new Set<string>();
+  const checkedQs = options.checkedQuestionIds ?? new Set<string>();
+
+  let completedCount = 0;
+  for (const ch of chapters) {
+    if (isChapterCompleted(ch, currSet, extraSet)) {
+      completedCount += 1;
+    }
+  }
+  const progressPct = chapters.length > 0 ? Math.round((completedCount / chapters.length) * 100) : 0;
+  const bookUrl = `${cleanOrigin}/collections?book=${encodeURIComponent(monograph.id)}`;
+
+  const lines: string[] = [];
+
+  // 1. YAML Frontmatter（完美兼容 Obsidian Properties / Notion 元数据解析）
+  lines.push('---');
+  lines.push(`title: "${escapeYamlString(`《${monograph.title}》全书精华学习讲义`)}"`);
+  lines.push(`monograph_id: "${escapeYamlString(monograph.id)}"`);
+  lines.push(`volume: "${escapeYamlString(monograph.volume_code)}"`);
+  lines.push(`edition: "${escapeYamlString(monograph.edition_code)}"`);
+  lines.push(`discipline: "${escapeYamlString(monograph.discipline)}"`);
+  lines.push(`difficulty: "${escapeYamlString(monograph.difficulty)}"`);
+  lines.push(`chapters: ${stats.chapter_count}`);
+  lines.push(`words: ${stats.total_words}`);
+  lines.push(`estimated_hours: ${stats.total_estimated_hours}`);
+  lines.push(
+    `tags: [${(stats.top_tags.length > 0 ? stats.top_tags : [monograph.discipline])
+      .map((t) => `"${escapeYamlString(t)}"`)
+      .join(', ')}]`,
+  );
+  lines.push(`source_url: "${bookUrl}"`);
+  lines.push(`exported_at: "${escapeYamlString(exportedAt)}"`);
+  lines.push('---');
+  lines.push('');
+
+  // 2. 学术封面抬头与全书总览表
+  lines.push(`# 《${monograph.title}》全书精华学习讲义`);
+  lines.push('');
+  lines.push(`> **${monograph.volume_code} · ${monograph.edition_code}**`);
+  if (monograph.english_title) {
+    lines.push(`> *${monograph.english_title}*`);
+  }
+  lines.push(`> ${monograph.subtitle}`);
+  lines.push('');
+  if (monograph.description) {
+    lines.push(monograph.description);
+    lines.push('');
+  }
+
+  lines.push('| 指标 | 详情 |');
+  lines.push('| --- | --- |');
+  lines.push(`| 学科领域 | ${monograph.discipline}（${monograph.difficulty}） |`);
+  lines.push(
+    `| 章节体量 | ${stats.chapter_count} 章${monograph.kind === 'curriculum' && stats.planned_chapters > stats.chapter_count ? `（规划 ${stats.planned_chapters} 讲）` : ''} · ${stats.total_words_label} · 约 ${stats.total_estimated_hours} 小时 |`,
+  );
+  lines.push(`| 精华密度 | ${stats.total_insights} 条 30s 核心洞见 · ${stats.total_feynman_questions} 道费曼自测思考题 |`);
+  lines.push(`| 当前进度 | 已读 ${completedCount} / ${chapters.length} 章（${progressPct}%） |`);
+  if (stats.top_tags.length > 0) {
+    lines.push(`| 核心关键词 | ${stats.top_tags.map((t) => `\`${t}\``).join(' ')} |`);
+  }
+  lines.push(`| 在线书架直达 | [DevLog Press · ${monograph.volume_code}](${bookUrl}) |`);
+  lines.push('');
+
+  // 3. 全书章节知识递进目录树
+  lines.push('## 📑 全书章节知识递进目录树');
+  lines.push('');
+  if (chapters.length === 0) {
+    lines.push('> 本册专著尚无已发布章节，内容持续排产中。');
+    lines.push('');
+  } else {
+    for (const ch of chapters) {
+      const done = isChapterCompleted(ch, currSet, extraSet);
+      const code =
+        monograph.kind === 'curriculum'
+          ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+          : `CH. ${String(ch.chapter_number).padStart(2, '0')}`;
+      const permalink = resolveChapterPermalink(ch.url, cleanOrigin);
+      lines.push(
+        `- [${done ? 'x' : ' '}] **${code}** ${ch.title} — ${ch.word_count_label} · 约 ${ch.read_time_minutes} 分钟 · [阅读完整原文](${permalink})`,
+      );
+    }
+    lines.push('');
+  }
+
+  // 4. 分章 30s 精华导读与费曼思考题
+  if (chapters.length > 0) {
+    lines.push('---');
+    lines.push('');
+    lines.push('## 💡 分章 30s 核心结论与费曼思考题');
+    lines.push('');
+
+    for (const ch of chapters) {
+      const code =
+        monograph.kind === 'curriculum'
+          ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+          : `CH. ${String(ch.chapter_number).padStart(2, '0')}`;
+      const permalink = resolveChapterPermalink(ch.url, cleanOrigin);
+      const sourceLabel =
+        ch.intro_source === 'ai_intro'
+          ? '站长采纳导读'
+          : ch.intro_source === 'key_points'
+            ? '专栏核心要点'
+            : '章节提要';
+
+      lines.push(`### ${code} · ${ch.title}`);
+      lines.push('');
+      const metaParts = [
+        `体量：${ch.word_count_label}（约 ${ch.read_time_minutes} 分钟）`,
+        `来源：${sourceLabel}`,
+      ];
+      if (ch.review_score) {
+        metaParts.push(`审稿分：${ch.review_score}`);
+      }
+      if (ch.tags.length > 0) {
+        metaParts.push(`标签：${ch.tags.map((t) => `\`${t}\``).join(' ')}`);
+      }
+      metaParts.push(`[原文永久链接](${permalink})`);
+      lines.push(`> ${metaParts.join(' · ')}`);
+      lines.push('');
+
+      if (ch.learning_goal) {
+        lines.push(`- **🎯 学习目标**：${ch.learning_goal}`);
+        lines.push('');
+      }
+
+      lines.push('#### 30s 核心结论');
+      lines.push('');
+      lines.push(ch.executive_summary);
+      lines.push('');
+      const extraInsights =
+        ch.key_insights.length > 1 ||
+        (ch.key_insights.length === 1 && ch.key_insights[0] !== ch.executive_summary)
+          ? ch.key_insights
+          : [];
+      if (extraInsights.length > 0) {
+        for (const pt of extraInsights) {
+          lines.push(`- ${pt}`);
+        }
+        lines.push('');
+      }
+
+      if (ch.feynman_questions.length > 0) {
+        lines.push('#### 🧠 费曼自测思考题');
+        lines.push('');
+        ch.feynman_questions.forEach((q, qIdx) => {
+          const qKey = `${ch.chapter_id}::q${qIdx}`;
+          const checked = checkedQs.has(qKey);
+          lines.push(`- [${checked ? 'x' : ' '}] ${q}`);
+        });
+        lines.push('');
+      }
+    }
+
+    // 5. 全书费曼终极自检清单（便于打印装订或 Notion/Obsidian 复盘）
+    lines.push('---');
+    lines.push('');
+    lines.push('## ✅ 全书费曼终极自检清单');
+    lines.push('');
+    lines.push('> 合上原文与公式推导，逐题用自己的话讲通机制、边界条件与反例；全部勾选即完成全册内化。');
+    lines.push('');
+    let qCounter = 0;
+    for (const ch of chapters) {
+      const code =
+        monograph.kind === 'curriculum'
+          ? `L${String(ch.lesson_index).padStart(2, '0')}`
+          : `CH${String(ch.chapter_number).padStart(2, '0')}`;
+      ch.feynman_questions.forEach((q, qIdx) => {
+        qCounter += 1;
+        const qKey = `${ch.chapter_id}::q${qIdx}`;
+        const checked = checkedQs.has(qKey);
+        lines.push(`- [${checked ? 'x' : ' '}] **${code}-Q${qCounter}**：${q}`);
+      });
+    }
+    lines.push('');
+  }
+
+  lines.push('---');
+  lines.push(`*Exported from [DevLog Press 数字技术专著书架](${bookUrl}) · ${exportedAt}*`);
+  lines.push('');
+
+  return lines.join('\n');
+}
+
+export function triggerMarkdownFileDownload(filename: string, content: string): boolean {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return false;
+  }
+  const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.rel = 'noopener';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    return true;
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  }
 }
 
 // ============================================================================
@@ -693,6 +1008,18 @@ const SeriesCollections: React.FC = () => {
   const [singleCachingKey, setSingleCachingKey] = useState<string | null>(null);
   const cacheAbortRef = useRef<AbortController | null>(null);
 
+  // Wave 11: 全书精华教学大纲（Executive Syllabus）与一键导出状态（全部声明在早返回之前）
+  const [drawerView, setDrawerView] = useState<DrawerViewMode>(() =>
+    searchParams.get('view') === 'syllabus' ? 'syllabus' : 'toc',
+  );
+  const [syllabusById, setSyllabusById] = useState<Record<string, MonographSyllabusResponse>>({});
+  const [syllabusLoadingId, setSyllabusLoadingId] = useState<string | null>(null);
+  const [syllabusError, setSyllabusError] = useState<string | null>(null);
+  const [exportingBookId, setExportingBookId] = useState<string | null>(null);
+  const [syllabusUnreadOnly, setSyllabusUnreadOnly] = useState<boolean>(false);
+  const [checkedFeynmanIds, setCheckedFeynmanIds] = useState<Record<string, boolean>>({});
+  const syllabusCacheRef = useRef<Record<string, MonographSyllabusResponse>>({});
+
   // 拉取 /api/v1/collections/bookshelf
   const loadBookshelf = useCallback(async () => {
     setLoading(true);
@@ -732,22 +1059,26 @@ const SeriesCollections: React.FC = () => {
     };
   }, []);
 
-  // URL ?book=... 同步与 Escape 键关闭抽屉
+  // URL ?book=... & ?view=syllabus 同步（仅响应 URL 参数变更，避免本地切换视图被旧 URL 弹回）
   useEffect(() => {
     const paramBook = searchParams.get('book');
-    if (paramBook && paramBook !== activeBookId) {
-      setActiveBookId(paramBook);
+    const paramView = searchParams.get('view');
+    if (paramBook) {
+      setActiveBookId((prev) => (prev === paramBook ? prev : paramBook));
     }
-  }, [searchParams, activeBookId]);
+    setDrawerView(paramView === 'syllabus' ? 'syllabus' : 'toc');
+  }, [searchParams]);
 
   useEffect(() => {
     if (!activeBookId) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setActiveBookId(null);
+        setDrawerView('toc');
         setSearchParams((prev) => {
           const next = new URLSearchParams(prev);
           next.delete('book');
+          next.delete('view');
           return next;
         }, { replace: true });
       }
@@ -762,6 +1093,45 @@ const SeriesCollections: React.FC = () => {
       cacheAbortRef.current?.abort();
     };
   }, []);
+
+  // 拉取单部专著全书精华教学大纲（120s 后端缓存 + 客户端进程内复用）
+  const fetchMonographSyllabus = useCallback(
+    async (bookId: string, force = false): Promise<MonographSyllabusResponse | null> => {
+      if (!force && syllabusCacheRef.current[bookId]) {
+        setSyllabusError(null);
+        return syllabusCacheRef.current[bookId];
+      }
+      setSyllabusLoadingId(bookId);
+      setSyllabusError(null);
+      try {
+        const resp = await api.get<MonographSyllabusResponse>(
+          `/collections/bookshelf/${encodeURIComponent(bookId)}/syllabus`,
+        );
+        syllabusCacheRef.current = {
+          ...syllabusCacheRef.current,
+          [bookId]: resp.data,
+        };
+        setSyllabusById(syllabusCacheRef.current);
+        return resp.data;
+      } catch (err) {
+        setSyllabusError(err instanceof Error ? err.message : '加载全书精华大纲失败，请稍后重试');
+        return null;
+      } finally {
+        setSyllabusLoadingId((prev) => (prev === bookId ? null : prev));
+      }
+    },
+    [],
+  );
+
+  // 切换到“全书精华大纲与思考题速览”模式时按需加载
+  useEffect(() => {
+    if (!activeBookId || drawerView !== 'syllabus') return;
+    if (syllabusCacheRef.current[activeBookId]) {
+      setSyllabusError(null);
+      return;
+    }
+    void fetchMonographSyllabus(activeBookId);
+  }, [activeBookId, drawerView, fetchMonographSyllabus]);
 
   const curriculumSet = useMemo(() => new Set(curriculumKeys), [curriculumKeys]);
   const extraSet = useMemo(() => new Set(extraKeys), [extraKeys]);
@@ -796,6 +1166,19 @@ const SeriesCollections: React.FC = () => {
     [monographs, activeBookId],
   );
 
+  const activeSyllabus = useMemo(
+    () => (activeBookId ? syllabusById[activeBookId] ?? null : null),
+    [activeBookId, syllabusById],
+  );
+
+  const checkedFeynmanSet = useMemo(() => {
+    const next = new Set<string>();
+    for (const [key, val] of Object.entries(checkedFeynmanIds)) {
+      if (val) next.add(key);
+    }
+    return next;
+  }, [checkedFeynmanIds]);
+
   const overallReadingStats = useMemo(() => {
     let completed = 0;
     let total = 0;
@@ -813,12 +1196,20 @@ const SeriesCollections: React.FC = () => {
   }, [monographs, curriculumSet, extraSet]);
 
   const openBookDrawer = useCallback(
-    (bookId: string) => {
+    (bookId: string, initialView: DrawerViewMode = 'toc') => {
       setActiveBookId(bookId);
+      setDrawerView(initialView);
+      setSyllabusUnreadOnly(false);
+      setSyllabusError(null);
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
           next.set('book', bookId);
+          if (initialView === 'syllabus') {
+            next.set('view', 'syllabus');
+          } else {
+            next.delete('view');
+          }
           return next;
         },
         { replace: true },
@@ -829,18 +1220,101 @@ const SeriesCollections: React.FC = () => {
 
   const closeBookDrawer = useCallback(() => {
     setActiveBookId(null);
+    setDrawerView('toc');
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         next.delete('book');
+        next.delete('view');
         return next;
       },
       { replace: true },
     );
   }, [setSearchParams]);
 
+  const switchDrawerView = useCallback(
+    (nextView: DrawerViewMode) => {
+      setDrawerView(nextView);
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (nextView === 'syllabus') {
+            next.set('view', 'syllabus');
+          } else {
+            next.delete('view');
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const handleToggleFeynmanQuestion = useCallback((questionKey: string) => {
+    setCheckedFeynmanIds((prev) => ({
+      ...prev,
+      [questionKey]: !prev[questionKey],
+    }));
+  }, []);
+
+  const handleExportSyllabusMarkdown = useCallback(
+    async (book: MonographVolume) => {
+      if (exportingBookId) return;
+      setExportingBookId(book.id);
+      try {
+        const syllabus = await fetchMonographSyllabus(book.id);
+        if (!syllabus) {
+          showToast('获取全书精华大纲失败，无法导出讲义', 'error');
+          return;
+        }
+        const md = buildMonographSyllabusMarkdown(syllabus, {
+          curriculumKeys: curriculumSet,
+          extraKeys: extraSet,
+          checkedQuestionIds: checkedFeynmanSet,
+        });
+        const filename = buildMonographGuideFilename(book);
+        const ok = triggerMarkdownFileDownload(filename, md);
+        if (ok) {
+          showToast(`已导出《${book.title}》全书精华学习讲义（${filename}）`, 'success');
+        } else {
+          showToast('当前环境不支持自动下载，请点击“复制 Markdown”', 'info');
+        }
+      } finally {
+        setExportingBookId(null);
+      }
+    },
+    [exportingBookId, fetchMonographSyllabus, curriculumSet, extraSet, checkedFeynmanSet, showToast],
+  );
+
+  const handleCopySyllabusMarkdown = useCallback(
+    async (book: MonographVolume) => {
+      const syllabus = await fetchMonographSyllabus(book.id);
+      if (!syllabus) {
+        showToast('获取全书精华大纲失败，无法复制', 'error');
+        return;
+      }
+      const md = buildMonographSyllabusMarkdown(syllabus, {
+        curriculumKeys: curriculumSet,
+        extraKeys: extraSet,
+        checkedQuestionIds: checkedFeynmanSet,
+      });
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(md);
+          showToast(`已复制《${book.title}》整书 Markdown 讲义，可直接粘贴到 Obsidian / Notion`, 'success');
+        } else {
+          showToast('当前浏览器不支持剪贴板 API，请使用一键导出 .md', 'info');
+        }
+      } catch {
+        showToast('复制到剪贴板失败，请改用一键导出 .md', 'error');
+      }
+    },
+    [fetchMonographSyllabus, curriculumSet, extraSet, checkedFeynmanSet, showToast],
+  );
+
   const handleToggleChapter = useCallback(
-    (chapter: MonographChapter) => {
+    (chapter: Pick<MonographChapter, 'kind' | 'chapter_id' | 'series_key' | 'lesson_index' | 'title'>) => {
       const res = toggleChapterProgress(chapter);
       setCurriculumKeys(res.curriculumKeys);
       setExtraKeys(res.extraKeys);
@@ -1313,6 +1787,16 @@ const SeriesCollections: React.FC = () => {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        data-open-syllabus={book.id}
+                        title="一屏速览全书 30s 精华大纲与费曼自测思考题"
+                        onClick={() => openBookDrawer(book.id, 'syllabus')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-medium text-amber-800 dark:text-amber-300 hover:border-amber-400 dark:hover:border-amber-500 transition"
+                      >
+                        <ListChecks className="w-3 h-3" />
+                        精华大纲
+                      </button>
+                      <button
+                        type="button"
                         title="整册打包存入离线飞行阅读仓"
                         onClick={() => void handleCacheWholeMonograph(book)}
                         disabled={Boolean(cachingProgress)}
@@ -1350,7 +1834,11 @@ const SeriesCollections: React.FC = () => {
             if (e.target === e.currentTarget) closeBookDrawer();
           }}
         >
-          <div className="relative w-full max-w-2xl h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden">
+          <div
+            className={`relative w-full h-full bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-[max-width] duration-200 ${
+              drawerView === 'syllabus' ? 'max-w-3xl' : 'max-w-2xl'
+            }`}
+          >
             {/* 抽屉头部：封面 + 书目 + 进度 + 一键操作 */}
             <div className="p-5 sm:p-6 border-b border-slate-200 dark:border-slate-800 space-y-4 bg-slate-50/70 dark:bg-slate-950/50">
               <div className="flex items-start justify-between gap-4">
@@ -1459,6 +1947,21 @@ const SeriesCollections: React.FC = () => {
                   </button>
                 )}
 
+                <button
+                  type="button"
+                  data-testid="drawer-export-syllabus-md"
+                  onClick={() => void handleExportSyllabusMarkdown(activeBook)}
+                  disabled={exportingBookId === activeBook.id}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-amber-300 dark:border-amber-700/80 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs sm:text-sm font-semibold hover:bg-amber-100 dark:hover:bg-amber-950/70 disabled:opacity-60 transition"
+                >
+                  {exportingBookId === activeBook.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5" />
+                  )}
+                  一键导出《全书精华学习讲义 (.md)》
+                </button>
+
                 <Link
                   to="/deck"
                   data-testid="drawer-jump-deck"
@@ -1501,148 +2004,528 @@ const SeriesCollections: React.FC = () => {
               )}
             </div>
 
-            {/* 抽屉正文：章节明细与打卡列表 */}
-            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-3">
-              <div className="flex items-center justify-between gap-2 pb-1">
-                <h3 className="text-xs font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  TABLE OF CONTENTS · 共 {activeBook.chapters.length} 章
-                </h3>
-                {activeBook.chapters.length > 0 && (
-                  <div className="flex items-center gap-2 text-xs">
-                    {activeBookProgress.completed < activeBookProgress.total ? (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkWholeBookRead(activeBook, true)}
-                        className="text-violet-600 dark:text-violet-400 hover:underline font-medium"
-                      >
-                        全部标为已读
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => handleMarkWholeBookRead(activeBook, false)}
-                        className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
-                      >
-                        重置本册进度
-                      </button>
-                    )}
-                  </div>
-                )}
+            {/* 抽屉视图模式切换条：章节目录 vs 全书精华教学大纲 */}
+            <div className="px-5 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+              <div
+                className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950/70 p-1 gap-1"
+                role="tablist"
+                aria-label="专著视图切换"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerView === 'toc'}
+                  data-testid="drawer-tab-toc"
+                  onClick={() => switchDrawerView('toc')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    drawerView === 'toc'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <ListOrdered className="w-3.5 h-3.5" />
+                  章节目录与打卡
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={drawerView === 'syllabus'}
+                  data-testid="drawer-tab-syllabus"
+                  onClick={() => switchDrawerView('syllabus')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
+                    drawerView === 'syllabus'
+                      ? 'bg-white dark:bg-slate-800 text-amber-800 dark:text-amber-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5" />
+                  📑 全书精华大纲与思考题速览
+                </button>
               </div>
 
-              {activeBook.chapters.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
-                  <BookOpen className="w-7 h-7 mx-auto text-slate-400" />
-                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                    本册专著尚无已发布章节
-                    {activeBook.kind === 'curriculum' && `（大纲已规划 ${activeBook.planned_chapters} 讲，流水线持续排产中）`}
-                  </p>
+              {drawerView === 'syllabus' && activeSyllabus && activeSyllabus.chapters.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="syllabus-copy-md"
+                    onClick={() => void handleCopySyllabusMarkdown(activeBook)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-violet-400 hover:text-violet-700 dark:hover:text-violet-300 transition"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    复制 MD
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="syllabus-filter-unread"
+                    onClick={() => setSyllabusUnreadOnly((prev) => !prev)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                      syllabusUnreadOnly
+                        ? 'border-violet-400 dark:border-violet-500 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:border-slate-400'
+                    }`}
+                  >
+                    {syllabusUnreadOnly ? '显示全部章节' : '仅看未读章'}
+                  </button>
                 </div>
-              ) : (
-                <ol className="space-y-2.5">
-                  {activeBook.chapters.map((ch) => {
-                    const done = isChapterCompleted(ch, curriculumSet, extraSet);
-                    const vKey = makeVaultKey(ch.kind, ch.entity_id);
-                    const cached = vaultKeySet.has(vKey);
-                    const isSavingThis = singleCachingKey === vKey;
+              )}
+            </div>
 
-                    return (
-                      <li
-                        key={ch.chapter_id}
-                        className={`rounded-2xl border p-3.5 sm:p-4 transition ${
-                          done
-                            ? 'border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20'
-                            : 'border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/80 hover:border-slate-300 dark:hover:border-slate-700'
-                        }`}
+            {/* 抽屉正文：章节明细与打卡列表 OR 全书精华大纲与费曼思考题速览 */}
+            <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+              {drawerView === 'syllabus' ? (
+                <div data-testid="monograph-syllabus-panel" className="space-y-5">
+                  {syllabusLoadingId === activeBook.id && !activeSyllabus ? (
+                    <div className="space-y-3" data-testid="syllabus-loading">
+                      <Skeleton className="h-28 rounded-2xl" />
+                      <Skeleton className="h-44 rounded-2xl" />
+                      <Skeleton className="h-44 rounded-2xl" />
+                    </div>
+                  ) : syllabusError && !activeSyllabus ? (
+                    <div className="rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 dark:bg-rose-950/30 p-6 text-center space-y-3">
+                      <p className="text-sm font-semibold text-rose-700 dark:text-rose-300">
+                        全书精华教学大纲加载失败
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">{syllabusError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void fetchMonographSyllabus(activeBook.id, true)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 transition"
                       >
-                        <div className="flex items-start gap-3">
-                          {/* 双向打卡按钮 */}
-                          <button
-                            type="button"
-                            data-toggle-chapter={ch.chapter_id}
-                            onClick={() => handleToggleChapter(ch)}
-                            aria-label={done ? `取消打卡 ${ch.title}` : `标记已读 ${ch.title}`}
-                            className={`mt-0.5 shrink-0 transition ${
-                              done
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-slate-300 dark:text-slate-600 hover:text-violet-500'
-                            }`}
-                          >
-                            {done ? <CheckCircle2 className="w-5 h-5" /> : <Circle className="w-5 h-5" />}
-                          </button>
-
-                          <div className="min-w-0 flex-1 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
-                                {activeBook.kind === 'curriculum'
-                                  ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
-                                  : `CH. ${String(ch.chapter_number).padStart(2, '0')}`}
-                              </span>
-                              <span>{formatWordCountLabel(ch.word_count)}</span>
-                              <span>约 {ch.read_time_minutes} 分钟</span>
-                              {ch.review_score && (
-                                <span className="text-amber-600 dark:text-amber-400">
-                                  审稿 {ch.review_score} 分
-                                </span>
-                              )}
-                              {cached && (
-                                <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
-                                  <Check className="w-3 h-3" />
-                                  已离线
-                                </span>
-                              )}
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        重试加载大纲
+                      </button>
+                    </div>
+                  ) : !activeSyllabus || activeSyllabus.chapters.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+                      <BookOpen className="w-7 h-7 mx-auto text-slate-400" />
+                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                        本册专著尚无已发布章节大纲
+                        {activeBook.kind === 'curriculum' && `（大纲已规划 ${activeBook.planned_chapters} 讲，流水线持续排产中）`}
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      {/* 高管级全书知识地图总览条 */}
+                      <div className="rounded-2xl border border-amber-200/80 dark:border-amber-900/60 bg-gradient-to-br from-amber-50/80 via-white to-slate-50/80 dark:from-amber-950/25 dark:via-slate-900 dark:to-slate-950/60 p-4 sm:p-5 space-y-3.5">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-amber-800 dark:text-amber-300 font-semibold">
+                              <Lightbulb className="w-3.5 h-3.5" />
+                              EXECUTIVE SYLLABUS · 一屏纵览全书知识脉络
                             </div>
-
-                            <Link
-                              to={ch.url}
-                              className={`block text-sm sm:text-base font-semibold leading-snug hover:text-violet-700 dark:hover:text-violet-300 transition ${
-                                done
-                                  ? 'text-slate-600 dark:text-slate-300'
-                                  : 'text-slate-900 dark:text-white'
-                              }`}
-                            >
-                              {ch.title}
-                            </Link>
-
-                            <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                              {ch.summary}
+                            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                              已聚合全册 {activeSyllabus.syllabus_stats.chapter_count} 章的{' '}
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                {activeSyllabus.syllabus_stats.total_insights} 条 30s 核心洞见
+                              </span>{' '}
+                              与{' '}
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                {activeSyllabus.syllabus_stats.total_feynman_questions} 道费曼自测思考题
+                              </span>
+                              ，支持勾选自测并一键导出 Obsidian / Notion / 打印装订版讲义。
                             </p>
                           </div>
 
-                          {/* 单章阅读与离线按钮 */}
-                          <div className="flex flex-col items-end gap-1.5 shrink-0">
-                            <Link
-                              to={ch.url}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-violet-600 hover:text-white dark:hover:bg-violet-500 transition"
-                            >
-                              精读
-                              <ExternalLink className="w-3 h-3" />
-                            </Link>
-                            <button
-                              type="button"
-                              data-cache-chapter={ch.chapter_id}
-                              onClick={() => void handleCacheSingleChapter(activeBook, ch)}
-                              disabled={Boolean(singleCachingKey)}
-                              title={cached ? '更新离线缓存' : '存入离线阅读仓'}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition ${
-                                cached
-                                  ? 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
-                                  : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-emerald-400 hover:text-emerald-600'
-                              }`}
-                            >
-                              {isSavingThis ? (
-                                <Loader2 className="w-3 h-3 animate-spin" />
-                              ) : (
-                                <Download className="w-3 h-3" />
-                              )}
-                              {cached ? '已存' : '离线'}
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            data-testid="syllabus-panel-export-md"
+                            onClick={() => void handleExportSyllabusMarkdown(activeBook)}
+                            disabled={exportingBookId === activeBook.id}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold hover:opacity-90 disabled:opacity-60 transition shrink-0"
+                          >
+                            {exportingBookId === activeBook.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <FileDown className="w-3.5 h-3.5" />
+                            )}
+                            导出整书讲义 (.md)
+                          </button>
                         </div>
-                      </li>
-                    );
-                  })}
-                </ol>
+
+                        {activeSyllabus.syllabus_stats.top_tags.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 mr-1">
+                              <TagIcon className="w-3 h-3" />
+                              全书知识图谱标签：
+                            </span>
+                            {activeSyllabus.syllabus_stats.top_tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-2 py-0.5 rounded-md border border-slate-200/90 dark:border-slate-700 bg-white/90 dark:bg-slate-800/80 text-[11px] font-mono text-slate-700 dark:text-slate-300"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 分章知识递进轴 + 30s 结论 + 费曼自测思考题 */}
+                      {(() => {
+                        const visibleSyllabusChapters = syllabusUnreadOnly
+                          ? activeSyllabus.chapters.filter(
+                              (ch) => !isChapterCompleted(ch, curriculumSet, extraSet),
+                            )
+                          : activeSyllabus.chapters;
+
+                        if (visibleSyllabusChapters.length === 0) {
+                          return (
+                            <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20 p-6 text-center space-y-2">
+                              <CheckCircle2 className="w-7 h-7 mx-auto text-emerald-600 dark:text-emerald-400" />
+                              <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-200">
+                                全册所有章节已全部打卡完成！
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => setSyllabusUnreadOnly(false)}
+                                className="text-xs text-violet-600 dark:text-violet-400 hover:underline"
+                              >
+                                切回显示全部章节大纲
+                              </button>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <ol
+                            data-testid="syllabus-chapter-list"
+                            className="relative space-y-4 before:content-[''] before:absolute before:left-3.5 before:top-4 before:bottom-4 before:w-px before:bg-slate-200 dark:before:bg-slate-800"
+                          >
+                            {visibleSyllabusChapters.map((ch) => {
+                              const done = isChapterCompleted(ch, curriculumSet, extraSet);
+                              const chapterLabel =
+                                activeBook.kind === 'curriculum'
+                                  ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+                                  : `CH. ${String(ch.chapter_number).padStart(2, '0')}`;
+                              const sourceBadge =
+                                ch.intro_source === 'ai_intro'
+                                  ? '站长采纳导读'
+                                  : ch.intro_source === 'key_points'
+                                    ? '专栏核心要点'
+                                    : '章节提要';
+                              const extraInsights =
+                                ch.key_insights.length > 1 ||
+                                (ch.key_insights.length === 1 &&
+                                  ch.key_insights[0] !== ch.executive_summary)
+                                  ? ch.key_insights
+                                  : [];
+
+                              return (
+                                <li
+                                  key={ch.chapter_id}
+                                  data-syllabus-chapter={ch.chapter_id}
+                                  className="relative pl-9"
+                                >
+                                  {/* 知识递进节点打卡圆点 */}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleChapter(ch)}
+                                    aria-label={done ? `取消打卡 ${ch.title}` : `标记已读 ${ch.title}`}
+                                    className={`absolute left-0 top-3.5 w-7 h-7 rounded-full border-2 flex items-center justify-center text-[10px] font-mono font-bold transition ${
+                                      done
+                                        ? 'border-emerald-500 bg-emerald-500 text-white'
+                                        : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-violet-500'
+                                    }`}
+                                  >
+                                    {done ? (
+                                      <Check className="w-3.5 h-3.5" />
+                                    ) : (
+                                      String(
+                                        activeBook.kind === 'curriculum'
+                                          ? ch.lesson_index
+                                          : ch.chapter_number,
+                                      ).padStart(2, '0')
+                                    )}
+                                  </button>
+
+                                  <div
+                                    className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 transition ${
+                                      done
+                                        ? 'border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/25 dark:bg-emerald-950/15'
+                                        : 'border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/80'
+                                    }`}
+                                  >
+                                    {/* 章节标题与元信息 */}
+                                    <div className="flex flex-wrap items-start justify-between gap-2">
+                                      <div className="min-w-0 flex-1 space-y-1.5">
+                                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                          <span
+                                            className={`px-1.5 py-0.5 rounded border font-semibold ${activePalette.badgeCls}`}
+                                          >
+                                            {chapterLabel}
+                                          </span>
+                                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                            {sourceBadge}
+                                          </span>
+                                          <span>{ch.word_count_label}</span>
+                                          <span>约 {ch.read_time_minutes} 分钟</span>
+                                          {ch.review_score && (
+                                            <span className="text-amber-600 dark:text-amber-400">
+                                              审稿 {ch.review_score} 分
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <Link
+                                          to={ch.url}
+                                          className="block text-sm sm:text-base font-bold text-slate-900 dark:text-white hover:text-violet-700 dark:hover:text-violet-300 leading-snug transition"
+                                        >
+                                          {ch.title}
+                                        </Link>
+
+                                        {ch.tags.length > 0 && (
+                                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                            {ch.tags.map((tag) => (
+                                              <span
+                                                key={`${ch.chapter_id}-${tag}`}
+                                                className="px-1.5 py-0.5 rounded bg-slate-100/90 dark:bg-slate-800/90 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                                              >
+                                                #{tag}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+
+                                      <Link
+                                        to={ch.url}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-violet-600 hover:text-white dark:hover:bg-violet-500 transition shrink-0"
+                                      >
+                                        精读原文
+                                        <ExternalLink className="w-3 h-3" />
+                                      </Link>
+                                    </div>
+
+                                    {ch.learning_goal && (
+                                      <p className="text-xs text-sky-800 dark:text-sky-300 bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200/70 dark:border-sky-900/50 rounded-xl px-3 py-2 leading-relaxed">
+                                        <span className="font-semibold">学习目标：</span>
+                                        {ch.learning_goal}
+                                      </p>
+                                    )}
+
+                                    {/* 30s 高管级核心结论 */}
+                                    <div className="rounded-xl border border-amber-200/70 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 p-3.5 space-y-2">
+                                      <div className="flex items-center gap-1.5 text-[11px] font-mono font-semibold text-amber-800 dark:text-amber-300">
+                                        <Lightbulb className="w-3.5 h-3.5" />
+                                        30s 核心结论
+                                      </div>
+                                      <p className="text-xs sm:text-[13px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                                        {ch.executive_summary}
+                                      </p>
+                                      {extraInsights.length > 0 && (
+                                        <ul className="space-y-1.5 pt-1 border-t border-amber-200/50 dark:border-amber-900/40">
+                                          {extraInsights.map((pt, idx) => (
+                                            <li
+                                              key={`${ch.chapter_id}-ins-${idx}`}
+                                              className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                                            >
+                                              <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+                                              <span>{pt}</span>
+                                            </li>
+                                          ))}
+                                        </ul>
+                                      )}
+                                    </div>
+
+                                    {/* 费曼自测思考题交互清单 */}
+                                    {ch.feynman_questions.length > 0 && (
+                                      <div className="rounded-xl border border-violet-200/70 dark:border-violet-900/50 bg-violet-50/40 dark:bg-violet-950/20 p-3.5 space-y-2">
+                                        <div className="flex items-center justify-between gap-2 text-[11px] font-mono font-semibold text-violet-800 dark:text-violet-300">
+                                          <span className="inline-flex items-center gap-1.5">
+                                            <HelpCircle className="w-3.5 h-3.5" />
+                                            费曼自测思考题（合上原文能否讲清？）
+                                          </span>
+                                          <span className="text-[10px] opacity-80">
+                                            {ch.questions_source === 'ai_intro'
+                                              ? '站长审定'
+                                              : ch.questions_source === 'key_points'
+                                                ? '专栏精编'
+                                                : '要点提炼'}
+                                          </span>
+                                        </div>
+                                        <ul className="space-y-1.5">
+                                          {ch.feynman_questions.map((question, qIdx) => {
+                                            const qKey = `${ch.chapter_id}::q${qIdx}`;
+                                            const mastered = Boolean(checkedFeynmanIds[qKey]);
+                                            return (
+                                              <li key={qKey}>
+                                                <button
+                                                  type="button"
+                                                  data-feynman-toggle={qKey}
+                                                  onClick={() => handleToggleFeynmanQuestion(qKey)}
+                                                  className={`w-full text-left flex items-start gap-2 rounded-lg px-2 py-1.5 text-xs leading-relaxed transition ${
+                                                    mastered
+                                                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-200 line-through decoration-emerald-400/70'
+                                                      : 'text-slate-700 dark:text-slate-200 hover:bg-violet-100/60 dark:hover:bg-violet-900/30'
+                                                  }`}
+                                                >
+                                                  {mastered ? (
+                                                    <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                                  ) : (
+                                                    <Circle className="w-4 h-4 text-violet-400 dark:text-violet-500 shrink-0 mt-0.5" />
+                                                  )}
+                                                  <span>{question}</span>
+                                                </button>
+                                              </li>
+                                            );
+                                          })}
+                                        </ul>
+                                      </div>
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ol>
+                        );
+                      })()}
+                    </>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2 pb-1">
+                    <h3 className="text-xs font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      TABLE OF CONTENTS · 共 {activeBook.chapters.length} 章
+                    </h3>
+                    {activeBook.chapters.length > 0 && (
+                      <div className="flex items-center gap-2 text-xs">
+                        {activeBookProgress.completed < activeBookProgress.total ? (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkWholeBookRead(activeBook, true)}
+                            className="text-violet-600 dark:text-violet-400 hover:underline font-medium"
+                          >
+                            全部标为已读
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleMarkWholeBookRead(activeBook, false)}
+                            className="text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 hover:underline"
+                          >
+                            重置本册进度
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {activeBook.chapters.length === 0 ? (
+                    <div className="rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
+                      <BookOpen className="w-7 h-7 mx-auto text-slate-400" />
+                      <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                        本册专著尚无已发布章节
+                        {activeBook.kind === 'curriculum' && `（大纲已规划 ${activeBook.planned_chapters} 讲，流水线持续排产中）`}
+                      </p>
+                    </div>
+                  ) : (
+                    <ol className="space-y-2.5">
+                      {activeBook.chapters.map((ch) => {
+                        const done = isChapterCompleted(ch, curriculumSet, extraSet);
+                        const vKey = makeVaultKey(ch.kind, ch.entity_id);
+                        const cached = vaultKeySet.has(vKey);
+                        const isSavingThis = singleCachingKey === vKey;
+
+                        return (
+                          <li
+                            key={ch.chapter_id}
+                            className={`rounded-2xl border p-3.5 sm:p-4 transition ${
+                              done
+                                ? 'border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                                : 'border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/80 hover:border-slate-300 dark:hover:border-slate-700'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              {/* 双向打卡按钮 */}
+                              <button
+                                type="button"
+                                data-toggle-chapter={ch.chapter_id}
+                                onClick={() => handleToggleChapter(ch)}
+                                aria-label={done ? `取消打卡 ${ch.title}` : `标记已读 ${ch.title}`}
+                                className={`mt-0.5 shrink-0 transition ${
+                                  done
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-300 dark:text-slate-600 hover:text-violet-500'
+                                }`}
+                              >
+                                {done ? <CheckCircle2 className="w-5 h-5" /> : <Circle className="w-5 h-5" />}
+                              </button>
+
+                              <div className="min-w-0 flex-1 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold">
+                                    {activeBook.kind === 'curriculum'
+                                      ? `第 ${String(ch.lesson_index).padStart(2, '0')} 讲`
+                                      : `CH. ${String(ch.chapter_number).padStart(2, '0')}`}
+                                  </span>
+                                  <span>{formatWordCountLabel(ch.word_count)}</span>
+                                  <span>约 {ch.read_time_minutes} 分钟</span>
+                                  {ch.review_score && (
+                                    <span className="text-amber-600 dark:text-amber-400">
+                                      审稿 {ch.review_score} 分
+                                    </span>
+                                  )}
+                                  {cached && (
+                                    <span className="inline-flex items-center gap-0.5 text-emerald-600 dark:text-emerald-400">
+                                      <Check className="w-3 h-3" />
+                                      已离线
+                                    </span>
+                                  )}
+                                </div>
+
+                                <Link
+                                  to={ch.url}
+                                  className={`block text-sm sm:text-base font-semibold leading-snug hover:text-violet-700 dark:hover:text-violet-300 transition ${
+                                    done
+                                      ? 'text-slate-600 dark:text-slate-300'
+                                      : 'text-slate-900 dark:text-white'
+                                  }`}
+                                >
+                                  {ch.title}
+                                </Link>
+
+                                <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                                  {ch.summary}
+                                </p>
+                              </div>
+
+                              {/* 单章阅读与离线按钮 */}
+                              <div className="flex flex-col items-end gap-1.5 shrink-0">
+                                <Link
+                                  to={ch.url}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-medium hover:bg-violet-600 hover:text-white dark:hover:bg-violet-500 transition"
+                                >
+                                  精读
+                                  <ExternalLink className="w-3 h-3" />
+                                </Link>
+                                <button
+                                  type="button"
+                                  data-cache-chapter={ch.chapter_id}
+                                  onClick={() => void handleCacheSingleChapter(activeBook, ch)}
+                                  disabled={Boolean(singleCachingKey)}
+                                  title={cached ? '更新离线缓存' : '存入离线阅读仓'}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition ${
+                                    cached
+                                      ? 'border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:border-emerald-400 hover:text-emerald-600'
+                                  }`}
+                                >
+                                  {isSavingThis ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Download className="w-3 h-3" />
+                                  )}
+                                  {cached ? '已存' : '离线'}
+                                </button>
+                              </div>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  )}
+                </>
               )}
             </div>
           </div>
