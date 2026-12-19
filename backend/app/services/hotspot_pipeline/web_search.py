@@ -15,6 +15,7 @@ import os
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
@@ -436,6 +437,177 @@ def _format_extracted(body: dict[str, Any]) -> str:
     return content
 
 
+_TRACKING_QUERY_EXACT = frozenset({
+    "fbclid", "gclid", "msclkid", "yclid", "mc_cid", "mc_eid",
+    "spm", "ref_src", "ref_url", "igshid",
+})
+
+_PLACEHOLDER_DOMAINS = frozenset({
+    "example.com", "example.org", "example.net", "placeholder.com",
+    "localhost", "127.0.0.1", "0.0.0.0", "test.com", "invalid",
+    "foo.bar", "your-domain.com", "yourdomain.com",
+})
+
+# 一手权威学术论文与开源代码/权重平台（最高优先级）
+_TIER1_PRIMARY_DOMAINS = frozenset({
+    "arxiv.org",
+    "ar5iv.labs.arxiv.org",
+    "github.com",
+    "huggingface.co",
+    "openreview.net",
+    "aclanthology.org",
+    "proceedings.neurips.cc",
+    "proceedings.mlr.press",
+    "papers.nips.cc",
+    "paperswithcode.com",
+    "dl.acm.org",
+    "ieeexplore.ieee.org",
+    "nature.com",
+    "science.org",
+})
+
+# 一手 AI 实验室、硬件厂商与主流工程官方技术博客/文档（次高优先级）
+_TIER2_OFFICIAL_DOMAINS = frozenset({
+    "openai.com",
+    "anthropic.com",
+    "deepmind.google",
+    "ai.google.dev",
+    "blog.google",
+    "research.google",
+    "ai.meta.com",
+    "engineering.fb.com",
+    "deepseek.com",
+    "mistral.ai",
+    "cohere.com",
+    "x.ai",
+    "developer.nvidia.com",
+    "blogs.nvidia.com",
+    "docs.nvidia.com",
+    "pytorch.org",
+    "vllm.ai",
+    "docs.vllm.ai",
+    "triton-lang.org",
+    "blog.cloudflare.com",
+    "developers.cloudflare.com",
+    "aws.amazon.com",
+    "research.microsoft.com",
+    "devblogs.microsoft.com",
+    "distill.pub",
+    "transformer-circuits.pub",
+    "lilianweng.github.io",
+    "karpathy.github.io",
+    "colah.github.io",
+    "qwenlm.github.io",
+})
+
+
+def _is_placeholder_host(host: str) -> bool:
+    h = host.lower().strip(".")
+    if not h:
+        return True
+    if h in _PLACEHOLDER_DOMAINS:
+        return True
+    if h.endswith((".example.com", ".example.org", ".example.net", ".local", ".invalid", ".localhost")):
+        return True
+    return False
+
+
+def _canonicalize_search_url(raw_url: str) -> tuple[str, str, str]:
+    """规范化检索 URL：剥离 utm_* / 追踪参数与末尾斜杠，返回 (dedup_key, clean_url, host)。"""
+    raw = str(raw_url or "").strip()
+    if not raw:
+        return "", "", ""
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return "", "", ""
+
+    scheme = (parts.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        return "", "", ""
+    host = (parts.hostname or "").lower()
+    if not host:
+        return "", "", ""
+
+    port = parts.port
+    if (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        port = None
+    netloc = f"{host}:{port}" if port else host
+
+    # 剥离末尾斜杠（保留内部路径结构）
+    path = re.sub(r"/+$", "", parts.path or "")
+
+    # 过滤 utm_* 与常见广告/来源追踪参数，保留语义查询参数
+    clean_params = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=False)
+        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_QUERY_EXACT
+    ]
+    clean_query = urlencode(clean_params, doseq=True)
+
+    clean_url = urlunsplit((scheme, netloc, path, clean_query, ""))
+
+    # dedup_key 归一 http/https 与 www. 前缀，按参数名排序避免参数顺序不同导致重复
+    dedup_host = host[4:] if host.startswith("www.") else host
+    dedup_netloc = f"{dedup_host}:{port}" if port else dedup_host
+    dedup_query = urlencode(sorted(clean_params), doseq=True)
+    dedup_key = f"{dedup_netloc}{path}" + (f"?{dedup_query}" if dedup_query else "")
+    return dedup_key, clean_url, host
+
+
+def _authority_score(host: str) -> int:
+    """按信源权威度分层打分（高信噪比一手论文/开源仓/官方技术博客优先）。"""
+    h = host.lower()
+    bare = h[4:] if h.startswith("www.") else h
+    if bare in _TIER1_PRIMARY_DOMAINS or any(bare.endswith("." + d) for d in ("arxiv.org", "github.com", "huggingface.co")):
+        return 300
+    if bare in _TIER2_OFFICIAL_DOMAINS or any(
+        bare.endswith("." + d) for d in ("openai.com", "anthropic.com", "deepmind.google", "nvidia.com", "pytorch.org", "deepseek.com")
+    ):
+        return 200
+    return 100
+
+
+def deduplicate_and_rank_search_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """纯函数：对检索命中结果执行 URL 消毒去重、过滤死占位域名，并置顶高信噪比一手权威信源。
+
+    - 规范化 URL：剥离 `utm_*` 等追踪参数、fragment 与末尾斜杠（不修改入参 dict）；
+    - 过滤死占位域名（`example.com` / `example.org` / `localhost` 等）与非 http(s) 链接；
+    - 权威信源排序：`arxiv.org` / `github.com` / `huggingface.co` > 官方技术博客 > 普通网页，同层级保持原始相对顺序。
+    """
+    if not hits:
+        return []
+
+    deduped: dict[str, tuple[int, int, dict[str, Any]]] = {}
+    for idx, raw_hit in enumerate(hits):
+        if not isinstance(raw_hit, dict):
+            continue
+        dedup_key, clean_url, host = _canonicalize_search_url(str(raw_hit.get("url") or ""))
+        if not dedup_key or _is_placeholder_host(host):
+            continue
+
+        item = dict(raw_hit)
+        item["url"] = clean_url
+        score = _authority_score(host)
+
+        existing = deduped.get(dedup_key)
+        if existing is None:
+            deduped[dedup_key] = (score, idx, item)
+        else:
+            prev_score, prev_idx, prev_item = existing
+            # 合并补齐缺失字段，优先保留 https URL 与更长摘要/正文
+            merged = dict(prev_item)
+            if clean_url.startswith("https://") and not str(merged.get("url") or "").startswith("https://"):
+                merged["url"] = clean_url
+            for field in ("title", "snippet", "summary", "content", "published_at"):
+                if len(str(item.get(field) or "")) > len(str(merged.get(field) or "")):
+                    merged[field] = item[field]
+            deduped[dedup_key] = (max(prev_score, score), prev_idx, merged)
+
+    ranked = sorted(deduped.values(), key=lambda entry: (-entry[0], entry[1]))
+    return [entry[2] for entry in ranked]
+
+
 async def search_web(query: str, max_results: int = 6) -> list[dict[str, Any]]:
     """双擎联网检索：优先 AnySearch 双 Key 轮询，全部失败/耗尽时降级 DeepSeek `/v1/tools/search`。"""
     cleaned = re.sub(r"\s+", " ", str(query or "")).strip()
@@ -453,7 +625,9 @@ async def search_web(query: str, max_results: int = 6) -> list[dict[str, Any]]:
         },
     )
     if ok and body is not None:
-        return _parse_anysearch_results(body)[:limit]
+        parsed = _parse_anysearch_results(body)
+        ranked = deduplicate_and_rank_search_hits(parsed)
+        return (ranked or parsed)[:limit]
 
     # 2. Fallback: DeepSeek /v1/tools/search (strictly guarded)
     ds_body = await _deepseek_tool_post(
@@ -465,7 +639,9 @@ async def search_web(query: str, max_results: int = 6) -> list[dict[str, Any]]:
         },
     )
     if ds_body is not None:
-        return _parse_deepseek_results(ds_body)[:limit]
+        parsed = _parse_deepseek_results(ds_body)
+        ranked = deduplicate_and_rank_search_hits(parsed)
+        return (ranked or parsed)[:limit]
 
     return []
 
