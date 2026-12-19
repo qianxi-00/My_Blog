@@ -6,7 +6,10 @@ import {
   BookOpen,
   Check,
   Compass,
+  Download,
   FlaskConical,
+  GitBranch,
+  Image as ImageIcon,
   Link2,
   MessageSquare,
   RotateCcw,
@@ -22,7 +25,11 @@ import {
   GlossaryClusterId,
   GlossaryDifficulty,
   GlossaryTerm,
+  buildGlossaryCheatsheetMarkdown,
+  buildGlossarySharePosterPayload,
+  getGlossaryCheatsheetFilename,
   getGlossaryLetters,
+  getGlossaryLineage,
   getGlossaryTermById,
   searchGlossaryTerms,
 } from '../utils/glossaryCatalog';
@@ -72,6 +79,7 @@ interface GlossaryCardProps {
   katexRender: KatexRenderFn | null;
   onSelectRelated: (termId: string) => void;
   onCopyPermalink: (term: GlossaryTerm) => void;
+  onOpenPoster: (term: GlossaryTerm) => void;
   onAskPoro: (term: GlossaryTerm) => void;
 }
 
@@ -83,6 +91,7 @@ const GlossaryCard: React.FC<GlossaryCardProps> = React.memo(
     katexRender,
     onSelectRelated,
     onCopyPermalink,
+    onOpenPoster,
     onAskPoro,
   }) => {
     const clusterMeta = GLOSSARY_CLUSTER_MAP[term.cluster];
@@ -108,6 +117,8 @@ const GlossaryCard: React.FC<GlossaryCardProps> = React.memo(
           .slice(0, 3),
       [term.aliases, term.term, term.zhName],
     );
+
+    const lineage = useMemo(() => getGlossaryLineage(term), [term]);
 
     return (
       <article
@@ -223,26 +234,88 @@ const GlossaryCard: React.FC<GlossaryCardProps> = React.memo(
             </div>
           </div>
 
-          {/* 关联词条 */}
-          {term.relatedIds.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              <span className="text-[11px] text-slate-400 dark:text-slate-500">关联：</span>
-              {term.relatedIds.map((rid) => {
-                const target = getGlossaryTermById(rid);
-                if (!target) return null;
-                return (
-                  <button
-                    key={rid}
-                    type="button"
-                    onClick={() => onSelectRelated(rid)}
-                    className="rounded-md bg-slate-100/80 dark:bg-slate-800/80 hover:bg-primary-50 dark:hover:bg-primary-500/15 border border-slate-200/75 dark:border-slate-700/75 hover:border-primary-300 dark:hover:border-primary-500/40 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
-                  >
-                    {target.term}
-                  </button>
-                );
-              })}
+          {/* 概念演化血缘链：前置基石 ➔ 当前概念 ➔ 进阶变体 */}
+          <div
+            data-testid="glossary-lineage-chain"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800/90 bg-slate-50/65 dark:bg-slate-950/45 px-3 py-2.5 space-y-2 min-w-0"
+          >
+            <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <GitBranch className="w-3 h-3 text-primary-500 shrink-0" />
+              <span>概念血缘链 · 前置基石 ➔ 当前概念 ➔ 进阶变体</span>
             </div>
-          )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {lineage.prerequisites.length > 0 ? (
+                lineage.prerequisites.map((pre) => (
+                  <button
+                    key={`pre-${pre.id}`}
+                    type="button"
+                    data-lineage-role="prerequisite"
+                    data-lineage-target={pre.id}
+                    onClick={() => onSelectRelated(pre.id)}
+                    title={`前置基石：${pre.term}（${pre.zhName}）`}
+                    className="rounded-md bg-emerald-50/90 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 border border-emerald-200/80 dark:border-emerald-500/30 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 transition-colors"
+                  >
+                    {pre.term}
+                  </button>
+                ))
+              ) : (
+                <span className="rounded-md bg-slate-100/80 dark:bg-slate-800/70 border border-dashed border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 dark:text-slate-500">
+                  基石起点
+                </span>
+              )}
+
+              <span aria-hidden="true" className="text-xs font-bold text-slate-400 dark:text-slate-500">
+                ➔
+              </span>
+
+              <span
+                data-lineage-role="current"
+                className="rounded-md bg-primary-600/10 dark:bg-primary-500/20 border border-primary-300/90 dark:border-primary-500/45 px-2 py-0.5 text-[11px] font-semibold text-primary-700 dark:text-primary-200"
+              >
+                {term.term}
+              </span>
+
+              <span aria-hidden="true" className="text-xs font-bold text-slate-400 dark:text-slate-500">
+                ➔
+              </span>
+
+              {lineage.evolvesTo.length > 0 ? (
+                lineage.evolvesTo.map((next) => (
+                  <button
+                    key={`next-${next.id}`}
+                    type="button"
+                    data-lineage-role="variant"
+                    data-lineage-target={next.id}
+                    onClick={() => onSelectRelated(next.id)}
+                    title={`进阶变体：${next.term}（${next.zhName}）`}
+                    className="rounded-md bg-violet-50/90 dark:bg-violet-500/10 hover:bg-violet-100 dark:hover:bg-violet-500/20 border border-violet-200/80 dark:border-violet-500/30 px-2 py-0.5 text-[11px] font-medium text-violet-700 dark:text-violet-300 transition-colors"
+                  >
+                    {next.term}
+                  </button>
+                ))
+              ) : (
+                <span className="rounded-md bg-slate-100/80 dark:bg-slate-800/70 border border-dashed border-slate-200 dark:border-slate-700 px-2 py-0.5 text-[10px] text-slate-400 dark:text-slate-500">
+                  前沿终点
+                </span>
+              )}
+            </div>
+
+            {lineage.siblings.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                <span className="text-[10px] text-slate-400 dark:text-slate-500">横向关联：</span>
+                {lineage.siblings.map((sib) => (
+                  <button
+                    key={`sib-${sib.id}`}
+                    type="button"
+                    onClick={() => onSelectRelated(sib.id)}
+                    className="rounded-md bg-white/80 dark:bg-slate-800/80 hover:bg-primary-50 dark:hover:bg-primary-500/15 border border-slate-200/75 dark:border-slate-700/75 hover:border-primary-300 dark:hover:border-primary-500/40 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                  >
+                    {sib.term}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* 底部操作联动条 */}
@@ -266,14 +339,26 @@ const GlossaryCard: React.FC<GlossaryCardProps> = React.memo(
               <ArrowUpRight className="w-3 h-3 opacity-60 shrink-0" />
             </Link>
           )}
-          <button
-            type="button"
-            onClick={() => onAskPoro(term)}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-primary-600 hover:bg-slate-800 dark:hover:bg-primary-500 text-white px-2.5 py-1.5 text-xs font-medium transition-colors"
-          >
-            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-            <span>深入追问</span>
-          </button>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="glossary-poster-btn"
+              onClick={() => onOpenPoster(term)}
+              aria-label={`生成 ${term.term} 词条分享海报`}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-300 text-slate-700 dark:text-slate-200 px-2.5 py-1.5 text-xs font-medium transition-colors"
+            >
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>🖼️ 词条分享海报</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onAskPoro(term)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-primary-600 hover:bg-slate-800 dark:hover:bg-primary-500 text-white px-2.5 py-1.5 text-xs font-medium transition-colors"
+            >
+              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+              <span>深入追问</span>
+            </button>
+          </div>
         </div>
       </article>
     );
@@ -343,7 +428,7 @@ const TechGlossary: React.FC = () => {
     setQuery('');
     const timer = window.setTimeout(() => {
       const el = document.getElementById(`glossary-term-${matched.id}`);
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
     }, 100);
     return () => window.clearTimeout(timer);
   }, [searchParams]);
@@ -405,7 +490,7 @@ const TechGlossary: React.FC = () => {
       window.setTimeout(() => {
         document
           .getElementById(`glossary-term-${termId}`)
-          ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          ?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
       }, 60);
     },
     [searchParams, setSearchParams],
@@ -423,6 +508,41 @@ const TechGlossary: React.FC = () => {
     },
     [showToast],
   );
+
+  const handleOpenPoster = useCallback((term: GlossaryTerm) => {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'https://blog.qianxi7988.me';
+    window.dispatchEvent(
+      new CustomEvent('devlog:open-share-poster', {
+        detail: buildGlossarySharePosterPayload(term, origin),
+      }),
+    );
+  }, []);
+
+  const handleExportCheatsheet = useCallback(() => {
+    const termsToExport = filteredTerms.length > 0 ? filteredTerms : searchGlossaryTerms({ cluster: activeCluster });
+    const markdown = buildGlossaryCheatsheetMarkdown({
+      cluster: activeCluster,
+      terms: termsToExport,
+      query,
+      letter: activeLetter,
+    });
+    const filename = getGlossaryCheatsheetFilename(activeCluster);
+    const blob = new Blob([`\uFEFF${markdown}`], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const scopeName =
+      activeCluster === 'all' ? '全站 6 大集群' : GLOSSARY_CLUSTER_MAP[activeCluster].shortLabel;
+    showToast(`已导出「${scopeName}」速查手册（${termsToExport.length} 词条 · ${filename}）`, 'success');
+  }, [activeCluster, activeLetter, filteredTerms, query, showToast]);
 
   const handleAskPoro = useCallback((term: GlossaryTerm) => {
     window.dispatchEvent(
@@ -474,6 +594,15 @@ const TechGlossary: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="glossary-export-md-btn"
+                onClick={handleExportCheatsheet}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50 dark:bg-emerald-500/15 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-200 px-3.5 py-2 text-xs font-semibold transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>⬇ 导出当前集群《2026 核心概念与公式速查手册 (.md)》</span>
+              </button>
               <Link
                 to={quizDeckHref}
                 data-testid="glossary-quiz-link"
@@ -676,6 +805,7 @@ const TechGlossary: React.FC = () => {
                 katexRender={katexRender}
                 onSelectRelated={handleSelectRelated}
                 onCopyPermalink={handleCopyPermalink}
+                onOpenPoster={handleOpenPoster}
                 onAskPoro={handleAskPoro}
               />
             ))}
