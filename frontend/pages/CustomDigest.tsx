@@ -9,6 +9,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   BookOpen,
+  Bot,
   Check,
   Copy,
   Download,
@@ -28,6 +29,7 @@ import {
   Sparkles,
   Tag,
   Terminal,
+  WifiOff,
   X,
 } from 'lucide-react';
 import api from '../api/config';
@@ -372,7 +374,36 @@ export interface ReaderDeepLink {
   externalWeb: boolean;
 }
 
-export type DigestCodeLang = 'curl' | 'python';
+export type DigestCodeLang = 'curl' | 'bot' | 'python' | 'github-actions';
+
+export interface SnippetBuildOptions {
+  rssUrl?: string;
+  limit?: number;
+  minScore?: number | null;
+  categories?: string[];
+}
+
+export function deriveRssUrlFromJsonFeed(jsonFeedUrl: string): string {
+  const cleanUrl = (jsonFeedUrl || '').trim();
+  if (/\/custom\.json(\?|$)/i.test(cleanUrl)) {
+    return cleanUrl.replace(/\/custom\.json(\?|$)/i, '/custom.xml$1');
+  }
+  return cleanUrl;
+}
+
+export function pickTopSignalItems(items: CustomFeedItem[], maxCount = 5): CustomFeedItem[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return [...items]
+    .map((item, idx) => ({ item, idx }))
+    .sort((a, b) => {
+      const sa = typeof a.item._devlog?.review_score === 'number' ? a.item._devlog.review_score : -1;
+      const sb = typeof b.item._devlog?.review_score === 'number' ? b.item._devlog.review_score : -1;
+      if (sb !== sa) return sb - sa;
+      return a.idx - b.idx;
+    })
+    .slice(0, Math.max(1, maxCount))
+    .map((entry) => entry.item);
+}
 
 export function buildReaderDeepLinks(rssUrl: string): ReaderDeepLink[] {
   const cleanUrl = (rssUrl || '').trim();
@@ -411,29 +442,85 @@ export function buildReaderDeepLinks(rssUrl: string): ReaderDeepLink[] {
   ];
 }
 
-export function buildFeedPollingSnippet(jsonFeedUrl: string, lang: DigestCodeLang): string {
+export function buildFeedPollingSnippet(
+  jsonFeedUrl: string,
+  lang: DigestCodeLang,
+  options?: SnippetBuildOptions,
+): string {
   const cleanUrl = (jsonFeedUrl || '').trim();
-  if (lang === 'python') {
-    const escapedPy = cleanUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const rssUrl = (options?.rssUrl || deriveRssUrlFromJsonFeed(cleanUrl)).trim();
+  const escapedShell = cleanUrl.replace(/'/g, "'\\''");
+  const escapedPy = cleanUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const limitLabel =
+    typeof options?.limit === 'number' && options.limit > 0 ? options.limit : 30;
+  const scoreHint =
+    typeof options?.minScore === 'number' && options.minScore > 0
+      ? `≥${options.minScore}分`
+      : '全量质量分';
+  const categoryHint =
+    options?.categories && options.categories.length > 0
+      ? options.categories.join(' / ')
+      : '全部领域';
+
+  if (lang === 'bot') {
     return [
-      '# Python Agent 定时拉取专属 JSON Feed（零第三方依赖）',
+      `# Slack / Mattermost RSS Bot 一键订阅（${categoryHint} · ${scoreHint} · 上限 ${limitLabel}）`,
+      `/feed subscribe ${rssUrl}`,
+      '',
+      '# Discord（MonitoRSS / Feed Bot）绑定命令示例',
+      `/rss add url:${rssUrl}`,
+    ].join('\n');
+  }
+
+  if (lang === 'python') {
+    return [
+      `# Python httpx / Agent 定时拉取 JSON Feed（${categoryHint} · ${scoreHint} · 上限 ${limitLabel}）`,
       'import json',
       'import urllib.request',
       '',
       `FEED_URL = "${escapedPy}"`,
-      'req = urllib.request.Request(',
-      '    FEED_URL,',
-      '    headers={"Accept": "application/json", "User-Agent": "DevLog-Agent/1.0"},',
-      ')',
-      'with urllib.request.urlopen(req, timeout=15) as resp:',
-      '    feed = json.loads(resp.read().decode("utf-8"))',
+      'HEADERS = {"Accept": "application/json", "User-Agent": "DevLog-Agent/1.0"}',
+      '',
+      'try:',
+      '    import httpx',
+      '',
+      '    resp = httpx.get(FEED_URL, headers=HEADERS, timeout=15.0, follow_redirects=True)',
+      '    resp.raise_for_status()',
+      '    feed = resp.json()',
+      'except ImportError:',
+      '    req = urllib.request.Request(FEED_URL, headers=HEADERS)',
+      '    with urllib.request.urlopen(req, timeout=15) as resp:',
+      '        feed = json.loads(resp.read().decode("utf-8"))',
       '',
       'for item in feed.get("items", [])[:5]:',
-      '    print(f"- {item[\'title\']} -> {item[\'url\']}")',
+      '    score = (item.get("_devlog") or {}).get("review_score")',
+      '    badge = f"[{score}分] " if score is not None else ""',
+      '    print(f"- {badge}{item[\'title\']} -> {item[\'url\']}")',
     ].join('\n');
   }
 
-  const escapedShell = cleanUrl.replace(/'/g, "'\\''");
+  if (lang === 'github-actions') {
+    return [
+      `# .github/workflows/devlog-digest.yml（${categoryHint} · ${scoreHint} · 上限 ${limitLabel}）`,
+      'name: DevLog Daily Digest',
+      'on:',
+      '  schedule:',
+      "    - cron: '0 1 * * *' # 每日 09:00 CST",
+      '  workflow_dispatch:',
+      '',
+      'jobs:',
+      '  digest:',
+      '    runs-on: ubuntu-latest',
+      '    steps:',
+      '      - name: Pull custom JSON Feed & write summary',
+      '        run: |',
+      `          echo "### DevLog 每日高信噪比摘要 (${scoreHint})" >> "$GITHUB_STEP_SUMMARY"`,
+      `          curl -fsSL '${escapedShell}' -H 'Accept: application/json' \\`,
+      `            | jq -r '.items[:5] | .[] | "- [" + .title + "](" + .url + ") (" + (.date_published // "" | .[0:10]) + ")"' \\`,
+      '            >> "$GITHUB_STEP_SUMMARY"',
+    ].join('\n');
+  }
+
   return [
     '# cURL 定时拉取最新定制 JSON Feed（可接 jq / 飞书 / Slack Webhook）',
     `curl -sSL '${escapedShell}' \\`,
@@ -457,7 +544,10 @@ const CustomDigest: React.FC = () => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [signalPreviewOpen, setSignalPreviewOpen] = useState(false);
+  const [signalCheckedAt, setSignalCheckedAt] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const debounceTimerRef = useRef<number | null>(null);
 
   // Set concise page title for SEO & browser tabs
   useEffect(() => {
@@ -518,6 +608,9 @@ const CustomDigest: React.FC = () => {
         if (ctrl.signal.aborted) return;
         setPreview(res.data);
         setLatencyMs(Math.max(1, Math.round(performance.now() - t0)));
+        setSignalCheckedAt(
+          new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        );
       } catch (err: any) {
         if (ctrl.signal.aborted || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
           return;
@@ -536,16 +629,32 @@ const CustomDigest: React.FC = () => {
     const timer = window.setTimeout(() => {
       void fetchPreview(queryRecord);
     }, 220);
+    debounceTimerRef.current = timer;
     return () => {
       window.clearTimeout(timer);
+      if (debounceTimerRef.current === timer) {
+        debounceTimerRef.current = null;
+      }
     };
   }, [queryRecord, fetchPreview]);
 
   useEffect(() => {
     return () => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+      }
       abortRef.current?.abort();
     };
   }, []);
+
+  const handlePreviewSignalSamples = useCallback(() => {
+    setSignalPreviewOpen(true);
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    void fetchPreview(queryRecord);
+  }, [fetchPreview, queryRecord]);
 
   // Derived origins & URLs (API aliases work directly through nginx /api/ without reload)
   const siteOrigin = useMemo(() => {
@@ -569,9 +678,39 @@ const CustomDigest: React.FC = () => {
   );
   const readerLinks = useMemo(() => buildReaderDeepLinks(rssUrl), [rssUrl]);
   const developerSnippet = useMemo(
-    () => buildFeedPollingSnippet(jsonFeedUrl, codeLang),
-    [jsonFeedUrl, codeLang]
+    () =>
+      buildFeedPollingSnippet(jsonFeedUrl, codeLang, {
+        rssUrl,
+        limit: config.limit,
+        minScore: config.includeHotspots && config.scoreEnabled ? config.minScore : null,
+        categories: config.categories,
+      }),
+    [
+      jsonFeedUrl,
+      codeLang,
+      rssUrl,
+      config.limit,
+      config.includeHotspots,
+      config.scoreEnabled,
+      config.minScore,
+      config.categories,
+    ],
   );
+  const topSignalItems = useMemo(() => pickTopSignalItems(preview?.items || [], 5), [preview]);
+  const snippetLabelMap: Record<DigestCodeLang, string> = {
+    curl: 'cURL + jq 终端速览命令',
+    bot: 'Slack / Mattermost / Discord Bot 订阅指令',
+    python: 'Python httpx / Agent 拉流脚本',
+    'github-actions': 'GitHub Actions 每日摘要 YAML',
+  };
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (config.categories.length > 0) parts.push(`领域: ${config.categories.join('/')}`);
+    if (config.includeHotspots && config.scoreEnabled) parts.push(`评分 ≥${config.minScore}`);
+    parts.push(`上限 ${config.limit} 条`);
+    if (config.q.trim()) parts.push(`关键词 "${config.q.trim()}"`);
+    return parts.join(' · ');
+  }, [config.categories, config.includeHotspots, config.scoreEnabled, config.minScore, config.limit, config.q]);
 
   // Facet data enriched with live counts
   const categoryCountMap = useMemo(() => {
@@ -1266,68 +1405,75 @@ const CustomDigest: React.FC = () => {
             </div>
           </section>
 
-          {/* 4. 开发者 / Agent 定时拉取 JSON Feed 代码卡 */}
+          {/* 4. 开发者 / Agent 自动化订阅集成台 */}
           <section
             data-testid="developer-snippet-card"
             className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3.5"
           >
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-emerald-500" />
-                4. 开发者 / Agent 定时拉流示例
-              </h2>
-              <div className="flex items-center gap-1.5">
-                <div
-                  role="tablist"
-                  aria-label="拉流代码示例语言"
-                  className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5"
-                >
-                  {(
-                    [
-                      { id: 'curl', label: 'cURL' },
-                      { id: 'python', label: 'Python Agent' },
-                    ] as const
-                  ).map((tab) => {
-                    const active = codeLang === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        data-snippet-tab={tab.id}
-                        onClick={() => setCodeLang(tab.id)}
-                        className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-colors ${
-                          active
-                            ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
-                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {tab.label}
-                      </button>
-                    );
-                  })}
-                </div>
-                <button
-                  type="button"
-                  data-testid="copy-snippet-btn"
-                  onClick={() =>
-                    void handleCopy(
-                      `snippet-${codeLang}`,
-                      developerSnippet,
-                      codeLang === 'curl' ? 'cURL 拉流命令' : 'Python Agent 拉流代码',
-                    )
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors"
-                >
-                  {copiedKey === `snippet-${codeLang}` ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  复制
-                </button>
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div className="space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <Terminal className="w-4 h-4 text-emerald-500" />
+                  4. 开发者 / Bot 自动化接入代码
+                </h2>
+                <p className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                  {activeFilterSummary}
+                </p>
               </div>
+              <button
+                type="button"
+                data-testid="copy-snippet-btn"
+                onClick={() =>
+                  void handleCopy(
+                    `snippet-${codeLang}`,
+                    developerSnippet,
+                    snippetLabelMap[codeLang],
+                  )
+                }
+                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors"
+              >
+                {copiedKey === `snippet-${codeLang}` ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                一键复制
+              </button>
+            </div>
+
+            <div
+              role="tablist"
+              aria-label="自动化接入代码示例"
+              className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-1"
+            >
+              {(
+                [
+                  { id: 'curl', label: 'cURL + jq' },
+                  { id: 'bot', label: 'Slack / Bot' },
+                  { id: 'python', label: 'Python httpx' },
+                  { id: 'github-actions', label: 'GitHub Actions' },
+                ] as const
+              ).map((tab) => {
+                const active = codeLang === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-snippet-tab={tab.id}
+                    onClick={() => setCodeLang(tab.id)}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.id === 'bot' && <Bot className="w-3 h-3" />}
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-100 p-3.5 overflow-x-auto">
@@ -1339,7 +1485,7 @@ const CustomDigest: React.FC = () => {
               </pre>
             </div>
             <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
-              上方代码会随左侧筛选条件实时同步更新，可直接接入 cron、GitHub Actions、n8n 或 AI Agent 每日晨报流水线。
+              4 套代码片段均实时同步左侧主题、质量分阈值与条目上限，可直接接入终端、群聊机器人、AI Agent 或 GitHub Actions 定时晨报。
             </p>
           </section>
         </div>
@@ -1365,16 +1511,123 @@ const CustomDigest: React.FC = () => {
                 {preview?._devlog_meta?.filter_summary || '根据左侧配置实时渲染你的专属订阅内容'}
               </p>
             </div>
-            <button
-              type="button"
-              disabled={loadingPreview}
-              onClick={() => void fetchPreview(queryRecord)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 transition-colors shrink-0 w-fit"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingPreview ? 'animate-spin' : ''}`} />
-              刷新预览
-            </button>
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <button
+                type="button"
+                data-testid="preview-signal-btn"
+                disabled={loadingPreview && signalPreviewOpen}
+                onClick={handlePreviewSignalSamples}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold disabled:opacity-60 transition-colors"
+              >
+                <Search className="w-3.5 h-3.5" />
+                预览当前过滤条件命中样本
+              </button>
+              <button
+                type="button"
+                disabled={loadingPreview}
+                onClick={() => void fetchPreview(queryRecord)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingPreview ? 'animate-spin' : ''}`} />
+                刷新预览
+              </button>
+            </div>
           </div>
+
+          {/* 实时订阅信号预览窗（Live Feed Signal Preview，Top 5 高分命中样本） */}
+          {signalPreviewOpen && (
+            <div
+              data-testid="live-signal-preview"
+              className="rounded-xl border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/40 dark:bg-sky-950/20 p-3.5 sm:p-4 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sky-900 dark:text-sky-200">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  <span>实时订阅信号预览窗 · Top 5 高分命中样本</span>
+                  {signalCheckedAt && !loadingPreview && !previewError && (
+                    <span className="font-mono text-[10.5px] font-normal text-sky-600/80 dark:text-sky-300/80 tabular-nums">
+                      快照 {signalCheckedAt}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSignalPreviewOpen(false)}
+                  aria-label="收起信号预览窗"
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
+              {loadingPreview ? (
+                <div className="text-xs text-sky-700 dark:text-sky-300 flex items-center gap-2 py-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  正在拉取 /api/v1/feeds/custom.json 最新命中样本…
+                </div>
+              ) : previewError ? (
+                <div
+                  data-testid="live-signal-offline"
+                  className="rounded-lg border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2.5 text-xs text-amber-800 dark:text-amber-200 space-y-1"
+                >
+                  <div className="font-medium flex items-center gap-1.5">
+                    <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                    当前网络离线或接口暂不可达，已优雅降级
+                  </div>
+                  <p className="text-[11px] opacity-85 leading-relaxed">
+                    订阅规则已保存在本地（{activeFilterSummary}），复制上方 RSS / cURL / Bot 片段仍可在联网环境直接拉流。原因：{previewError}
+                  </p>
+                </div>
+              ) : topSignalItems.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400 py-1">
+                  当前过滤条件暂无命中样本，请适当放宽质量分阈值或清空关键词后再试。
+                </p>
+              ) : (
+                <ol className="space-y-1.5 m-0 p-0 list-none">
+                  {topSignalItems.map((sig, idx) => {
+                    const sd = sig._devlog;
+                    const sTarget =
+                      sd?.item_id != null
+                        ? sd.kind === 'article'
+                          ? `/articles/${sd.item_id}`
+                          : `/hotspots/${sd.item_id}`
+                        : sig.url;
+                    return (
+                      <li
+                        key={`sig-${sig.id}`}
+                        data-testid="live-signal-item"
+                        className="flex items-center justify-between gap-2 rounded-lg border border-white/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/80 px-3 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <span className="font-mono text-[10.5px] font-bold text-sky-600 dark:text-sky-400 tabular-nums shrink-0">
+                            0{idx + 1}
+                          </span>
+                          <Link
+                            to={sTarget}
+                            className="truncate font-medium text-slate-800 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400"
+                          >
+                            {sig.title}
+                          </Link>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                          {typeof sd?.review_score === 'number' && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30 font-mono text-[10.5px] font-semibold">
+                              {sd.review_score}分
+                            </span>
+                          )}
+                          {sig.date_published && (
+                            <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+                              {formatDateLabel(sig.date_published)}
+                            </span>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          )}
 
           {!hasAnySource ? (
             <div className="rounded-xl border border-dashed border-amber-300/80 dark:border-amber-500/30 bg-amber-50/40 dark:bg-amber-500/5 py-14 px-4 text-center space-y-3">

@@ -1,16 +1,23 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
   Calendar,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Download,
   ExternalLink,
   Layers,
+  RotateCcw,
+  Search,
+  X,
 } from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
 import {
   AiPeriodPayload,
   AiPeriodReport,
@@ -18,6 +25,7 @@ import {
   getAiMonthly,
   getAiWeekly,
 } from '../api/aiExtras';
+import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 
 export interface AiWeeklyProps {
@@ -86,7 +94,125 @@ const buildPages = (sections: AiPeriodSection[]): PeriodPage[] => {
   return pages;
 };
 
+const useOptionalToast = () => {
+  try {
+    return useToast();
+  } catch {
+    return { showToast: (_msg: string, _type?: 'success' | 'error' | 'info') => {} };
+  }
+};
+
+export function filterReportSections(
+  sections: AiPeriodSection[],
+  keyword: string,
+  activeCategory: string,
+): AiPeriodSection[] {
+  const category = activeCategory.trim();
+  const terms = keyword
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return sections.reduce<AiPeriodSection[]>((acc, section) => {
+    if (category && category !== 'all' && section.label !== category) {
+      return acc;
+    }
+    const items = section.items || [];
+    if (terms.length === 0) {
+      acc.push(section);
+      return acc;
+    }
+    const sectionHeaderText = `${section.label || ''} ${section.summary || ''}`.toLowerCase();
+    const matchedItems = items.filter((item) => {
+      const haystack = `${sectionHeaderText} ${item.title || ''} ${item.summary || ''} ${item.sourceName || ''}`.toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+    if (matchedItems.length > 0) {
+      acc.push({ ...section, items: matchedItems });
+    }
+    return acc;
+  }, []);
+}
+
+export function buildPeriodReportMarkdown(
+  report: AiPeriodReport,
+  options?: { kind?: PeriodKind; sections?: AiPeriodSection[]; filterLabel?: string },
+): string {
+  const kind = options?.kind || report.kind || 'weekly';
+  const label = kind === 'monthly' ? 'AI 月报' : 'AI 周报';
+  const range = formatRange(report);
+  const sectionsToExport = options?.sections || report.sections || [];
+  const lines: string[] = [
+    `# DevLog ${label}精粹 · ${report.key}`,
+    '',
+    ...(range ? [`> 周期：${range}`] : []),
+    ...(report.generatedAt ? [`> 生成于：${formatTime(report.generatedAt)}`] : []),
+    ...(options?.filterLabel ? [`> 当前筛选：${options.filterLabel}`] : []),
+    '',
+  ];
+
+  if (report.headline) {
+    lines.push(`## ${report.headline}`, '');
+  }
+  if (report.overview) {
+    lines.push(report.overview.trim(), '');
+  }
+
+  sectionsToExport.forEach((section, idx) => {
+    lines.push(`### ${String(idx + 1).padStart(2, '0')}. ${section.label}`, '');
+    if (section.summary) {
+      lines.push(section.summary.trim(), '');
+    }
+    (section.items || []).forEach((item) => {
+      const title = (item.title || '未命名条目').trim();
+      const link = item.sourceUrl || item.aihotUrl || '';
+      const heading = link ? `[${title}](${link})` : title;
+      const metaParts = [item.sourceName, item.publishedAt ? formatTime(item.publishedAt) : '']
+        .filter(Boolean)
+        .join(' · ');
+      lines.push(`- **${heading}**${metaParts ? `（${metaParts}）` : ''}`);
+      if (item.summary) {
+        lines.push(`  ${item.summary.trim()}`);
+      }
+    });
+    lines.push('');
+  });
+
+  lines.push('---', '整理自 DevLog · 数据源：AIHOT (https://aihot.news/weekly)', '');
+  return lines.join('\n');
+}
+
+const escapeRegExp = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const renderHighlightedText = (text: string, query: string): React.ReactNode => {
+  const terms = Array.from(
+    new Set(
+      query
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean),
+    ),
+  );
+  if (!text || terms.length === 0) return text;
+  const pattern = new RegExp(`(${terms.map(escapeRegExp).join('|')})`, 'gi');
+  const lowerSet = new Set(terms.map((t) => t.toLowerCase()));
+  return text.split(pattern).map((part, idx) =>
+    lowerSet.has(part.toLowerCase()) ? (
+      <mark
+        key={`${idx}-${part}`}
+        className="rounded bg-amber-200/80 dark:bg-amber-400/25 px-0.5 text-slate-900 dark:text-amber-200"
+      >
+        {part}
+      </mark>
+    ) : (
+      <React.Fragment key={`${idx}-${part}`}>{part}</React.Fragment>
+    ),
+  );
+};
+
 const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
+  const { showToast } = useOptionalToast();
   const [kind, setKind] = useState<PeriodKind>('weekly');
   const [payloads, setPayloads] = useState<Partial<Record<PeriodKind, AiPeriodPayload>>>({});
   const [reports, setReports] = useState<Partial<Record<string, AiPeriodReport>>>({});
@@ -94,6 +220,10 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pageIndex, setPageIndex] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeCategory, setActiveCategory] = useState('all');
+  const [copiedMd, setCopiedMd] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   usePageMeta({
     title: embedded ? 'AI 实时情报中枢 · DevLog' : 'AI 周报与月度趋势 · DevLog',
@@ -147,7 +277,29 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
         ];
   }, [payload]);
 
-  const sections = report?.sections || [];
+  const allSections = report?.sections || [];
+  const categoryOptions = useMemo(
+    () =>
+      allSections.map((section) => ({
+        label: section.label,
+        count: (section.items || []).length,
+      })),
+    [allSections],
+  );
+  const totalItemCount = useMemo(
+    () => allSections.reduce((sum, s) => sum + (s.items || []).length, 0),
+    [allSections],
+  );
+  const filteredSections = useMemo(
+    () => filterReportSections(allSections, searchQuery, activeCategory),
+    [allSections, searchQuery, activeCategory],
+  );
+  const matchedItemCount = useMemo(
+    () => filteredSections.reduce((sum, s) => sum + (s.items || []).length, 0),
+    [filteredSections],
+  );
+  const hasActiveFilter = Boolean(searchQuery.trim()) || activeCategory !== 'all';
+  const sections = filteredSections;
   const pages = useMemo(() => buildPages(sections), [sections]);
   const safeIndex = Math.min(pageIndex, Math.max(0, pages.length - 1));
   const page = pages[safeIndex];
@@ -155,7 +307,65 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
 
   useEffect(() => {
     setPageIndex(0);
+  }, [kind, activeKey, searchQuery, activeCategory]);
+
+  useEffect(() => {
+    setActiveCategory('all');
   }, [kind, activeKey]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyMarkdown = useCallback(async () => {
+    if (!report) return;
+    const filterParts: string[] = [];
+    if (activeCategory !== 'all') filterParts.push(`分类: ${activeCategory}`);
+    if (searchQuery.trim()) filterParts.push(`关键词: "${searchQuery.trim()}"`);
+    const md = buildPeriodReportMarkdown(report, {
+      kind,
+      sections: filteredSections,
+      filterLabel: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
+    });
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      setCopiedMd(true);
+      showToast(`已复制本期 AI ${KIND_META[kind].label}精粹 Markdown`, 'success');
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedMd(false), 1800);
+    } else {
+      showToast('复制失败，请稍后重试', 'error');
+    }
+  }, [report, kind, filteredSections, activeCategory, searchQuery, showToast]);
+
+  const handleDownloadMarkdown = useCallback(() => {
+    if (!report) return;
+    const filterParts: string[] = [];
+    if (activeCategory !== 'all') filterParts.push(`分类: ${activeCategory}`);
+    if (searchQuery.trim()) filterParts.push(`关键词: "${searchQuery.trim()}"`);
+    const md = buildPeriodReportMarkdown(report, {
+      kind,
+      sections: filteredSections,
+      filterLabel: filterParts.length > 0 ? filterParts.join(' · ') : undefined,
+    });
+    const filename = `devlog-ai-${kind}-${report.key}.md`;
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`已下载 ${filename}`, 'success');
+  }, [report, kind, filteredSections, activeCategory, searchQuery, showToast]);
 
   const selectIssue = async (key: string) => {
     setSelected((prev) => ({ ...prev, [kind]: key }));
@@ -373,10 +583,109 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
                   </p>
                 )}
 
+                {/* Toolbar: keyword instant search + category highlight + Markdown copy/download */}
+                <div className="mt-5 flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-100 dark:border-slate-800 pt-4">
+                  <div className="relative flex-1 min-w-[210px] max-w-md">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      data-testid="weekly-search-input"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder={`瞬时检索本期${meta.label}标题、摘要或来源…`}
+                      aria-label={`检索本期${meta.label}`}
+                      className="w-full rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/60 pl-8 pr-8 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        data-testid="weekly-search-clear"
+                        aria-label="清空检索关键词"
+                        onClick={() => setSearchQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="weekly-copy-md-btn"
+                      onClick={() => void handleCopyMarkdown()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      {copiedMd ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      {copiedMd ? '已复制 .md' : `复制${meta.label}精粹 (.md)`}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="weekly-download-md-btn"
+                      onClick={handleDownloadMarkdown}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-primary-500 dark:hover:bg-primary-400 px-3 py-1.5 text-xs font-semibold text-white dark:text-slate-950 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      下载 .md
+                    </button>
+                  </div>
+                </div>
+
+                {/* Highlighted Category Filter Pills */}
+                {categoryOptions.length > 0 && (
+                  <div
+                    data-testid="weekly-category-filters"
+                    className="mt-3 flex flex-wrap items-center gap-1.5"
+                  >
+                    <button
+                      type="button"
+                      data-category-filter="all"
+                      onClick={() => setActiveCategory('all')}
+                      className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors tabular-nums ${
+                        activeCategory === 'all'
+                          ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-200'
+                          : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      全部分类 · {totalItemCount}
+                    </button>
+                    {categoryOptions.map((cat) => {
+                      const active = activeCategory === cat.label;
+                      return (
+                        <button
+                          key={cat.label}
+                          type="button"
+                          data-category-filter={cat.label}
+                          onClick={() => setActiveCategory(active ? 'all' : cat.label)}
+                          className={`rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors tabular-nums ${
+                            active
+                              ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/20 dark:text-primary-200 ring-1 ring-primary-500/25'
+                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                          }`}
+                        >
+                          {cat.label} · {cat.count}
+                        </button>
+                      );
+                    })}
+                    {hasActiveFilter && (
+                      <span
+                        data-testid="weekly-filter-stats"
+                        className="ml-auto text-[11px] text-slate-500 dark:text-slate-400 tabular-nums"
+                      >
+                        命中 {matchedItemCount} 条 / {filteredSections.length} 分节
+                      </span>
+                    )}
+                  </div>
+                )}
+
                 {pages.length > 0 && page ? (
                   <>
                     {/* Section Pills */}
-                    <div className="mt-6 flex flex-wrap items-center gap-1.5 border-t border-slate-100 dark:border-slate-800 pt-5">
+                    <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-slate-100 dark:border-slate-800 pt-4">
                       {sections.map((item, index) => {
                         const isActiveSection = index === page.sectionIndex;
                         return (
@@ -409,7 +718,7 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
                           </h3>
                           {page.summary && (
                             <p className="mt-1 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-                              {page.summary}
+                              {renderHighlightedText(page.summary, searchQuery)}
                             </p>
                           )}
                         </div>
@@ -422,6 +731,7 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
                         {page.items.map((item, itemIndex) => (
                           <li
                             key={`${item.title}-${itemIndex}`}
+                            data-testid="weekly-report-item"
                             className="m-0 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30 p-3.5 hover:border-slate-300 dark:hover:border-slate-700 hover:bg-white dark:hover:bg-slate-800/60 transition-colors"
                           >
                             <div className="flex items-start gap-2.5">
@@ -433,16 +743,18 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
                                   rel="noreferrer noopener"
                                   className="text-sm sm:text-[15px] font-semibold text-slate-900 hover:text-primary-600 dark:text-white dark:hover:text-primary-400 leading-snug"
                                 >
-                                  {item.title}
+                                  {renderHighlightedText(item.title || '', searchQuery)}
                                 </a>
                                 {item.summary && (
                                   <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
-                                    {item.summary}
+                                    {renderHighlightedText(item.summary, searchQuery)}
                                   </p>
                                 )}
                                 <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-slate-400 dark:text-slate-500 tabular-nums">
                                   {item.sourceName && (
-                                    <span className="max-w-[20rem] truncate">{item.sourceName}</span>
+                                    <span className="max-w-[20rem] truncate">
+                                      {renderHighlightedText(item.sourceName, searchQuery)}
+                                    </span>
                                   )}
                                   {item.publishedAt && <span>{formatTime(item.publishedAt)}</span>}
                                   {item.aihotUrl && item.aihotUrl !== item.sourceUrl && (
@@ -486,6 +798,30 @@ const AiWeekly: React.FC<AiWeeklyProps> = ({ embedded = false }) => {
                       </button>
                     </div>
                   </>
+                ) : hasActiveFilter ? (
+                  <div
+                    data-testid="weekly-empty-filter"
+                    className="mt-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-800/30 py-10 px-4 text-center space-y-2.5"
+                  >
+                    <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                      未找到符合当前筛选条件的条目
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      请尝试更换关键词或切回全部分类。
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="weekly-reset-filter-btn"
+                      onClick={() => {
+                        setSearchQuery('');
+                        setActiveCategory('all');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-primary-500 px-3.5 py-1.5 text-xs font-medium text-white dark:text-slate-950"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      重置筛选条件
+                    </button>
+                  </div>
                 ) : (
                   <p className="mt-8 text-sm text-slate-500 dark:text-slate-400">{meta.empty}</p>
                 )}
