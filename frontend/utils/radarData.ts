@@ -1417,3 +1417,616 @@ export const BLIP_STATUS_LABEL: Record<RadarBlipStatus, string> = {
   'moved-in': '向内收敛 ↑',
   'moved-out': '向外降级 ↓',
 };
+
+// ============================================================================
+// Wave 13: 团队 AI 技术栈组合评估器、智能风险预警与 ADR 报告生成
+// ============================================================================
+
+export const RADAR_STACK_STORAGE_KEY = 'devlog:radar-stack:v1';
+
+export type RadarStackPresetId =
+  | 'cost-effective-inference'
+  | 'frontier-post-training'
+  | 'enterprise-safe-agent';
+
+export interface RadarStackPreset {
+  id: RadarStackPresetId;
+  name: string;
+  shortName: string;
+  tagline: string;
+  targetScenario: string;
+  blipIds: ReadonlyArray<string>;
+}
+
+export type StackRiskSeverity = 'critical' | 'warning' | 'info';
+
+export interface StackRiskAlert {
+  id: string;
+  severity: StackRiskSeverity;
+  title: string;
+  detail: string;
+  suggestion: string;
+  relatedBlipIds: string[];
+}
+
+export type StackGradeLevel = 'empty' | 'S' | 'A' | 'B' | 'C';
+
+export interface RadarStackEvaluation {
+  selectedBlips: RadarBlipStatic[];
+  selectedIds: string[];
+  totalCount: number;
+  robustnessScore: number;
+  grade: StackGradeLevel;
+  gradeLabel: string;
+  quadrantBalanceScore: number;
+  coveredQuadrants: number;
+  quadrantCounts: Record<RadarQuadrantId, number>;
+  ringCounts: Record<RadarRingId, number>;
+  risks: StackRiskAlert[];
+  criticalCount: number;
+  warningCount: number;
+  infoCount: number;
+  matchedPresetId: RadarStackPresetId | null;
+}
+
+export interface PersistedRadarStack {
+  version: 1;
+  blipIds: string[];
+  stackName?: string;
+  updatedAt?: string;
+}
+
+export const RADAR_STACK_PRESETS: ReadonlyArray<RadarStackPreset> = [
+  {
+    id: 'cost-effective-inference',
+    name: '高性价比推理服务栈',
+    shortName: '高性价比推理栈',
+    tagline: '极致吞吐与显存压缩，压低单位 Token 推理成本',
+    targetScenario: '高并发在线问答、Coding Copilot 与中小集群自托管推理服务',
+    blipIds: [
+      'flash-attention',
+      'gqa-mla',
+      'continuous-batching-chunked-prefill',
+      'speculative-decoding',
+      'kv-cache-quant-prefix',
+      'sqlite-wal-fts5',
+    ],
+  },
+  {
+    id: 'frontier-post-training',
+    name: '前沿大模型后训练研发栈',
+    shortName: '前沿后训练研发栈',
+    tagline: '高算效训练内核 + 可验证奖励推理涌现 + 蒸馏闭环',
+    targetScenario: '自研垂类推理模型、数学/代码 RLVR 后训练与合成数据蒸馏团队',
+    blipIds: [
+      'flash-attention',
+      'sparse-moe',
+      'muon-optimizer',
+      'fp8-mixed-precision',
+      'continuous-batching-chunked-prefill',
+      'grpo-rlvr',
+      'synthetic-distillation',
+      'test-time-compute-scaling',
+    ],
+  },
+  {
+    id: 'enterprise-safe-agent',
+    name: '企业级零幻觉安全 Agent 栈',
+    shortName: '零幻觉安全 Agent 栈',
+    tagline: '物理只读沙箱 + 状态机 Harness + 零向量多跳超图检索',
+    targetScenario: '企业知识库助手、高审计要求运维/研发工作台与零越权智能体系统',
+    blipIds: [
+      'gqa-mla',
+      'continuous-batching-chunked-prefill',
+      'sqlite-wal-fts5',
+      'dpo-simpo',
+      'mcp-tool-protocol',
+      'structured-agent-harness',
+      'agentic-sag2',
+    ],
+  },
+];
+
+const RING_MATURITY_WEIGHT: Record<RadarRingId, number> = {
+  adopt: 95,
+  trial: 76,
+  assess: 52,
+  hold: 12,
+};
+
+const AUTONOMOUS_EXECUTION_BLIP_IDS = new Set<string>([
+  'computer-use-gui-agent',
+  'self-play-verifiable-env',
+  'unconstrained-multi-agent-chat',
+  'vla-action-chunking',
+]);
+
+const ORCHESTRATED_AGENT_BLIP_IDS = new Set<string>([
+  'computer-use-gui-agent',
+  'unconstrained-multi-agent-chat',
+  'agentic-sag2',
+]);
+
+const HEAVY_TRAINING_BLIP_IDS = new Set<string>([
+  'sparse-moe',
+  'muon-optimizer',
+  'fp8-mixed-precision',
+]);
+
+/**
+ * 过滤并去重合法的雷达技术点 ID（保持输入顺序）。
+ */
+export function sanitizeRadarStackIds(
+  ids: ReadonlyArray<string>,
+  blips: ReadonlyArray<RadarBlipStatic> = RADAR_BLIPS,
+): string[] {
+  const validSet = new Set(blips.map((b) => b.id));
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const id of ids) {
+    if (typeof id === 'string' && validSet.has(id) && !seen.has(id)) {
+      seen.add(id);
+      result.push(id);
+    }
+  }
+  return result;
+}
+
+/**
+ * 评估团队所选 AI 技术栈组合：输出成熟度稳健分（0~100）、四象限覆盖均衡度及智能架构风险预警。
+ */
+export function evaluateRadarStack(
+  selectedIdsInput: ReadonlyArray<string>,
+  blips: ReadonlyArray<RadarBlipStatic> = RADAR_BLIPS,
+): RadarStackEvaluation {
+  const byId = new Map<string, RadarBlipStatic>();
+  for (const b of blips) byId.set(b.id, b);
+
+  const selectedIds = sanitizeRadarStackIds(selectedIdsInput, blips);
+  const selectedBlips = selectedIds
+    .map((id) => byId.get(id))
+    .filter((b): b is RadarBlipStatic => Boolean(b));
+
+  const quadrantCounts: Record<RadarQuadrantId, number> = {
+    architecture: 0,
+    inference: 0,
+    alignment: 0,
+    agents: 0,
+  };
+  const ringCounts: Record<RadarRingId, number> = {
+    adopt: 0,
+    trial: 0,
+    assess: 0,
+    hold: 0,
+  };
+
+  for (const b of selectedBlips) {
+    quadrantCounts[b.quadrant] += 1;
+    ringCounts[b.ring] += 1;
+  }
+
+  const totalCount = selectedBlips.length;
+  const coveredQuadrants = RADAR_QUADRANTS.filter((q) => quadrantCounts[q.id] > 0).length;
+
+  if (totalCount === 0) {
+    return {
+      selectedBlips: [],
+      selectedIds: [],
+      totalCount: 0,
+      robustnessScore: 0,
+      grade: 'empty',
+      gradeLabel: '待选型',
+      quadrantBalanceScore: 0,
+      coveredQuadrants: 0,
+      quadrantCounts,
+      ringCounts,
+      risks: [],
+      criticalCount: 0,
+      warningCount: 0,
+      infoCount: 0,
+      matchedPresetId: null,
+    };
+  }
+
+  // 1. 四象限覆盖均衡度（0~100）：覆盖广度 70% + 分布均匀度 30%
+  const maxQuadCount = Math.max(...Object.values(quadrantCounts));
+  const maxShare = maxQuadCount / totalCount;
+  const evenness =
+    coveredQuadrants <= 1 ? 0 : Math.max(0, Math.min(1, (1 - maxShare) / 0.75));
+  const quadrantBalanceScore = Math.round((coveredQuadrants / 4) * 70 + evenness * 30);
+
+  // 2. 智能架构冲突与反模式风险扫描
+  const selectedSet = new Set(selectedIds);
+  const risks: StackRiskAlert[] = [];
+
+  // 规则 1：勾选了 HOLD 谨慎避坑环技术点
+  const holdBlips = selectedBlips.filter((b) => b.ring === 'hold');
+  if (holdBlips.length > 0) {
+    risks.push({
+      id: 'hold-ring-selected',
+      severity: 'critical',
+      title: `包含 ${holdBlips.length} 项 HOLD 谨慎避坑技术`,
+      detail: `当前组合引入了高反模式风险项：${holdBlips.map((b) => `「${b.shortName}」`).join('、')}，长期会造成 Token 成本失控、维护债激增或幻觉放大。`,
+      suggestion: '建议立即替换为对应象限的 ADOPT/TRIAL 替代方案，存量系统需制定分阶段下线迁移计划。',
+      relatedBlipIds: holdBlips.map((b) => b.id),
+    });
+  }
+
+  // 规则 2：引入自主工具/终端/桌面执行能力却未配 MCP 只读安全沙箱
+  const autoExecBlips = selectedBlips.filter((b) => AUTONOMOUS_EXECUTION_BLIP_IDS.has(b.id));
+  if (autoExecBlips.length > 0 && !selectedSet.has('mcp-tool-protocol')) {
+    risks.push({
+      id: 'autonomous-agent-without-sandbox',
+      severity: 'critical',
+      title: '引入自主执行能力却缺少安全沙箱隔离',
+      detail: `已勾选 ${autoExecBlips.map((b) => `「${b.shortName}」`).join('、')}，但未配置「MCP + 只读沙箱」，存在 Prompt 注入触发越权写入、误删数据或凭证外泄的高危风险。`,
+      suggestion: '强烈建议补充「MCP 标准化工具协议与只读沙箱」，落实 --read-only 容器挂载与 PreToolUse 白名单审批。',
+      relatedBlipIds: [...autoExecBlips.map((b) => b.id), 'mcp-tool-protocol'],
+    });
+  }
+
+  // 规则 3：勾选多步 Agent / 检索智能体却缺少确定性状态机 Harness
+  const orchestratedBlips = selectedBlips.filter((b) => ORCHESTRATED_AGENT_BLIP_IDS.has(b.id));
+  if (orchestratedBlips.length > 0 && !selectedSet.has('structured-agent-harness')) {
+    risks.push({
+      id: 'agent-without-deterministic-harness',
+      severity: 'warning',
+      title: '智能体链路缺少确定性状态机 Harness 护栏',
+      detail: `已引入 ${orchestratedBlips.map((b) => `「${b.shortName}」`).join('、')}，但缺少「状态机 Agent Harness」进行步数上限、结构闸门与失败回退编排。`,
+      suggestion: '建议接入 LangGraph / DAG 状态机 Harness，将重试、预算上限与验收闸门固化在确定性代码中。',
+      relatedBlipIds: [...orchestratedBlips.map((b) => b.id), 'structured-agent-harness'],
+    });
+  }
+
+  // 规则 4：同时混用盲目向量库与轻量零向量检索架构（检索栈冲突冗余）
+  if (
+    selectedSet.has('dense-vector-db-bloat') &&
+    (selectedSet.has('agentic-sag2') || selectedSet.has('sqlite-wal-fts5'))
+  ) {
+    risks.push({
+      id: 'retrieval-stack-duplication',
+      severity: 'warning',
+      title: '检索基础设施存在双轨冗余冲突',
+      detail: '同时勾选了重型「盲目堆砌向量库」与轻量词法/超图检索（SQLite FTS5 / Agentic-SAG2），会导致双份索引同步漂移与不必要内存开销。',
+      suggestion: '中小规模语料建议收敛至 SQLite FTS5 + Agentic-SAG2 单轨架构，移出冗余向量库。',
+      relatedBlipIds: ['dense-vector-db-bloat', 'sqlite-wal-fts5', 'agentic-sag2'].filter((id) =>
+        selectedSet.has(id),
+      ),
+    });
+  }
+
+  // 规则 5：前沿训练/架构未配底层 IO-Aware 注意力内核或现代批调度
+  const heavyTrainBlips = selectedBlips.filter((b) => HEAVY_TRAINING_BLIP_IDS.has(b.id));
+  if (
+    heavyTrainBlips.length > 0 &&
+    !selectedSet.has('flash-attention') &&
+    !selectedSet.has('continuous-batching-chunked-prefill')
+  ) {
+    risks.push({
+      id: 'frontier-model-missing-kernel-base',
+      severity: 'warning',
+      title: '前沿训练/稀疏架构缺少底层算子与调度基座',
+      detail: `选用了 ${heavyTrainBlips.map((b) => `「${b.shortName}」`).join('、')}，但未勾选「FlashAttention」或「连续批处理 + 分块预填充」，容易被 HBM 带宽墙与长尾排队吞噬收益。`,
+      suggestion: '优先夯实 FlashAttention-2/3 与 Continuous Batching 基座，再叠加 Muon / FP8 等进阶优化。',
+      relatedBlipIds: [...heavyTrainBlips.map((b) => b.id), 'flash-attention'],
+    });
+  }
+
+  // 规则 6：直接引入 PD 分离却未勾选 Chunked Prefill 底座
+  if (
+    selectedSet.has('pd-disaggregation') &&
+    !selectedSet.has('continuous-batching-chunked-prefill')
+  ) {
+    risks.push({
+      id: 'pd-disaggregation-without-chunked-prefill',
+      severity: 'warning',
+      title: '跳过 Chunked Prefill 直接引入 PD 分离复杂度过高',
+      detail: 'PD 分离依赖高速 RDMA/IB 互联与跨节点 KV 传输调度，若未先启用单节点 Continuous Batching + Chunked Prefill，投入产出比偏低。',
+      suggestion: '先在 vLLM / SGLang 启用 Chunked Prefill 压榨单机吞吐，日活进入多机瓶颈后再演进 PD 分离。',
+      relatedBlipIds: ['pd-disaggregation', 'continuous-batching-chunked-prefill'],
+    });
+  }
+
+  // 规则 7：ASSESS 前沿探索占比过高（>= 50% 且 >= 2 项）
+  if (ringCounts.assess >= 2 && ringCounts.assess / totalCount >= 0.5) {
+    risks.push({
+      id: 'excessive-assess-ratio',
+      severity: 'warning',
+      title: '前沿探索项（ASSESS）占比过高，工程确定性偏弱',
+      detail: `当前有 ${ringCounts.assess}/${totalCount} 项处于 ASSESS 环（工具链尚在快速演进），直接进入主干生产链路的排障与升级风险较高。`,
+      suggestion: '建议控制 ASSESS 技术占比在 30% 以内，核心主干优先锚定 ADOPT 环基建，将前沿项隔离在可回滚实验分支。',
+      relatedBlipIds: selectedBlips.filter((b) => b.ring === 'assess').map((b) => b.id),
+    });
+  }
+
+  // 规则 8：启用测试时计算扩展却未配 KV 前缀复用或批调度（长思考链成本提醒）
+  if (
+    selectedSet.has('test-time-compute-scaling') &&
+    !selectedSet.has('kv-cache-quant-prefix') &&
+    !selectedSet.has('continuous-batching-chunked-prefill')
+  ) {
+    risks.push({
+      id: 'test-time-scaling-latency-budget',
+      severity: 'info',
+      title: '深度思考扩展需配套显存与前缀缓存预算控制',
+      detail: '「测试时计算扩展」会显著拉长输出 Token 长度，缺少前缀复用或连续批调度时容易在高峰期引发 TTFT/TPOT 抖动。',
+      suggestion: '建议配合「前缀复用 + KV量化」或「连续批处理 + 分块预填充」，并对简单请求默认关闭深度思考。',
+      relatedBlipIds: ['test-time-compute-scaling', 'kv-cache-quant-prefix'],
+    });
+  }
+
+  // 规则 9：选型超过 3 项但仅覆盖单一象限（全栈盲区提示）
+  if (totalCount >= 3 && coveredQuadrants === 1) {
+    const onlyQuad = RADAR_QUADRANTS.find((q) => quadrantCounts[q.id] > 0)!;
+    risks.push({
+      id: 'single-quadrant-blindspot',
+      severity: 'info',
+      title: `选型集中于「${onlyQuad.shortTitle}」单象限，存在全栈盲区`,
+      detail: `已选 ${totalCount} 项全部位于同一象限，尚未覆盖推理调度、对齐验真或智能体安全边界等配套环节。`,
+      suggestion: '建议至少补齐 1~2 项推理基础设施与安全/对齐基座（如 Chunked Prefill、MCP 只读沙箱或 DPO/RLVR）。',
+      relatedBlipIds: selectedIds.slice(0, 3),
+    });
+  }
+
+  // 3. 综合成熟度稳健分（0~100）
+  const baseMaturity =
+    selectedBlips.reduce((sum, b) => sum + RING_MATURITY_WEIGHT[b.ring], 0) / totalCount;
+  const coverageBonus = coveredQuadrants >= 3 ? 5 : coveredQuadrants === 2 ? 2 : 0;
+
+  let criticalCount = 0;
+  let warningCount = 0;
+  let infoCount = 0;
+  for (const r of risks) {
+    if (r.severity === 'critical') criticalCount += 1;
+    else if (r.severity === 'warning') warningCount += 1;
+    else infoCount += 1;
+  }
+
+  const extraHoldPenalty = Math.max(0, holdBlips.length - 1) * 8;
+  const riskPenalty = criticalCount * 18 + warningCount * 8 + infoCount * 2 + extraHoldPenalty;
+  const robustnessScore = Math.max(
+    0,
+    Math.min(100, Math.round(baseMaturity + coverageBonus - riskPenalty)),
+  );
+
+  let grade: StackGradeLevel = 'C';
+  let gradeLabel = '高风险警示';
+  if (robustnessScore >= 85) {
+    grade = 'S';
+    gradeLabel = '生产稳健';
+  } else if (robustnessScore >= 70) {
+    grade = 'A';
+    gradeLabel = '均衡可控';
+  } else if (robustnessScore >= 50) {
+    grade = 'B';
+    gradeLabel = '需灰度收敛';
+  }
+
+  // 检查是否精确匹配某套官方预设
+  let matchedPresetId: RadarStackPresetId | null = null;
+  for (const preset of RADAR_STACK_PRESETS) {
+    if (
+      preset.blipIds.length === selectedIds.length &&
+      preset.blipIds.every((id) => selectedSet.has(id))
+    ) {
+      matchedPresetId = preset.id;
+      break;
+    }
+  }
+
+  return {
+    selectedBlips,
+    selectedIds,
+    totalCount,
+    robustnessScore,
+    grade,
+    gradeLabel,
+    quadrantBalanceScore,
+    coveredQuadrants,
+    quadrantCounts,
+    ringCounts,
+    risks,
+    criticalCount,
+    warningCount,
+    infoCount,
+    matchedPresetId,
+  };
+}
+
+/**
+ * 从 localStorage 安全读取持久化团队技术栈（SSR/隐私模式/损坏 JSON 均安全降级）。
+ */
+export function loadRadarStackFromStorage(
+  storage?: Pick<Storage, 'getItem'> | null,
+  blips: ReadonlyArray<RadarBlipStatic> = RADAR_BLIPS,
+): { blipIds: string[]; stackName: string } {
+  const defaultState = { blipIds: [] as string[], stackName: '' };
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (!store) return defaultState;
+    const raw = store.getItem(RADAR_STACK_STORAGE_KEY);
+    if (!raw) return defaultState;
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return { blipIds: sanitizeRadarStackIds(parsed, blips), stackName: '' };
+    }
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Partial<PersistedRadarStack>;
+      const ids = Array.isArray(obj.blipIds) ? sanitizeRadarStackIds(obj.blipIds, blips) : [];
+      const stackName = typeof obj.stackName === 'string' ? obj.stackName.slice(0, 60) : '';
+      return { blipIds: ids, stackName };
+    }
+    return defaultState;
+  } catch {
+    return defaultState;
+  }
+}
+
+/**
+ * 将团队技术栈持久化写入 localStorage['devlog:radar-stack:v1']。
+ */
+export function saveRadarStackToStorage(
+  blipIds: ReadonlyArray<string>,
+  stackName = '',
+  storage?: Pick<Storage, 'setItem'> | null,
+): boolean {
+  try {
+    const store =
+      storage !== undefined
+        ? storage
+        : typeof window !== 'undefined'
+          ? window.localStorage
+          : null;
+    if (!store) return false;
+    const payload: PersistedRadarStack = {
+      version: 1,
+      blipIds: sanitizeRadarStackIds(blipIds),
+      stackName: stackName.trim().slice(0, 60),
+      updatedAt: new Date().toISOString(),
+    };
+    store.setItem(RADAR_STACK_STORAGE_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function escapeMdCell(text: string): string {
+  return text.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+}
+
+/**
+ * 一键生成标准《Architecture Decision Record (ADR)：2026 团队 AI 技术栈选型评估报告 (.md)》。
+ */
+export function buildStackAdrMarkdown(
+  evaluation: RadarStackEvaluation,
+  options?: { stackName?: string; date?: string; origin?: string },
+): string {
+  const dateStr = options?.date || new Date().toISOString().slice(0, 10);
+  const presetName = evaluation.matchedPresetId
+    ? RADAR_STACK_PRESETS.find((p) => p.id === evaluation.matchedPresetId)?.name
+    : null;
+  const stackTitle =
+    options?.stackName?.trim() || presetName || '2026 团队 AI 技术栈选型方案';
+  const adrStatus =
+    evaluation.criticalCount > 0
+      ? 'Needs Revision（含高危风险待整改）'
+      : evaluation.warningCount > 0
+        ? 'Proposed（建议灰度验证）'
+        : 'Accepted Candidate（可推进落地）';
+
+  const lines: string[] = [
+    `# Architecture Decision Record (ADR)：2026 团队 AI 技术栈选型评估报告`,
+    '',
+    `- **ADR 编号**：\`ADR-${dateStr.replace(/-/g, '')}-AI-STACK\``,
+    `- **方案名称**：${stackTitle}`,
+    `- **评估日期**：${dateStr}`,
+    `- **决策状态**：${adrStatus}`,
+    `- **成熟度稳健分**：**${evaluation.robustnessScore} / 100**（评级：${evaluation.grade} · ${evaluation.gradeLabel}）`,
+    `- **四象限覆盖均衡度**：**${evaluation.quadrantBalanceScore} / 100**（覆盖 ${evaluation.coveredQuadrants} / 4 个技术象限）`,
+    `- **选型规模**：共 ${evaluation.totalCount} 项技术点（ADOPT ${evaluation.ringCounts.adopt} · TRIAL ${evaluation.ringCounts.trial} · ASSESS ${evaluation.ringCounts.assess} · HOLD ${evaluation.ringCounts.hold}）`,
+    '',
+    '## 1. 背景与选型上下文 (Context)',
+    '',
+    '基于 DevLog 2026 AI 工程技术雷达四象限（架构与基座 / 推理与系统 / RL 与后训练 / 智能体与具身）× 四环（ADOPT / TRIAL / ASSESS / HOLD）评估体系，对团队拟定技术栈进行成熟度、覆盖均衡性与架构反模式审计：',
+    '',
+    '| 技术象限 | 已选数量 | 占比 | 覆盖状态 |',
+    '|---|---:|---:|---|',
+  ];
+
+  for (const q of RADAR_QUADRANTS) {
+    const cnt = evaluation.quadrantCounts[q.id];
+    const pct = evaluation.totalCount > 0 ? `${Math.round((cnt / evaluation.totalCount) * 100)}%` : '0%';
+    lines.push(`| ${q.title} (${q.english}) | ${cnt} | ${pct} | ${cnt > 0 ? '✅ 已覆盖' : '⚪ 未覆盖'} |`);
+  }
+
+  lines.push('', '## 2. 拟定技术栈清单 (Decision)', '');
+  if (evaluation.selectedBlips.length === 0) {
+    lines.push('> 当前尚未勾选任何技术点，请在 `/radar` 雷达图或目录中勾选后重新导出。');
+  } else {
+    lines.push('| # | 技术点 | 所属象限 | 雷达环级 | 核心工程收益 | 落地隐性成本 |');
+    lines.push('|---:|---|---|---|---|---|');
+    for (const blip of evaluation.selectedBlips) {
+      lines.push(
+        `| ${String(blip.index).padStart(2, '0')} | **${escapeMdCell(blip.name)}** | ${QUADRANT_MAP[blip.quadrant].shortTitle} | \`${RING_MAP[blip.ring].code}\` ${RING_MAP[blip.ring].shortLabel} | ${escapeMdCell(blip.coreGain)} | ${escapeMdCell(blip.hiddenCost)} |`,
+      );
+    }
+  }
+
+  lines.push('', '## 3. 智能架构冲突与风险预警 (Risk & Anti-Pattern Audit)', '');
+  if (evaluation.risks.length === 0) {
+    lines.push('- ✅ **未检测到高危架构冲突或 HOLD 反模式**：当前技术栈组合成熟度与安全护栏匹配良好。');
+  } else {
+    const sevIcon: Record<StackRiskSeverity, string> = {
+      critical: '🔴 [高危拦截]',
+      warning: '🟠 [架构警示]',
+      info: '🔵 [均衡建议]',
+    };
+    for (const risk of evaluation.risks) {
+      lines.push(`### ${sevIcon[risk.severity]} ${risk.title}`);
+      lines.push(`- **风险详情**：${risk.detail}`);
+      lines.push(`- **整改建议**：${risk.suggestion}`);
+      lines.push('');
+    }
+  }
+
+  lines.push('## 4. 分阶段工程落地路线 (Consequences & Rollout Plan)', '');
+  const phases: Array<{ ring: RadarRingId; heading: string }> = [
+    { ring: 'adopt', heading: 'P0 · 立即标准化落地（ADOPT 主力采纳）' },
+    { ring: 'trial', heading: 'P1 · 受控业务线灰度验证（TRIAL 工程试水）' },
+    { ring: 'assess', heading: 'P2 · 独立原型与基准评估（ASSESS 前沿跟进）' },
+    { ring: 'hold', heading: '⛔ 强制整改与替代清退（HOLD 谨慎避坑）' },
+  ];
+
+  for (const phase of phases) {
+    const items = evaluation.selectedBlips.filter((b) => b.ring === phase.ring);
+    if (items.length === 0) continue;
+    lines.push(`### ${phase.heading}`);
+    for (const item of items) {
+      lines.push(`- **${item.name}**：${item.verdict}`);
+    }
+    lines.push('');
+  }
+
+  const origin = options?.origin ? options.origin.replace(/\/$/, '') : '';
+  lines.push('## 5. 参考与溯源 (References)', '');
+  lines.push(`- DevLog 2026 AI 技术雷达：${origin ? `${origin}/radar` : '/radar'}`);
+  lines.push(`- 技术横向对决工作台：${origin ? `${origin}/compare` : '/compare'}`);
+  lines.push(`- 交互式算法实测实验室：${origin ? `${origin}/lab` : '/lab'}`);
+  lines.push('');
+
+  return lines.join('\n');
+}
+
+/**
+ * 构造一键唤醒小魄罗（poro-ask）对当前团队技术栈执行 CTO 级架构评审的提示词。
+ */
+export function buildStackPoroPrompt(
+  evaluation: RadarStackEvaluation,
+  stackName?: string,
+): string {
+  const title = stackName?.trim() || '我的 2026 团队 AI 技术栈';
+  const techList = evaluation.selectedBlips
+    .map((b) => `${b.shortName} [${RING_MAP[b.ring].code}/${QUADRANT_MAP[b.quadrant].shortTitle}]`)
+    .join('、');
+  const riskSummary =
+    evaluation.risks.length > 0
+      ? evaluation.risks.map((r) => `[${r.severity.toUpperCase()}] ${r.title}`).join('；')
+      : '暂无自动检测出的冲突风险';
+
+  return (
+    `请以资深 AI 系统架构师视角，结合 DevLog 站内工程实证文章，为「${title}」做一次深度架构评审（ADR Review）：\n` +
+    `- 已选技术栈（${evaluation.totalCount} 项）：${techList}\n` +
+    `- 雷达评估得分：成熟度稳健分 ${evaluation.robustnessScore}/100（${evaluation.gradeLabel}），四象限覆盖均衡度 ${evaluation.quadrantBalanceScore}/100（覆盖 ${evaluation.coveredQuadrants}/4 象限）\n` +
+    `- 自动风险扫描：${riskSummary}\n\n` +
+    `请重点帮我评估：\n` +
+    `1. 这套组合是否存在隐蔽的算力瓶颈、研发运维过载或安全盲区？\n` +
+    `2. 给出 30/60/90 天分阶段落地顺序与关键验收指标（TTFT/TPOT/Pass@1/安全红线）。\n` +
+    `3. 推荐 2~3 篇站内最匹配的深度实战文章直达链接。`
+  );
+}
