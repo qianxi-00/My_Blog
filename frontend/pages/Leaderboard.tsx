@@ -8,15 +8,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  Download,
   ExternalLink,
+  FileSpreadsheet,
   GitCompare,
+  Layers,
   Link2,
   Lock,
+  Radar,
   Search,
   Unlock,
   X,
 } from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
 import {
   getLeaderboard,
   LeaderboardEntry,
@@ -24,6 +30,27 @@ import {
   LeaderboardPayload,
 } from '../api/aiLeaderboard';
 import { usePageMeta } from '../utils/pageMeta';
+import {
+  buildBenchmarkDuelUrl,
+  buildComparePageUrl,
+  buildLeaderboardCsv,
+  buildLeaderboardMarkdown,
+  classifyModelOpenness,
+  copyTextSafely,
+  downloadTextFile,
+  extractLeaderboardProviders,
+  filterLeaderboardRows,
+} from '../utils/aihotTools';
+
+const noopShowToast = (_message: string, _type?: 'success' | 'error' | 'info') => {};
+
+function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') => void {
+  try {
+    return useToast().showToast;
+  } catch {
+    return noopShowToast;
+  }
+}
 
 export interface LeaderboardProps {
   embedded?: boolean;
@@ -55,8 +82,8 @@ const fmtPrice = (value?: number | null) => {
 
 const fmtDate = (value?: string | null) => (value ? value.slice(0, 10) : '—');
 
-const isOpenSourceModel = (model?: LeaderboardModel): boolean =>
-  Boolean(model?.access?.weightsUrl);
+const isOpenSourceModel = (model?: LeaderboardModel, slug?: string): boolean =>
+  classifyModelOpenness(model, slug).isOpenSource;
 
 const getPriceTier = (model?: LeaderboardModel): Exclude<PriceTierFilter, 'all'> | 'unknown' => {
   const input = model?.price?.inputCny;
@@ -99,6 +126,7 @@ const OPENNESS_OPTIONS: { key: OpennessFilter; label: string }[] = [
 interface HydratedRow extends LeaderboardEntry {
   model?: LeaderboardModel;
   openSource: boolean;
+  ecosystem: string;
   priceTier: ReturnType<typeof getPriceTier>;
 }
 
@@ -132,6 +160,7 @@ const CompareCheckbox: React.FC<{
 );
 
 const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
+  const showToast = useSafeToast();
   const [payload, setPayload] = useState<LeaderboardPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -141,6 +170,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
   const [query, setQuery] = useState('');
   const [openness, setOpenness] = useState<OpennessFilter>('all');
   const [priceTier, setPriceTier] = useState<PriceTierFilter>('all');
+  const [providerFilter, setProviderFilter] = useState<string>('all');
 
   const [compareSlugs, setCompareSlugs] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -198,30 +228,40 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
     if (!board || !payload) return [];
     return board.entries.map((entry) => {
       const model = payload.models?.[entry.slug];
+      const classification = classifyModelOpenness(model, entry.slug);
       return {
         ...entry,
         model,
-        openSource: isOpenSourceModel(model),
+        openSource: classification.isOpenSource,
+        ecosystem: classification.ecosystem,
         priceTier: getPriceTier(model),
       };
     });
   }, [board, payload]);
 
-  const filteredRows = useMemo(() => {
-    const kw = query.trim().toLowerCase();
-    return allBoardRows.filter((row) => {
-      if (openness === 'open' && !row.openSource) return false;
-      if (openness === 'closed' && row.openSource) return false;
-      if (priceTier !== 'all' && row.priceTier !== priceTier) return false;
-      if (kw) {
-        const hay = `${row.model?.name || ''} ${row.model?.provider || ''} ${row.slug}`.toLowerCase();
-        if (!hay.includes(kw)) return false;
-      }
-      return true;
-    });
-  }, [allBoardRows, openness, priceTier, query]);
+  const providerOptions = useMemo(
+    () => extractLeaderboardProviders(allBoardRows),
+    [allBoardRows],
+  );
 
-  const hasActiveFilter = query.trim() !== '' || openness !== 'all' || priceTier !== 'all';
+  const filteredRows = useMemo(
+    () =>
+      filterLeaderboardRows(allBoardRows, {
+        query,
+        openness,
+        priceTier,
+        provider: providerFilter,
+      }),
+    [allBoardRows, openness, priceTier, providerFilter, query],
+  );
+
+  const hasActiveFilter =
+    query.trim() !== '' || openness !== 'all' || priceTier !== 'all' || providerFilter !== 'all';
+  const openCount = useMemo(
+    () => allBoardRows.filter((row) => row.openSource).length,
+    [allBoardRows],
+  );
+  const closedCount = allBoardRows.length - openCount;
   const maxScore = useMemo(
     () => (allBoardRows.length ? Math.max(...allBoardRows.map((row) => row.score || 0)) : 0),
     [allBoardRows],
@@ -230,25 +270,108 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
   const pageRows = filteredRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const podium = !hasActiveFilter && page === 1 ? filteredRows.slice(0, 3) : [];
 
+  const radarDuelUrl = useMemo(
+    () => buildBenchmarkDuelUrl(compareSlugs, payload?.models || {}),
+    [compareSlugs, payload],
+  );
+  const comparePageUrl = useMemo(
+    () => buildComparePageUrl(board?.key),
+    [board?.key],
+  );
+
   useEffect(() => {
     setPage(1);
-  }, [activeBoard, query, openness, priceTier]);
+  }, [activeBoard, query, openness, priceTier, providerFilter]);
+
+  useEffect(() => {
+    if (providerFilter !== 'all' && !providerOptions.some((p) => p.name === providerFilter)) {
+      setProviderFilter('all');
+    }
+  }, [providerFilter, providerOptions]);
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages);
   }, [page, totalPages]);
 
   const toggleCompare = (slug: string) => {
-    setCompareSlugs((prev) => {
-      if (prev.includes(slug)) {
-        return prev.filter((item) => item !== slug);
-      }
-      if (prev.length >= MAX_COMPARE) {
-        setCompareHint(`最多同时对比 ${MAX_COMPARE} 个模型`);
-        return prev;
-      }
-      return [...prev, slug];
+    if (compareSlugs.includes(slug)) {
+      setCompareSlugs((prev) => prev.filter((item) => item !== slug));
+      return;
+    }
+    if (compareSlugs.length >= MAX_COMPARE) {
+      const msg = `最多同时对比 ${MAX_COMPARE} 个模型`;
+      setCompareHint(msg);
+      showToast(msg, 'info');
+      return;
+    }
+    setCompareSlugs((prev) => (prev.includes(slug) ? prev : [...prev, slug]));
+  };
+
+  const buildFilterSummary = () => {
+    const parts: string[] = [];
+    if (openness === 'open') parts.push('开源权重');
+    if (openness === 'closed') parts.push('闭源商用');
+    if (providerFilter !== 'all') parts.push(`厂商:${providerFilter}`);
+    if (priceTier !== 'all') {
+      const hit = PRICE_TIER_OPTIONS.find((p) => p.key === priceTier);
+      if (hit) parts.push(hit.label);
+    }
+    if (query.trim()) parts.push(`关键词:${query.trim()}`);
+    return parts.join(' · ');
+  };
+
+  const handleExportCsv = () => {
+    if (!board || filteredRows.length === 0) {
+      showToast('当前筛选下没有可导出的模型数据', 'info');
+      return;
+    }
+    const dateTag = fmtDate(payload?.updatedAt || generatedAt).replace(/[^0-9-]/g, '') || 'latest';
+    const csv = buildLeaderboardCsv(filteredRows, {
+      boardName: board.title || board.name,
+      boardKey: board.key,
+      updatedAt: payload?.updatedAt || generatedAt,
+      filterSummary: buildFilterSummary(),
     });
+    downloadTextFile(`devlog-leaderboard-${board.key}-${dateTag}.csv`, csv, 'text/csv;charset=utf-8');
+    showToast(`已导出 ${filteredRows.length} 条 CSV 榜单快照（已启用公式注入防护）`, 'success');
+  };
+
+  const handleExportMarkdown = () => {
+    if (!board || filteredRows.length === 0) {
+      showToast('当前筛选下没有可导出的模型数据', 'info');
+      return;
+    }
+    const dateTag = fmtDate(payload?.updatedAt || generatedAt).replace(/[^0-9-]/g, '') || 'latest';
+    const md = buildLeaderboardMarkdown(filteredRows, {
+      boardName: board.title || board.name,
+      boardKey: board.key,
+      updatedAt: payload?.updatedAt || generatedAt,
+      filterSummary: buildFilterSummary(),
+    });
+    downloadTextFile(
+      `devlog-leaderboard-${board.key}-${dateTag}.md`,
+      md,
+      'text/markdown;charset=utf-8',
+    );
+    showToast(`已导出 ${filteredRows.length} 条 Markdown 榜单快照`, 'success');
+  };
+
+  const handleCopyMarkdown = async () => {
+    if (!board || filteredRows.length === 0) {
+      showToast('当前筛选下没有可复制的模型数据', 'info');
+      return;
+    }
+    const md = buildLeaderboardMarkdown(filteredRows, {
+      boardName: board.title || board.name,
+      boardKey: board.key,
+      updatedAt: payload?.updatedAt || generatedAt,
+      filterSummary: buildFilterSummary(),
+    });
+    const ok = await copyTextSafely(md);
+    showToast(
+      ok ? `已复制 ${filteredRows.length} 条 GFM 榜单表到剪贴板` : '复制失败，请使用导出按钮',
+      ok ? 'success' : 'error',
+    );
   };
 
   const comparedItems = useMemo(() => {
@@ -264,7 +387,7 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
       return {
         slug,
         model,
-        openSource: isOpenSourceModel(model),
+        openSource: isOpenSourceModel(model, slug),
         currentEntry,
         boardScores,
       };
@@ -433,21 +556,47 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
 
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 p-0.5 max-w-full overflow-x-auto">
-                {OPENNESS_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setOpenness(opt.key)}
-                    className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                      openness === opt.key
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                {OPENNESS_OPTIONS.map((opt) => {
+                  const count =
+                    opt.key === 'all'
+                      ? allBoardRows.length
+                      : opt.key === 'open'
+                        ? openCount
+                        : closedCount;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setOpenness(opt.key)}
+                      className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors tabular-nums ${
+                        openness === opt.key
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                      <span className="ml-1 text-[11px] opacity-65">{count}</span>
+                    </button>
+                  );
+                })}
               </div>
+
+              {providerOptions.length > 1 && (
+                <select
+                  aria-label="按模型厂商筛选"
+                  data-leaderboard-provider-filter="1"
+                  value={providerFilter}
+                  onChange={(e) => setProviderFilter(e.target.value)}
+                  className="rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-primary-500"
+                >
+                  <option value="all">全部厂商 ({providerOptions.length})</option>
+                  {providerOptions.map((item) => (
+                    <option key={item.name} value={item.name}>
+                      {item.name} ({item.count})
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <div className="flex flex-wrap items-center gap-1">
                 {PRICE_TIER_OPTIONS.map((opt) => (
@@ -473,12 +622,67 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
                     setQuery('');
                     setOpenness('all');
                     setPriceTier('all');
+                    setProviderFilter('all');
                   }}
                   className="ml-auto text-xs font-medium text-primary-600 dark:text-primary-400 hover:underline"
                 >
                   重置筛选
                 </button>
               )}
+            </div>
+
+            {/* Snapshot Export & Cross-Workbench Action Bar */}
+            <div
+              data-leaderboard-actions="1"
+              className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-leaderboard-export-md="1"
+                  onClick={handleExportMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出 Markdown
+                </button>
+                <button
+                  type="button"
+                  data-leaderboard-copy-md="1"
+                  onClick={handleCopyMarkdown}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  复制 GFM 表
+                </button>
+                <button
+                  type="button"
+                  data-leaderboard-export-csv="1"
+                  onClick={handleExportCsv}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  导出 CSV
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Link
+                  to={radarDuelUrl}
+                  data-leaderboard-radar-duel="1"
+                  className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-lg border border-primary-200/80 dark:border-primary-500/30 bg-primary-50/80 dark:bg-primary-500/10 px-2.5 py-1.5 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-500/20 transition-colors"
+                >
+                  <Radar className="w-3.5 h-3.5" />
+                  6D 雷达对决
+                </Link>
+                <Link
+                  to={comparePageUrl}
+                  data-leaderboard-compare-link="1"
+                  className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  技术架构对比
+                </Link>
+              </div>
             </div>
           </div>
 
@@ -842,7 +1046,14 @@ const Leaderboard: React.FC<LeaderboardProps> = ({ embedded = false }) => {
               ))}
             </div>
 
-            <div className="flex items-center gap-2 ml-auto shrink-0">
+            <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
+              <Link
+                to={radarDuelUrl}
+                className="no-underline hover:no-underline inline-flex items-center gap-1 rounded-lg border border-primary-200/80 dark:border-primary-500/30 bg-primary-50 dark:bg-primary-500/10 px-2.5 py-1.5 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-500/20 transition-colors"
+              >
+                <Radar className="w-3.5 h-3.5" />
+                雷达对决
+              </Link>
               <button
                 type="button"
                 onClick={() => setCompareSlugs([])}
