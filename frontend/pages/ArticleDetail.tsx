@@ -1,4 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Circle, Library, Microscope, Printer, Swords } from 'lucide-react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Icons } from '../components/Icons';
@@ -38,6 +39,11 @@ import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { recordRecentVisit } from '../utils/commandHistory';
 import {
+  ROADMAP_PROGRESS_EVENT,
+  readRoadmapExtraKeys,
+  toggleRoadmapNodeCompleted,
+} from '../utils/studyCalendar';
+import {
   buildForumDiscussionUrl,
   isLabRelevantTopic,
   readDocNotes,
@@ -75,6 +81,58 @@ const REPORT_REASONS = [
   { value: 'misleading', label: '虚假信息' },
   { value: 'other', label: '其他原因' },
 ];
+
+/** 估算长文阅读总时长（分钟），按中文阅读速度 ~420 字/分钟计算，最少 1 分钟。 */
+export const estimateReadingMinutes = (text?: string | null): number => {
+  if (!text) return 1;
+  const plain = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/`[^`]*`/g, ' ')
+    .replace(/!\[.*?\]\(.*?\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[#*_~>|]/g, ' ')
+    .replace(/\s+/g, '');
+  if (!plain.length) return 1;
+  return Math.max(1, Math.ceil(plain.length / 420));
+};
+
+/** 计算归一化阅读进度百分比（0~100）。 */
+export const computeReadingProgressPercent = (
+  scrollOffset: number,
+  scrollHeight: number,
+  viewportHeight: number,
+): number => {
+  const scrollable = Math.max(0, scrollHeight - viewportHeight);
+  if (scrollable <= 0) return 100;
+  const ratio = Math.max(0, scrollOffset) / scrollable;
+  return Math.min(100, Math.max(0, Math.round(ratio * 100)));
+};
+
+/** 格式化目录顶部微仪表文案与剩余分钟数。 */
+export const formatReadingStatusLabel = (
+  percent: number,
+  totalMinutes: number,
+): { text: string; remainingMinutes: number; completed: boolean } => {
+  const safePct = Math.min(100, Math.max(0, Math.round(Number.isFinite(percent) ? percent : 0)));
+  const safeTotal = Math.max(1, Math.ceil(Number.isFinite(totalMinutes) ? totalMinutes : 1));
+  if (safePct >= 98) {
+    return { text: '✓ 全文已读完', remainingMinutes: 0, completed: true };
+  }
+  const remainingMinutes = Math.max(1, Math.ceil((safeTotal * (100 - safePct)) / 100));
+  if (safePct <= 0) {
+    return {
+      text: `已读 0% · 预计约 ${safeTotal} 分钟`,
+      remainingMinutes: safeTotal,
+      completed: false,
+    };
+  }
+  return {
+    text: `已读 ${safePct}% · 剩余约 ${remainingMinutes} 分钟`,
+    remainingMinutes,
+    completed: false,
+  };
+};
 
 const ArticleDetail: React.FC = () => {
   const { id, slug } = useParams();
@@ -166,6 +224,10 @@ const ArticleDetail: React.FC = () => {
   const [zenMode, setZenMode] = useState(false);
   const [notebookOpen, setNotebookOpen] = useState(false);
   const [notes, setNotes] = useState<ReaderNoteItem[]>([]);
+  const [readProgressPct, setReadProgressPct] = useState(0);
+  const [roadmapExtraKeys, setRoadmapExtraKeys] = useState<string[]>(() =>
+    readRoadmapExtraKeys(),
+  );
   const [resumePrompt, setResumePrompt] = useState<ReadingPositionEntry | null>(null);
   const resumeDismissTimerRef = useRef<number | null>(null);
   const activeHeadingRef = useRef<string>('');
@@ -306,6 +368,102 @@ const ArticleDetail: React.FC = () => {
     if (article?.rendered_html) return article.rendered_html.replace(/<[^>]+>/g, ' ');
     return '';
   }, [article?.content_md, article?.rendered_html]);
+
+  const estimatedReadMinutes = useMemo(() => {
+    if (article?.read_time_minutes && article.read_time_minutes > 0) {
+      return Math.max(1, Math.ceil(article.read_time_minutes));
+    }
+    return estimateReadingMinutes(conceptScanText || article?.summary || '');
+  }, [article?.read_time_minutes, article?.summary, conceptScanText]);
+
+  const readingStatus = useMemo(
+    () => formatReadingStatusLabel(readProgressPct, estimatedReadMinutes),
+    [readProgressPct, estimatedReadMinutes],
+  );
+
+  const articleNodeKey = article?.id ? `article:${article.id}` : '';
+  const articleCompleted = useMemo(
+    () => (articleNodeKey ? roadmapExtraKeys.includes(articleNodeKey) : false),
+    [articleNodeKey, roadmapExtraKeys],
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncProgress = () => setRoadmapExtraKeys(readRoadmapExtraKeys());
+    syncProgress();
+    window.addEventListener(ROADMAP_PROGRESS_EVENT, syncProgress);
+    window.addEventListener('storage', syncProgress);
+    return () => {
+      window.removeEventListener(ROADMAP_PROGRESS_EVENT, syncProgress);
+      window.removeEventListener('storage', syncProgress);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!article) {
+      setReadProgressPct(0);
+      return;
+    }
+
+    let rafId = 0;
+    const updateReadProgress = () => {
+      rafId = 0;
+      const proseEl = proseContainerRef.current;
+      if (proseEl) {
+        const rect = proseEl.getBoundingClientRect();
+        const readableSpan = rect.height - window.innerHeight * 0.65;
+        if (readableSpan <= 0) {
+          setReadProgressPct(100);
+          return;
+        }
+        const scrolledIntoProse = Math.max(0, window.innerHeight * 0.35 - rect.top);
+        const pct = computeReadingProgressPercent(scrolledIntoProse, readableSpan, 0);
+        setReadProgressPct((prev) => (prev === pct ? prev : pct));
+        return;
+      }
+      const pct = computeReadingProgressPercent(
+        window.scrollY || 0,
+        document.documentElement.scrollHeight,
+        window.innerHeight,
+      );
+      setReadProgressPct((prev) => (prev === pct ? prev : pct));
+    };
+
+    const scheduleUpdate = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateReadProgress);
+      }
+    };
+
+    updateReadProgress();
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [article?.id, loading]);
+
+  const handleToggleArticleCompleted = useCallback(() => {
+    if (!articleNodeKey) return;
+    const res = toggleRoadmapNodeCompleted({
+      node_id: articleNodeKey,
+      kind: 'article',
+      series_key: null,
+      lesson_order: null,
+    });
+    setRoadmapExtraKeys(res.extraKeys);
+  }, [articleNodeKey]);
+
+  const handleExportPdf = useCallback(() => {
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print();
+    }
+  }, []);
 
   const themeClasses = useMemo(() => getReaderThemeClasses(readerPrefs), [readerPrefs]);
   const articleTagNames = useMemo(
@@ -903,6 +1061,77 @@ const ArticleDetail: React.FC = () => {
   const canonicalUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/articles/${article.id}` : `/articles/${article.id}`;
   const forumDiscussionUrl = buildForumDiscussionUrl('article', article.id, article.title);
+  const compareUrl = `/compare?ids=a:${article.id}`;
+  const deconstructUrl = `/deconstruct?article_id=${article.id}`;
+
+  const readingGaugeCard = (
+    <section
+      aria-label="阅读进度与剩余时间"
+      data-testid="toc-reading-gauge"
+      className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/90 p-3 space-y-2.5 shadow-sm"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className={`text-[11px] font-semibold tabular-nums leading-tight ${
+            readingStatus.completed
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-slate-700 dark:text-slate-200'
+          }`}
+          aria-live="polite"
+        >
+          {readingStatus.text}
+        </span>
+      </div>
+
+      <div
+        role="progressbar"
+        aria-valuenow={readProgressPct}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-label="全文阅读进度"
+        className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"
+      >
+        <div
+          className={`h-full rounded-full transition-[width] duration-200 motion-reduce:transition-none ${
+            readingStatus.completed
+              ? 'bg-emerald-500 dark:bg-emerald-400'
+              : 'bg-primary-500 dark:bg-primary-400'
+          }`}
+          style={{ width: `${Math.min(100, Math.max(0, readProgressPct))}%` }}
+        />
+      </div>
+
+      <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-col gap-1.5">
+        <button
+          type="button"
+          onClick={handleToggleArticleCompleted}
+          aria-pressed={articleCompleted}
+          className={`w-full inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+            articleCompleted
+              ? 'border-emerald-300/90 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25'
+              : 'border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
+          }`}
+        >
+          {articleCompleted ? (
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          ) : (
+            <Circle className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+          )}
+          <span>{articleCompleted ? '已通关研读' : '标记已通关研读'}</span>
+        </button>
+        <Link
+          to="/collections"
+          className="w-full inline-flex items-center justify-between rounded-lg px-2.5 py-1 text-[11px] font-medium text-primary-700 dark:text-primary-300 bg-primary-50/70 dark:bg-primary-500/10 hover:bg-primary-100/80 dark:hover:bg-primary-500/20 no-underline hover:no-underline transition-colors"
+        >
+          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+            <Library className="w-3 h-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">所属专著书架</span>
+          </span>
+          <Icons.ArrowRight className="w-3 h-3 shrink-0" />
+        </Link>
+      </div>
+    </section>
+  );
 
   return (
     <div
@@ -942,13 +1171,23 @@ const ArticleDetail: React.FC = () => {
       )}
 
       <div className="max-w-screen-2xl mx-auto flex gap-0">
-        {/* 侧边栏目录 */}
-        {!zenMode && headings.length > 1 && (
-          <ReadingOutline
-            headings={headings}
-            activeId={activeHeading}
-            asideClassName="hidden xl:block w-56 2xl:w-60 flex-shrink-0 pt-8 ml-4 2xl:ml-6"
-          />
+        {/* 侧边栏阅读进度仪表与目录 */}
+        {!zenMode && (
+          <aside
+            aria-label="阅读进度与目录大纲"
+            className="hidden xl:block w-56 2xl:w-60 flex-shrink-0 pt-8 ml-4 2xl:ml-6 no-print"
+          >
+            <div className="sticky top-24 space-y-3">
+              {readingGaugeCard}
+              {headings.length > 1 && (
+                <ReadingOutline
+                  headings={headings}
+                  activeId={activeHeading}
+                  asideClassName="w-full [&>div]:static [&>div>nav]:max-h-[calc(100vh-20rem)]"
+                />
+              )}
+            </div>
+          </aside>
         )}
 
         {/* 主要内容 */}
@@ -1012,6 +1251,15 @@ const ArticleDetail: React.FC = () => {
                   <Icons.Eye className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500" />
                   {article.view_count}
                 </span>
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  title="导出为白底黑墨学术 PDF"
+                  className="no-print inline-flex items-center gap-1.5 rounded-md border border-slate-200/80 dark:border-slate-700 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>导出 PDF</span>
+                </button>
               </div>
             </div>
 
@@ -1274,6 +1522,52 @@ const ArticleDetail: React.FC = () => {
                 >
                   <span aria-hidden="true">🖼️</span>
                   <span>生成分享海报</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportPdf}
+                  className="no-print inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white px-3 py-1.5 text-xs font-medium transition-colors"
+                >
+                  <Printer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>导出 PDF</span>
+                </button>
+                <Link
+                  to={compareUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200/90 dark:border-sky-500/40 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline"
+                >
+                  <Swords className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>加入对比</span>
+                </Link>
+                <Link
+                  to={deconstructUrl}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200/90 dark:border-violet-500/40 bg-violet-50/70 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-100/80 dark:hover:bg-violet-500/20 px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline"
+                >
+                  <Microscope className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>四棱镜拆解</span>
+                </Link>
+                <Link
+                  to="/collections"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 px-3 py-1.5 text-xs font-medium transition-colors no-underline hover:no-underline"
+                >
+                  <Library className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>专著书架</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleToggleArticleCompleted}
+                  aria-pressed={articleCompleted}
+                  className={`xl:hidden inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    articleCompleted
+                      ? 'border-emerald-300/90 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/25'
+                      : 'border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
+                  }`}
+                >
+                  {articleCompleted ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Circle className="w-3.5 h-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+                  )}
+                  <span>{articleCompleted ? '已通关研读' : '标记已通关研读'}</span>
                 </button>
               </div>
             </div>
