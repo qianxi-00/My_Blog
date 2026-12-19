@@ -12,7 +12,11 @@
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://blog.qianxi7988.me" />
   <meta property="og:image" content="https://blog.qianxi7988.me/logo.png" />
+  <meta property="og:locale" content="zh_CN" />
   <meta name="twitter:card" content="summary" />
+  <meta name="twitter:image" content="https://blog.qianxi7988.me/logo.png" />
+  <link rel="alternate" type="application/rss+xml" title="QianXi DevLog RSS" href="/feed.xml" />
+  <link rel="alternate" type="application/feed+json" title="QianXi DevLog JSON Feed" href="/feed.json" />
   <link rel="icon" href="/logo.png" type="image/png" />
   <link rel="stylesheet" href="/index.css">
 
@@ -93,9 +97,11 @@
       position: absolute;
       top: 0;
       bottom: 0;
+      left: 0;
       width: 44%;
       border-radius: 999px;
       background: linear-gradient(90deg, transparent, #0ea5e9, #6366f1, transparent);
+      will-change: transform;
       animation: boot-slide 1.15s ease-in-out infinite;
     }
     .boot-tip {
@@ -116,8 +122,8 @@
       100% { transform: scale(1.12); opacity: 0; }
     }
     @keyframes boot-slide {
-      0% { left: -44%; }
-      100% { left: 100%; }
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(228%); }
     }
     @media (prefers-reduced-motion: reduce) {
       .boot-mark, .boot-mark::after, .boot-bar i { animation: none !important; }

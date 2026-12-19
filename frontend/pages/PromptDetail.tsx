@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Bookmark,
@@ -9,10 +9,13 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   ExternalLink,
+  FileCode2,
   FlaskConical,
   Heart,
+  Link2,
   Loader2,
   Network,
   Play,
@@ -43,12 +46,19 @@ import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import {
+  decodePromptVarsParam,
+  encodePromptVarsParam,
   extractOptimizedPromptFromMarkdown,
   extractPromptVariables,
   fillPromptTemplate,
+  formatPromptAsMarkdownQuote,
+  formatPromptAsOpenAiMessages,
+  formatPromptAsPlainText,
+  normalizePromptContent,
   splitPromptHighlightTokens,
   splitTextWithUrls,
 } from '../utils/promptTemplates';
+import { recordRecentVisit } from '../utils/commandHistory';
 
 const MarkdownContent = lazy(() => import('../components/MarkdownContent'));
 
@@ -103,6 +113,7 @@ type MobileTab = 'template' | 'lab' | 'optimize';
 
 const PromptDetail: React.FC = () => {
   const { id } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const promptId = id ? Number(id) : NaN;
   const navigate = useNavigate();
   const { showToast } = useToast();
@@ -117,7 +128,9 @@ const PromptDetail: React.FC = () => {
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   const [isLiked, setIsLiked] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
-  const [copiedMode, setCopiedMode] = useState<'raw' | 'filled' | 'lab' | 'opt' | null>(null);
+  const [copiedMode, setCopiedMode] = useState<
+    'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt' | null
+  >(null);
 
   // 自动变量填槽
   const [varValues, setVarValues] = useState<Record<string, string>>({});
@@ -164,7 +177,7 @@ const PromptDetail: React.FC = () => {
         return;
       }
       setLoading(true);
-      setVarValues({});
+      setVarValues(decodePromptVarsParam(searchParams.get('vars')));
       setLabPromptOverride(null);
       setLabOutput('');
       setLabThinking('');
@@ -178,6 +191,12 @@ const PromptDetail: React.FC = () => {
         const data = await getPrompt(promptId);
         if (!active) return;
         setPrompt(data);
+        recordRecentVisit({
+          path: `/prompts/${data.id}`,
+          title: data.title,
+          type: 'prompt',
+          category: CATEGORY_LABELS[data.category] || data.category,
+        });
         try {
           setIsLiked(localStorage.getItem(`liked_prompt_${data.id}`) === 'true');
         } catch {
@@ -220,19 +239,24 @@ const PromptDetail: React.FC = () => {
     };
   }, [promptId, isAuthenticated]);
 
-  const variables = useMemo(
-    () => (prompt ? extractPromptVariables(prompt.content) : []),
+  const normalizedContent = useMemo(
+    () => (prompt ? normalizePromptContent(prompt.content) : ''),
     [prompt],
+  );
+
+  const variables = useMemo(
+    () => (normalizedContent ? extractPromptVariables(normalizedContent) : []),
+    [normalizedContent],
   );
 
   const highlightSegments = useMemo(
-    () => (prompt ? splitPromptHighlightTokens(prompt.content) : []),
-    [prompt],
+    () => (normalizedContent ? splitPromptHighlightTokens(normalizedContent) : []),
+    [normalizedContent],
   );
 
   const filledPrompt = useMemo(
-    () => (prompt ? fillPromptTemplate(prompt.content, varValues) : ''),
-    [prompt, varValues],
+    () => (normalizedContent ? fillPromptTemplate(normalizedContent, varValues) : ''),
+    [normalizedContent, varValues],
   );
 
   const filledVarCount = useMemo(
@@ -254,16 +278,19 @@ const PromptDetail: React.FC = () => {
     return `${base}\n\n---\n补充输入：\n${extra}`;
   }, [activeLabPrompt, labInput]);
 
-  const triggerCopyFeedback = useCallback((mode: 'raw' | 'filled' | 'lab' | 'opt') => {
-    setCopiedMode(mode);
-    window.setTimeout(() => {
-      setCopiedMode((curr) => (curr === mode ? null : curr));
-    }, 1800);
-  }, []);
+  const triggerCopyFeedback = useCallback(
+    (mode: 'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt') => {
+      setCopiedMode(mode);
+      window.setTimeout(() => {
+        setCopiedMode((curr) => (curr === mode ? null : curr));
+      }, 1800);
+    },
+    [],
+  );
 
   const handleCopyText = async (
     text: string,
-    mode: 'raw' | 'filled' | 'lab' | 'opt',
+    mode: 'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt',
     label: string,
     shouldTrackUsage = false,
   ) => {
@@ -279,6 +306,32 @@ const PromptDetail: React.FC = () => {
       setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
       recordPromptUsage(prompt.id).catch(() => {});
     }
+  };
+
+  const handleCopyShareLink = async () => {
+    if (!prompt) return;
+    const encoded = encodePromptVarsParam(varValues);
+    const nextParams = new URLSearchParams(searchParams);
+    if (encoded) {
+      nextParams.set('vars', encoded);
+    } else {
+      nextParams.delete('vars');
+    }
+    setSearchParams(nextParams, { replace: true });
+    const qs = encoded ? `?vars=${encoded}` : '';
+    const shareUrl = `${window.location.origin}/prompts/${prompt.id}${qs}`;
+    const ok = await copyToClipboard(shareUrl);
+    if (!ok) {
+      showToast('复制链接失败，请从地址栏复制', 'error');
+      return;
+    }
+    triggerCopyFeedback('share');
+    showToast(
+      filledVarCount > 0
+        ? `已复制带 ${filledVarCount} 个变量值的分享链接`
+        : '已复制提示词分享链接',
+      'success',
+    );
   };
 
   const handleToggleBookmark = async () => {
@@ -463,7 +516,7 @@ const PromptDetail: React.FC = () => {
     try {
       await streamPromptOptimize(
         {
-          prompt: filledPrompt || prompt.content,
+          prompt: filledPrompt || normalizedContent,
           goal: optGoal,
           context: optContext.trim() || undefined,
         },
@@ -653,7 +706,7 @@ const PromptDetail: React.FC = () => {
               type="button"
               onClick={() =>
                 void handleCopyText(
-                  filledVarCount > 0 ? filledPrompt : prompt.content,
+                  filledVarCount > 0 ? filledPrompt : normalizedContent,
                   filledVarCount > 0 ? 'filled' : 'raw',
                   filledVarCount > 0 ? '填充后 Prompt' : 'Prompt 原文',
                   true,
@@ -672,6 +725,34 @@ const PromptDetail: React.FC = () => {
                   : filledVarCount > 0
                     ? '复制已填充模板'
                     : '复制模板'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCopyShareLink()}
+              title={
+                filledVarCount > 0
+                  ? '生成并复制带当前变量填槽状态的分享链接'
+                  : '复制当前提示词分享链接'
+              }
+              className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border text-xs font-medium transition-colors ${
+                copiedMode === 'share'
+                  ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {copiedMode === 'share' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <Link2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copiedMode === 'share'
+                  ? '链接已复制'
+                  : filledVarCount > 0
+                    ? '分享填槽链接'
+                    : '分享链接'}
               </span>
             </button>
 
@@ -759,18 +840,69 @@ const PromptDetail: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyText(prompt.content, 'raw', '模板原文', true)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 transition-colors shrink-0"
-                >
-                  {copiedMode === 'raw' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-500" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                  <span>{copiedMode === 'raw' ? '已复制' : '复制原文'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        formatPromptAsPlainText(filledPrompt || normalizedContent, labInput),
+                        'raw',
+                        '纯文本',
+                        true,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                  >
+                    {copiedMode === 'raw' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedMode === 'raw' ? '已复制' : '纯文本'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        formatPromptAsMarkdownQuote(
+                          prompt.title,
+                          filledPrompt || normalizedContent,
+                          labInput,
+                        ),
+                        'md',
+                        'Markdown 引用块',
+                        true,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                  >
+                    {copiedMode === 'md' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <FileCode2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedMode === 'md' ? '已复制' : 'Markdown'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(
+                        formatPromptAsOpenAiMessages(filledPrompt || normalizedContent, labInput),
+                        'openai',
+                        'OpenAI Messages JSON',
+                        true,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                  >
+                    {copiedMode === 'openai' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    ) : (
+                      <Code2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{copiedMode === 'openai' ? '已复制' : 'OpenAI JSON'}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="p-4 sm:p-5">
@@ -868,20 +1000,77 @@ const PromptDetail: React.FC = () => {
                       <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
                         实时合成预览（实验室与双 AI 联动将自动使用此文本）
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopyText(filledPrompt, 'filled', '填充后 Prompt', true)
-                        }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/30 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/20 transition-colors"
-                      >
-                        {copiedMode === 'filled' ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedMode === 'filled' ? '已复制填充文本' : '一键复制填充后 Prompt'}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(
+                              formatPromptAsPlainText(filledPrompt, labInput),
+                              'filled',
+                              '填充后 Prompt',
+                              true,
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200/80 dark:border-sky-500/30 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/20 transition-colors"
+                        >
+                          {copiedMode === 'filled' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedMode === 'filled' ? '已复制' : '纯文本'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(
+                              formatPromptAsMarkdownQuote(prompt.title, filledPrompt, labInput),
+                              'md',
+                              'Markdown 引用块',
+                              true,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
+                        >
+                          {copiedMode === 'md' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <FileCode2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Markdown</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopyText(
+                              formatPromptAsOpenAiMessages(filledPrompt, labInput),
+                              'openai',
+                              'OpenAI Messages JSON',
+                              true,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 transition-colors"
+                        >
+                          {copiedMode === 'openai' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Code2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>OpenAI JSON</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyShareLink()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-500/40 transition-colors"
+                        >
+                          {copiedMode === 'share' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Link2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedMode === 'share' ? '已复制链接' : '分享填槽'}</span>
+                        </button>
+                      </div>
                     </div>
                     <pre className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 p-3.5 text-xs leading-relaxed text-slate-700 dark:text-slate-300 font-mono whitespace-pre-wrap break-words max-h-56 overflow-y-auto">
                       {filledPrompt}

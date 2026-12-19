@@ -41,6 +41,50 @@ interface RawTokenMatch {
 
 const FENCE_LINE_RE = /^\s*(```|~~~)/;
 
+// 识别非双重反斜杠转义的字面量换行/制表符
+const LITERAL_CRLF_RE = /(?<!\\)\\r\\n/g;
+const LITERAL_LF_RE = /(?<!\\)\\n/g;
+const LITERAL_CR_RE = /(?<!\\)\\r/g;
+const LITERAL_TAB_RE = /(?<!\\)\\t/g;
+const ESCAPED_NL_RE = /(?<!\\)(?:\\r\\n|\\n)/;
+const STRUCTURAL_ESCAPED_NL_RE =
+  /(?<!\\)(?:\\r\\n|\\n)(?=(?:\\r\\n|\\n|\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|\|)))/;
+
+/**
+ * 归一化库中因导入/JSON 双重转义导致的字面量 `\n` / `\r\n` / `\t`，
+ * 彻底消除列表卡片与详情页中裸露 `\n\n##` 的视觉缺陷，同时不破坏围栏代码块内的代码字面量。
+ */
+export const normalizePromptContent = (raw?: string | null): string => {
+  if (!raw) return '';
+  const text = String(raw);
+  if (!ESCAPED_NL_RE.test(text)) return text;
+
+  const hasRealNewline = /[\r\n]/.test(text);
+  if (!hasRealNewline) {
+    return text
+      .replace(LITERAL_CRLF_RE, '\n')
+      .replace(LITERAL_LF_RE, '\n')
+      .replace(LITERAL_CR_RE, '\n')
+      .replace(LITERAL_TAB_RE, '  ');
+  }
+
+  // 既有真实换行又混入明显 Markdown 结构化转义（如 `\n\n##`、`\n| `）时，跳过代码围栏做定点归一化
+  if (!STRUCTURAL_ESCAPED_NL_RE.test(text)) {
+    return text;
+  }
+
+  const parts = text.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part; // 保留代码围栏原样
+      return part
+        .replace(LITERAL_CRLF_RE, '\n')
+        .replace(LITERAL_LF_RE, '\n')
+        .replace(LITERAL_TAB_RE, '  ');
+    })
+    .join('');
+};
+
 // 顺序重要：双花括号 `{{...}}` 必须在单花括号 `{...}` 之前匹配
 const TOKEN_PATTERN =
   /\{\{([^{}\r\n]{1,40})\}\}|【([^【】\r\n]{1,40})】|\[([^\[\]\r\n]{1,40})\]|\{([^{}\r\n]{1,40})\}/g;
@@ -131,10 +175,11 @@ const pushTextSegment = (segments: PromptHighlightSegment[], text: string) => {
  * 将返回的全部 segment.text 拼接即可无损还原原始字符串。
  */
 export const splitPromptHighlightTokens = (content: string): PromptHighlightSegment[] => {
-  if (!content) return [];
+  const normalized = normalizePromptContent(content);
+  if (!normalized) return [];
 
   const segments: PromptHighlightSegment[] = [];
-  const lines = content.split(/(\r?\n)/);
+  const lines = normalized.split(/(\r?\n)/);
   let activeFence: string | null = null;
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -292,4 +337,110 @@ export const extractOptimizedPromptFromMarkdown = (markdown: string): string => 
     }
   }
   return best || trimmed;
+};
+
+/**
+ * 多格式一键复制工具：纯文本 / Markdown 引用块 / OpenAI Messages JSON
+ */
+export const formatPromptAsPlainText = (
+  filledPrompt: string,
+  extraInput?: string,
+): string => {
+  const base = normalizePromptContent(filledPrompt).trim();
+  const extra = (extraInput || '').trim();
+  if (!extra) return base;
+  return `${base}\n\n---\n${extra}`;
+};
+
+export const formatPromptAsMarkdownQuote = (
+  title: string,
+  filledPrompt: string,
+  extraInput?: string,
+): string => {
+  const body = formatPromptAsPlainText(filledPrompt, extraInput);
+  if (!body) return '';
+  const quoted = body
+    .split('\n')
+    .map((line) => (line.trim().length > 0 ? `> ${line}` : '>'))
+    .join('\n');
+  const cleanTitle = (title || '').trim();
+  return cleanTitle ? `### ${cleanTitle}\n\n${quoted}` : quoted;
+};
+
+export const formatPromptAsOpenAiMessages = (
+  filledPrompt: string,
+  extraInput?: string,
+): string => {
+  const base = normalizePromptContent(filledPrompt).trim();
+  const extra = (extraInput || '').trim();
+  const messages = extra
+    ? [
+        { role: 'system', content: base },
+        { role: 'user', content: extra },
+      ]
+    : [{ role: 'user', content: base }];
+  return JSON.stringify({ messages }, null, 2);
+};
+
+const toBase64UrlUtf8 = (input: string): string => {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+
+const fromBase64UrlUtf8 = (encoded: string): string => {
+  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const binary = atob(normalized + '='.repeat(padLen));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+};
+
+/**
+ * 将已填写的变量映射编码为 URL 安全的 `?vars=` 参数（支持中文与任意 UTF-8 字符）。
+ * 未填写任何非空变量时返回空字符串。
+ */
+export const encodePromptVarsParam = (values: Record<string, string>): string => {
+  const cleaned: Record<string, string> = {};
+  for (const [key, val] of Object.entries(values || {})) {
+    const k = key.trim();
+    if (k && typeof val === 'string' && val.length > 0) {
+      cleaned[k] = val.slice(0, 1000);
+    }
+  }
+  if (Object.keys(cleaned).length === 0) return '';
+  try {
+    return toBase64UrlUtf8(JSON.stringify(cleaned));
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * 安全解码 URL `?vars=` 参数为变量键值映射；非法或损坏参数静默返回 `{}`。
+ */
+export const decodePromptVarsParam = (param?: string | null): Record<string, string> => {
+  if (!param || typeof param !== 'string') return {};
+  const trimmed = param.trim();
+  if (!trimmed || trimmed.length > 16_000) return {};
+  try {
+    const rawJson = trimmed.startsWith('{') ? trimmed : fromBase64UrlUtf8(trimmed);
+    const parsed = JSON.parse(rawJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'string' && k.trim().length > 0 && k.length <= 60) {
+        out[k.trim()] = v.slice(0, 1000);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 };

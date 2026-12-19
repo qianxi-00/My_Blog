@@ -103,6 +103,96 @@ export const resetEventTimestamp = (event: AiResetEvent): number => {
   return Number.isNaN(ts) ? 0 : ts;
 };
 
+export type ResetFreshnessLevel = 'live' | 'stale' | 'archive';
+
+export interface ResetFreshnessInfo {
+  level: ResetFreshnessLevel;
+  emoji: '🟢' | '🟡' | '⚪';
+  label: string;
+  ageDays: number | null;
+  dotClass: string;
+  badgeClass: string;
+}
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+
+/**
+ * 按真实事件更新时间计算新鲜度，杜绝陈旧历史快照顶着“实时同步”误导访客：
+ * - < 24h: 🟢 实时同步
+ * - 24h ~ 7d: 🟡 N天前更新
+ * - > 7d 或无有效时间: ⚪ 历史快照
+ */
+export const getResetFreshness = (
+  timestamp?: string | null,
+  nowMs: number = Date.now(),
+): ResetFreshnessInfo => {
+  if (!timestamp) {
+    return {
+      level: 'archive',
+      emoji: '⚪',
+      label: '历史快照',
+      ageDays: null,
+      dotClass: 'bg-slate-400',
+      badgeClass:
+        'bg-slate-100/90 text-slate-600 border-slate-200/80 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700',
+    };
+  }
+  const ts = new Date(timestamp).getTime();
+  if (Number.isNaN(ts)) {
+    return {
+      level: 'archive',
+      emoji: '⚪',
+      label: '历史快照',
+      ageDays: null,
+      dotClass: 'bg-slate-400',
+      badgeClass:
+        'bg-slate-100/90 text-slate-600 border-slate-200/80 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700',
+    };
+  }
+
+  const diffMs = Math.max(0, nowMs - ts);
+  if (diffMs < DAY_MS) {
+    return {
+      level: 'live',
+      emoji: '🟢',
+      label: '实时同步',
+      ageDays: 0,
+      dotClass: 'bg-emerald-500',
+      badgeClass:
+        'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
+    };
+  }
+
+  const diffDays = Math.max(1, Math.floor(diffMs / DAY_MS));
+  if (diffMs <= 7 * DAY_MS) {
+    return {
+      level: 'stale',
+      emoji: '🟡',
+      label: `${diffDays}天前更新`,
+      ageDays: diffDays,
+      dotClass: 'bg-amber-500',
+      badgeClass:
+        'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/10 dark:text-amber-300 dark:border-amber-500/25',
+    };
+  }
+
+  return {
+    level: 'archive',
+    emoji: '⚪',
+    label: '历史快照',
+    ageDays: diffDays,
+    dotClass: 'bg-slate-400',
+    badgeClass:
+      'bg-slate-100/90 text-slate-600 border-slate-200/80 dark:bg-slate-800/80 dark:text-slate-400 dark:border-slate-700',
+  };
+};
+
+export const getSourceRealUpdatedAt = (src: AiResetSource): string | null => {
+  const latest = src.events?.[0];
+  return latest?.updatedAt || latest?.confirmedAt || latest?.occurredOn || null;
+};
+
 const OpenAiLogo: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' }) => (
   <svg
     viewBox="0 0 24 24"
@@ -299,10 +389,12 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
   onSelect,
 }) => {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 stagger-in">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 stagger-in min-w-0">
       {sources.map((src) => {
         const latest = src.events?.[0] || null;
         const status = statusOfReset(latest);
+        const realUpdatedAt = getSourceRealUpdatedAt(src);
+        const freshness = getResetFreshness(realUpdatedAt);
         const meta = PROVIDER_META[src.key] || {
           subtitle: '配额重置监控',
           monogram: src.label.slice(0, 2).toUpperCase(),
@@ -312,7 +404,7 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
 
         const cardBody = (
           <>
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
                   className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-xs font-bold tracking-tight transition-colors ${
@@ -337,35 +429,46 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
               </span>
             </div>
 
-            <div className="mt-3 flex items-center justify-between gap-2">
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${status.tone}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
-                {status.text}
-              </span>
-              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                {latest
-                  ? formatResetRelative(latest.updatedAt || latest.confirmedAt || latest.occurredOn)
-                  : '暂无记录'}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${freshness.badgeClass}`}
+                  title={realUpdatedAt ? `真实记录时间：${formatResetTime(realUpdatedAt)}` : '暂无近期事件'}
+                >
+                  <span aria-hidden="true">{freshness.emoji}</span>
+                  <span>{freshness.label}</span>
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${status.tone}`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${status.dot}`} />
+                  {status.text}
+                </span>
+              </div>
+              <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                {realUpdatedAt ? formatResetRelative(realUpdatedAt) : '暂无记录'}
               </span>
             </div>
 
-            <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300 line-clamp-2 min-h-[2rem] leading-relaxed">
+            <p className="mt-2.5 text-xs text-slate-600 dark:text-slate-300 line-clamp-2 min-h-[2rem] leading-relaxed break-words">
               {latest?.title || latest?.displayLabel || '近期未检测到新的重置公告。'}
             </p>
 
-            <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-              <span className="inline-flex items-center gap-1">
-                <Clock className="w-3 h-3" />
-                检查于 {formatResetTime(src.checkedAt)}
+            <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+              <span className="inline-flex items-center gap-1 truncate min-w-0">
+                <Clock className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {freshness.level === 'archive' && realUpdatedAt
+                    ? `最近记录 ${formatResetTime(realUpdatedAt)}`
+                    : `巡检于 ${formatResetTime(src.checkedAt)}`}
+                </span>
               </span>
               {mode === 'interactive' ? (
                 isSelected && (
-                  <span className="font-medium text-primary-600 dark:text-primary-400">已筛选</span>
+                  <span className="font-medium text-primary-600 dark:text-primary-400 shrink-0">已筛选</span>
                 )
               ) : (
-                <span className="inline-flex items-center gap-0.5 font-medium text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                <span className="inline-flex items-center gap-0.5 font-medium text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors shrink-0">
                   详情
                   <ArrowRight className="w-3 h-3 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </span>
@@ -374,10 +477,12 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
           </>
         );
 
-        const baseCardClass = `group block text-left rounded-xl border p-4 card-lift ${
+        const baseCardClass = `group block text-left rounded-xl border p-4 card-lift min-w-0 max-w-full overflow-hidden ${
           isSelected
             ? 'border-primary-500 bg-primary-50/40 dark:bg-primary-950/20 dark:border-primary-500/80 ring-1 ring-primary-500/20'
-            : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/80 dark:hover:border-primary-500/40'
+            : freshness.level === 'archive'
+              ? 'border-slate-200/70 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-900/75 hover:border-slate-300 dark:hover:border-slate-700'
+              : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/80 dark:hover:border-primary-500/40'
         }`;
 
         if (mode === 'link') {
@@ -434,23 +539,59 @@ export const HomeQuotaResetsSection: React.FC = () => {
 
   const orderedSources = useMemo(() => orderResetSources(payload?.sources), [payload]);
 
+  const freshnessSummary = useMemo(() => {
+    let freshestTs = 0;
+    let freshestRaw: string | null = null;
+    let liveCount = 0;
+    let archiveCount = 0;
+    for (const src of orderedSources) {
+      const raw = getSourceRealUpdatedAt(src);
+      const info = getResetFreshness(raw);
+      if (info.level === 'live') liveCount += 1;
+      if (info.level === 'archive') archiveCount += 1;
+      if (raw) {
+        const ts = new Date(raw).getTime();
+        if (!Number.isNaN(ts) && ts > freshestTs) {
+          freshestTs = ts;
+          freshestRaw = raw;
+        }
+      }
+    }
+    return {
+      overall: getResetFreshness(freshestRaw),
+      liveCount,
+      archiveCount,
+    };
+  }, [orderedSources]);
+
   if (!loading && (failed || orderedSources.length === 0)) {
     return null;
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">
             <Activity className="w-3.5 h-3.5 text-primary-500" />
             AI 工具额度重置监控
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            <span>每 30 分钟自动同步</span>
-            {payload?.updatedAt && <span>· {formatResetTime(payload.updatedAt)}</span>}
-          </span>
+          {!loading && orderedSources.length > 0 && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${freshnessSummary.overall.badgeClass}`}
+            >
+              <span aria-hidden="true">{freshnessSummary.overall.emoji}</span>
+              <span>{freshnessSummary.overall.label}</span>
+              {freshnessSummary.archiveCount > 0 && freshnessSummary.liveCount > 0 && (
+                <span className="opacity-75">· {freshnessSummary.archiveCount} 项历史快照</span>
+              )}
+            </span>
+          )}
+          {payload?.updatedAt && (
+            <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              最近巡检 {formatResetTime(payload.updatedAt)}
+            </span>
+          )}
         </div>
 
         <Link

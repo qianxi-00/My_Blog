@@ -57,11 +57,30 @@ export interface PublicSettings {
     contact: ContactInfo;
 }
 
+export interface HomeAssetCounts {
+    articles: number;
+    hotspots: number;
+    curriculum_lessons: number;
+    prompts: number;
+}
+
 export interface HomeBootstrapData {
     settings: PublicSettings;
     articles: ArticleListItem[];
     hotspots: HotTopicListItem[];
     tags: Tag[];
+    counts?: Partial<HomeAssetCounts> & {
+        articles_count?: number;
+        hotspots_count?: number;
+        prompts_count?: number;
+    };
+}
+
+export interface PublicOverviewStats {
+    articles_count: number;
+    hotspots_count: number;
+    prompts_count: number;
+    threads_count: number;
 }
 
 export interface ArchivesHeatmapDay {
@@ -213,6 +232,17 @@ export const updateSetting = async (key: string, value: string): Promise<SiteSet
 export const batchUpdateSettings = async (settings: Record<string, string>): Promise<SiteSetting[]> => {
     const response = await api.put('/settings/batch', { settings });
     return response.data;
+};
+
+export const getPublicOverviewStats = async (): Promise<PublicOverviewStats> => {
+    return swrFetch<PublicOverviewStats>(
+        'stats:public-overview',
+        async () => {
+            const response = await api.get<PublicOverviewStats>('/stats/public-overview');
+            return response.data;
+        },
+        2 * 60 * 1000,
+    );
 };
 
 /**

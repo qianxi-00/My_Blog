@@ -2,6 +2,24 @@
 @tailwind components;
 @tailwind utilities;
 
+/* 全局防横向溢出保护（使用 clip 保留全站 position: sticky 正常工作） */
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+/* 2026 赛博社论（Cyber-Editorial）微弱点阵底纹（纯 CSS，零网络请求） */
+.editorial-grid-bg {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.dark .editorial-grid-bg {
+  background-color: #0b0f17;
+  background-image: radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+}
+
 /* 代码高亮美化 */
 code[class*="language-"],
 pre[class*="language-"] {
@@ -605,7 +623,10 @@ em {
   .card-lift,
   .toc-item,
   .prose table tbody tr,
-  figure img {
+  figure img,
+  .comment-divider::after,
+  pre:hover::after,
+  .animate-fade-in-down {
     animation: none !important;
     transition: none !important;
     transform: none !important;

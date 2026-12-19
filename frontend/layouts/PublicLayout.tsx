@@ -107,7 +107,7 @@ const PublicLayoutInner: React.FC = () => {
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
-  // 全局 Cmd+K / Ctrl+K 打开全站搜索命令面板
+  // 全局 Cmd+K / Ctrl+K 与自定义事件打开全站搜索命令面板
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
@@ -116,8 +116,16 @@ const PublicLayoutInner: React.FC = () => {
         setIsCmdOpen((prev) => !prev);
       }
     };
+    const handleOpenEvent = () => {
+      setHasOpenedCmd(true);
+      setIsCmdOpen(true);
+    };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('cmd-palette-open', handleOpenEvent);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('cmd-palette-open', handleOpenEvent);
+    };
   }, []);
 
   const lastTrackedPathRef = useRef<string>('');
@@ -233,7 +241,7 @@ const PublicLayoutInner: React.FC = () => {
     }`;
 
   return (
-    <div className="min-h-screen flex flex-col relative bg-slate-50/50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div className="min-h-screen flex flex-col relative max-w-full overflow-x-clip bg-slate-50/50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
       {/* 极克制顶部中性微光（零紫青渐变） */}
       <div
         aria-hidden
@@ -257,7 +265,7 @@ const PublicLayoutInner: React.FC = () => {
               <div className="w-8 h-8 shrink-0 rounded-lg bg-slate-900 dark:bg-white flex items-center justify-center border border-slate-900 dark:border-white transition-transform duration-150 group-hover:scale-[1.03]">
                 <Icons.Bot className="w-4 h-4 text-white dark:text-slate-900" />
               </div>
-              <span className="text-[15px] sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white max-w-[140px] sm:max-w-none truncate">
+              <span className="text-[15px] sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white max-w-[120px] sm:max-w-none truncate">
                 {settings?.site_title || '千禧的个人博客'}
                 <span className="text-primary-500">.</span>
               </span>
@@ -699,11 +707,11 @@ const PublicLayoutInner: React.FC = () => {
         )}
       </header>
 
-      <main className="flex-grow pt-16 min-w-0">
+      <main className="flex-grow pt-16 min-w-0 max-w-full">
         {/* 路由切换焦距上浮入场：/aihot/* 子视图共享外层容器，由 AiHotHub 内部执行 tab-enter，避免顶部标签栏闪烁 */}
         <div
           key={location.pathname.startsWith('/aihot') ? '/aihot' : location.pathname}
-          className="page-enter"
+          className="page-enter min-w-0 max-w-full"
         >
           <Outlet />
         </div>

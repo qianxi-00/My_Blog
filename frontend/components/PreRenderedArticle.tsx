@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import 'katex/dist/katex.min.css';
 import { copyToClipboard } from '../utils/helpers';
 import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 

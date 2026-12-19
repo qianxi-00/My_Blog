@@ -232,6 +232,10 @@ const splitReferences = (content: string) => {
 
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
 
+/** 判断是否为文章/热点阅读详情页（自动切换右下角克制迷你胶囊态，绝不遮挡左侧 TOC 与正文） */
+export const isReadingDetailRoute = (pathname: string): boolean =>
+  /^\/(?:hotspots\/\d+|articles\/\d+|article\/[^/]+)(?:\/)?$/.test(pathname || '');
+
 const clampPosition = (
   x: number,
   y: number,
@@ -879,6 +883,10 @@ const DesktopPet: React.FC = () => {
   const skinMenuRef = useRef<HTMLDivElement>(null);
 
   const isMobile = viewport.width > 0 && viewport.width < 768;
+  const isReadingDetail = useMemo(
+    () => isReadingDetailRoute(location.pathname),
+    [location.pathname],
+  );
   const avatarSize = isMobile ? 64 : 88;
 
   const currentVariant = useMemo(
@@ -943,7 +951,7 @@ const DesktopPet: React.FC = () => {
 
   const showBubble = useCallback(
     (reason: BubbleReason, options?: { minCooldownMs?: number }) => {
-      if (isMobile || isOpen || isDragging) return false;
+      if (isMobile || isReadingDetail || isOpen || isDragging) return false;
       const now = Date.now();
       const cooldownMs = options?.minCooldownMs ?? 18000;
       if (now - bubbleStatsRef.current.lastAt < cooldownMs) return false;
@@ -963,7 +971,7 @@ const DesktopPet: React.FC = () => {
       }, 7000);
       return true;
     },
-    [isMobile, isOpen, isDragging, pickNextFunBubble],
+    [isMobile, isReadingDetail, isOpen, isDragging, pickNextFunBubble],
   );
 
   useEffect(() => {
@@ -1093,12 +1101,12 @@ const DesktopPet: React.FC = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, [skinMenuSource]);
 
-  // 切换到移动端宽度时立即收起气泡
+  // 切换到移动端宽度或进入阅读详情页时立即收起气泡，绝不干扰正文与 TOC
   useEffect(() => {
-    if (isMobile && bubbleVisible) {
+    if ((isMobile || isReadingDetail) && bubbleVisible) {
       hideBubble();
     }
-  }, [isMobile, bubbleVisible]);
+  }, [isMobile, isReadingDetail, bubbleVisible]);
 
   // 首次挂载后 3.2s 弹出欢迎趣味气泡（纯本地轮播文案，零模型消耗；移动端禁用）
   useEffect(() => {
@@ -1671,9 +1679,10 @@ const DesktopPet: React.FC = () => {
   const panelDirection = useMemo(() => {
     if (!viewport.width || !viewport.height) return 'right';
     if (isMobile) return 'drawer';
+    if (isReadingDetail) return 'left';
     const centerX = position.x + avatarSize / 2;
     return centerX > viewport.width / 2 ? 'left' : 'right';
-  }, [viewport.width, viewport.height, position.x, avatarSize, isMobile]);
+  }, [viewport.width, viewport.height, position.x, avatarSize, isMobile, isReadingDetail]);
 
   const bubbleDirection = useMemo(() => {
     if (!viewport.width || !viewport.height) return 'right';
@@ -2202,8 +2211,14 @@ const DesktopPet: React.FC = () => {
 
   return (
     <div
-      className="fixed z-40 flex flex-col items-start gap-3 transition-colors duration-300"
-      style={{ left: position.x, top: position.y, pointerEvents: 'auto', writingMode: 'horizontal-tb', textOrientation: 'mixed' }}
+      className={`fixed z-40 flex flex-col gap-3 transition-colors duration-300 ${
+        isReadingDetail ? 'right-5 bottom-5 items-end' : 'items-start'
+      }`}
+      style={
+        isReadingDetail
+          ? { pointerEvents: 'auto', writingMode: 'horizontal-tb', textOrientation: 'mixed' }
+          : { left: position.x, top: position.y, pointerEvents: 'auto', writingMode: 'horizontal-tb', textOrientation: 'mixed' }
+      }
     >
       {isOpen && (
         <div
@@ -2370,6 +2385,39 @@ const DesktopPet: React.FC = () => {
       )}
 
       <div className="relative">
+        {isReadingDetail ? (
+          <button
+            type="button"
+            onClick={() => setIsOpen((prev) => !prev)}
+            data-testid="pet-detail-capsule"
+            aria-label={isOpen ? '收起小魄罗 AI 伴读' : '打开小魄罗 AI 伴读'}
+            title="AI 伴读助手（点击展开问答）"
+            className={`group inline-flex items-center gap-2 rounded-full border pl-1.5 pr-3 py-1.5 text-xs font-medium shadow-md transition-all duration-150 ${
+              isOpen
+                ? 'border-primary-400/70 bg-slate-900 text-white dark:bg-white dark:text-slate-900 dark:border-white'
+                : 'border-slate-200/90 dark:border-slate-700/80 bg-white/95 dark:bg-slate-900/95 text-slate-700 dark:text-slate-200 hover:border-primary-400 dark:hover:border-primary-500/60 hover:text-primary-600 dark:hover:text-primary-400'
+            }`}
+          >
+            <span className="relative w-6 h-6 rounded-full bg-slate-100 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 flex items-center justify-center overflow-hidden p-0.5 shrink-0">
+              <img
+                src={avatarSrc}
+                alt="小魄罗"
+                className="w-full h-full object-contain"
+                decoding="async"
+                draggable={false}
+                onError={() => {
+                  if (!failedImageRef.current.has(currentVariant.src)) {
+                    failedImageRef.current.add(currentVariant.src);
+                    setImageErrorTick((tick) => tick + 1);
+                  }
+                }}
+              />
+              <span className="absolute bottom-0 right-0 w-2 h-2 bg-emerald-500 border border-white dark:border-slate-900 rounded-full" />
+            </span>
+            <span className="whitespace-nowrap">{isOpen ? '收起伴读' : 'AI 伴读'}</span>
+          </button>
+        ) : (
+        <>
         {bubbleVisible && !isOpen && !isDragging && (
           <button
             type="button"
@@ -2506,6 +2554,8 @@ const DesktopPet: React.FC = () => {
 
           <span className="absolute bottom-1 right-1 w-3.5 h-3.5 bg-green-500 border-2 border-white/70 dark:border-slate-700/70 rounded-full shadow-sm"></span>
         </div>
+        </>
+        )}
       </div>
 
       {/* 检修补丁：统一确认弹窗（清空聊天记录用） */}

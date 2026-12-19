@@ -4,12 +4,16 @@ import {
   Archive,
   BarChart3,
   BookOpen,
+  Bot,
+  Clock,
   Compass,
   CornerDownLeft,
   ExternalLink,
   FileText,
   Flame,
+  GraduationCap,
   Hash,
+  History,
   Home,
   LayoutDashboard,
   Loader2,
@@ -19,16 +23,31 @@ import {
   PenLine,
   Radio,
   RefreshCw,
+  Rss,
   Search,
+  Shuffle,
   Sparkles,
   Sun,
   Terminal,
+  Trash2,
   TrendingUp,
   X,
 } from 'lucide-react';
 import api from '../api/config';
+import { getRandomPick } from '../api/stats';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { useToast } from './Toast';
+import { copyToClipboard } from '../utils/helpers';
+import {
+  clearRecentSearches,
+  clearRecentVisits,
+  readRecentSearches,
+  readRecentVisits,
+  RecentVisitItem,
+  recordRecentSearch,
+  recordRecentVisit,
+} from '../utils/commandHistory';
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -133,12 +152,10 @@ const fuzzyMatch = (haystack: string, needle: string): boolean => {
   if (!q) return true;
   const target = haystack.toLowerCase();
   if (target.includes(q)) return true;
-  // 多词空格拆分匹配
   const tokens = q.split(/\s+/).filter(Boolean);
   if (tokens.length > 1 && tokens.every((token) => target.includes(token))) {
     return true;
   }
-  // 轻量字符子序列模糊匹配（仅限短英文/拼音缩写）
   if (q.length <= 16 && /^[a-z0-9-]+$/i.test(q)) {
     let pos = 0;
     for (let i = 0; i < target.length && pos < q.length; i += 1) {
@@ -149,10 +166,37 @@ const fuzzyMatch = (haystack: string, needle: string): boolean => {
   return false;
 };
 
+const visitTypeIcon = (type: RecentVisitItem['type']) => {
+  switch (type) {
+    case 'article':
+      return <FileText className="w-4 h-4" />;
+    case 'hotspot':
+      return <TrendingUp className="w-4 h-4" />;
+    case 'prompt':
+      return <Sparkles className="w-4 h-4" />;
+    default:
+      return <Clock className="w-4 h-4" />;
+  }
+};
+
+const visitTypeLabel = (type: RecentVisitItem['type']) => {
+  switch (type) {
+    case 'article':
+      return '文章';
+    case 'hotspot':
+      return '热点';
+    case 'prompt':
+      return '提示词';
+    default:
+      return '页面';
+  }
+};
+
 const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
   const { isAdmin } = useAuth();
+  const { showToast } = useToast();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -161,23 +205,84 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [searching, setSearching] = useState(false);
+  const [randomBusy, setRandomBusy] = useState(false);
   const [remote, setRemote] = useState<RemoteResults>(EMPTY_REMOTE);
   const [aiFeed, setAiFeed] = useState<AiFeedEntry[]>([]);
+  const [recentVisits, setRecentVisits] = useState<RecentVisitItem[]>([]);
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
 
   const go = useCallback(
-    (path: string) => {
+    (path: string, visitMeta?: Omit<RecentVisitItem, 'visitedAt' | 'path'>) => {
+      if (visitMeta) {
+        setRecentVisits(recordRecentVisit({ path, ...visitMeta }));
+      }
       onClose();
       navigate(path);
     },
     [navigate, onClose],
   );
 
-  // 打开时聚焦输入框并懒拉一次 AIHOT 动态流
+  const handleOpenPoro = useCallback(
+    (question?: string) => {
+      onClose();
+      if (question && question.trim()) {
+        window.dispatchEvent(
+          new CustomEvent('poro-ask', {
+            detail: { question: question.trim() },
+          }),
+        );
+      } else {
+        window.dispatchEvent(new CustomEvent('poro-toggle'));
+      }
+    },
+    [onClose],
+  );
+
+  const handleRandomRoam = useCallback(async () => {
+    if (randomBusy) return;
+    setRandomBusy(true);
+    try {
+      const picked = await getRandomPick();
+      const targetUrl =
+        picked.url ||
+        (picked.type === 'article' ? `/articles/${picked.id}` : `/hotspots/${picked.id}`);
+      setRecentVisits(
+        recordRecentVisit({
+          path: targetUrl,
+          title: picked.title,
+          type: picked.type === 'article' ? 'article' : 'hotspot',
+          category: picked.category || undefined,
+        }),
+      );
+      onClose();
+      navigate(targetUrl);
+      showToast(`随机漫游：${picked.title}`, 'info');
+    } catch {
+      showToast('随机漫游暂不可用，请稍后重试', 'error');
+    } finally {
+      setRandomBusy(false);
+    }
+  }, [navigate, onClose, randomBusy, showToast]);
+
+  const handleCopyRss = useCallback(async () => {
+    const feedUrl = `${window.location.origin}/feed.xml`;
+    const ok = await copyToClipboard(feedUrl);
+    onClose();
+    if (ok) {
+      showToast(`已复制 RSS 订阅地址：${feedUrl}`, 'success');
+    } else {
+      showToast('复制 RSS 订阅地址失败', 'error');
+    }
+  }, [onClose, showToast]);
+
+  // 打开时聚焦输入框、刷新 localStorage 历史并懒拉一次 AIHOT 动态流
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setRemote(EMPTY_REMOTE);
     setActiveIndex(0);
+    setRecentVisits(readRecentVisits());
+    setRecentSearches(readRecentSearches());
     window.setTimeout(() => inputRef.current?.focus(), 20);
     loadAiFeedOnce().then((items) => setAiFeed(items));
   }, [open]);
@@ -192,7 +297,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     };
   }, [open]);
 
-  // 220ms 防抖单请求统一 BM25 倒排检索（GET /api/v1/search），仅当接口返回 404 时优雅回退旧 4 接口
+  // 200ms 防抖单请求统一 BM25 倒排检索（GET /api/v1/search），404 时优雅回退旧 4 接口
   useEffect(() => {
     if (!open) return;
     const trimmed = query.trim();
@@ -254,7 +359,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
           setSearching(false);
         }
       }
-    }, 220);
+    }, 200);
 
     return () => {
       window.clearTimeout(timer);
@@ -262,15 +367,16 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     };
   }, [open, query]);
 
-  // 快捷导航与动作
+  // 极客快捷指令流 + 导航命令
   const quickActions = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = [
       {
         id: 'action-theme',
-        group: '快捷操作',
+        group: '极客快捷指令',
         title: theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题',
-        subtitle: '立即切换全站外观配色',
-        keywords: 'theme dark light 主题 暗黑 亮色 外观',
+        subtitle: '一键切换全站亮暗外观配色',
+        keywords: 'theme dark light 主题 暗黑 亮色 外观 切换',
+        badge: theme === 'dark' ? 'Light' : 'Dark',
         icon: theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />,
         onSelect: () => {
           toggleTheme();
@@ -278,8 +384,62 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         },
       },
       {
+        id: 'action-random-roam',
+        group: '极客快捷指令',
+        title: randomBusy ? '正在抽取硬核文章…' : '随机漫游一篇硬核文章',
+        subtitle: '手气不错 · 随机直达原创长文或高分论文精读',
+        keywords: 'random roam lucky 随机 漫游 手气不错 硬核 文章',
+        badge: 'Random',
+        icon: randomBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Shuffle className="w-4 h-4" />,
+        onSelect: () => {
+          void handleRandomRoam();
+        },
+      },
+      {
+        id: 'action-curriculum',
+        group: '极客快捷指令',
+        title: '直达 AI 教学专栏',
+        subtitle: '5 大系统路径 56 讲：具身 VLA / Agent / 推理 / RL / 多模态',
+        keywords: 'curriculum series track learning path 教学 专栏 课程 体系 路径',
+        badge: '56 讲',
+        icon: <GraduationCap className="w-4 h-4" />,
+        onSelect: () => go('/hotspots?sort=lesson'),
+      },
+      {
+        id: 'action-prompt-workbench',
+        group: '极客快捷指令',
+        title: '打开 Prompt 提示词工作台',
+        subtitle: '变量填槽、多格式复制、带参分享与 SSE 流式实验室',
+        keywords: 'prompt workbench lab 提示词 工作台 实验室 模板',
+        badge: '/prompts',
+        icon: <Terminal className="w-4 h-4" />,
+        onSelect: () => go('/prompts'),
+      },
+      {
+        id: 'action-copy-rss',
+        group: '极客快捷指令',
+        title: '复制 RSS 订阅地址',
+        subtitle: '复制 /feed.xml 链接到剪贴板（亦支持 /feed.json）',
+        keywords: 'rss atom feed xml json 订阅 复制',
+        badge: 'RSS',
+        icon: <Rss className="w-4 h-4" />,
+        onSelect: () => {
+          void handleCopyRss();
+        },
+      },
+      {
+        id: 'action-ai-qa',
+        group: '极客快捷指令',
+        title: '唤起 AI 深度问答',
+        subtitle: '打开小魄罗多跳检索助手，针对全站文章与论文自由提问',
+        keywords: 'ai ask chat poro 问答 助手 小魄罗 对话',
+        badge: 'SAG2 AI',
+        icon: <Bot className="w-4 h-4" />,
+        onSelect: () => handleOpenPoro(),
+      },
+      {
         id: 'action-write',
-        group: '快捷操作',
+        group: '极客快捷指令',
         title: '写文章',
         subtitle: '打开创作编辑器撰写新文章',
         keywords: 'write article post 写文章 创作 投稿',
@@ -288,7 +448,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       },
       {
         id: 'action-forum-new',
-        group: '快捷操作',
+        group: '极客快捷指令',
         title: '论坛发帖',
         subtitle: '在技术社区发起新话题或提问',
         keywords: 'forum new thread 发帖 提问 讨论 社区',
@@ -299,7 +459,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         ? [
             {
               id: 'action-admin',
-              group: '快捷操作',
+              group: '极客快捷指令',
               title: '管理后台',
               subtitle: '进入博客与流水线运维控制台',
               keywords: 'admin dashboard console 管理 后台 运维',
@@ -397,15 +557,6 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         onSelect: () => go('/hotspots'),
       },
       {
-        id: 'nav-prompts',
-        group: '页面导航',
-        title: '提示词库',
-        subtitle: '高质量开发、写作与思考 Prompt 精选',
-        keywords: 'prompts 提示词 库',
-        icon: <Terminal className="w-4 h-4" />,
-        onSelect: () => go('/prompts'),
-      },
-      {
         id: 'nav-forum',
         group: '页面导航',
         title: '技术论坛',
@@ -425,7 +576,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       },
     ];
     return items;
-  }, [go, isAdmin, onClose, theme, toggleTheme]);
+  }, [go, handleCopyRss, handleOpenPoro, handleRandomRoam, isAdmin, onClose, randomBusy, theme, toggleTheme]);
 
   // 合并所有结果项
   const allItems = useMemo<PaletteItem[]>(() => {
@@ -436,8 +587,36 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     );
 
     if (!trimmed) {
-      return matchedQuick;
+      const visitItems: PaletteItem[] = recentVisits.map((v) => ({
+        id: `recent-visit-${v.path}`,
+        group: '最近浏览',
+        title: v.title,
+        subtitle: v.path,
+        badge: v.category || visitTypeLabel(v.type),
+        icon: visitTypeIcon(v.type),
+        onSelect: () => go(v.path, { title: v.title, type: v.type, category: v.category }),
+      }));
+
+      const searchItems: PaletteItem[] = recentSearches.map((term) => ({
+        id: `recent-search-${term}`,
+        group: '最近搜索',
+        title: term,
+        subtitle: '点击立即重新执行全站 BM25 检索',
+        badge: '历史查询',
+        icon: <History className="w-4 h-4" />,
+        onSelect: () => {
+          setQuery(term);
+          setActiveIndex(0);
+          inputRef.current?.focus();
+        },
+      }));
+
+      return [...visitItems, ...searchItems, ...matchedQuick];
     }
+
+    const rememberSearch = () => {
+      setRecentSearches(recordRecentSearch(trimmed));
+    };
 
     const articleItems: PaletteItem[] = remote.articles.map((a) => ({
       id: `article-${a.id}`,
@@ -446,7 +625,10 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       subtitle: cleanSnippet(a.snippet) || a.summary,
       badge: a.category || '文章',
       icon: <FileText className="w-4 h-4" />,
-      onSelect: () => go(`/articles/${a.id}`),
+      onSelect: () => {
+        rememberSearch();
+        go(`/articles/${a.id}`, { title: a.title, type: 'article', category: a.category });
+      },
     }));
 
     const hotspotItems: PaletteItem[] = remote.hotspots.map((h) => ({
@@ -456,7 +638,14 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       subtitle: cleanSnippet(h.snippet) || h.summary,
       badge: h.primary_category || h.category || '热点',
       icon: <TrendingUp className="w-4 h-4" />,
-      onSelect: () => go(`/hotspots/${h.id}`),
+      onSelect: () => {
+        rememberSearch();
+        go(`/hotspots/${h.id}`, {
+          title: h.title,
+          type: 'hotspot',
+          category: h.primary_category || h.category,
+        });
+      },
     }));
 
     const promptItems: PaletteItem[] = remote.prompts.map((p) => ({
@@ -466,7 +655,10 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       subtitle: cleanSnippet(p.snippet) || p.description,
       badge: p.category,
       icon: <Sparkles className="w-4 h-4" />,
-      onSelect: () => go(`/prompts/${p.id}`),
+      onSelect: () => {
+        rememberSearch();
+        go(`/prompts/${p.id}`, { title: p.title, type: 'prompt', category: p.category });
+      },
     }));
 
     const threadItems: PaletteItem[] = remote.threads.map((t) => {
@@ -479,7 +671,10 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         subtitle: distinctSnippet || (t.category_name ? `版块：${t.category_name}` : undefined),
         badge: t.reply_count != null ? `${t.reply_count} 回复` : t.category_name || undefined,
         icon: <MessageSquare className="w-4 h-4" />,
-        onSelect: () => go(`/forum/threads/${t.id}`),
+        onSelect: () => {
+          rememberSearch();
+          go(`/forum/threads/${t.id}`, { title: t.title, type: 'page', category: '论坛' });
+        },
       };
     });
 
@@ -500,6 +695,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         external: Boolean(entry.url),
         icon: <Compass className="w-4 h-4" />,
         onSelect: () => {
+          rememberSearch();
           onClose();
           if (entry.url && /^https?:\/\//i.test(entry.url)) {
             window.open(entry.url, '_blank', 'noopener,noreferrer');
@@ -509,6 +705,19 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         },
       }));
 
+    const askPoroItem: PaletteItem = {
+      id: `ask-poro-${trimmed}`,
+      group: 'AI 深度问答',
+      title: `向小魄罗提问：「${trimmed}」`,
+      subtitle: '唤起站内多跳 SAG2 检索与深度思考直接解答',
+      badge: 'AI 伴读',
+      icon: <Bot className="w-4 h-4" />,
+      onSelect: () => {
+        rememberSearch();
+        handleOpenPoro(trimmed);
+      },
+    };
+
     return [
       ...articleItems,
       ...hotspotItems,
@@ -516,8 +725,9 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       ...promptItems,
       ...threadItems,
       ...matchedQuick,
+      askPoroItem,
     ];
-  }, [aiFeed, go, navigate, onClose, query, quickActions, remote]);
+  }, [aiFeed, go, handleOpenPoro, navigate, onClose, query, quickActions, recentSearches, recentVisits, remote]);
 
   // 分组渲染结构，同时记录扁平索引供键盘导航使用
   const grouped = useMemo(() => {
@@ -618,7 +828,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="搜索文章、热点、提示词、论坛或命令..."
+            placeholder="搜索文章、热点、提示词、论坛，或输入极客指令…"
             className="flex-1 min-w-0 bg-transparent text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
             autoComplete="off"
             spellCheck={false}
@@ -664,13 +874,41 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
           ) : (
             grouped.map((group) => (
               <div key={group.name}>
-                <div className="px-2.5 py-1 flex items-center justify-between">
+                <div className="px-2.5 py-1 flex items-center justify-between gap-2">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
                     {group.name}
                   </span>
-                  <span className="text-[11px] text-slate-400 dark:text-slate-600 tabular-nums">
-                    {group.items.length}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {group.name === '最近浏览' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearRecentVisits();
+                          setRecentVisits([]);
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] text-slate-400 hover:text-rose-500 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>清空</span>
+                      </button>
+                    )}
+                    {group.name === '最近搜索' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearRecentSearches();
+                          setRecentSearches([]);
+                        }}
+                        className="inline-flex items-center gap-0.5 text-[10.5px] text-slate-400 hover:text-rose-500 transition-colors"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>清空</span>
+                      </button>
+                    )}
+                    <span className="text-[11px] text-slate-400 dark:text-slate-600 tabular-nums">
+                      {group.items.length}
+                    </span>
+                  </div>
                 </div>
                 <div className="space-y-0.5">
                   {group.items.map((item) => {
@@ -751,7 +989,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               打开
             </span>
           </div>
-          <span className="tabular-nums truncate">全站倒排检索 · 文章 / 热点 / 情报 / 提示词 / 论坛</span>
+          <span className="tabular-nums truncate">BM25 倒排检索 · 最近浏览 · 极客指令流</span>
         </div>
       </div>
     </div>

@@ -3,6 +3,7 @@
  * 支持 GFM 表格、LaTeX 数学公式、代码高亮、Mermaid 图表
  */
 import React, { useEffect, useRef, useState } from 'react';
+import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';

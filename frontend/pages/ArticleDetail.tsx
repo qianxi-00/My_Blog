@@ -30,6 +30,7 @@ import { extractHeadingsFromMarkdown } from '../utils/headings';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
+import { recordRecentVisit } from '../utils/commandHistory';
 
 // 仅在缺失预渲染 rendered_html 或存在 Markdown 评论时按需加载，ArticleDetail chunk 零静态依赖 remark/mermaid
 const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
@@ -256,8 +257,14 @@ const ArticleDetail: React.FC = () => {
   useEffect(() => {
     if (article?.title) {
       document.title = `${article.title} - 千禧的个人博客`;
+      recordRecentVisit({
+        path: `/articles/${article.id}`,
+        title: article.title,
+        type: 'article',
+        category: article.category || undefined,
+      });
     }
-  }, [article?.title]);
+  }, [article?.id, article?.title, article?.category]);
 
   const refreshComments = async () => {
     if (!article) return;

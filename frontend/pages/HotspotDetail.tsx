@@ -15,6 +15,7 @@ import {
   stripLeadingFrontmatter,
 } from '../utils/headings';
 import { formatCompactNumber } from '../utils/helpers';
+import { recordRecentVisit } from '../utils/commandHistory';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { sendViewBeacon } from '../api/stats';
 import {
@@ -121,12 +122,18 @@ const HotspotDetail: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [loading, hotspot?.id]);
 
-  // 更新页面标题
+  // 更新页面标题并写入 Cmd+K 最近浏览记录
   useEffect(() => {
     if (hotspot?.title) {
       document.title = `${hotspot.title} - AI 热点解读`;
+      recordRecentVisit({
+        path: `/hotspots/${hotspot.id}`,
+        title: hotspot.title,
+        type: 'hotspot',
+        category: hotspot.primary_category || undefined,
+      });
     }
-  }, [hotspot?.title]);
+  }, [hotspot?.id, hotspot?.title, hotspot?.primary_category]);
 
   // 连载专栏双保险：当浏览任意一讲时，比对轻量级全局专栏目录 /hotspots/paths，
   // 若检测到后续新章节已发布但当前静态 JSON 尚未过期，立即原地补全最新目录与上一讲/下一讲

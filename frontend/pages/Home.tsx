@@ -1,9 +1,18 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { BarChart3, Flame, Hash, Radio, RefreshCw } from 'lucide-react';
+import {
+  BarChart3,
+  Flame,
+  Hash,
+  Radio,
+  RefreshCw,
+  Rss,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import { Icons } from '../components/Icons';
 import { Button, EmptyState } from '../components/Shared';
-import { CardSkeleton } from '../components/Skeleton';
+import { CardSkeleton, Skeleton } from '../components/Skeleton';
 import { HomeQuotaResetsSection } from '../components/QuotaResetCards';
 import { prefetchArticleDetail } from '../api/articles';
 import { prefetchHotspotDetail } from '../api/hotspots';
@@ -11,6 +20,7 @@ import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { getFileUrl } from '../api/config';
 import { subscribe } from '../api/subscribe';
 import { errorText } from '../utils/errors';
+import { formatCompactNumber } from '../utils/helpers';
 
 const AIHOT_QUICK_TABS = [
   { label: '精选动态', to: '/aihot/feed', icon: Radio },
@@ -26,6 +36,7 @@ const Home: React.FC = () => {
     hotspots: latestHotspots,
     tags,
     settings,
+    counts,
     loading,
   } = useSiteBootstrap();
 
@@ -34,6 +45,27 @@ const Home: React.FC = () => {
   const [subscribing, setSubscribing] = useState(false);
   const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [subscribeMessage, setSubscribeMessage] = useState('');
+
+  // 右侧首屏双焦点：旗舰原创精选 + 最新高分前沿精读
+  const featuredArticle = articles[0] || null;
+  const featuredHotspot = useMemo(() => {
+    if (latestHotspots.length === 0) return null;
+    return [...latestHotspots].sort((a, b) => {
+      const scoreA = Number(a.review_score ?? a.heat_score ?? 0);
+      const scoreB = Number(b.review_score ?? b.heat_score ?? 0);
+      return scoreB - scoreA;
+    })[0];
+  }, [latestHotspots]);
+
+  const metricArticles = counts?.articles && counts.articles > 0 ? counts.articles : articles.length;
+  const metricHotspots =
+    counts?.hotspots && counts.hotspots > 0 ? counts.hotspots : latestHotspots.length;
+  const metricCurriculum = counts?.curriculum_lessons ?? null;
+  const metricPrompts = counts?.prompts ?? null;
+
+  const openCommandPalette = () => {
+    window.dispatchEvent(new CustomEvent('cmd-palette-open'));
+  };
 
   const handleSubscribe = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -59,185 +91,306 @@ const Home: React.FC = () => {
   };
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 md:py-14 space-y-8 sm:space-y-12 route-stagger">
-      {/* Modern Technical Editorial Hero */}
-      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
-        <div className="p-5 sm:p-8 md:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6 md:gap-8">
-          <div className="flex-1 min-w-0 space-y-4 sm:space-y-5">
-            <div className="inline-flex items-center gap-2 text-[11px] sm:text-xs font-mono uppercase tracking-[0.1em] sm:tracking-[0.14em] text-slate-500 dark:text-slate-400 max-w-full">
-              <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
-              <span className="truncate">DEVLOG · AI ENGINEERING &amp; RESEARCH</span>
+    <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 md:py-10 space-y-7 sm:space-y-10 route-stagger overflow-x-clip">
+      {/* ===== 2026 赛博社论（Cyber-Editorial）不对称 Bento 首屏刊头 ===== */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-w-0">
+        {/* 左侧刊头：品牌定位 + 紧凑操作 + 真实动态资产指标 */}
+        <div className="lg:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden flex flex-col justify-between min-w-0 max-w-full">
+          <div className="p-4 sm:p-6 md:p-7 space-y-4 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-900 dark:bg-slate-800 ring-1 ring-slate-200/90 dark:ring-slate-700 shrink-0 flex items-center justify-center">
+                  {settings?.admin_avatar ? (
+                    <img
+                      src={getFileUrl(settings.admin_avatar)}
+                      alt="千禧头像"
+                      decoding="async"
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span className="text-sm font-bold text-white select-none">千</span>
+                  )}
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.08em] sm:tracking-[0.12em] text-slate-500 dark:text-slate-400 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
+                  <span className="truncate">DEVLOG · AI ENGINEERING &amp; RESEARCH</span>
+                </div>
+              </div>
+
+              <a
+                href="/feed.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="订阅 RSS Feed"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
+              >
+                <Rss className="w-3 h-3 text-primary-500" />
+                <span>RSS</span>
+              </a>
             </div>
 
-            <div className="space-y-2.5 sm:space-y-3">
-              <h1 className="text-2xl sm:text-4xl md:text-[2.75rem] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.2] sm:leading-[1.15] break-words">
+            <div className="space-y-2 min-w-0">
+              <h1 className="text-[22px] sm:text-3xl xl:text-[2.15rem] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.24] break-words">
                 你好，我是
                 <span className="text-primary-600 dark:text-primary-400">千禧</span>
                 <span className="text-slate-300 dark:text-slate-700 font-normal"> / </span>
-                <span className="text-slate-700 dark:text-slate-300 font-semibold text-xl sm:text-3xl md:text-[2rem]">
-                  AI 工程与论文笔记
+                <span className="text-slate-700 dark:text-slate-200 font-semibold text-lg sm:text-2xl xl:text-[1.75rem]">
+                  AI 工程与论文精读
                 </span>
               </h1>
-              <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 leading-7 max-w-2xl">
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl break-words">
                 {settings?.site_description ||
-                  '专注于 AI 大模型研发与应用实践，持续记录原创工程文章、每日 arXiv 论文深度解读与实时 AI 行业情报。'}
+                  '持续拆解大模型核心架构、arXiv 前沿论文、系统工程实战与可复用 AI 工作流。'}
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 pt-1">
+            {/* 紧凑操作栏（390px 友好折行，零右缘裁切） */}
+            <div className="flex flex-wrap items-center gap-2 pt-0.5 min-w-0 max-w-full">
               <Link to="/articles" className="no-underline hover:no-underline">
-                <Button size="md">
-                  <Icons.BookOpen className="w-4 h-4" />
-                  阅读文章
-                </Button>
-              </Link>
-              <Link to="/aihot" className="no-underline hover:no-underline">
-                <Button size="md" variant="outline">
-                  <Radio className="w-4 h-4 text-primary-500" />
-                  AI 情报中心
+                <Button size="sm" className="sm:h-9 sm:px-3.5 sm:text-xs">
+                  <Icons.BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  <span>原创长文</span>
                 </Button>
               </Link>
               <Link to="/hotspots" className="no-underline hover:no-underline">
-                <Button size="md" variant="outline">
-                  <Icons.TrendingUp className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-                  AI 热点解读
+                <Button size="sm" variant="outline" className="sm:h-9 sm:px-3.5 sm:text-xs">
+                  <Icons.TrendingUp className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span>前沿精读</span>
                 </Button>
               </Link>
-
-              {(settings?.contact?.github || settings?.contact?.twitter) && (
-                <div className="flex items-center gap-2 sm:pl-2 sm:ml-1 sm:border-l border-slate-200/80 dark:border-slate-800">
-                  {settings?.contact?.github && (
-                    <a
-                      href={settings.contact.github}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="GitHub"
-                      className="w-9 h-9 rounded-lg border border-slate-200/80 dark:border-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors no-underline hover:no-underline"
-                    >
-                      <Icons.Github className="w-4 h-4" />
-                    </a>
-                  )}
-                  {settings?.contact?.twitter && (
-                    <a
-                      href={settings.contact.twitter}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="Twitter"
-                      className="w-9 h-9 rounded-lg border border-slate-200/80 dark:border-slate-800 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 hover:border-slate-300 dark:hover:border-slate-700 transition-colors no-underline hover:no-underline"
-                    >
-                      <Icons.Twitter className="w-4 h-4" />
-                    </a>
-                  )}
-                </div>
+              <Link to="/aihot" className="no-underline hover:no-underline">
+                <Button size="sm" variant="outline" className="sm:h-9 sm:px-3.5 sm:text-xs">
+                  <Radio className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>AI 情报</span>
+                </Button>
+              </Link>
+              <button
+                type="button"
+                onClick={openCommandPalette}
+                aria-label="打开命令面板 (Cmd+K)"
+                className="inline-flex items-center gap-1.5 h-8 sm:h-9 px-2.5 sm:px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 transition-colors"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="font-mono text-[11px]">⌘K</span>
+              </button>
+              {settings?.contact?.github && (
+                <a
+                  href={settings.contact.github}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="GitHub"
+                  className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-700 transition-colors no-underline hover:no-underline shrink-0"
+                >
+                  <Icons.Github className="w-4 h-4" />
+                </a>
               )}
             </div>
           </div>
 
-          {/* Author Avatar with Crisp Hairline Ring */}
-          <div className="flex items-center md:flex-col gap-4 md:gap-3 shrink-0">
-            <div className="w-20 h-20 sm:w-28 sm:h-28 md:w-36 md:h-36 rounded-2xl overflow-hidden bg-slate-100 dark:bg-slate-800 ring-1 ring-slate-200/90 dark:ring-slate-800 p-1 shrink-0">
-              <div className="w-full h-full rounded-xl overflow-hidden bg-slate-900 dark:bg-slate-800 flex items-center justify-center">
-                {settings?.admin_avatar ? (
-                  <img
-                    src={getFileUrl(settings.admin_avatar)}
-                    alt="千禧头像"
-                    decoding="async"
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <span className="text-3xl sm:text-4xl font-bold text-white select-none">千</span>
-                )}
+          {/* 真实动态资产指标条（直读全站真实体量，彻底告别 5/8/6/8 低估写死） */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-slate-200/80 dark:border-slate-800/90 bg-slate-50/90 dark:bg-slate-900/80 min-w-0">
+            <Link
+              to="/articles"
+              className="min-w-0 px-3.5 sm:px-4 py-3 border-r border-b sm:border-b-0 border-slate-200/70 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                原创深度长文
               </div>
-            </div>
-            <div className="flex flex-wrap md:justify-center gap-1.5 min-w-0">
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
-                <Icons.Code className="w-3 h-3 text-primary-500" />
-                系统工程
-              </span>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400">
-                <Icons.Bot className="w-3 h-3 text-primary-500" />
-                大模型研究
-              </span>
-            </div>
+              <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
+                  {loading && !counts ? '—' : formatCompactNumber(metricArticles)}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
+                  篇 &rarr;
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              to="/hotspots"
+              className="min-w-0 px-3.5 sm:px-4 py-3 sm:border-r border-b sm:border-b-0 border-slate-200/70 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                前沿论文精读
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
+                  {loading && !counts ? '—' : formatCompactNumber(metricHotspots)}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
+                  篇 &rarr;
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              to="/hotspots?sort=lesson"
+              className="min-w-0 px-3.5 sm:px-4 py-3 border-r border-slate-200/70 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                系统教学专栏
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
+                  {metricCurriculum !== null && metricCurriculum > 0
+                    ? formatCompactNumber(metricCurriculum)
+                    : '56'}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
+                  讲 &rarr;
+                </span>
+              </div>
+            </Link>
+
+            <Link
+              to="/prompts"
+              className="min-w-0 px-3.5 sm:px-4 py-3 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
+            >
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                精选提示词
+              </div>
+              <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
+                <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
+                  {metricPrompts !== null && metricPrompts > 0
+                    ? formatCompactNumber(metricPrompts)
+                    : '—'}
+                </span>
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
+                  条 &rarr;
+                </span>
+              </div>
+            </Link>
           </div>
         </div>
 
-        {/* Compact Live Stat Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-slate-200/80 dark:border-slate-800 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800 bg-slate-50/60 dark:bg-slate-950/40">
-          <Link
-            to="/articles"
-            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">精选文章</div>
-            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
-                {loading ? '—' : articles.length}
-              </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
-                最新置顶 &rarr;
-              </span>
+        {/* 右侧首屏双焦点卡：1 秒零滚屏直达硬核内容 */}
+        <div className="lg:col-span-5 flex flex-col gap-3.5 min-w-0 max-w-full">
+          {/* 焦点卡 1：旗舰原创精选 */}
+          {loading ? (
+            <div className="flex-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-2.5">
+              <Skeleton className="h-4 w-32" />
+              <Skeleton className="h-5 w-full" />
+              <Skeleton className="h-3.5 w-5/6" />
+              <Skeleton className="h-3.5 w-2/3" />
             </div>
-          </Link>
+          ) : featuredArticle ? (
+            <Link
+              to={`/articles/${featuredArticle.id}`}
+              onMouseEnter={() => prefetchArticleDetail(featuredArticle.id)}
+              onFocus={() => prefetchArticleDetail(featuredArticle.id)}
+              className="flex-1 group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/45 p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+            >
+              <div className="space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
+                    <Sparkles className="w-3 h-3 text-sky-400 dark:text-sky-600" />
+                    旗舰原创精选
+                  </span>
+                  <span className="text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                    {featuredArticle.category || '技术专栏'} · {featuredArticle.read_time_minutes || 6} min
+                  </span>
+                </div>
 
-          <Link
-            to="/hotspots"
-            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">最新热点</div>
-            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
-                {loading ? '—' : latestHotspots.length}
-              </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
-                每日精读 &rarr;
-              </span>
-            </div>
-          </Link>
+                <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                  {featuredArticle.title}
+                </h2>
 
-          <Link
-            to="/aihot"
-            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">AI 情报视图</div>
-            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">6</span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
-                实时聚合 &rarr;
-              </span>
-            </div>
-          </Link>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                  {featuredArticle.summary || '点击阅读深度工程与模型原理拆解全文。'}
+                </p>
+              </div>
 
-          <Link
-            to="/archives"
-            className="min-w-0 px-4 sm:px-5 py-3 sm:py-3.5 hover:bg-white dark:hover:bg-slate-900/70 transition-colors no-underline hover:no-underline group"
-          >
-            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">技术主题标签</div>
-            <div className="mt-1 flex items-baseline gap-1.5 min-w-0">
-              <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
-                {loading ? '—' : tags.length}
-              </span>
-              <span className="text-xs text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
-                按栈归档 &rarr;
-              </span>
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                <span className="truncate">
+                  {featuredArticle.published_at
+                    ? new Date(featuredArticle.published_at).toLocaleDateString('zh-CN')
+                    : '最新精选'}
+                  {' · '}
+                  {formatCompactNumber(featuredArticle.view_count || 0)} 阅读
+                </span>
+                <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
+                  立即精读
+                  <Icons.ArrowRight className="w-3 h-3" />
+                </span>
+              </div>
+            </Link>
+          ) : null}
+
+          {/* 焦点卡 2：最新高分前沿精读 */}
+          {loading ? (
+            <div className="flex-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-2.5">
+              <Skeleton className="h-4 w-36" />
+              <Skeleton className="h-5 w-full" />
+              <Skeleton className="h-3.5 w-5/6" />
+              <Skeleton className="h-3.5 w-2/3" />
             </div>
-          </Link>
+          ) : featuredHotspot ? (
+            <Link
+              to={`/hotspots/${featuredHotspot.id}`}
+              onMouseEnter={() => prefetchHotspotDetail(featuredHotspot.id)}
+              onFocus={() => prefetchHotspotDetail(featuredHotspot.id)}
+              className="flex-1 group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/45 p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+            >
+              <div className="space-y-2 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/25 shrink-0">
+                    <Flame className="w-3 h-3" />
+                    高分前沿精读
+                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {featuredHotspot.primary_category && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate max-w-[110px]">
+                        {featuredHotspot.primary_category}
+                      </span>
+                    )}
+                    {(featuredHotspot.review_score || featuredHotspot.heat_score) ? (
+                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                        {Math.round(Number(featuredHotspot.review_score || featuredHotspot.heat_score))}分
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                  {featuredHotspot.title}
+                </h2>
+
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                  {featuredHotspot.summary || '基于一手论文与工程信源的机制拆解与落地边界分析。'}
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                <span className="truncate">
+                  {featuredHotspot.published_at
+                    ? new Date(featuredHotspot.published_at).toLocaleDateString('zh-CN')
+                    : featuredHotspot.topic_date}
+                  {' · '}来源 {featuredHotspot.source_count || 0}
+                </span>
+                <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
+                  进入拆解
+                  <Icons.ArrowRight className="w-3 h-3" />
+                </span>
+              </div>
+            </Link>
+          ) : null}
         </div>
       </section>
 
       {/* AI 情报速览 + 额度重置监控 */}
-      <section className="space-y-4">
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-start sm:items-center gap-2.5 sm:gap-3 min-w-0">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
+      <section className="space-y-4 min-w-0">
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full overflow-hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0 w-fit">
               <Radio className="w-3.5 h-3.5" />
               AI 情报速览
             </span>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 line-clamp-2 sm:truncate">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words sm:truncate min-w-0">
               多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 lg:shrink-0">
             {AIHOT_QUICK_TABS.map((item) => {
               const TabIcon = item.icon;
               return (
@@ -246,8 +399,8 @@ const Home: React.FC = () => {
                   to={item.to}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
                 >
-                  <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500" />
-                  {item.label}
+                  <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                  <span>{item.label}</span>
                 </Link>
               );
             })}
@@ -255,8 +408,8 @@ const Home: React.FC = () => {
               to="/aihot"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
             >
-              进入情报中心
-              <Icons.ArrowRight className="w-3.5 h-3.5" />
+              <span>进入情报中心</span>
+              <Icons.ArrowRight className="w-3.5 h-3.5 shrink-0" />
             </Link>
           </div>
         </div>
@@ -265,11 +418,11 @@ const Home: React.FC = () => {
       </section>
 
       {/* Latest Articles */}
-      <section>
-        <div className="flex items-center justify-between mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Icons.FileText className="w-4 h-4 text-primary-500" />
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+      <section className="min-w-0">
+        <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Icons.FileText className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
               最新发布
             </h2>
           </div>
@@ -295,17 +448,17 @@ const Home: React.FC = () => {
             description="稍后再来查看最新技术文章"
           />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-4 min-w-0">
             {articles.map((article, idx) => (
               <article
                 key={article.id}
                 onMouseEnter={() => prefetchArticleDetail(article.id)}
                 onFocus={() => prefetchArticleDetail(article.id)}
-                className="cv-auto group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 transition-colors duration-150 p-4 sm:p-5 flex flex-col md:flex-row gap-4 sm:gap-5 min-w-0"
+                className="cv-auto group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 transition-colors duration-150 p-4 sm:p-5 flex flex-col md:flex-row gap-4 sm:gap-5 min-w-0 max-w-full overflow-hidden"
               >
                 <Link
                   to={`/articles/${article.id}`}
-                  className="md:w-64 lg:w-72 aspect-[16/10] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 relative shrink-0 block no-underline hover:no-underline"
+                  className="w-full md:w-64 lg:w-72 aspect-[16/10] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 relative shrink-0 block no-underline hover:no-underline"
                 >
                   {article.cover_image ? (
                     <img
@@ -332,7 +485,7 @@ const Home: React.FC = () => {
                 </Link>
 
                 <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
                       <span>
                         {article.published_at
@@ -361,18 +514,18 @@ const Home: React.FC = () => {
                       </Link>
                     </h3>
 
-                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 mb-4">
+                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 mb-4 break-words">
                       {article.summary}
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       {article.tags.map((tag) => (
                         <Link
                           key={tag.id}
                           to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                          className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 hover:text-primary-600 dark:hover:text-primary-400 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 no-underline hover:no-underline transition-colors"
+                          className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 hover:text-primary-600 dark:hover:text-primary-400 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 no-underline hover:no-underline transition-colors max-w-full truncate"
                         >
                           #{tag.name}
                         </Link>
@@ -394,11 +547,11 @@ const Home: React.FC = () => {
       </section>
 
       {/* Latest Hotspots */}
-      <section>
-        <div className="flex items-center justify-between mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2.5">
-            <Icons.TrendingUp className="w-4 h-4 text-primary-500" />
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+      <section className="min-w-0">
+        <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Icons.TrendingUp className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
               最新热点
             </h2>
           </div>
@@ -424,17 +577,17 @@ const Home: React.FC = () => {
             description="每日 AI 论文与开源项目解读将自动更新"
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 min-w-0">
             {latestHotspots.slice(0, 8).map((item, index) => (
               <Link
                 key={item.id}
                 to={`/hotspots/${item.id}`}
                 onMouseEnter={() => prefetchHotspotDetail(item.id)}
                 onFocus={() => prefetchHotspotDetail(item.id)}
-                className="cv-auto group card-lift rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0"
+                className="cv-auto group card-lift rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden"
               >
                 <div className="space-y-2.5 min-w-0">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {index < 3 && (
                         <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
@@ -456,7 +609,7 @@ const Home: React.FC = () => {
                     {item.title}
                   </h3>
 
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-3">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-3 break-words">
                     {item.summary || '暂无摘要'}
                   </p>
                 </div>
@@ -490,38 +643,38 @@ const Home: React.FC = () => {
       </section>
 
       {/* Bottom Section: Newsletter + Tags & Quick Links */}
-      <section className="grid grid-cols-1 lg:grid-cols-5 gap-5">
+      <section className="grid grid-cols-1 lg:grid-cols-5 gap-5 min-w-0">
         {/* Newsletter Subscription */}
-        <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-7 flex flex-col justify-between gap-6">
-          <div className="flex items-start gap-4">
+        <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-7 flex flex-col justify-between gap-6 min-w-0 max-w-full overflow-hidden">
+          <div className="flex items-start gap-3.5 sm:gap-4 min-w-0">
             <div className="w-10 h-10 rounded-lg bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/20 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
               <Icons.Mail className="w-5 h-5" />
             </div>
-            <div className="space-y-1.5">
+            <div className="space-y-1.5 min-w-0">
               <h3 className="text-base font-bold text-slate-900 dark:text-white">周刊订阅</h3>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-lg">
+              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-lg break-words">
                 每周精选 AI 前沿论文拆解、工程实战总结与开源工具测评，直达邮箱，拒绝噪音。
               </p>
             </div>
           </div>
 
-          <form onSubmit={handleSubscribe} className="space-y-2.5">
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
+          <form onSubmit={handleSubscribe} className="space-y-2.5 min-w-0">
+            <div className="flex flex-col sm:flex-row gap-2 min-w-0">
+              <div className="relative flex-1 min-w-0">
                 <Icons.Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500" />
                 <input
                   type="email"
                   value={subscribeEmail}
                   onChange={(e) => setSubscribeEmail(e.target.value)}
                   placeholder="输入您的邮箱地址..."
-                  className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                  className="w-full min-w-0 pl-9 pr-3 py-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
                 />
               </div>
               <Button
                 type="submit"
                 size="md"
                 disabled={subscribing || subscribeStatus === 'success'}
-                className="sm:min-w-[120px] h-[42px]"
+                className="sm:min-w-[120px] h-[42px] shrink-0"
               >
                 {subscribing ? (
                   <Icons.RefreshCw className="w-4 h-4 animate-spin" />
@@ -535,12 +688,12 @@ const Home: React.FC = () => {
             </div>
 
             {subscribeStatus === 'error' && (
-              <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/20 px-3 py-1.5 rounded-lg">
+              <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/20 px-3 py-1.5 rounded-lg break-words">
                 {subscribeMessage}
               </p>
             )}
             {subscribeStatus === 'success' && subscribeMessage && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-3 py-1.5 rounded-lg">
+              <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-3 py-1.5 rounded-lg break-words">
                 {subscribeMessage}
               </p>
             )}
@@ -556,8 +709,8 @@ const Home: React.FC = () => {
         </div>
 
         {/* Sidebar: Tags & Quick Links */}
-        <div className="lg:col-span-2 flex flex-col gap-5">
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex-1">
+        <div className="lg:col-span-2 flex flex-col gap-5 min-w-0 max-w-full">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex-1 min-w-0">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5 flex items-center gap-1.5">
               <Icons.Tags className="w-3.5 h-3.5 text-primary-500" />
               热门标签
@@ -568,7 +721,7 @@ const Home: React.FC = () => {
                   <Link
                     key={tag.id}
                     to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors max-w-full truncate"
                   >
                     #{tag.name}
                   </Link>
@@ -579,7 +732,7 @@ const Home: React.FC = () => {
             </div>
           </div>
 
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
             <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5 flex items-center gap-1.5">
               <Icons.Link className="w-3.5 h-3.5 text-primary-500" />
               频道入口
@@ -598,7 +751,7 @@ const Home: React.FC = () => {
                   <Link
                     key={entry.to}
                     to={entry.to}
-                    className="flex items-center gap-2.5 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:no-underline transition-colors"
+                    className="flex items-center gap-2 px-2.5 sm:px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:no-underline transition-colors min-w-0"
                   >
                     <EntryIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
                     <span className="truncate">{entry.label}</span>

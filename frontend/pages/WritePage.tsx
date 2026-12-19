@@ -9,6 +9,7 @@ import MDEditor from '@uiw/react-md-editor';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
+import 'katex/dist/katex.min.css';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Shared';
 import { useAuth } from '../contexts/AuthContext';

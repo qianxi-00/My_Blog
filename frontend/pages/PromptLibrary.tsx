@@ -37,7 +37,7 @@ import { getMyBookmarks, toggleBookmark } from '../api/users';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
-import { extractPromptVariables } from '../utils/promptTemplates';
+import { extractPromptVariables, normalizePromptContent } from '../utils/promptTemplates';
 
 const CATEGORIES: Array<PromptCategory | 'All'> = [
   'All',
@@ -367,7 +367,7 @@ const PromptLibrary: React.FC = () => {
   };
 
   const handleCopyPrompt = async (prompt: Prompt) => {
-    const ok = await copyToClipboard(prompt.content);
+    const ok = await copyToClipboard(normalizePromptContent(prompt.content));
     if (!ok) {
       showToast('复制失败，请进入详情页手动复制', 'error');
       return;
@@ -387,7 +387,7 @@ const PromptLibrary: React.FC = () => {
   const handleAskPoro = (prompt: Prompt) => {
     window.dispatchEvent(
       new CustomEvent('poro-ask', {
-        detail: { question: prompt.content },
+        detail: { question: normalizePromptContent(prompt.content) },
       }),
     );
     showToast(`已将「${prompt.title}」带入小魄罗对话`, 'info');
@@ -449,7 +449,7 @@ const PromptLibrary: React.FC = () => {
               AI 提示词工作台
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-              工程化精选 Prompt 模板库——支持自动变量填槽、SSE 流式试跑、AI 一键润色，并可随时带入小魄罗或只读工作台深度续聊。
+              工程化精选 Prompt 模板库——支持自动变量填槽、多格式一键复制、带参分享链接、SSE 流式试跑与 AI 一键润色。
             </p>
           </div>
 
@@ -770,9 +770,9 @@ const PromptLibrary: React.FC = () => {
                       </p>
                     )}
 
-                    {/* 等宽代码预览 */}
-                    <div className="mt-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 font-mono line-clamp-3 break-words">
-                      {prompt.content}
+                    {/* 等宽代码预览（归一化双重转义换行，杜绝卡片露馅 \n\n##） */}
+                    <div className="mt-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 font-mono whitespace-pre-line line-clamp-3 break-words">
+                      {normalizePromptContent(prompt.content)}
                     </div>
 
                     {/* 使用/点赞计数 */}
@@ -968,8 +968,8 @@ const PromptLibrary: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs font-mono text-slate-600 dark:text-slate-300 line-clamp-4 leading-relaxed break-words">
-                    {quickPrompt.content}
+                  <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs font-mono text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-4 leading-relaxed break-words">
+                    {normalizePromptContent(quickPrompt.content)}
                   </div>
                 </div>
 

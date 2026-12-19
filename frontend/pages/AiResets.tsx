@@ -5,6 +5,8 @@ import { ListSkeleton } from '../components/Skeleton';
 import { AiResetEvent, AiResetSource, AiResetsPayload, getAiResets } from '../api/aiExtras';
 import {
   formatResetTime,
+  getResetFreshness,
+  getSourceRealUpdatedAt,
   orderResetSources,
   QuotaResetCardGrid,
   resetEventTimestamp,
@@ -114,6 +116,21 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
     [orderedSources],
   );
 
+  const headerFreshness = useMemo(() => {
+    let freshestTs = 0;
+    let freshestRaw: string | null = null;
+    for (const src of orderedSources) {
+      const raw = getSourceRealUpdatedAt(src);
+      if (!raw) continue;
+      const ts = new Date(raw).getTime();
+      if (!Number.isNaN(ts) && ts > freshestTs) {
+        freshestTs = ts;
+        freshestRaw = raw;
+      }
+    }
+    return getResetFreshness(freshestRaw);
+  }, [orderedSources]);
+
   const wrapperClass = embedded
     ? 'space-y-6'
     : 'max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-10 space-y-6';
@@ -130,10 +147,14 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
               <ArrowLeft className="w-3.5 h-3.5" />
               返回 AI 情报中心
             </Link>
-            <div className="inline-flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-              <span>每 30 分钟同步</span>
-              {payload?.updatedAt && <span>· {formatResetTime(payload.updatedAt)}</span>}
+            <div className="inline-flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              <span
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${headerFreshness.badgeClass}`}
+              >
+                <span aria-hidden="true">{headerFreshness.emoji}</span>
+                <span>{headerFreshness.label}</span>
+              </span>
+              {payload?.updatedAt && <span>巡检于 {formatResetTime(payload.updatedAt)}</span>}
             </div>
           </div>
 
