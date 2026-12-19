@@ -244,7 +244,7 @@ const AdminLayout: React.FC = () => {
     return () => document.removeEventListener('mousedown', onPointerDown);
   }, []);
 
-  // 全局 Cmd+K / Ctrl+K 快捷键
+  // 全局 Cmd+K / Ctrl+K 快捷键与外部 cmd-palette-open 事件
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -262,8 +262,17 @@ const AdminLayout: React.FC = () => {
         setPaletteOpen(false);
       }
     };
+    const onCmdPaletteOpen = () => {
+      setPaletteQuery('');
+      setPaletteIndex(0);
+      setPaletteOpen(true);
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('cmd-palette-open', onCmdPaletteOpen);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('cmd-palette-open', onCmdPaletteOpen);
+    };
   }, [paletteOpen]);
 
   useEffect(() => {
@@ -439,7 +448,7 @@ const AdminLayout: React.FC = () => {
     return location.pathname === item.path || location.pathname.startsWith(`${item.path}/`);
   };
 
-  const renderSidebarNav = (isCollapsedDesktop: boolean) => (
+  const renderSidebarNav = (isCollapsedDesktop: boolean, markAriaCurrent: boolean) => (
     <nav className="flex-1 px-2.5 py-3 overflow-y-auto space-y-5" aria-label="后台导航">
       {SIDEBAR_GROUPS.map((group, groupIdx) => (
         <div key={group.id}>
@@ -466,7 +475,7 @@ const AdminLayout: React.FC = () => {
                   onMouseEnter={() => prefetchRoute(item.path)}
                   onFocus={() => prefetchRoute(item.path)}
                   title={isCollapsedDesktop ? `${item.label}${badgeCount > 0 ? ` (${badgeCount})` : ''}` : undefined}
-                  aria-current={active ? 'page' : undefined}
+                  aria-current={markAriaCurrent && active ? 'page' : undefined}
                   className={`relative group flex items-center rounded-lg text-[13px] font-medium transition-colors duration-150 motion-reduce:transition-none no-underline hover:no-underline ${
                     isCollapsedDesktop ? 'justify-center h-9 px-0' : 'gap-2.5 h-9 px-2.5'
                   } ${
@@ -553,6 +562,7 @@ const AdminLayout: React.FC = () => {
 
       {/* 移动端抽屉侧栏 */}
       <aside
+        aria-hidden={!mobileDrawerOpen}
         className={`fixed inset-y-0 left-0 z-50 w-64 bg-white dark:bg-slate-900 border-r border-slate-200/80 dark:border-slate-800 flex flex-col transition-transform duration-200 motion-reduce:transition-none sm:hidden ${
           mobileDrawerOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
@@ -578,7 +588,7 @@ const AdminLayout: React.FC = () => {
             <X className="w-4 h-4" />
           </button>
         </div>
-        {renderSidebarNav(false)}
+        {renderSidebarNav(false, mobileDrawerOpen)}
         <div className="p-3 border-t border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-2.5 px-2 py-1.5">
             <div className="w-8 h-8 rounded-full bg-slate-900 dark:bg-sky-500/20 text-white dark:text-sky-300 flex items-center justify-center text-xs font-semibold overflow-hidden border border-slate-200/80 dark:border-slate-700 shrink-0">
@@ -652,7 +662,7 @@ const AdminLayout: React.FC = () => {
           )}
         </div>
 
-        {renderSidebarNav(collapsed)}
+        {renderSidebarNav(collapsed, !mobileDrawerOpen)}
 
         {/* 底部折叠开关 + 待办汇总胶囊 */}
         <div className="p-2.5 border-t border-slate-200/80 dark:border-slate-800 shrink-0">
@@ -731,24 +741,32 @@ const AdminLayout: React.FC = () => {
             </nav>
           </div>
 
-          {/* 右侧：Cmd+K 搜索、新建下拉、主题切换、头像菜单 */}
+          {/* 右侧：全局检索 (Cmd+K)、前台首页、新建下拉、主题切换、头像菜单 */}
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => {
-                setPaletteQuery('');
-                setPaletteIndex(0);
-                setPaletteOpen(true);
-              }}
+              onClick={() => window.dispatchEvent(new CustomEvent('cmd-palette-open'))}
               className="flex items-center gap-2 h-8 px-2.5 sm:px-3 rounded-lg bg-slate-100/80 dark:bg-slate-800/80 hover:bg-slate-200/70 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-xs text-slate-500 dark:text-slate-400 transition-colors"
-              title="快速跳转与操作 (⌘K)"
+              title="全局检索 (⌘K)"
+              aria-label="打开全局检索 (Cmd+K)"
             >
               <Search className="w-3.5 h-3.5 text-slate-400" />
-              <span className="hidden md:inline">快速跳转…</span>
+              <span className="hidden md:inline">全局检索</span>
               <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10px] font-medium text-slate-400 dark:text-slate-500">
                 <Command className="w-2.5 h-2.5" />K
               </kbd>
             </button>
+
+            <Link
+              to="/"
+              data-testid="admin-go-home-pill"
+              aria-label="前往前台首页"
+              title="前往前台首页"
+              className="hidden sm:inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white whitespace-nowrap shrink-0 no-underline hover:no-underline transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <span>前台首页</span>
+            </Link>
 
             {/* 新建快捷下拉 */}
             <div className="relative" ref={createMenuRef}>

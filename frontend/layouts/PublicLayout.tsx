@@ -1149,7 +1149,9 @@ const PublicLayoutInner: React.FC = () => {
 
       <footer
         className={`bg-white dark:bg-slate-950 border-t border-slate-200/80 dark:border-slate-800 mt-auto transition-colors ${
-          hideMobileBottomNav ? '' : 'pb-[calc(5rem+env(safe-area-inset-bottom))] md:pb-0'
+          hideMobileBottomNav
+            ? 'pb-24 md:pb-20'
+            : 'pb-[calc(6rem+env(safe-area-inset-bottom))] md:pb-20'
         }`}
       >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
@@ -1284,39 +1286,6 @@ const PublicLayoutInner: React.FC = () => {
               >
                 关于与架构
               </Link>
-              <button
-                type="button"
-                onClick={openShortcutsHud}
-                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors font-mono"
-              >
-                <Keyboard className="w-3.5 h-3.5" />
-                快捷键 ?
-              </button>
-              <a
-                href="/feed.xml"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
-              >
-                <Rss className="w-3.5 h-3.5" />
-                RSS
-              </a>
-              <a
-                href="/sitemap.xml"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
-              >
-                Sitemap
-              </a>
-              <a
-                href="/llms.txt"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono"
-              >
-                llms.txt
-              </a>
               {(settings?.contact?.github ||
                 settings?.contact?.bilibili ||
                 settings?.contact?.email ||
@@ -1379,6 +1348,85 @@ const PublicLayoutInner: React.FC = () => {
                 </span>
               )}
             </div>
+          </div>
+
+          {/* 2026 AI-Native 开放知识协议矩阵条（RSS / Atom / JSON Feed / Sitemap / llms / AI Manifest + 快捷键提示） */}
+          <div
+            aria-label="开放知识协议"
+            className="mt-6 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 text-[11px] text-slate-500 dark:text-slate-400"
+          >
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 dark:text-slate-500 mr-1 shrink-0">
+                开放协议
+              </span>
+              <a
+                href="/feed.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                <Rss className="w-3 h-3 text-primary-500 shrink-0" aria-hidden="true" />
+                RSS
+              </a>
+              <a
+                href="/atom.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                Atom
+              </a>
+              <a
+                href="/feed.json"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                JSON Feed
+              </a>
+              <a
+                href="/sitemap.xml"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                Sitemap
+              </a>
+              <a
+                href="/llms.txt"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                llms.txt
+              </a>
+              <a
+                href="/llms-full.txt"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-primary-200/80 dark:border-primary-500/30 bg-primary-50/60 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 hover:border-primary-300 dark:hover:border-primary-400/50 no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                llms-full.txt
+              </a>
+              <a
+                href="/api/v1/feeds/ai-manifest.json"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-2 py-0.5 rounded-md border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:border-emerald-300 dark:hover:border-emerald-400/50 no-underline hover:no-underline transition-colors font-mono whitespace-nowrap"
+              >
+                AI Manifest
+              </a>
+            </div>
+
+            <button
+              type="button"
+              onClick={openShortcutsHud}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-slate-900 dark:hover:text-white transition-colors font-mono shrink-0"
+              aria-label="打开快捷键面板"
+            >
+              <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" aria-hidden="true" />
+              <span>快捷键 ?</span>
+            </button>
           </div>
         </div>
       </footer>
