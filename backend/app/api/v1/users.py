@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, load_only, noload, selectinload
 
 from ...core.config import settings
 from ...core.database import get_db
@@ -30,6 +30,7 @@ from ...models.article import Article, Tag
 from ...models.bookmark import BOOKMARK_TARGET_TYPES, Bookmark
 from ...models.comment import Comment
 from ...models.forum import (
+    ForumCategory,
     ForumPost,
     ForumPostLike,
     ForumThread,
@@ -43,6 +44,8 @@ from ...schemas.article import (
     ArticleBase,
     ArticleListResponse,
     ArticleResponse,
+    AuthorResponse,
+    TagResponse,
     UserArticleUpdate,
 )
 from ...schemas.common import PaginatedResponse
@@ -73,6 +76,149 @@ router = APIRouter()
 # 注意：所有 /me 开头的路径必须注册在 GET /{username} 之前，否则 "me" 会被当成 username 匹配
 RESERVED_USERNAMES = {"me", "admin", "admins", "login", "register", "system", "root"}
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_-]{3,30}$")
+
+_ARTICLE_AUTHOR_COLUMNS = (
+    User.id,
+    User.username,
+    User.display_name,
+    User.avatar_url,
+    User.bio,
+    User.qq,
+    User.wechat,
+    User.github,
+    User.bilibili,
+    User.email,
+    User.role,
+)
+
+_PUBLIC_PROFILE_USER_COLUMNS = (
+    User.id,
+    User.username,
+    User.display_name,
+    User.avatar_url,
+    User.bio,
+    User.role,
+    User.github,
+    User.bilibili,
+    User.website,
+    User.created_at,
+)
+
+
+def _article_list_options():
+    """阻断 Article 隐式 selectin（comments/images/likes）并跳过大正文列加载。"""
+    return (
+        load_only(
+            Article.id,
+            Article.title,
+            Article.slug,
+            Article.summary,
+            Article.cover_image,
+            Article.category,
+            Article.author_id,
+            Article.status,
+            Article.review_note,
+            Article.is_pinned,
+            Article.published_at,
+            Article.read_time_minutes,
+            Article.view_count,
+            Article.like_count,
+            Article.comment_count,
+            Article.created_at,
+        ),
+        joinedload(Article.author).load_only(*_ARTICLE_AUTHOR_COLUMNS),
+        selectinload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _article_public_profile_options():
+    """公开作者主页文章列表：禁用 author（改用零 PII 副本）与 comments/images/likes 级联。"""
+    return (
+        load_only(
+            Article.id,
+            Article.title,
+            Article.slug,
+            Article.summary,
+            Article.cover_image,
+            Article.category,
+            Article.author_id,
+            Article.status,
+            Article.review_note,
+            Article.is_pinned,
+            Article.published_at,
+            Article.read_time_minutes,
+            Article.view_count,
+            Article.like_count,
+            Article.comment_count,
+            Article.created_at,
+        ),
+        noload(Article.author),
+        selectinload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _article_detail_options():
+    """文章详情关联选项：author 走 joinedload，阻断 comments/images/likes 隐式 selectin。"""
+    return (
+        joinedload(Article.author).load_only(*_ARTICLE_AUTHOR_COLUMNS),
+        selectinload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _article_bookmark_options():
+    """书签聚合场景仅需文章轻量标量，阻断全部 5 路 selectin 关联。"""
+    return (
+        load_only(Article.id, Article.title, Article.summary, Article.category),
+        noload(Article.author),
+        noload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
+def _hotspot_bookmark_options():
+    """书签聚合场景仅需热点轻量标量，阻断 article/creator/sources/tags 级联。"""
+    return (
+        load_only(HotTopic.id, HotTopic.title, HotTopic.summary, HotTopic.primary_category),
+        noload(HotTopic.article),
+        noload(HotTopic.creator),
+        noload(HotTopic.sources),
+        noload(HotTopic.tags),
+    )
+
+
+def _forum_thread_slim_options(*, include_user: bool = False):
+    """阻断 ForumThread.posts / last_post 与 ForumCategory.threads 隐式 selectin 风暴。"""
+    opts = [
+        joinedload(ForumThread.category)
+        .load_only(ForumCategory.id, ForumCategory.name, ForumCategory.slug)
+        .noload(ForumCategory.threads),
+        noload(ForumThread.posts),
+        noload(ForumThread.last_post),
+    ]
+    if include_user:
+        opts.append(
+            joinedload(ForumThread.user).load_only(
+                User.id,
+                User.username,
+                User.display_name,
+                User.avatar_url,
+                User.role,
+            )
+        )
+    else:
+        opts.append(noload(ForumThread.user))
+    return tuple(opts)
 
 
 def _sanitize_website(value: Optional[str]) -> Optional[str]:
@@ -311,7 +457,7 @@ async def my_prompts(
     """我的提示词（全部状态，含 pending/rejected）"""
     result = await db.execute(
         select(Prompt)
-        .options(selectinload(Prompt.author))
+        .options(joinedload(Prompt.author).load_only(User.id, User.username, User.display_name))
         .where(Prompt.author_id == user.id)
         .order_by(Prompt.created_at.desc(), Prompt.id.desc())
     )
@@ -394,8 +540,20 @@ async def _get_own_article(
     db: AsyncSession,
     allowed_statuses: Optional[tuple] = None,
     status_detail: str = "",
+    *,
+    load_tags: bool = False,
+    for_delete: bool = False,
 ) -> Article:
-    article = (await db.execute(select(Article).where(Article.id == article_id))).scalar_one_or_none()
+    stmt = select(Article).where(Article.id == article_id)
+    if not for_delete:
+        stmt = stmt.options(
+            noload(Article.author),
+            selectinload(Article.tags) if load_tags else noload(Article.tags),
+            noload(Article.comments),
+            noload(Article.images),
+            noload(Article.likes),
+        )
+    article = (await db.execute(stmt)).scalar_one_or_none()
     if not article:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
     if article.author_id != user.id:
@@ -417,29 +575,32 @@ async def list_my_articles(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """列出自己的文章"""
-    query = (
-        select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
-        .where(Article.author_id == user.id)
-    )
+    """列出自己的文章（阻断 comments/images/likes 隐式 selectin，常数级 SQL）"""
+    conditions = [Article.author_id == user.id]
     if status_filter:
-        query = query.where(Article.status == status_filter)
+        conditions.append(Article.status == status_filter)
 
-    total = (
-        await db.execute(select(func.count()).select_from(query.order_by(None).subquery()))
-    ).scalar() or 0
+    total = (await db.execute(select(func.count(Article.id)).where(*conditions))).scalar() or 0
 
-    query = query.order_by(Article.updated_at.desc(), Article.id.desc())
-    query = query.offset((page - 1) * page_size).limit(page_size)
-    articles = (await db.execute(query)).scalars().all()
+    if int(total) == 0:
+        articles = []
+    else:
+        query = (
+            select(Article)
+            .options(*_article_list_options())
+            .where(*conditions)
+            .order_by(Article.updated_at.desc(), Article.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        articles = (await db.execute(query)).scalars().all()
 
     return PaginatedResponse(
         data=[ArticleListResponse.model_validate(a) for a in articles],
-        total=total,
+        total=int(total),
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size,
+        total_pages=(int(total) + page_size - 1) // page_size,
     )
 
 
@@ -465,7 +626,15 @@ async def create_my_article(
 
     if article_data.tags:
         result = await db.execute(
-            select(Article).options(selectinload(Article.tags)).where(Article.id == article.id)
+            select(Article)
+            .options(
+                noload(Article.author),
+                selectinload(Article.tags),
+                noload(Article.comments),
+                noload(Article.images),
+                noload(Article.likes),
+            )
+            .where(Article.id == article.id)
         )
         article = result.scalar_one()
 
@@ -481,7 +650,7 @@ async def create_my_article(
 
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     return result.scalar_one()
@@ -494,13 +663,18 @@ async def get_my_article(
     db: AsyncSession = Depends(get_db),
 ):
     """取自己单篇文章的完整内容"""
-    article = await _get_own_article(article_id, user, db)
-    result = await db.execute(
-        select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
-        .where(Article.id == article.id)
-    )
-    return result.scalar_one()
+    article = (
+        await db.execute(
+            select(Article)
+            .options(*_article_detail_options())
+            .where(Article.id == article_id)
+        )
+    ).scalar_one_or_none()
+    if not article:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
+    if article.author_id != user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能操作自己的文章")
+    return article
 
 
 @router.put("/me/articles/{article_id}", response_model=ArticleResponse)
@@ -511,15 +685,15 @@ async def update_my_article(
     db: AsyncSession = Depends(get_db),
 ):
     """编辑自己的文章（仅 draft/rejected 状态可编辑）"""
+    update_data = article_data.model_dump(exclude_unset=True)
     article = await _get_own_article(
         article_id,
         user,
         db,
         allowed_statuses=("draft", "rejected"),
         status_detail="仅草稿或被驳回的文章可编辑",
+        load_tags=("tags" in update_data),
     )
-
-    update_data = article_data.model_dump(exclude_unset=True)
 
     if "tags" in update_data:
         tags = update_data.pop("tags") or []
@@ -540,7 +714,7 @@ async def update_my_article(
 
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     return result.scalar_one()
@@ -571,7 +745,7 @@ async def submit_my_article(
 
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.author), selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article.id)
     )
     return result.scalar_one()
@@ -584,7 +758,7 @@ async def delete_my_article(
     db: AsyncSession = Depends(get_db),
 ):
     """删除自己的文章（已发布需走管理员下架）"""
-    article = await _get_own_article(article_id, user, db)
+    article = await _get_own_article(article_id, user, db, for_delete=True)
     if article.status == "published":
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="已发布的文章不能删除")
     await db.delete(article)
@@ -602,23 +776,23 @@ async def list_my_threads(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """我发布的社区讨论主题"""
-    query = (
-        select(ForumThread)
-        .options(selectinload(ForumThread.category), selectinload(ForumThread.user))
-        .where(ForumThread.user_id == user.id, ForumThread.status == "approved")
-    )
-    total = (
-        await db.execute(select(func.count()).select_from(query.order_by(None).subquery()))
-    ).scalar() or 0
+    """我发布的社区讨论主题（阻断 posts/last_post/category.threads 隐式级联）"""
+    conditions = [ForumThread.user_id == user.id, ForumThread.status == "approved"]
+    total = (await db.execute(select(func.count(ForumThread.id)).where(*conditions))).scalar() or 0
 
-    rows = (
-        await db.execute(
-            query.order_by(ForumThread.created_at.desc(), ForumThread.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-    ).scalars().all()
+    if int(total) == 0:
+        rows = []
+    else:
+        rows = (
+            await db.execute(
+                select(ForumThread)
+                .options(*_forum_thread_slim_options(include_user=True))
+                .where(*conditions)
+                .order_by(ForumThread.created_at.desc(), ForumThread.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).scalars().all()
 
     thread_ids = [t.id for t in rows]
     liked_ids: set[int] = set()
@@ -666,10 +840,10 @@ async def list_my_threads(
 
     return PaginatedResponse(
         data=data,
-        total=total,
+        total=int(total),
         page=page,
         page_size=page_size,
-        total_pages=(total + page_size - 1) // page_size,
+        total_pages=(int(total) + page_size - 1) // page_size,
     )
 
 
@@ -681,18 +855,23 @@ async def list_my_comments(
     db: AsyncSession = Depends(get_db),
 ):
     """我发表过的文章/热点评论列表"""
-    query = select(Comment).where(Comment.user_id == user.id)
     total = (
-        await db.execute(select(func.count()).select_from(query.order_by(None).subquery()))
+        await db.execute(select(func.count(Comment.id)).where(Comment.user_id == user.id))
     ).scalar() or 0
 
-    comments = (
-        await db.execute(
-            query.order_by(Comment.created_at.desc(), Comment.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-    ).scalars().all()
+    if int(total) == 0:
+        comments = []
+    else:
+        comments = (
+            await db.execute(
+                select(Comment)
+                .options(noload(Comment.parent))
+                .where(Comment.user_id == user.id)
+                .order_by(Comment.created_at.desc(), Comment.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).scalars().all()
 
     art_ids = sorted({c.target_id for c in comments if c.target_type == "article"})
     hot_ids = sorted({c.target_id for c in comments if c.target_type == "hotspot"})
@@ -844,25 +1023,28 @@ async def list_my_bookmarks(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """列出我的收藏夹并聚合目标标题与跳转链接"""
-    query = select(Bookmark).where(Bookmark.user_id == user.id)
+    """列出我的收藏夹并聚合目标标题与跳转链接（显式 noload 阻断隐式 selectin 级联，常数级 SQL）"""
+    conditions = [Bookmark.user_id == user.id]
     if target_type:
         ttype = target_type.strip().lower()
         if ttype not in BOOKMARK_TARGET_TYPES:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="不支持的收藏类型")
-        query = query.where(Bookmark.target_type == ttype)
+        conditions.append(Bookmark.target_type == ttype)
 
-    total = (
-        await db.execute(select(func.count()).select_from(query.order_by(None).subquery()))
-    ).scalar() or 0
+    total = (await db.execute(select(func.count(Bookmark.id)).where(*conditions))).scalar() or 0
 
-    bookmarks = (
-        await db.execute(
-            query.order_by(Bookmark.created_at.desc(), Bookmark.id.desc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-        )
-    ).scalars().all()
+    if int(total) == 0:
+        bookmarks = []
+    else:
+        bookmarks = (
+            await db.execute(
+                select(Bookmark)
+                .where(*conditions)
+                .order_by(Bookmark.created_at.desc(), Bookmark.id.desc())
+                .offset((page - 1) * page_size)
+                .limit(page_size)
+            )
+        ).scalars().all()
 
     art_ids = [b.target_id for b in bookmarks if b.target_type == "article"]
     hot_ids = [b.target_id for b in bookmarks if b.target_type == "hotspot"]
@@ -876,24 +1058,47 @@ async def list_my_bookmarks(
 
     if art_ids:
         rows = (
-            await db.execute(select(Article).where(Article.id.in_(art_ids), Article.status == "published"))
+            await db.execute(
+                select(Article)
+                .options(*_article_bookmark_options())
+                .where(Article.id.in_(art_ids), Article.status == "published")
+            )
         ).scalars().all()
         articles_map = {a.id: a for a in rows}
     if hot_ids:
         rows = (
-            await db.execute(select(HotTopic).where(HotTopic.id.in_(hot_ids), HotTopic.status == "published"))
+            await db.execute(
+                select(HotTopic)
+                .options(*_hotspot_bookmark_options())
+                .where(HotTopic.id.in_(hot_ids), HotTopic.status == "published")
+            )
         ).scalars().all()
         hot_map = {h.id: h for h in rows}
     if prompt_ids:
         rows = (
-            await db.execute(select(Prompt).where(Prompt.id.in_(prompt_ids), Prompt.status == "approved"))
+            await db.execute(
+                select(Prompt)
+                .options(
+                    load_only(Prompt.id, Prompt.title, Prompt.description, Prompt.content, Prompt.category),
+                    noload(Prompt.author),
+                )
+                .where(Prompt.id.in_(prompt_ids), Prompt.status == "approved")
+            )
         ).scalars().all()
         prompt_map = {p.id: p for p in rows}
     if thread_ids:
         rows = (
             await db.execute(
                 select(ForumThread)
-                .options(selectinload(ForumThread.category))
+                .options(
+                    load_only(
+                        ForumThread.id,
+                        ForumThread.title,
+                        ForumThread.category_id,
+                        ForumThread.reply_count,
+                    ),
+                    *_forum_thread_slim_options(include_user=False),
+                )
                 .where(
                     ForumThread.id.in_(thread_ids),
                     ForumThread.status == "approved",
@@ -998,21 +1203,33 @@ async def list_my_likes(
         )
     ).scalar() or 0
 
-    liked_thread_rows = (
-        await db.execute(
-            select(ForumThread, ForumThreadLike.created_at)
-            .join(ForumThreadLike, ForumThread.id == ForumThreadLike.thread_id)
-            .options(selectinload(ForumThread.category))
-            .where(
-                ForumThreadLike.user_id == user.id,
-                ForumThread.status == "approved",
-                ForumThread.is_hidden == False,
+    if int(total_threads) == 0:
+        liked_thread_rows = []
+    else:
+        liked_thread_rows = (
+            await db.execute(
+                select(ForumThread, ForumThreadLike.created_at)
+                .join(ForumThreadLike, ForumThread.id == ForumThreadLike.thread_id)
+                .options(
+                    load_only(
+                        ForumThread.id,
+                        ForumThread.title,
+                        ForumThread.category_id,
+                        ForumThread.like_count,
+                        ForumThread.reply_count,
+                    ),
+                    *_forum_thread_slim_options(include_user=False),
+                )
+                .where(
+                    ForumThreadLike.user_id == user.id,
+                    ForumThread.status == "approved",
+                    ForumThread.is_hidden == False,
+                )
+                .order_by(ForumThreadLike.created_at.desc(), ForumThreadLike.id.desc())
+                .offset(offset)
+                .limit(page_size)
             )
-            .order_by(ForumThreadLike.created_at.desc(), ForumThreadLike.id.desc())
-            .offset(offset)
-            .limit(page_size)
-        )
-    ).all()
+        ).all()
 
     total_posts = (
         await db.execute(
@@ -1030,23 +1247,39 @@ async def list_my_likes(
         )
     ).scalar() or 0
 
-    liked_post_rows = (
-        await db.execute(
-            select(ForumPost, ForumThread.title, ForumPostLike.created_at)
-            .join(ForumPostLike, ForumPost.id == ForumPostLike.post_id)
-            .join(ForumThread, ForumThread.id == ForumPost.thread_id)
-            .where(
-                ForumPostLike.user_id == user.id,
-                ForumPost.status == "approved",
-                ForumPost.is_hidden == False,
-                ForumThread.status == "approved",
-                ForumThread.is_hidden == False,
+    if int(total_posts) == 0:
+        liked_post_rows = []
+    else:
+        liked_post_rows = (
+            await db.execute(
+                select(ForumPost, ForumThread.title, ForumPostLike.created_at)
+                .join(ForumPostLike, ForumPost.id == ForumPostLike.post_id)
+                .join(ForumThread, ForumThread.id == ForumPost.thread_id)
+                .options(
+                    load_only(
+                        ForumPost.id,
+                        ForumPost.thread_id,
+                        ForumPost.floor,
+                        ForumPost.content,
+                        ForumPost.like_count,
+                    ),
+                    noload(ForumPost.user),
+                    noload(ForumPost.parent),
+                    noload(ForumPost.replies),
+                    noload(ForumPost.admin),
+                )
+                .where(
+                    ForumPostLike.user_id == user.id,
+                    ForumPost.status == "approved",
+                    ForumPost.is_hidden == False,
+                    ForumThread.status == "approved",
+                    ForumThread.is_hidden == False,
+                )
+                .order_by(ForumPostLike.created_at.desc(), ForumPostLike.id.desc())
+                .offset(offset)
+                .limit(page_size)
             )
-            .order_by(ForumPostLike.created_at.desc(), ForumPostLike.id.desc())
-            .offset(offset)
-            .limit(page_size)
-        )
-    ).all()
+        ).all()
 
     return {
         "threads": [
@@ -1177,17 +1410,23 @@ async def get_public_profile(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    公开作者主页（严格不含 email / qq / wechat）：
+    公开作者主页（严格不含 email / qq / wechat，含嵌套 articles[*].author 零 PII 守卫）：
     返回公开资料 + 已发布文章 + 已审核提示词 + 公开社区主题
     """
-    user = (await db.execute(select(User).where(User.username == username))).scalar_one_or_none()
+    user = (
+        await db.execute(
+            select(User)
+            .options(load_only(*_PUBLIC_PROFILE_USER_COLUMNS))
+            .where(User.username == username)
+        )
+    ).scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
 
     articles = (
         await db.execute(
             select(Article)
-            .options(selectinload(Article.author), selectinload(Article.tags))
+            .options(*_article_public_profile_options())
             .where(Article.author_id == user.id, Article.status == "published")
             .order_by(Article.published_at.desc(), Article.id.desc())
         )
@@ -1196,6 +1435,19 @@ async def get_public_profile(
     prompts = (
         await db.execute(
             select(Prompt)
+            .options(
+                load_only(
+                    Prompt.id,
+                    Prompt.title,
+                    Prompt.description,
+                    Prompt.content,
+                    Prompt.category,
+                    Prompt.use_count,
+                    Prompt.like_count,
+                    Prompt.created_at,
+                ),
+                noload(Prompt.author),
+            )
             .where(Prompt.author_id == user.id, Prompt.status == "approved")
             .order_by(Prompt.created_at.desc(), Prompt.id.desc())
         )
@@ -1204,7 +1456,20 @@ async def get_public_profile(
     threads = (
         await db.execute(
             select(ForumThread)
-            .options(selectinload(ForumThread.category))
+            .options(
+                load_only(
+                    ForumThread.id,
+                    ForumThread.category_id,
+                    ForumThread.title,
+                    ForumThread.reply_count,
+                    ForumThread.view_count,
+                    ForumThread.like_count,
+                    ForumThread.is_solved,
+                    ForumThread.created_at,
+                    ForumThread.last_post_at,
+                ),
+                *_forum_thread_slim_options(include_user=False),
+            )
             .where(
                 ForumThread.user_id == user.id,
                 ForumThread.status == "approved",
@@ -1213,6 +1478,43 @@ async def get_public_profile(
             .order_by(ForumThread.created_at.desc(), ForumThread.id.desc())
         )
     ).scalars().all()
+
+    safe_author = AuthorResponse(
+        id=user.id,
+        username=user.username,
+        display_name=user.display_name,
+        avatar_url=user.avatar_url,
+        bio=user.bio,
+        github=user.github,
+        bilibili=user.bilibili,
+        role=user.role,
+        email=None,
+        qq=None,
+        wechat=None,
+    )
+
+    article_items = [
+        ArticleListResponse(
+            id=a.id,
+            title=a.title,
+            slug=a.slug,
+            summary=a.summary,
+            cover_image=a.cover_image,
+            category=a.category,
+            author=safe_author,
+            tags=[TagResponse.model_validate(t) for t in a.tags],
+            status=a.status,
+            review_note=a.review_note,
+            is_pinned=a.is_pinned,
+            published_at=a.published_at,
+            read_time_minutes=a.read_time_minutes,
+            view_count=a.view_count,
+            like_count=a.like_count,
+            comment_count=a.comment_count,
+            created_at=a.created_at,
+        )
+        for a in articles
+    ]
 
     thread_items = [
         UserPublicThreadSummary(
@@ -1232,7 +1534,7 @@ async def get_public_profile(
 
     return UserProfilePublic(
         **UserPublicSafe.model_validate(user).model_dump(),
-        articles=[ArticleListResponse.model_validate(a) for a in articles],
+        articles=article_items,
         prompts=[PromptListResponse.model_validate(p) for p in prompts],
         threads=thread_items,
         stats={
