@@ -132,6 +132,7 @@ async def init_db():
         image,
         notification,
         prompt,
+        reaction,
         settings as _settings_model,
         stats,
         subscriber,
@@ -255,6 +256,7 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_chat_attachments_ephemeral_exp", "chat_attachments", "is_ephemeral, expires_at"),
     ("ix_chat_sessions_ephemeral_exp", "chat_sessions", "is_ephemeral, expires_at"),
     ("ix_forum_threads_public_list", "forum_threads", "status, is_hidden, is_pinned DESC, last_post_at DESC"),
+    ("ix_content_reactions_target", "content_reactions", "target_type, target_id"),
 ]
 
 
@@ -334,6 +336,7 @@ async def ensure_schema_columns() -> None:
         image,
         notification,
         prompt,
+        reaction,
         settings as _settings_model,
         stats,
         subscriber,
@@ -373,6 +376,14 @@ async def ensure_schema_columns() -> None:
             await conn.execute(
                 text(f"CREATE INDEX IF NOT EXISTS {idx_name} ON {table_name} ({cols})")
             )
+
+        # content_reactions 复合唯一索引（幂等兜底，防止历史库缺失唯一约束导致重复反应）
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_content_reactions_target_actor "
+                "ON content_reactions (target_type, target_id, reaction_type, actor_hash)"
+            )
+        )
 
         # SQLite FTS5 全文索引（幂等建表 + 触发器 + 首次空索引回填）
         if is_sqlite:

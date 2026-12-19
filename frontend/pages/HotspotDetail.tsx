@@ -1,10 +1,12 @@
-import React, { Suspense, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import PreRenderedArticle from '../components/PreRenderedArticle';
 import HotspotFloatingToolbar from '../components/HotspotFloatingToolbar';
 import HotspotSeriesDirectory from '../components/HotspotSeriesDirectory';
+import ReactionBar from '../components/ReactionBar';
+import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
 import ReadingOutline, {
   ReadingOutlineMobileDrawer,
   ReadingOutlineTrigger,
@@ -63,6 +65,12 @@ const HotspotDetail: React.FC = () => {
   const [activeHeading, setActiveHeading] = useState('');
   const [showMobileTOC, setShowMobileTOC] = useState(false);
   const [commentsReady, setCommentsReady] = useState(false);
+  const [tldrOpen, setTldrOpen] = useState(true);
+  const proseContainerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    setTldrOpen(true);
+  }, [hotspot?.id]);
 
   useEffect(() => {
     let alive = true;
@@ -241,6 +249,49 @@ const HotspotDetail: React.FC = () => {
       ...(sources.map((item) => item.source_type).filter(Boolean) as string[]),
     ])).filter((value) => value.toLowerCase() !== 'manual');
   }, [hotspot, sources]);
+
+  const tldrPoints = useMemo(() => {
+    const rawPoints = (hotspot?.key_points_json as Record<string, unknown> | undefined)?.points;
+    let items: string[] = [];
+    if (Array.isArray(rawPoints)) {
+      items = rawPoints.map((item) => String(item ?? '').trim());
+    } else if (typeof rawPoints === 'string' && rawPoints.trim()) {
+      items = rawPoints
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*(?:[-*•·]|\d+[.)、])\s*/, '').trim());
+    }
+    return items
+      .filter((item) => item.length >= 4 && !/^(?:暂无|信息提炼失败)/.test(item))
+      .slice(0, 6);
+  }, [hotspot?.key_points_json]);
+
+  const handleQuoteToComment = useCallback((selectedText: string) => {
+    setCommentsReady(true);
+    const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
+    const applyQuote = (attemptsLeft: number) => {
+      const section = document.getElementById('hotspot-comments');
+      const textarea = section?.querySelector('textarea') as HTMLTextAreaElement | null;
+      if (textarea) {
+        section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const nextVal = textarea.value.trim()
+          ? `${textarea.value.trimEnd()}\n\n${quoteBlock}`
+          : quoteBlock;
+        const nativeSetter = Object.getOwnPropertyDescriptor(
+          window.HTMLTextAreaElement.prototype,
+          'value',
+        )?.set;
+        nativeSetter?.call(textarea, nextVal);
+        textarea.dispatchEvent(new Event('input', { bubbles: true }));
+        textarea.focus();
+        textarea.setSelectionRange(nextVal.length, nextVal.length);
+        return;
+      }
+      if (attemptsLeft > 0) {
+        window.setTimeout(() => applyQuote(attemptsLeft - 1), 120);
+      }
+    };
+    applyQuote(15);
+  }, []);
 
   const copyLink = async () => {
     try {
@@ -569,8 +620,72 @@ const HotspotDetail: React.FC = () => {
                 </div>
               </header>
 
-              <div className="px-4 sm:px-8 md:px-10 py-5 sm:py-6 md:py-8 space-y-8 min-w-0">
-                <section className="min-w-0">
+              <div className="px-4 sm:px-8 md:px-10 py-5 sm:py-6 md:py-8 space-y-7 min-w-0">
+                {tldrPoints.length > 0 && (
+                  <section
+                    aria-label="30秒核心结论速览"
+                    className="rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/85 dark:bg-slate-950/60 overflow-hidden transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-3.5 border-b border-slate-200/70 dark:border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
+                          <span aria-hidden="true">⚡</span>
+                          <span>30s 核心结论速览</span>
+                        </span>
+                        <span className="rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {tldrPoints.length} 条要点
+                        </span>
+                        {hotspot.series_key && (
+                          <Link
+                            to={`/hotspots?series_key=${encodeURIComponent(hotspot.series_key)}`}
+                            className="inline-flex items-center gap-1 rounded-md bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/25 px-2 py-0.5 text-[11px] font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-100/70 dark:hover:bg-primary-500/20 no-underline hover:no-underline transition-colors max-w-full"
+                          >
+                            <Icons.BookOpen className="w-3 h-3 shrink-0" />
+                            <span className="truncate max-w-[12rem] sm:max-w-[16rem]">
+                              {hotspot.series_info?.series_title || hotspot.series_title || hotspot.series_key}
+                            </span>
+                            {hotspot.lesson_order != null && (
+                              <span className="font-mono tabular-nums shrink-0">
+                                · 第 {hotspot.lesson_order}
+                                {hotspot.series_info?.total_lessons ? `/${hotspot.series_info.total_lessons}` : ''} 讲
+                              </span>
+                            )}
+                          </Link>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setTldrOpen((prev) => !prev)}
+                        aria-expanded={tldrOpen}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200 transition-colors shrink-0"
+                      >
+                        <span>{tldrOpen ? '收起' : '展开'}</span>
+                        <Icons.ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-150 ${tldrOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+                    </div>
+
+                    {tldrOpen && (
+                      <ol className="px-4 sm:px-5 py-3.5 space-y-2.5">
+                        {tldrPoints.map((point, idx) => (
+                          <li
+                            key={idx}
+                            className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-700 dark:text-slate-300"
+                          >
+                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-700/80 font-mono text-[11px] font-semibold tabular-nums text-primary-600 dark:text-primary-400">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <span className="min-w-0 break-words">{point}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </section>
+                )}
+
+                <section ref={proseContainerRef} className="min-w-0">
                   {hasPreRendered ? (
                     <PreRenderedArticle
                       html={hotspot.rendered_html as string}
@@ -590,6 +705,15 @@ const HotspotDetail: React.FC = () => {
                     </div>
                   )}
                 </section>
+
+                <ReactionBar targetType="hotspot" targetId={hotspot.id} />
+
+                <SelectionQuoteToolbar
+                  containerRef={proseContainerRef}
+                  title={hotspot.title}
+                  url={typeof window !== 'undefined' ? `${window.location.origin}/hotspots/${hotspot.id}` : undefined}
+                  onQuoteToComment={handleQuoteToComment}
+                />
 
                 {/* <1280px 屏下收进主栏底部，保证正文阅读宽度舒适 */}
                 <div className="xl:hidden pt-6 border-t border-slate-200/80 dark:border-slate-800 min-w-0">

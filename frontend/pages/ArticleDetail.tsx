@@ -1,9 +1,12 @@
-import React, { Suspense, useState, useEffect, useMemo } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import { Button } from '../components/Shared';
 import PreRenderedArticle from '../components/PreRenderedArticle';
+import ReactionBar from '../components/ReactionBar';
+import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
+import { useToast } from '../components/Toast';
 import {
   AdjacentArticleItem,
   Article,
@@ -52,6 +55,10 @@ const ArticleDetail: React.FC = () => {
   const { id, slug } = useParams();
   const navigate = useNavigate();
   const { isAuthenticated } = useAuth();
+  const { showToast } = useToast();
+  const proseContainerRef = useRef<HTMLElement | null>(null);
+  const commentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [introOpen, setIntroOpen] = useState(true);
 
   const numericId = id && !Number.isNaN(parseInt(id, 10)) ? parseInt(id, 10) : null;
   const cachedInitial = numericId ? getCachedArticleDetail(numericId) : undefined;
@@ -703,6 +710,20 @@ const ArticleDetail: React.FC = () => {
     }
   };
 
+  const handleQuoteToComment = useCallback((selectedText: string) => {
+    const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
+    setCommentText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoteBlock}` : quoteBlock));
+    window.setTimeout(() => {
+      document.getElementById('comments-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const ta = commentTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        const len = ta.value.length;
+        ta.setSelectionRange(len, len);
+      }
+    }, 60);
+  }, []);
+
   return (
     <div className="relative min-h-screen bg-slate-50/70 dark:bg-slate-950 transition-colors duration-300 pb-12 xl:pb-0">
       <ReadingProgressBar />
@@ -783,53 +804,108 @@ const ArticleDetail: React.FC = () => {
 
             {/* 文章内容 */}
             <div className="bg-white dark:bg-slate-900/90 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-8 md:p-10 mb-6 sm:mb-8 min-w-0 overflow-x-clip transition-colors">
-              {article.summary && (
-                <div className="bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800 border-l-[3px] border-l-primary-500 dark:border-l-primary-400 rounded-xl p-4 sm:p-5 mb-6 sm:mb-7 transition-colors">
-                  <div className="flex items-start gap-3">
-                    <Icons.FileText className="w-4 h-4 text-primary-500 dark:text-primary-400 shrink-0 mt-1" />
-                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-sm sm:text-[15px] break-words transition-colors">{article.summary}</p>
-                  </div>
-                </div>
-              )}
-
               {(() => {
+                let intro: { summary?: string; questions?: string[] } | null = null;
                 try {
-                  const intro = article.ai_intro ? JSON.parse(article.ai_intro) : null;
-                  if (!intro?.summary || !Array.isArray(intro.questions) || intro.questions.length === 0) return null;
-                  const askPoro = (q: string) => {
-                    window.dispatchEvent(new CustomEvent('poro-ask', {
-                      detail: { question: `关于《${article.title}》：${q}` },
-                    }));
-                  };
-                  return (
-                    <div className="mb-6 sm:mb-7 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 p-4 sm:p-5 transition-colors">
-                      <div className="flex items-center gap-2 mb-2.5">
-                        <Icons.Sparkles className="w-4 h-4 text-primary-500 dark:text-primary-400" />
-                        <span className="text-sm font-semibold text-slate-900 dark:text-white tracking-tight">太长不看</span>
-                      </div>
-                      <p className="text-slate-600 dark:text-slate-300 leading-relaxed mb-3.5 text-sm sm:text-[15px] break-words">{intro.summary}</p>
-                      <div className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">想深入？点击问题让小魄罗继续追问</div>
-                      <div className="flex flex-wrap gap-2">
-                        {intro.questions.map((q: string, i: number) => (
-                          <button
-                            key={i}
-                            type="button"
-                            onClick={() => askPoro(q)}
-                            className="group inline-flex items-start gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900 px-3 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 max-w-full transition-colors"
-                          >
-                            <Icons.MessageSquare className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400 shrink-0 mt-0.5" />
-                            <span className="break-words">{q}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
+                  intro = article.ai_intro ? JSON.parse(article.ai_intro) : null;
                 } catch {
-                  return null;
+                  intro = null;
                 }
+                const hasAiIntro = Boolean(intro?.summary && intro.summary.trim().length > 0);
+                const introQuestions = Array.isArray(intro?.questions)
+                  ? intro.questions.filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+                  : [];
+                const askPoro = (q: string) => {
+                  window.dispatchEvent(
+                    new CustomEvent('poro-ask', {
+                      detail: { question: `关于《${article.title}》：${q}` },
+                    }),
+                  );
+                };
+
+                return (
+                  <>
+                    {article.summary && (
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 border-l-[3px] border-l-primary-500 dark:border-l-primary-400 bg-slate-50/85 dark:bg-slate-800/40 px-4 py-3.5 sm:px-5 sm:py-4 mb-5 sm:mb-6 transition-colors">
+                        <div className="flex items-start gap-3">
+                          <Icons.FileText className="w-4 h-4 text-primary-500 dark:text-primary-400 shrink-0 mt-1" />
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-1">
+                              文章摘要
+                            </div>
+                            <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-sm sm:text-[15px] break-words transition-colors">
+                              {article.summary}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {hasAiIntro && intro && (
+                      <section
+                        aria-label="30秒核心导读"
+                        className="mb-6 sm:mb-7 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 overflow-hidden transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 border-b border-slate-200/70 dark:border-slate-800/80">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span aria-hidden="true" className="text-sm">⚡</span>
+                            <span className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white tracking-tight">
+                              30s 核心导读
+                            </span>
+                            <span className="rounded-md bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                              AI 提炼
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIntroOpen((prev) => !prev)}
+                            aria-expanded={introOpen}
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200 transition-colors shrink-0"
+                          >
+                            <span>{introOpen ? '收起' : '展开'}</span>
+                            <Icons.ChevronDown
+                              className={`w-3.5 h-3.5 transition-transform duration-150 ${introOpen ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+                        </div>
+
+                        {introOpen && (
+                          <div className="px-4 sm:px-5 py-4 space-y-3.5">
+                            <p className="text-slate-600 dark:text-slate-300 leading-relaxed text-sm sm:text-[15px] break-words">
+                              {intro.summary}
+                            </p>
+                            {introQuestions.length > 0 && (
+                              <div>
+                                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-2">
+                                  想深入？点击问题让小魄罗继续追问
+                                </div>
+                                <div className="flex flex-wrap gap-2">
+                                  {introQuestions.map((q, i) => (
+                                    <button
+                                      key={i}
+                                      type="button"
+                                      onClick={() => askPoro(q)}
+                                      className="group inline-flex items-start gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900 px-3 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 max-w-full transition-colors"
+                                    >
+                                      <Icons.MessageSquare className="w-3.5 h-3.5 text-primary-500 dark:text-primary-400 shrink-0 mt-0.5" />
+                                      <span className="break-words">{q}</span>
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                  </>
+                );
               })()}
 
-              <article className="prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors">
+              <article
+                ref={proseContainerRef}
+                className="prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors"
+              >
                 {hasPreRendered ? (
                   <PreRenderedArticle html={article.rendered_html as string} className="!max-w-none" />
                 ) : article.content_md ? (
@@ -840,7 +916,17 @@ const ArticleDetail: React.FC = () => {
                   <p className="text-slate-400 dark:text-slate-500 text-center py-8 transition-colors">暂无内容</p>
                 )}
               </article>
+
+              <SelectionQuoteToolbar
+                containerRef={proseContainerRef}
+                title={article.title}
+                url={typeof window !== 'undefined' ? `${window.location.origin}/articles/${article.id}` : undefined}
+                onQuoteToComment={handleQuoteToComment}
+              />
             </div>
+
+            {/* 极客微互动表情反应条 */}
+            <ReactionBar targetType="article" targetId={article.id} className="mb-6" />
 
             {/* 文章底部标签与分享 */}
             <div className="border-t border-slate-200/80 dark:border-slate-800 pt-5 sm:pt-6 mb-6 sm:mb-8 transition-colors">
@@ -872,7 +958,10 @@ const ArticleDetail: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => { navigator.clipboard.writeText(window.location.href); alert('链接已复制'); }}
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(window.location.href);
+                      showToast('文章链接已复制', 'success');
+                    }}
                     className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400 transition-colors text-xs font-medium"
                   >
                     <Icons.Share2 className="w-3.5 h-3.5" />
@@ -937,6 +1026,7 @@ const ArticleDetail: React.FC = () => {
                         className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg px-3.5 py-2 text-sm focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 focus:outline-none dark:text-white transition-colors" />
                     </div>
                     <textarea
+                      ref={commentTextareaRef}
                       className="w-full bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 rounded-lg p-3.5 text-sm focus:ring-2 focus:ring-primary-500/40 focus:border-primary-500 focus:outline-none resize-none h-28 dark:text-white transition-colors"
                       placeholder="写下你的想法..."
                       value={commentText}

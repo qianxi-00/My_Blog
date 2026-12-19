@@ -973,7 +973,7 @@ async def get_hotspot_detail(
     if admin_mode:
         set_private_no_store(response)
     else:
-        cache_key = _cache_key("detail", topic_id=topic_id, include_md=include_md or None)
+        cache_key = _cache_key("detail_v3", topic_id=topic_id, include_md=include_md or None)
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])

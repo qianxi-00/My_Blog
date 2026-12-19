@@ -34,6 +34,7 @@ import {
 import Avatar from '../components/Avatar';
 import { useConfirm } from '../components/ConfirmDialog';
 import ForumMarkdownEditor from '../components/ForumMarkdownEditor';
+import ReactionBar from '../components/ReactionBar';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../contexts/AuthContext';
@@ -1138,6 +1139,9 @@ const ForumThreadDetailPage: React.FC = () => {
 
           {/* Main Post (Floor #1) */}
           {firstPost && renderFloorCard(firstPost, true)}
+
+          {/* Thread Geek Emoji Reactions */}
+          <ReactionBar targetType="forum_thread" targetId={thread.id} compact />
 
           {/* Replies Section */}
           <section className="space-y-3.5">

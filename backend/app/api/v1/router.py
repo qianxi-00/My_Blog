@@ -21,6 +21,7 @@ from .hotspots import router as hotspots_router
 from .hotspot_pipeline import router as hotspot_pipeline_router
 from .admin_ops import router as admin_ops_router
 from .search import router as search_router
+from .reactions import router as reactions_router
 
 api_router = APIRouter()
 
@@ -43,6 +44,7 @@ api_router.include_router(hotspots_router, prefix="/hotspots", tags=["每日热�
 api_router.include_router(hotspot_pipeline_router)
 api_router.include_router(admin_ops_router, prefix="/admin/ops", tags=["运维监控"])
 api_router.include_router(search_router, prefix="/search", tags=["统一搜索"])
+api_router.include_router(reactions_router, prefix="/reactions", tags=["表情反应"])
 
 
 @api_router.get("/health", tags=["Health"])

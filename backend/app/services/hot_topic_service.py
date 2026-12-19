@@ -20,7 +20,7 @@ from slugify import slugify
 
 from ..core.config import settings
 from ..models.article import Article, Tag
-from ..models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotFetchJob
+from ..models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotTopicTag, HotFetchJob
 from ..models.settings import SiteSetting
 from ..services.openai_service import OpenAIService
 
@@ -886,21 +886,82 @@ async def build_series_info(db: AsyncSession, topic: HotTopic) -> Optional[Dict[
     }
 
 
-async def resolve_related_hotspots(db: AsyncSession, topic: HotTopic) -> List[Dict[str, Any]]:
-    """从 topic.related_ids_json 安全解析并拉取站内已发布的延伸实战热点。"""
+_GENERIC_HOTSPOT_TAGS: frozenset[str] = frozenset({
+    "ai",
+    "ai热点",
+    "人工智能",
+    "研究论文",
+    "论文",
+    "大模型",
+    "llm",
+    "开源",
+    "工具",
+    "行业动态",
+    "教程",
+    "技术博客",
+    "热点",
+})
+
+_TITLE_EN_STOPWORDS: frozenset[str] = frozenset({
+    "the", "and", "for", "with", "from", "via", "using", "based", "into",
+    "over", "under", "new", "how", "why", "what", "when", "your", "our",
+    "its", "are", "was", "were", "can", "will", "not", "all", "one", "two",
+    "towards", "toward", "paper", "study", "survey", "review", "report",
+    "system", "systems", "method", "methods", "approach", "model", "models",
+    "ai", "llm", "llms", "open", "source", "deep", "learning", "neural",
+})
+
+_TITLE_ZH_STOP_BIGRAMS: frozenset[str] = frozenset({
+    "深度", "解析", "解读", "实战", "原理", "入门", "指南", "报告", "论文",
+    "开源", "发布", "突破", "如何", "为何", "全面", "彻底", "一文", "从零",
+    "系列", "核心", "技术", "实现", "方案", "框架", "系统", "模型", "人工",
+    "智能", "应用", "前沿", "综述", "研究", "实验", "评测", "实测", "分析",
+    "教程", "详解", "机制", "方法", "问题", "挑战", "未来", "趋势", "时代",
+    "为什么", "是什么", "怎么", "带来", "提升", "优化", "基于", "面向",
+})
+
+_EN_TOKEN_RE = re.compile(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*")
+_ZH_SEGMENT_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+
+
+def _extract_title_features(title: Optional[str]) -> Tuple[set[str], set[str]]:
+    """提取标题中的英文技术词与中文核心 bigram，用于轻量语义打分。"""
+    text_val = (title or "").strip().lower()
+    if not text_val:
+        return set(), set()
+
+    en_tokens: set[str] = set()
+    for tok in _EN_TOKEN_RE.findall(text_val):
+        if len(tok) < 2 or tok in _TITLE_EN_STOPWORDS:
+            continue
+        en_tokens.add(tok)
+        if "-" in tok:
+            for part in tok.split("-"):
+                if len(part) >= 2 and part not in _TITLE_EN_STOPWORDS:
+                    en_tokens.add(part)
+
+    zh_bigrams: set[str] = set()
+    for seg in _ZH_SEGMENT_RE.findall(text_val):
+        for idx in range(len(seg) - 1):
+            bg = seg[idx : idx + 2]
+            if bg not in _TITLE_ZH_STOP_BIGRAMS:
+                zh_bigrams.add(bg)
+
+    return en_tokens, zh_bigrams
+
+
+def _parse_curated_related_ids(raw: Any, exclude_id: int) -> List[int]:
+    """安全解析 topic.related_ids_json 中的显式关联 ID 列表（去重保序）。"""
     import json
 
-    raw = getattr(topic, "related_ids_json", None)
     if not raw:
         return []
-
     parsed: Any = raw
     if isinstance(raw, str):
         try:
             parsed = json.loads(raw)
         except Exception:
             return []
-
     if isinstance(parsed, dict):
         parsed = parsed.get("related_ids") or parsed.get("ids") or []
     if not isinstance(parsed, list):
@@ -914,40 +975,225 @@ async def resolve_related_hotspots(db: AsyncSession, topic: HotTopic) -> List[Di
             tid = int(candidate)
         except (TypeError, ValueError):
             continue
-        if tid <= 0 or tid == topic.id or tid in seen:
+        if tid <= 0 or tid == exclude_id or tid in seen:
             continue
         seen.add(tid)
         ordered_ids.append(tid)
         if len(ordered_ids) >= 8:
             break
+    return ordered_ids
 
-    if not ordered_ids:
-        return []
 
-    rows = (
+async def resolve_related_hotspots(
+    db: AsyncSession,
+    topic: HotTopic,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """多维语义精准关联推荐（纯标量轻量查询 < 15ms，绝不按粗粒度 primary_category 乱推）。
+
+    打分维度（按权重从高到低）：
+    1. hot_topic_tags 共同技术标签重合数（权重最高，过滤泛化停用标签）
+    2. 同 series_key 邻近讲次（±1/±2 讲优先）
+    3. 标题核心技术词（英文术语 + 中文核心 bigram）语义重合
+    4. 同 topic_tag 精细主题匹配
+    5. primary_category / review_score / heat_score 仅作弱平局消歧（单独存在无法越过语义门槛）
+    """
+    max_items = max(1, min(int(limit or 5), 8))
+    cur_id = int(topic.id)
+    curated_ids = _parse_curated_related_ids(getattr(topic, "related_ids_json", None), exclude_id=cur_id)
+    cur_series_key = (getattr(topic, "series_key", None) or "").strip() or None
+    cur_lesson_order = getattr(topic, "lesson_order", None)
+    cur_topic_tag = (getattr(topic, "topic_tag", None) or "").strip() or None
+    cur_category = (getattr(topic, "primary_category", None) or "").strip() or None
+    cur_en_tokens, cur_zh_bigrams = _extract_title_features(getattr(topic, "title", None))
+
+    # 1. 轻量标量查询当前热点的 hot_topic_tags（避免触发 async lazy-load）
+    cur_tag_rows = (
         await db.execute(
-            select(
-                HotTopic.id,
-                HotTopic.title,
-                HotTopic.slug,
-                HotTopic.primary_category,
-                HotTopic.topic_tag,
-            )
-            .where(HotTopic.status == "published")
-            .where(HotTopic.id.in_(ordered_ids))
+            select(Tag.id, Tag.name)
+            .select_from(HotTopicTag)
+            .join(Tag, Tag.id == HotTopicTag.tag_id)
+            .where(HotTopicTag.topic_id == cur_id)
         )
     ).all()
-    by_id = {
-        int(r.id): {
-            "id": int(r.id),
-            "title": r.title,
-            "slug": r.slug,
-            "primary_category": r.primary_category,
-            "topic_tag": r.topic_tag,
-        }
-        for r in rows
+    tag_weights: Dict[int, float] = {}
+    for tag_id, tag_name in cur_tag_rows:
+        norm_name = (tag_name or "").strip().lower()
+        if not norm_name:
+            continue
+        tag_weights[int(tag_id)] = 1.5 if norm_name in _GENERIC_HOTSPOT_TAGS else 16.0
+
+    # 2. 按共同标签聚合候选 topic_id 及标签得分（仅扫索引表 hot_topic_tags）
+    shared_tag_scores: Dict[int, float] = {}
+    shared_specific_tag_counts: Dict[int, int] = {}
+    if tag_weights:
+        overlap_rows = (
+            await db.execute(
+                select(HotTopicTag.topic_id, HotTopicTag.tag_id)
+                .where(HotTopicTag.tag_id.in_(list(tag_weights.keys())))
+                .where(HotTopicTag.topic_id != cur_id)
+            )
+        ).all()
+        for cand_tid, matched_tag_id in overlap_rows:
+            cid = int(cand_tid)
+            w = tag_weights.get(int(matched_tag_id), 0.0)
+            shared_tag_scores[cid] = shared_tag_scores.get(cid, 0.0) + w
+            if w >= 10.0:
+                shared_specific_tag_counts[cid] = shared_specific_tag_counts.get(cid, 0) + 1
+
+    top_tag_cand_ids = [
+        cid
+        for cid, _ in sorted(shared_tag_scores.items(), key=lambda kv: (-kv[1], -kv[0]))[:80]
+    ]
+
+    # 3. 构造纯标量候选集（仅投影轻量字段，绝不读 analysis_md / summary / key_points_json）
+    scalar_cols = (
+        HotTopic.id,
+        HotTopic.title,
+        HotTopic.slug,
+        HotTopic.primary_category,
+        HotTopic.topic_tag,
+        HotTopic.series_key,
+        HotTopic.lesson_order,
+        HotTopic.review_score,
+        HotTopic.heat_score,
+    )
+    candidates_by_id: Dict[int, Any] = {}
+
+    focused_ids = list(dict.fromkeys([*curated_ids, *top_tag_cand_ids]))
+    focused_conditions = []
+    if focused_ids:
+        focused_conditions.append(HotTopic.id.in_(focused_ids))
+    if cur_series_key:
+        focused_conditions.append(HotTopic.series_key == cur_series_key)
+    if cur_topic_tag:
+        focused_conditions.append(HotTopic.topic_tag == cur_topic_tag)
+
+    if focused_conditions:
+        focused_rows = (
+            await db.execute(
+                select(*scalar_cols)
+                .where(HotTopic.status == "published")
+                .where(HotTopic.id != cur_id)
+                .where(or_(*focused_conditions))
+                .order_by(HotTopic.review_score.desc(), HotTopic.heat_score.desc(), HotTopic.id.desc())
+                .limit(180)
+            )
+        ).all()
+        for row in focused_rows:
+            candidates_by_id[int(row.id)] = row
+
+    # 补充近期已发布标量池用于跨标签/跨分类的标题关键词语义发现（如快权重记忆 -> 长上下文记忆架构）
+    if cur_en_tokens or cur_zh_bigrams:
+        recent_rows = (
+            await db.execute(
+                select(*scalar_cols)
+                .where(HotTopic.status == "published")
+                .where(HotTopic.id != cur_id)
+                .order_by(HotTopic.created_at.desc(), HotTopic.id.desc())
+                .limit(160)
+            )
+        ).all()
+        for row in recent_rows:
+            cid = int(row.id)
+            if cid not in candidates_by_id:
+                candidates_by_id[cid] = row
+
+    if not candidates_by_id:
+        return []
+
+    def _score_candidate(row: Any) -> Tuple[float, float]:
+        """返回 (semantic_score, total_score)。
+        semantic_score 不含 primary_category/review_score/heat_score 弱平局项，用于硬过滤不相关文章。
+        """
+        cid = int(row.id)
+        sem = 0.0
+
+        # 维度 1：共同标签重合（最高权重）
+        sem += shared_tag_scores.get(cid, 0.0)
+        if shared_specific_tag_counts.get(cid, 0) >= 2:
+            sem += 6.0  # 多专业标签共现额外加成
+
+        # 维度 2：同教学专栏邻近讲次
+        cand_series = (row.series_key or "").strip() or None
+        if cur_series_key and cand_series == cur_series_key:
+            if cur_lesson_order is not None and row.lesson_order is not None:
+                diff = abs(int(row.lesson_order) - int(cur_lesson_order))
+                if diff == 1:
+                    sem += 18.0
+                elif diff == 2:
+                    sem += 12.0
+                elif diff <= 4:
+                    sem += 8.0
+                else:
+                    sem += 5.0
+            else:
+                sem += 8.0
+
+        # 维度 3：精细主题标签 topic_tag 一致
+        cand_topic_tag = (row.topic_tag or "").strip() or None
+        if cur_topic_tag and cand_topic_tag and cur_topic_tag == cand_topic_tag:
+            sem += 5.0
+
+        # 维度 4：标题核心技术词与中文 bigram 语义匹配
+        cand_en, cand_zh = _extract_title_features(row.title)
+        if cur_en_tokens and cand_en:
+            en_overlap = len(cur_en_tokens & cand_en)
+            if en_overlap > 0:
+                sem += min(24.0, en_overlap * 8.0)
+        if cur_zh_bigrams and cand_zh:
+            zh_inter = len(cur_zh_bigrams & cand_zh)
+            if zh_inter > 0:
+                zh_union = len(cur_zh_bigrams | cand_zh)
+                jaccard = zh_inter / max(1, zh_union)
+                sem += min(17.5, zh_inter * 3.5) + jaccard * 10.0
+
+        # 维度 5：弱平局消歧（绝不能单独跨过语义门槛 4.0）
+        tie = 0.0
+        if cur_category and row.primary_category and cur_category == row.primary_category:
+            tie += 1.5
+        if row.review_score is not None:
+            tie += min(max(float(row.review_score), 0.0), 100.0) * 0.015
+        if row.heat_score is not None:
+            tie += min(max(float(row.heat_score), 0.0), 100.0) * 0.005
+
+        return sem, sem + tie
+
+    scored: Dict[int, Tuple[float, float]] = {
+        cid: _score_candidate(row) for cid, row in candidates_by_id.items()
     }
-    return [by_id[tid] for tid in ordered_ids if tid in by_id]
+
+    def _serialize(row: Any) -> Dict[str, Any]:
+        return {
+            "id": int(row.id),
+            "title": row.title,
+            "slug": row.slug,
+            "primary_category": row.primary_category,
+            "topic_tag": row.topic_tag,
+        }
+
+    # 4. 若存在显式 curated related_ids_json，先做语义有效性校验（剔除旧粗粒度分类乱连的无相关文章）
+    SEMANTIC_MIN_SCORE = 4.0
+    if curated_ids:
+        valid_curated = [
+            cid
+            for cid in curated_ids
+            if cid in candidates_by_id and scored[cid][0] >= SEMANTIC_MIN_SCORE
+        ]
+        if valid_curated:
+            valid_curated.sort(
+                key=lambda cid: (-scored[cid][1], curated_ids.index(cid))
+            )
+            return [_serialize(candidates_by_id[cid]) for cid in valid_curated[:max_items]]
+
+    # 5. 全量多维语义重排：仅保留真正具备语义相关度（semantic_score >= 4.0）的候选
+    ranked_ids = [
+        cid
+        for cid, (sem, _tot) in scored.items()
+        if sem >= SEMANTIC_MIN_SCORE
+    ]
+    ranked_ids.sort(key=lambda cid: (-scored[cid][1], -cid))
+    return [_serialize(candidates_by_id[cid]) for cid in ranked_ids[:max_items]]
 
 
 async def get_hot_topic_body(db: AsyncSession, topic_id: int) -> Optional[HotTopicBody]:
