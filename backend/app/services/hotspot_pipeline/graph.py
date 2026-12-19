@@ -35,7 +35,8 @@ from sqlalchemy import delete, select
 
 from ...core.config import settings
 from ...core.database import async_session_maker
-from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
+from ...models.article import Tag
+from ...models.hot_topic import HotTopic, HotTopicBody, HotTopicSource, HotTopicTag
 from .prompts import (
     BULK_REVIEWER_SYSTEM_PROMPT,
     GROK_DEFAULT_MAX_TOKENS,
@@ -72,11 +73,10 @@ MAX_RESEARCH_TOOL_CALLS = 24
 # 数据支撑（近 60 篇）：中位数 6260、均值 6349，27 篇 <6000、最短 2592——
 # 固定 6000 让"选题本来就支撑不了 6000 字"的稿子反复回修直到超轮落 failed。
 # 现在：规划层按选题丰度自己定目标（5000-8000），程序只守 4500 底线。
-MIN_BODY_CHARS = 4500      # 硬底：低于此线一律打回（千禧要求的最低长度）
-DEFAULT_TARGET_CHARS = 6000  # 规划层没给目标时的兜底锚点
-# 二十二期：标题长度上限（千禧拍板"标题别搞太长"——41-47 字双段式标题
-# 在详情页视觉压迫过强；程序挡 32+，28-32 灰色区交审稿）
-MAX_TITLE_CHARS = 32
+MIN_BODY_CHARS = 2400      # 分层硬底（深度论文/专栏 2400，工具/动态 1800）
+DEFAULT_TARGET_CHARS = 4000  # 规划层没给目标时的兜底锚点
+MAX_BODY_CHARS_SOFT = 7500   # 超过此字数在审稿侧扣分减脂，终结万字车轱辘话
+MAX_TITLE_CHARS = 28         # 标题长度硬上限（≤28 字，禁反问句与双冒号）
 MAX_RETRY = 1
 # 二十期质量门槛：审稿 pass 但分数低于此线强制 revise（每天 3 篇自动发布，
 # 千禧要求"确保写作质量"——发布线交给程序判定）
@@ -369,11 +369,8 @@ def _chinese_chars(text: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _queue_titles(days: int = 5) -> list[str]:
-    """队列里近 N 天的稿件标题（pending + failed）——查重第二数据源（二十一期）。
-
-    按修改时间过滤近 N 天（避免历史失败存稿无限堆积吃光规划层 Prompt 预算）。
-    """
+def _queue_titles(days: int = 30, limit: int = 300) -> list[str]:
+    """队列里近 N 天的稿件标题（pending + failed）——查重第二数据源。"""
     titles: list[str] = []
     cutoff_ts = (_now_bj() - dt.timedelta(days=days)).timestamp()
     for sub in ("pending", "failed"):
@@ -381,7 +378,7 @@ def _queue_titles(days: int = 5) -> list[str]:
         if not base.exists():
             continue
         files = sorted(base.rglob("*.md"), key=lambda f: f.stat().st_mtime if f.exists() else 0, reverse=True)
-        for md in files[:40]:
+        for md in files[:limit]:
             try:
                 if md.stat().st_mtime < cutoff_ts:
                     continue
@@ -391,16 +388,11 @@ def _queue_titles(days: int = 5) -> list[str]:
                     titles.append(m.group(1).strip())
             except OSError:
                 continue
-    return titles
+    return titles[:limit]
 
 
-async def used_arxiv_ids_for_dedupe(days: int = 5) -> set[str]:
-    """近 N 天已发布的**锚点论文 arXiv ID** 集合——撞题的硬判据。
-
-    措辞可以千变万化，锚点论文是同一个就是同一篇文章。从 sources 表的
-    arxiv.org/abs/<id> URL 里抽 ID（harness 的 _plan_sources 就是这么写的）。
-    队列存稿也扫一遍（frontmatter 的 sources 段）。
-    """
+async def used_arxiv_ids_for_dedupe(days: int = 30) -> set[str]:
+    """近 N 天（默认 30 天）已发布的**锚点论文 arXiv ID** 集合——撞题的硬判据。"""
     since = (_now_bj() - dt.timedelta(days=days)).replace(tzinfo=None)
     ids: set[str] = set()
     async with async_session_maker() as db:
@@ -415,12 +407,11 @@ async def used_arxiv_ids_for_dedupe(days: int = 5) -> set[str]:
         m = re.search(r"arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5})", str(u or ""))
         if m:
             ids.add(m.group(1))
-    # 队列存稿：frontmatter sources 段的 arxiv URL
     for sub in ("pending", "failed"):
         base = QUEUE_ROOT / sub
         if not base.exists():
             continue
-        for md in sorted(base.rglob("*.md"))[:40]:
+        for md in sorted(base.rglob("*.md"))[:300]:
             try:
                 head = md.read_text(encoding="utf-8")[:2000]
             except OSError:
@@ -430,18 +421,8 @@ async def used_arxiv_ids_for_dedupe(days: int = 5) -> set[str]:
     return ids
 
 
-async def recent_titles_for_dedupe(days: int = 5, limit: int = 40) -> str:
-    """查重清单：**近 N 天写的**（按 created_at）+ 队列存稿——选题/规划层共用。
-
-    二十三期两次踩坑，最终定在 created_at：
-    1. 原来按 id 取最近 10 篇——但 id 大的未必是最近写的，且清单太短；
-    2. 改按 topic_date 落窗后更糟：topic_date 是**排期日期**（十八期做了
-       3-10 月均摊，有大量未来值），按它过滤取到的全是"排期在 10 月底"
-       的旧文，真正这两天刚写的反而漏掉——撞题依旧。
-    created_at 是文章真实生成时间，才对应"最近写过什么"这个语义。
-    另外带上摘要：只给标题时 LLM 看到"负载自适应的 KV 分层驻留"未必意识到
-    与"长上下文推理的 KV 层级"是同一件事，给摘要它才判得动。
-    """
+async def recent_titles_for_dedupe(days: int = 30, limit: int = 300) -> str:
+    """查重清单：近 30 天（默认 limit=300）已发布文章 + 队列存稿——选题/规划层共用。"""
     since = (_now_bj() - dt.timedelta(days=days)).replace(tzinfo=None)
     async with async_session_maker() as db:
         rows = (
@@ -457,7 +438,7 @@ async def recent_titles_for_dedupe(days: int = 5, limit: int = 40) -> str:
         s = re.sub(r"\s+", " ", str(summary or "")).strip()[:80]
         d = ctime.strftime("%m-%d") if hasattr(ctime, "strftime") else str(ctime)[:10]
         lines.append(f"- [{d}] {title}" + (f"\n  摘要: {s}" if s else ""))
-    queued = _queue_titles(days=days)
+    queued = _queue_titles(days=days, limit=limit)
     for t in queued:
         lines.append(f"- [队列存稿] {t}")
     if queued:
@@ -753,78 +734,73 @@ async def write(state: PipelineState) -> dict:
 
 
 async def check_mermaid(state: PipelineState) -> dict:
-    from .writer import postprocess_draft
+    from .writer import (
+        count_real_code_blocks,
+        detect_reference_issues,
+        detect_slop_issues,
+        detect_title_issues,
+        detect_truncation_issues,
+        postprocess_draft,
+        resolve_length_budget,
+    )
 
     draft = postprocess_draft(state["draft_md"])
     fm, body = _parse_frontmatter(draft)
     errors: list[str] = []
 
     plan = state.get("plan") or {}
-    is_legacy_rework_file = bool(state.get("rework_file")) and not RUN_CTX.get("target_hotspot_id")
-    is_v2 = (
-        not is_legacy_rework_file
-        and (
-            RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
-            or bool(plan.get("_bulk"))
-            or bool(plan.get("_curriculum"))
-            or bool(plan.get("blueprint"))
-        )
-    )
-    min_chars = 4800 if is_v2 else MIN_BODY_CHARS
-    min_imgs = 2 if is_v2 else 1
-    min_img_plus_table = 4 if is_v2 else 3
+    bulk_topic = RUN_CTX.get("bulk_topic") or {}
+    min_chars, target_low, target_high = resolve_length_budget(plan, bulk_topic)
 
-    # 闸 1：mermaid 白名单结构校验
-    errors += validate_mermaid_blocks(draft)
-
-    # 闸 2：表格与 mermaid 数量
     import re as _re
-    # 只数"表头行 + 分隔行"组成的真表格
+
     table_count = len(_re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft))
     mermaid_count = len(_re.findall(r"```mermaid", draft))
-    if table_count < 2:
-        errors.append(f"Markdown 表格只有 {table_count} 个，需至少 2 个（对比/参数/清单类内容用表格呈现）")
-    if mermaid_count < 2:
-        errors.append(f"mermaid 图只有 {mermaid_count} 个，需至少 2 个（机制/流程/架构用图表达）")
+    img_count = len(_re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
+    code_count = count_real_code_blocks(draft)
 
-    # 闸 3：正文字数程序化硬闸（v2 深度稿硬底 4800，兼容旧档 4500）
+    # 闸 1：若存在 mermaid，必须通过白名单语法校验；且全篇至少 1 张真实架构/流程图（原图或 mermaid）
+    if mermaid_count > 0:
+        errors += validate_mermaid_blocks(draft)
+    if (mermaid_count + img_count) < 1:
+        errors.append("缺少真实架构/流程图：需至少 1 张论文原图、真实数据图或白名单 mermaid 流程图")
+
+    # 闸 2：至少 1 个有真实数据支撑的 Markdown 对比表
+    if table_count < 1:
+        errors.append("Markdown 表格只有 0 个，需至少 1 个有数据/参数支撑的对比表")
+
+    # 闸 3：工程/论文深度文必须包含至少 1 段真实代码/伪代码/配置块（不能全是 mermaid）
+    if code_count < 1:
+        errors.append(
+            "缺少真实代码/伪代码/配置块（需至少 1 段 ```python / ```typescript / ```rust / ```bash / ```yaml 等非 mermaid 代码块）"
+        )
+
+    # 闸 4：分层字数底线（深度论文/专栏 >=2400，工具/动态 >=1800），杜绝注水
     chars = _chinese_chars(body)
-    want = int(plan.get("target_chars") or DEFAULT_TARGET_CHARS)
-    want = max(min_chars, min(want, 9000))
     if chars < min_chars:
         errors.append(
-            f"正文中文字数 {chars} < 硬底 {min_chars}（不含 frontmatter/表格/代码块），"
-            f"需扩写约 {min_chars - chars} 字——在保持结构的前提下加深具体实例推演与横向对比"
+            f"正文中文字数 {chars} < 体裁底线 {min_chars}，请补充一手实验证据或核心机制拆解（禁止注水凑字）"
         )
-    elif chars < want * 0.9:
-        _log(f"字数 {chars} 未达动态目标 {want}（高于硬底 {min_chars}，交审稿判）")
+    elif chars > MAX_BODY_CHARS_SOFT:
+        _log(f"字数 {chars} 超过软上限 {MAX_BODY_CHARS_SOFT}，将交审稿节点扣分减脂")
 
-    # 闸 4：标题长度（上限 32 字）
+    # 闸 5：标题卫生门禁（<= 28 字，禁反问句标题党，禁双冒号）
     title = str(fm.get("title") or "").strip()
-    if not title:
-        errors.append("frontmatter 缺 title（标题是发布必需字段，不能为空）")
-    elif len(title) > MAX_TITLE_CHARS:
-        errors.append(
-            f"标题 {len(title)} 字 > 上限 {MAX_TITLE_CHARS}——删掉'主标题：副标题补充'式冗余，"
-            f"一句话说清技术主题（≤28 字），细节移到 summary/开篇"
-        )
+    errors += detect_title_issues(title, max_chars=MAX_TITLE_CHARS)
 
-    # 闸 5（v2 口径）：图片 >= 2 张，且图片 + 表格 >= 4（旧档保持 >=1 与 >=3 兼容）
-    img_count = len(_re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
-    if img_count < min_imgs:
-        if img_count == 0:
-            errors.append(f"正文没有配图：图片至少 {min_imgs} 张（论文原图 / 自绘 SVG 信息图任一均可）")
-        else:
-            errors.append(f"正文配图只有 {img_count} 张，需至少 {min_imgs} 张（论文原图 + 自绘架构/实例推演 SVG）")
-    if img_count + table_count < min_img_plus_table:
-        errors.append(
-            f"图片 {img_count} 张 + 表格 {table_count} 张 = {img_count + table_count}，"
-            f"需合计至少 {min_img_plus_table} 个（图和表都算数）"
-        )
+    # 闸 6：反 Slop 词频硬熔断 + 传统套话 + 虚构算术拦截
+    errors += detect_slop_issues(body)
+
+    # 闸 7：防截断门禁（未闭合代码块/公式块/半截句子/半截链接）
+    errors += detect_truncation_issues(body)
+
+    # 闸 8：参考资料真伪门禁（严禁「来源待补」与无效链接）
+    errors += detect_reference_issues(draft)
+
     status = "通过" if not errors else f"失败 {len(errors)} 处"
     _log(
-        f"结构校验（mermaid {mermaid_count}/表格 {table_count}/图片 {img_count}>={min_imgs}"
-        f"/字数 {chars}>={min_chars}/标题 {len(title)}）: {status}"
+        f"结构与反Slop校验（图/mermaid {img_count}+{mermaid_count}>=1 / 表格 {table_count}>=1 / 代码块 {code_count}>=1"
+        f" / 字数 {chars}>={min_chars} / 标题 {len(title)}<={MAX_TITLE_CHARS}）: {status}"
     )
     update: dict = {
         "draft_md": draft,
@@ -853,6 +829,8 @@ def _route_after_mermaid(state: PipelineState) -> Literal["write", "review", "re
 
 
 async def review(state: PipelineState) -> dict:
+    from .writer import build_evidence_pack
+
     # 审稿调用统一走全局信号量守卫，防止与写作并发突破 <= 8 上限
     plan = state.get("plan") or {}
     is_bulk = (
@@ -863,7 +841,10 @@ async def review(state: PipelineState) -> dict:
     )
     reviewer_prompt = BULK_REVIEWER_SYSTEM_PROMPT if is_bulk else REVIEWER_SYSTEM_PROMPT
 
-    # 传递动态蓝图与教学路线上下文给审稿 Agent，避免误套八股结构并严格把关纯小白教学可读性
+    _, body_for_len = _parse_frontmatter(state.get("draft_md") or "")
+    body_chars = _chinese_chars(body_for_len)
+
+    # 传递动态蓝图、教学路线与【一手事实证据包】给审稿 Agent，终结盲审！
     ctx_parts: list[str] = []
     bp = str(plan.get("blueprint") or "").strip()
     sk = str(plan.get("series_key") or (RUN_CTX.get("bulk_topic") or {}).get("series_key") or "").strip()
@@ -874,11 +855,30 @@ async def review(state: PipelineState) -> dict:
         ctx_parts.append(f"series_key={sk}")
     if diff:
         ctx_parts.append(f"difficulty_level={diff}")
-    review_payload = (
-        f"[审稿上下文: {', '.join(ctx_parts)}]\n\n{state['draft_md']}"
-        if ctx_parts
-        else state["draft_md"]
-    )
+    ctx_parts.append(f"body_cn_chars={body_chars}")
+
+    evidence_pack = str(plan.get("_evidence_pack") or "").strip()
+    if not evidence_pack:
+        evidence_pack = build_evidence_pack(
+            plan,
+            str(plan.get("_paper_material") or ""),
+            state.get("sources") or plan.get("_research_sources") or [],
+            max_chars=4500,
+        )
+
+    payload_blocks: list[str] = [f"[审稿上下文: {', '.join(ctx_parts)}]"]
+    if body_chars > MAX_BODY_CHARS_SOFT:
+        payload_blocks.append(
+            f"【超长减脂提醒】当前正文中文字数为 {body_chars}（超过 {MAX_BODY_CHARS_SOFT} 字上限），"
+            "请严查重复铺垫、车轱辘话与注水段落，并扣分要求删冗减脂！"
+        )
+    if evidence_pack:
+        payload_blocks.append(
+            "【一手事实证据包（请逐条对照核验成稿中的实验数字、公式、表格与代码出处，发现编造立即扣分判 revise）】\n"
+            + evidence_pack[:4800]
+        )
+    payload_blocks.append("【待审成稿】\n" + state["draft_md"])
+    review_payload = "\n\n".join(payload_blocks)
 
     content: str = ""
     last_exc: Exception | None = None
@@ -970,7 +970,17 @@ async def review(state: PipelineState) -> dict:
                     **({"section_index": item["section_index"]} if item.get("section_index") is not None else {}),
                 })
 
-    # 程序质量硬门槛：v2 bulk/curriculum/polish 严格 >= 85 分（取消 76 分带病发布）
+    # 超长减脂硬扣分：超过 7500 汉字强制扣分并要求删冗减脂，终结万字水文
+    if body_chars > MAX_BODY_CHARS_SOFT:
+        score = min(score, 82)
+        if verdict == "pass":
+            verdict = "revise"
+        notes.insert(
+            0,
+            f"【超长减脂】正文 {body_chars} 字超过 {MAX_BODY_CHARS_SOFT} 字上限，存在冗余注水，请删减重复铺垫至 3600-4800 字区间",
+        )
+
+    # 程序质量硬门槛：v2/v3 bulk/curriculum/polish 严格 >= 85 分（取消 76 分带病发布）
     _min_score = _profile()["min_score"]
     if verdict == "pass" and score < _min_score:
         verdict = "revise"
@@ -1168,12 +1178,83 @@ def _collect_related_ids(plan: dict, bulk_topic: dict, draft_md: str, exclude_id
     return out[:8]
 
 
+async def _sync_hot_topic_tags(db: Any, topic_id: int, tag_names: list[str], *, replace: bool = False) -> list[str]:
+    """自动创建/复用 Tag 并幂等写入 hot_topic_tags 关联表（根治 bulk 文章 0 标签缺陷）。"""
+    cleaned_names: list[str] = []
+    seen_low: set[str] = set()
+    for raw in tag_names or []:
+        nm = re.sub(r"\s+", " ", str(raw or "")).strip()[:50]
+        if not nm or nm.lower() in seen_low:
+            continue
+        seen_low.add(nm.lower())
+        cleaned_names.append(nm)
+    if not cleaned_names:
+        return []
+
+    if replace:
+        await db.execute(delete(HotTopicTag).where(HotTopicTag.topic_id == topic_id))
+
+    existing_tag_ids = set(
+        (await db.execute(select(HotTopicTag.tag_id).where(HotTopicTag.topic_id == topic_id))).scalars().all()
+    )
+    linked: list[str] = []
+    for nm in cleaned_names[:5]:
+        tag = (await db.execute(select(Tag).where(Tag.name == nm))).scalar_one_or_none()
+        if tag is None:
+            # 构造唯一 slug（避免非 ASCII 标签 slug 为空或撞唯一约束）
+            raw_slug = re.sub(r"[^a-z0-9]+", "-", nm.lower()).strip("-")[:40]
+            if not raw_slug:
+                import hashlib
+
+                raw_slug = "tag-" + hashlib.md5(nm.encode("utf-8")).hexdigest()[:10]
+            slug_cand = raw_slug
+            slug_exists = (await db.execute(select(Tag.id).where(Tag.slug == slug_cand))).scalar_one_or_none()
+            if slug_exists is not None:
+                import hashlib
+
+                slug_cand = f"{raw_slug[:36]}-{hashlib.md5(nm.encode('utf-8')).hexdigest()[:6]}"
+            tag = Tag(name=nm, slug=slug_cand)
+            db.add(tag)
+            await db.flush()
+        if tag.id not in existing_tag_ids:
+            db.add(HotTopicTag(topic_id=topic_id, tag_id=tag.id))
+            existing_tag_ids.add(tag.id)
+        linked.append(nm)
+    return linked
+
+
 async def publish(state: PipelineState) -> dict:
+    from .writer import (
+        extract_key_points,
+        extract_topic_tags,
+        is_valid_reference_url,
+        normalize_primary_category,
+        sanitize_reference_url,
+    )
+
     fm, body = _parse_frontmatter(state["draft_md"])
     plan = state.get("plan") or {}
     bulk_topic = RUN_CTX.get("bulk_topic") or {}
     target_id_raw = RUN_CTX.get("target_hotspot_id")
     target_id = int(target_id_raw) if target_id_raw else None
+
+    title_final = str(fm.get("title") or state.get("topic") or "").strip()[:220]
+    summary_final = str(fm.get("summary") or "").strip()[:2000]
+    topic_tag_final = str(state.get("topic_tag") or plan.get("topic_tag") or "").strip()[:30] or None
+    # 强制将 primary_category 归一化到 5 大标准值（AI模型/AI基础设施/AI应用/AI安全/AI产品）
+    norm_category = normalize_primary_category(
+        state.get("primary_category") or fm.get("primary_category") or plan.get("primary_category"),
+        context_text=f"{title_final} {summary_final} {topic_tag_final or ''} {bulk_topic.get('topic_genre') or ''}",
+    )
+    key_points_list = extract_key_points(plan, body, summary_final)
+    tag_names = extract_topic_tags(
+        fm,
+        plan,
+        bulk_topic,
+        title_final,
+        summary_final,
+        topic_tag_final or "",
+    )
 
     series_key = str(plan.get("series_key") or bulk_topic.get("series_key") or fm.get("series_key") or "").strip() or None
     series_title = str(plan.get("series_title") or bulk_topic.get("series_title") or fm.get("series_title") or "").strip() or None
@@ -1209,19 +1290,19 @@ async def publish(state: PipelineState) -> dict:
                 topic = (await db.execute(select(HotTopic).where(HotTopic.id == target_id))).scalar_one_or_none()
                 if topic is None:
                     raise ValueError(f"原地更新目标热点不存在: hot_topic#{target_id}")
-                new_title = str(fm.get("title") or "").strip()
-                if new_title:
-                    topic.title = new_title[:220]
-                new_summary = str(fm.get("summary") or "").strip()
-                if new_summary:
-                    topic.summary = new_summary[:2000]
+                if title_final:
+                    topic.title = title_final
+                if summary_final:
+                    topic.summary = summary_final
                 topic.analysis_md = state["draft_md"]
                 topic.heat_score = max(float(topic.heat_score or 0.0), computed_heat)
-                new_cat = state.get("primary_category") or fm.get("primary_category")
-                if new_cat:
-                    topic.primary_category = str(new_cat)[:50]
-                if state.get("topic_tag"):
-                    topic.topic_tag = str(state["topic_tag"])[:30]
+                topic.primary_category = norm_category[:50]
+                if topic_tag_final:
+                    topic.topic_tag = topic_tag_final
+                existing_kp = dict(topic.key_points_json or {}) if isinstance(topic.key_points_json, dict) else {}
+                if key_points_list:
+                    existing_kp["points"] = key_points_list
+                topic.key_points_json = existing_kp
                 if series_key:
                     topic.series_key = series_key[:64]
                 if series_title:
@@ -1236,6 +1317,8 @@ async def publish(state: PipelineState) -> dict:
                     topic.review_score = review_score_val
                 topic.updated_at = dt.datetime.now()
 
+                await _sync_hot_topic_tags(db, topic.id, tag_names, replace=True)
+
                 # 同步刷新垂直正文表（清掉旧 hash 确保 materialize_hotspot 重渲染 HTML/TOC）
                 body_row = (
                     await db.execute(select(HotTopicBody).where(HotTopicBody.topic_id == topic.id))
@@ -1244,9 +1327,6 @@ async def publish(state: PipelineState) -> dict:
                     body_row.analysis_md = state["draft_md"]
                     body_row.content_hash = None
                     body_row.updated_at = dt.datetime.now()
-
-                # 有有效新来源时替换来源行（严格过滤 curriculum:// 等非公网/站内 URL）
-                from .writer import is_valid_reference_url, sanitize_reference_url
 
                 valid_sources = [
                     {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
@@ -1268,20 +1348,19 @@ async def publish(state: PipelineState) -> dict:
                             )
                         )
                 await db.commit()
-                _log(f"已原地更新 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
+                _log(f"已原地更新 hot_topic id={topic.id}: {topic.title} (score={review_score_val}, tags={tag_names})")
             else:
-                from .writer import is_valid_reference_url, sanitize_reference_url
-
                 topic = HotTopic(
                     topic_date=dt.date.fromisoformat(str(fm.get("topic_date") or _now_bj().date())),
-                    title=str(fm.get("title") or state["topic"])[:220],
+                    title=title_final or str(state["topic"])[:220],
                     slug=str(fm.get("slug") or f"pipeline-{int(_now_bj().timestamp())}")[:220],
-                    summary=str(fm.get("summary") or "")[:2000],
+                    summary=summary_final,
                     analysis_md=state["draft_md"],
+                    key_points_json={"points": key_points_list} if key_points_list else {},
                     heat_score=computed_heat,
                     status="published",
-                    primary_category=state.get("primary_category") or fm.get("primary_category") or "其他",
-                    topic_tag=state.get("topic_tag") or None,
+                    primary_category=norm_category[:50],
+                    topic_tag=topic_tag_final,
                     series_key=series_key[:64] if series_key else None,
                     series_title=series_title[:120] if series_title else None,
                     lesson_order=lesson_order,
@@ -1304,6 +1383,7 @@ async def publish(state: PipelineState) -> dict:
                     topic.slug = f"{topic.slug[:205]}-{int(_now_bj().timestamp()) % 100000}"
                 db.add(topic)
                 await db.flush()
+                await _sync_hot_topic_tags(db, topic.id, tag_names, replace=False)
                 valid_sources = [
                     {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
                     for s in new_sources
@@ -1322,7 +1402,7 @@ async def publish(state: PipelineState) -> dict:
                         )
                     )
                 await db.commit()
-                _log(f"已发布 hot_topic id={topic.id}: {topic.title} (score={review_score_val})")
+                _log(f"已发布 hot_topic id={topic.id}: {topic.title} (score={review_score_val}, cat={norm_category}, tags={tag_names})")
 
             # 发布/更新即预渲染与静态物化（含同专栏全部前后章节 series_info 同步刷新 + 全局快照）
             sibling_ids: list[int] = []

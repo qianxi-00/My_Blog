@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """按当天配额把 hotspot_topic_bank 的选题建成 hotspot_gen_jobs，并预分配 24h 发布时间槽。
 
-v2 排期策略（日产 50 篇 · 00:30–23:30 CST）：
-1. 教学路径优先有序排期：最多取 `--curriculum-quota`（默认 12）讲 `source='curriculum'` 待写讲次，
+v3 精品档排期策略（默认日产 12 篇，教学 4 讲 + 前沿 8 篇 · 00:30–23:30 CST，CLI 参数可覆盖）：
+1. 教学路径优先有序排期：最多取 `--curriculum-quota`（默认 4）讲 `source='curriculum'` 待写讲次，
    跨 5 条专栏轮流挑选，且同一专栏严格按 `lesson_order ASC` 分配递增时间槽（绝不倒序发布）。
 2. 一期完结自动回补：`frontier_need = max(0, need - len(picked_curriculum))`，
-   教学课全部写完后自动补满 50 篇前沿硬核拆解不断档。
+   教学课全部写完后自动补满当日配额不断档。
 3. 七大硬核技术分区均衡交错：按 `FRONTIER_GENRE_MIX` 均衡挑选前沿题，并与教学课按比例均匀穿插进
    `00:30–23:30` 时间槽。
 
 用法：
-  python3 enqueue_jobs.py --quota 50 --curriculum-quota 12 --start 00:30 --end 23:30 [--date YYYY-MM-DD] [--db ...]
+  python3 enqueue_jobs.py --quota 12 --curriculum-quota 4 --start 00:30 --end 23:30 [--date YYYY-MM-DD] [--db ...]
 """
 from __future__ import annotations
 
@@ -21,6 +21,12 @@ import sqlite3
 import sys
 from collections import defaultdict
 from typing import Any
+
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 DB = os.environ.get("BLOG_DB_PATH", "/data/blog/data/blog.db")
 
@@ -296,8 +302,8 @@ def interleave_schedule(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quota", type=int, default=50)
-    ap.add_argument("--curriculum-quota", type=int, default=12)
+    ap.add_argument("--quota", type=int, default=12)
+    ap.add_argument("--curriculum-quota", type=int, default=4)
     ap.add_argument("--start", default="00:30")
     ap.add_argument("--end", default="23:30")
     ap.add_argument("--date", default="")

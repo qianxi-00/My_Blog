@@ -90,7 +90,10 @@ def _get_anysearch_base() -> str:
 
 
 def _get_deepseek_key() -> str:
-    return str(_read_setting("DEEPSEEK_SEARCH_API_KEY", "") or "").strip()
+    key = str(_read_setting("DEEPSEEK_SEARCH_API_KEY", "") or "").strip()
+    if key:
+        return key
+    return str(_read_setting("DEEPSEEK_API_KEY", "") or "").strip()
 
 
 def _get_deepseek_base() -> str:

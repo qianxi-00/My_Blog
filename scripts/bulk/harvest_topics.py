@@ -28,6 +28,12 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 DB = os.environ.get("BLOG_DB_PATH", "/data/blog/data/blog.db")
 LOG = "/data/blog/logs/harvest-topics.log"
 DEFAULT_AIHOT_FEED = "/var/www/blog/dist/data/ai-feed.json"
@@ -119,6 +125,26 @@ ALGO_BREAKTHROUGH_GUARD = [
     "world model", "agentic", "multi-agent", "flashattention", "mamba", "flow matching",
     "pagedattention", "mechanistic interpretability", "sparse attention", "linear attention",
 ]
+
+# 仅命中单个泛词时视作低信噪比灌水预印本（需 >=2 词组合或具备强机制突破词才保留）
+GENERIC_SINGLE_KEYWORDS = frozenset({
+    "architecture", "routing", "inference", "benchmark", "evaluation", "safety",
+    "privacy", "robustness", "hallucination", "alignment", "fine-tuning", "finetuning",
+    "distillation", "synthetic data", "serving", "latency", "throughput", "pruning",
+    "compression", "compiler", "transformer", "audio", "speech", "clip", "sandbox",
+    "trajectory", "rag", "parallelism", "lora", "sft", "multimodal", "robotics", "robotic",
+    "ai framework", "open-source framework",
+})
+
+# 一手开源代码与实证基准加权信号
+CODE_SIGNAL_RE = re.compile(
+    r"github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+|huggingface\.co/[a-z0-9_.-]+|code\s+is\s+available|open[- ]source\s+(?:code|implementation|weights|model)",
+    re.I,
+)
+EMPIRICAL_SIGNAL_RE = re.compile(
+    r"\b(?:ablation|benchmark|outperforms?|state-of-the-art|sota|speedup|throughput|latency\s+reduction|empirical\s+evaluation|experiments?\s+show)\b",
+    re.I,
+)
 
 # AIHOT 纯公关/融资/榜单口水战过滤词
 AIHOT_PR_REJECT = [
@@ -221,6 +247,51 @@ def classify(text: str) -> tuple[str, int]:
         if n > hits:
             best, hits = g, n
     return best, hits
+
+
+def is_low_signal_single_hit(title: str, hits: int) -> bool:
+    """过滤纯单泛词灌水预印本：hits>=2 直接通过；hits==1 时若唯一命中的只是泛词则剔除。"""
+    if hits <= 0:
+        return True
+    if hits >= 2:
+        return False
+    low = (title or "").lower()
+    matched = [k for kws in GENRES.values() for k in kws if k in low]
+    if not matched:
+        return True
+    # 至少命中一个非泛化的高信噪比技术词（如 grpo/vla/pagedattention/flashattention 等）才放行
+    return all(k in GENERIC_SINGLE_KEYWORDS for k in matched)
+
+
+def compute_quality_bonus(
+    title: str,
+    abstract: str = "",
+    *,
+    github_repo: str = "",
+    hf_upvotes: int = 0,
+) -> tuple[float, int]:
+    """对带开源代码、HF 高赞、实证基准/消融结论的高价值选题加权，返回 (score_bonus, depth_bonus)。"""
+    blob = f"{title} {abstract}"
+    score_bonus = 0.0
+    depth_bonus = 0
+    if github_repo or CODE_SIGNAL_RE.search(blob):
+        score_bonus += 12.0
+        depth_bonus += 10
+    if EMPIRICAL_SIGNAL_RE.search(blob):
+        score_bonus += 6.0
+        depth_bonus += 6
+    if hf_upvotes >= 50:
+        score_bonus += 10.0
+        depth_bonus += 8
+    elif hf_upvotes >= 20:
+        score_bonus += 6.0
+        depth_bonus += 5
+    return score_bonus, depth_bonus
+
+
+def resolve_github_token() -> str:
+    """自动读取 GITHUB_TOKEN 或 GH_TOKEN，防止 GitHub Search API 匿名 403 限流。"""
+    return (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
 
 
 def excluded(title: str) -> bool:
@@ -354,11 +425,20 @@ def harvest_hf_daily(
         if not genre:
             genre = "模型架构与基础设计"
 
+        q_score_bonus, q_depth_bonus = compute_quality_bonus(
+            title, summary, github_repo=gh_repo, hf_upvotes=upvotes
+        )
         score = round(
-            min(98.0, 52.0 + min(26.0, upvotes * 0.65) + (14.0 if gh_repo else 0.0) + (6.0 if len(summary) >= 150 else 0.0)),
+            min(
+                99.0,
+                50.0
+                + min(24.0, upvotes * 0.65)
+                + (6.0 if len(summary) >= 150 else 0.0)
+                + q_score_bonus,
+            ),
             2,
         )
-        tech_depth = min(98, int(round(60 + hits * 6 + (12 if gh_repo else 0) + min(12, upvotes * 0.3))))
+        tech_depth = min(99, int(round(58 + hits * 6 + min(10, upvotes * 0.25) + q_depth_bonus)))
 
         if aid in existing:
             if not dry_run:
@@ -523,7 +603,7 @@ def harvest_github_radar(
     """前沿开源框架雷达：采集近期活跃且 README 有实质工程内容的 AI Agent/推理/具身/RL 仓库。"""
     since_date = (dt.date.today() - dt.timedelta(days=45)).isoformat()
     headers = {"Accept": "application/vnd.github+json"}
-    gh_token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    gh_token = resolve_github_token()
     if gh_token:
         headers["Authorization"] = f"Bearer {gh_token}"
 
@@ -644,7 +724,7 @@ def harvest_arxiv_lists(
                 if excluded(title):
                     continue
                 genre, hits = classify(title)
-                if hits == 0:
+                if is_low_signal_single_hit(title, hits):
                     continue
                 candidates[aid] = (title, genre, ym, cat, hits)
                 added += 1
@@ -696,12 +776,13 @@ def harvest_arxiv_lists(
             months_ago = max(0, (dt.date.today().year - md.year) * 12 + dt.date.today().month - md.month)
         except Exception:
             months_ago = 6
-        freshness = max(0.0, 40.0 - months_ago * 6.0)
-        kw = min(30.0, hits * 10.0)
-        has_abs = 10.0 if len(abstract) >= 150 else 0.0
-        cat_w = 12.0 if cat in ("cs.LG", "cs.CL", "cs.AI", "cs.RO") else 8.0
-        score = round(freshness + kw + has_abs + cat_w, 2)
-        tech_depth = min(95, int(round(52 + hits * 8 + (12 if len(abstract) >= 200 else 0))))
+        freshness = max(0.0, 36.0 - months_ago * 6.0)
+        kw = min(28.0, hits * 9.0)
+        has_abs = 8.0 if len(abstract) >= 150 else 0.0
+        cat_w = 10.0 if cat in ("cs.LG", "cs.CL", "cs.AI", "cs.RO") else 6.0
+        q_score_bonus, q_depth_bonus = compute_quality_bonus(title, abstract)
+        score = round(min(98.0, freshness + kw + has_abs + cat_w + q_score_bonus), 2)
+        tech_depth = min(98, int(round(50 + hits * 7 + (10 if len(abstract) >= 200 else 0) + q_depth_bonus)))
         rows.append((
             "arxiv_list", aid, title[:300], abstract, f"https://arxiv.org/abs/{aid}",
             date or f"{ym}-01", cat, genre, score, "pending", now_str, tech_depth,

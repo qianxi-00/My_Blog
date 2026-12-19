@@ -548,8 +548,8 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
     title = str(plan.get("title") or "").strip()
     if not title:
         errs.append("缺 title")
-    elif len(title) > 32:
-        errs.append(f"标题 {len(title)} 字 >32（规划层就要压住，别等写作层）")
+    elif len(title) > 28:
+        errs.append(f"标题 {len(title)} 字 >28（规划层就要压住，别等写作层）")
     if not re_slug_ok(str(plan.get("slug") or "")):
         errs.append(f"slug 非法: {plan.get('slug')!r}（要 kebab-case，禁 auto）")
 
@@ -583,11 +583,11 @@ def validate_plan(plan: dict[str, Any], used_arxiv_ids: set[str] | None = None) 
         elif kind == "paper":
             if not str(fig.get("source_url") or "").startswith("http"):
                 errs.append(f"第 {i + 1} 节 kind=paper 但 source_url 无效（不许编 URL）")
-    if table_n < 2:
-        errs.append(f"全篇 kind=table 的节只有 {table_n} 个，需至少 2 个（对比/参数/口径类内容用 Markdown 表格）")
+    if table_n < 1:
+        errs.append(f"全篇 kind=table 的节只有 {table_n} 个，需至少 1 个（对比/参数/实验数据用 Markdown 表格）")
 
-    if total < 4500:
-        errs.append(f"全篇 target_chars 合计 {total} <4500（低于硬底会打回）")
+    if total < 2400:
+        errs.append(f"全篇 target_chars 合计 {total} <2400（低于硬底会打回）")
 
     # 全篇目标 vs 各节加总：规划层自己声明的 target_chars 要与章节加总一致，
     # 否则字数闸按全篇目标判、写作层按章节目标写，两边对不上（二十四期加）
@@ -648,7 +648,7 @@ def trim_figures(plan: dict[str, Any], max_mermaid: int = 4) -> dict[str, Any]:
 
 
 
-def ensure_table_quota(plan: dict[str, Any], minimum: int = 2) -> dict[str, Any]:
+def ensure_table_quota(plan: dict[str, Any], minimum: int = 1) -> dict[str, Any]:
     """四十四期：规划层常只给 1 个（甚至 0 个）table 节，结构闸却要求 ≥2 个真表格。
 
     章节 agent 没被分配 table 就不会自己加，于是每次都在闸上白重写一轮（实测 表格 0/1 失败）。

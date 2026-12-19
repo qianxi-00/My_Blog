@@ -37,6 +37,19 @@ UA = "qianxi-blog-verify/2.0"
 
 TBL_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
 IMG_RE = re.compile(r"!\[[^\]]*\]\(((?:https?://|/figures/)[^)\s]+)\)")
+MERMAID_RE = re.compile(r"```mermaid\b")
+SLOP_LIMITS: dict[str, int] = {
+    "账本": 2,
+    "闭环": 2,
+    "生态": 3,
+    "不只是": 2,
+    "本质上": 2,
+    "换句话说": 2,
+    "护城河": 1,
+    "赋能": 1,
+    "范式转移": 1,
+    "值得一提的是": 1,
+}
 
 
 def _http_check(
@@ -131,11 +144,24 @@ def verify_rows(
     for tid, title, md in rows:
         md = md or ""
         imgs = IMG_RE.findall(md)
+        mermaids = MERMAID_RE.findall(md)
         tables = len(TBL_RE.findall(md))
-        if len(imgs) < 1:
-            issues.append(f"#{tid} 没有配图：{title[:24]}")
-        if len(imgs) + tables < 3:
-            issues.append(f"#{tid} 图 {len(imgs)} + 表 {tables} = {len(imgs) + tables} < 3：{title[:24]}")
+        if (len(imgs) + len(mermaids)) < 1:
+            issues.append(f"#{tid} 缺少真实架构/流程图（配图 0 且 Mermaid 0）：{title[:24]}")
+        if tables < 1:
+            issues.append(f"#{tid} 缺少真实数据对比表（表格 0）：{title[:24]}")
+        if "来源待补" in md:
+            issues.append(f"#{tid} 参考资料含「来源待补」占位条：{title[:24]}")
+        # 检测未闭合代码块（疑似截断）
+        fence_cnt = sum(1 for ln in md.splitlines() if ln.strip().startswith("```"))
+        if fence_cnt % 2 != 0:
+            issues.append(f"#{tid} 检测到未闭合代码块（``` 数量 {fence_cnt}）：{title[:24]}")
+        # 反 Slop 词频硬检查（剔除代码块与 URL）
+        prose = re.sub(r"(?s)```.*?```", " ", md)
+        prose = re.sub(r"https?://\S+", " ", prose)
+        slop_hits = [f"{w}({prose.count(w)}>{lim})" for w, lim in SLOP_LIMITS.items() if prose.count(w) > lim]
+        if slop_hits:
+            issues.append(f"#{tid} 触发反Slop词频熔断 {', '.join(slop_hits[:3])}：{title[:24]}")
         if imgs:
             article_imgs.append((tid, title, imgs))
             unique_targets.update(imgs)

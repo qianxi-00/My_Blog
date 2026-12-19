@@ -15,7 +15,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .graph import _extract_json, _llm, _log, ainvoke_llm_guarded
+from .graph import _extract_json, _llm, _log, ainvoke_llm_guarded, RUN_CTX
 from .paper_tools import clean_figure_caption, extract_paper_links, fetch_paper
 from .planner import (
     BLUEPRINT_GUIDES,
@@ -26,10 +26,19 @@ from .planner import (
     trim_figures,
 )
 from .prompts import CURRICULUM_PLAN_PROMPT
-from .writer import is_valid_reference_url
+from .writer import (
+    build_evidence_pack,
+    check_title_duplicate,
+    is_authentic_svg_spec,
+    is_valid_reference_url,
+    normalize_primary_category,
+    resolve_length_budget,
+)
 
-BULK_MIN_CHARS = 4800
-BULK_TARGET_CHARS = 5800
+BULK_MIN_CHARS = 2400
+BULK_TARGET_CHARS = 4000
+TOOL_MIN_CHARS = 1800
+TOOL_TARGET_CHARS = 2400
 BULK_MAX_MERMAID = 4
 
 _SVG_KIND_ALIASES = {
@@ -44,33 +53,30 @@ _SVG_KIND_ALIASES = {
     "compare": "diagram_compare",
 }
 
-BULK_PLAN_PROMPT = """你是《千禧 DevLog》v2 深度技术主编。根据给定一手技术资料与指定叙事蓝图，先完成【Gate 0 价值复核】，再产出可直接执行的反八股深度写作计划（JSON）。
+BULK_PLAN_PROMPT = """你是《千禧 DevLog》v3 反水文技术主编。根据给定一手技术资料（含正文、公式与实验表）与指定叙事蓝图，先完成【Gate 0 价值复核】，再产出精炼高密度的写作计划（JSON）。
 
 # Gate 0 选题含金量门禁（仅对前沿选题生效）
-- 若输入材料本质是：纯融资/估值新闻、产品发布公关稿、无机制说明的跑分口水战、或缺乏通用 AI 算法/系统创新的行业套壳水文，请直接输出：
+- 若输入材料本质是：纯融资/估值新闻、产品发布公关稿、无机制说明的跑分口水战、或缺乏通用 AI 算法/系统创新的套壳水文，请直接输出：
   {"worth_writing": false, "skip_reason": "一句话说明为何是空壳选题"}
-- 只有当材料包含可拆解的真实技术机制、架构设计、训练/推理算法、协议或可核验工程账本时，才输出 worth_writing=true 及完整写作计划。
+- 只有当材料包含可拆解的真实技术机制、架构设计、训练/推理算法、协议或可核验实验数据时，才输出 worth_writing=true 及完整写作计划。
 
 # 硬约束（worth_writing=true 时全部遵守）
-1. 标题 ≤ 26 个汉字，单句清晰，不要「主标题：副标题」两段式，不要堆修饰词。
+1. **标题卫生**：≤ 26 个汉字（硬上限 28 字），单句客观技术陈述；严禁反问句标题党（禁止 `?`/`？`），严禁双冒号冗余结构。
 2. slug 用小写 kebab-case（英文，≤44 字符），禁止 auto / placeholder。
-3. **动态蓝图、破除八股**：
-   - sections **6–8 节**，严格贴合给定 `blueprint` 的认知推进节奏自然命名标题，**严禁**套用「导语：这篇在回答什么」「风险与局限：...」「影响与意义：...」这类千篇一律的模板标题。
-   - 各节 `target_chars` 加总必须在 **5200–6800** 汉字（硬底 >= 4800，首节可 450–700 字，其余每节 750–1100 字）。
-4. **具体实例推演契约（Worked Example，必给）**：
-   - 在顶层 `worked_example` 给出一个读者能拿纸笔跟着算的走查样例（`scenario`, `concrete_input`, `step_by_step` 数组, `concrete_output`），包含具体数字、张量维度或状态流。
-5. **多型视觉配图（确保每篇 >= 2 张真实信息图 + >= 2 表 + >= 2 Mermaid）**：
-   - 每节 `figure.kind` 先只填 `"mermaid"`、`"table"` 或 `"none"`（论文原图和自绘 SVG 由程序自动挂到 `none` 槽位）；
-   - 至少 **2 节**为 `table`，至少 **2 节**为 `mermaid`（`mermaid_draft` 必须单行且节点标签不带双引号，写成 `flowchart LR; A[编码器] --> B[解码器]`），至少 **2 节**留为 `none` 供挂图片；
-   - 若输入材料有候选原图，请在 `figure_captions` 给出前 2 张图的完整中文自述图注（≤45 字）；
-   - 无论有无原图，都必须在 `svg_diagrams` 输出 **1–2 张**确定性自绘 SVG 信息图规格（`kind` 选 `diagram_flow` / `diagram_example` / `diagram_compare`）：
-     - `diagram_flow`: `spec` 含 `title`, `subtitle`, `stages: [{name, detail, badge, highlight}]`（4-6 个阶段）, `takeaway`
-     - `diagram_example`: `spec` 含 `title`, `subtitle`, `input_box: {label, value}`, `steps: [{title, detail, data_out}]`（3-5 步）, `output_box: {label, value}`
-     - `diagram_compare`: `spec` 含 `title`, `subtitle`, `metrics: [...]`, `items: [{name, scores: [数字...], note}]`
-6. 事实底线：材料没给的实测数字不要编；`primary_category` 只能是 `AI基础设施 | AI模型 | AI产品 | AI应用 | AI安全` 之一；`topic_tag` 从 `模型发布|推理与部署|多模态|Agent与工具|开源生态|行业与商业|研究论文|安全与对齐|编程实践|其他` 中选一个。
+3. **动态蓝图、按体裁分层控字数（严禁注水凑字）**：
+   - sections **4–7 节**，严格贴合给定 `blueprint` 自然命名标题，严禁套用老式八股标题；
+   - **深度论文 / 教学专栏**：各节 `target_chars` 加总 **3600–4800** 汉字（硬底 >= 2400）；
+   - **开源工具 / 框架 / 工程动态**：各节 `target_chars` 加总 **1800–3000** 汉字（硬底 >= 1800）；
+   - 严禁虚高字数预算，超过 7500 字会被审稿扣分减脂。
+4. **结构化硬核资产（宁缺毋滥，绝不造假）**：
+   - 至少 **1 节** `figure.kind="table"`（必须是基于一手实验/基准/参数数据的真实对比表）；
+   - 至少 **1 节** 真实架构/流程图（优先使用材料里的真实论文原图，或安排 1–2 节 `figure.kind="mermaid"`，`mermaid_draft` 单行且节点标签不带双引号）；
+   - 至少 **1 节** 标记 `"needs_code": true`（要求产出真实代码、核心算法伪代码或配置块，语言如 `python`/`typescript`/`rust`/`bash`/`yaml`，不能全是 `mermaid`）；
+   - `svg_diagrams` 为**可选项**：**仅当**一手材料提供了真实结构化步骤或实测对比指标时才输出 0–1 张；严禁把 `##` 章节标题或占位文案塞进 `svg_diagrams` 充数！
+5. **事实底线**：严禁编造算术或假实验数字；`worked_example` 仅在有一手材料支撑时填写，没材料可留空对象 `{}`；`primary_category` 严格五选一：`AI模型 | AI基础设施 | AI应用 | AI安全 | AI产品`；`topic_tag` 从 `模型发布|推理与部署|多模态|Agent与工具|开源生态|行业与商业|研究论文|安全与对齐|编程实践|其他` 中选一个。
 
 只输出合法 JSON（字符串内不要出现未转义英文双引号）：
-{"worth_writing":true,"skip_reason":"","blueprint":"mechanism_anatomy","title":"...","slug":"...","summary":"120字内摘要","goal":"本文要破解的核心技术问题","primary_category":"AI模型","topic_tag":"研究论文","figure_captions":["图1中文图注","图2中文图注"],"worked_example":{"scenario":"...","concrete_input":"...","step_by_step":["步骤1...","步骤2...","步骤3..."],"concrete_output":"..."},"svg_diagrams":[{"name":"svg1","kind":"diagram_flow","caption":"核心机制数据流图","spec":{"title":"...","subtitle":"...","stages":[{"name":"阶段1","detail":"说明","badge":"输入","highlight":false}],"takeaway":"一句话总结"}},{"name":"svg2","kind":"diagram_example","caption":"具体样例分步推演","spec":{"title":"...","subtitle":"...","input_box":{"label":"输入","value":"..."},"steps":[{"title":"步骤1","detail":"...","data_out":"..."}],"output_box":{"label":"输出","value":"..."}}}],"related_ids":[],"sections":[{"heading":"自然贴合题材的章节标题","purpose":"...","target_chars":700,"key_points":["...","..."],"figure":{"kind":"none","caption":"","mermaid_draft":""}}]}"""
+{"worth_writing":true,"skip_reason":"","blueprint":"mechanism_anatomy","title":"...","slug":"...","summary":"120字内摘要","goal":"本文要破解的核心技术问题","primary_category":"AI模型","topic_tag":"研究论文","figure_captions":["图1中文图注"],"worked_example":{},"svg_diagrams":[],"related_ids":[],"sections":[{"heading":"自然贴合题材的章节标题","purpose":"...","target_chars":700,"needs_code":false,"key_points":["...","..."],"figure":{"kind":"none","caption":"","mermaid_draft":""}}]}"""
 
 
 def _escape_ctrl_in_strings(text: str) -> str:
@@ -223,36 +229,36 @@ def _fetch_web_article(url: str) -> str:
 
 
 def _normalize_worked_example(raw: Any, fallback_title: str, fallback_spec: str = "") -> dict[str, Any]:
+    """仅保留基于一手材料或教学大纲的真实推演契约，彻底取消空话占位模板。"""
     if isinstance(raw, dict) and any(raw.values()):
         steps = raw.get("step_by_step")
         if isinstance(steps, str):
             steps = [s.strip() for s in re.split(r"[\n;；]+", steps) if s.strip()]
         elif not isinstance(steps, list):
             steps = []
-        return {
-            "scenario": _clean(raw.get("scenario"))[:220] or fallback_title[:120],
-            "concrete_input": _clean(raw.get("concrete_input"))[:240],
-            "step_by_step": [_clean(x)[:160] for x in steps[:5] if _clean(x)],
-            "concrete_output": _clean(raw.get("concrete_output"))[:240],
-        }
-    return {
-        "scenario": fallback_spec[:220] if fallback_spec else f"围绕「{fallback_title[:60]}」构造可手算的最小实例",
-        "concrete_input": "给定具体输入维度/参数样本（由写作层按材料补全真实数值）",
-        "step_by_step": [
-            "步骤 1：将输入编码为内部表征并明确维度变化",
-            "步骤 2：执行核心机制计算并记录中间读数",
-            "步骤 3：校验输出并对比基线方案的开销差异",
-        ],
-        "concrete_output": "得到可复现的输出结果与量化收益",
-    }
+        cleaned_steps = [_clean(x)[:160] for x in steps[:5] if _clean(x)]
+        ci = _clean(raw.get("concrete_input"))[:240]
+        co = _clean(raw.get("concrete_output"))[:240]
+        if ci and cleaned_steps:
+            return {
+                "scenario": _clean(raw.get("scenario"))[:220] or fallback_title[:120],
+                "concrete_input": ci,
+                "step_by_step": cleaned_steps,
+                "concrete_output": co,
+            }
+    if fallback_spec and len(fallback_spec.strip()) >= 16:
+        return {"scenario": _clean(fallback_spec)[:220]}
+    return {}
 
 
 def _normalize_svg_diagrams(
     raw_diagrams: Any,
     plan: dict[str, Any],
-    needed: int,
+    needed: int = 0,
 ) -> list[dict[str, Any]]:
-    """校验并补足确定性 SVG 信息图规格，确保 `paper + svg >= 2`。"""
+    """严格校验规划层产出的 SVG 规格，彻底禁用把 ## 标题或占位文案画成假信息图充数的逻辑。"""
+    secs = [s for s in (plan.get("sections") or []) if isinstance(s, dict)]
+    sec_headings = [_clean(s.get("heading") or "") for s in secs if _clean(s.get("heading") or "")]
     out: list[dict[str, Any]] = []
     if isinstance(raw_diagrams, list):
         for i, item in enumerate(raw_diagrams):
@@ -260,7 +266,7 @@ def _normalize_svg_diagrams(
                 continue
             kind = _SVG_KIND_ALIASES.get(str(item.get("kind") or "").strip().lower(), "")
             spec = item.get("spec")
-            if not kind or not isinstance(spec, dict) or not spec:
+            if not kind or not is_authentic_svg_spec(kind, spec, section_headings=sec_headings):
                 continue
             name = re.sub(r"[^a-zA-Z0-9_-]", "", str(item.get("name") or f"svg{i + 1}")) or f"svg{i + 1}"
             cap = clean_figure_caption(
@@ -270,90 +276,36 @@ def _normalize_svg_diagrams(
             out.append({"name": name, "kind": kind, "caption": cap, "spec": spec})
             if len(out) >= 2:
                 break
-
-    # 若规划层未给出足够 SVG 规格，确定性从 worked_example 与章节大纲合成高可读性规格
-    title = _clean(plan.get("title") or "核心机制解析")[:32]
-    existing_kinds = {d["kind"] for d in out}
-    if len(out) < needed and "diagram_flow" not in existing_kinds:
-        secs = [s for s in (plan.get("sections") or []) if isinstance(s, dict)]
-        stages = []
-        for idx_s, s in enumerate(secs[:5]):
-            stages.append({
-                "name": _clean(s.get("heading") or f"阶段 {idx_s + 1}")[:18],
-                "detail": _clean(s.get("purpose") or (s.get("key_points") or [""])[0])[:44],
-                "badge": f"Step {idx_s + 1}",
-                "highlight": idx_s in (1, 2),
-            })
-        if len(stages) >= 3:
-            out.append({
-                "name": f"svg{len(out) + 1}",
-                "kind": "diagram_flow",
-                "caption": f"{title}：核心链路与机制流转（自绘架构图）",
-                "spec": {
-                    "title": f"{title} 核心流程",
-                    "subtitle": _clean(plan.get("goal") or "关键模块与数据流转")[:48],
-                    "stages": stages,
-                    "takeaway": _clean(plan.get("summary") or "按认知顺序贯通原理与工程落地")[:64],
-                },
-            })
-            existing_kinds.add("diagram_flow")
-
-    if len(out) < needed and "diagram_example" not in existing_kinds:
-        we = plan.get("worked_example") or {}
-        steps_raw = we.get("step_by_step") or []
-        steps = []
-        for idx_st, st in enumerate(steps_raw[:4]):
-            steps.append({
-                "title": f"步骤 {idx_st + 1}",
-                "detail": _clean(st)[:48],
-                "data_out": f"中间状态 #{idx_st + 1}",
-            })
-        if not steps:
-            steps = [
-                {"title": "步骤 1：输入表征", "detail": "原始输入转为结构化张量/状态", "data_out": "表征向量"},
-                {"title": "步骤 2：核心计算", "detail": "执行关键路由/注意力/策略更新", "data_out": "候选动作/分布"},
-                {"title": "步骤 3：输出校验", "detail": "约束解码或物理边界检查", "data_out": "最终输出"},
-            ]
-        out.append({
-            "name": f"svg{len(out) + 1}",
-            "kind": "diagram_example",
-            "caption": f"{title}：具体实例分步推演图（自绘信息图）",
-            "spec": {
-                "title": "具体实例分步推演",
-                "subtitle": _clean(we.get("scenario") or title)[:48],
-                "input_box": {
-                    "label": "具体输入",
-                    "value": _clean(we.get("concrete_input") or "样例输入数据")[:60],
-                },
-                "steps": steps,
-                "output_box": {
-                    "label": "具体输出",
-                    "value": _clean(we.get("concrete_output") or "可验证输出结果")[:60],
-                },
-            },
-        })
-
-    return out[:max(2, needed)]
+    return out
 
 
-def _ensure_min_target_chars(plan: dict[str, Any]) -> None:
-    """若规划层给的章节字数合计低于 BULK_MIN_CHARS，按比例上调至 BULK_TARGET_CHARS。"""
+def _ensure_min_target_chars(plan: dict[str, Any], topic: dict[str, Any] | None = None) -> None:
+    """按体裁分层规整章节字数预算（深度论文/专栏 2400..4800，工具/动态 1800..3000），杜绝注水虚高。"""
     secs = [s for s in (plan.get("sections") or []) if isinstance(s, dict)]
     if not secs:
         return
+    min_chars, target_low, target_high = resolve_length_budget(plan, topic)
+    default_target = int((target_low + target_high) // 2)
     total = sum(max(0, int(s.get("target_chars") or 0)) for s in secs)
-    if total < BULK_MIN_CHARS:
-        scale = BULK_TARGET_CHARS / max(total, 1)
+    if total < min_chars:
+        scale = target_low / max(total, 1)
         for idx, s in enumerate(secs):
-            base = int(s.get("target_chars") or (550 if idx == 0 else 800))
-            min_floor = 450 if idx == 0 else 720
-            s["target_chars"] = max(min_floor, int(round(base * scale / 50.0) * 50))
+            base = int(s.get("target_chars") or (380 if idx == 0 else 600))
+            floor = 300 if idx == 0 else 450
+            s["target_chars"] = max(floor, int(round(base * scale / 50.0) * 50))
         total = sum(int(s.get("target_chars") or 0) for s in secs)
-    plan["target_chars"] = int(total or BULK_TARGET_CHARS)
+    elif total > target_high:
+        scale = target_high / max(total, 1)
+        for idx, s in enumerate(secs):
+            base = int(s.get("target_chars") or 600)
+            floor = 250 if idx == 0 else 350
+            s["target_chars"] = max(floor, int(round(base * scale / 50.0) * 50))
+        total = sum(int(s.get("target_chars") or 0) for s in secs)
+    plan["target_chars"] = int(total or default_target)
 
 
 def _attach_visuals(plan: dict[str, Any], material: str, is_curriculum: bool) -> None:
-    """把论文原图（最多 2 张）+ 自绘 SVG 信息图（1-2 张）挂到章节上，确保每篇 >= 2 张真实图片。"""
+    """挂载真实论文原图与已通过真实性校验的 SVG 信息图；宁缺毋滥，绝不造假凑图。"""
     zh_caps = [
         clean_figure_caption(str(c), max_len=90)
         for c in (plan.get("figure_captions") or [])
@@ -363,7 +315,6 @@ def _attach_visuals(plan: dict[str, Any], material: str, is_curriculum: bool) ->
 
     secs = plan.get("sections") or []
     none_slots = [i for i, s in enumerate(secs) if isinstance(s, dict) and str((s.get("figure") or {}).get("kind") or "none") == "none"]
-    # 优先把图片挂在正文中间章节（避开最后收束节，若 slot 紧张则全放开）
     if len(none_slots) > 2 and none_slots[-1] == len(secs) - 1:
         none_slots = none_slots[:-1] + [none_slots[-1]]
 
@@ -383,15 +334,14 @@ def _attach_visuals(plan: dict[str, Any], material: str, is_curriculum: bool) ->
         placed_paper += 1
     plan["_figures"] = figs[:placed_paper]
 
-    # 确保至少 2 张信息图：论文有 2 图则再挂 1 张 SVG（如空间够），有 1 图则挂 1 张 SVG，0 图则挂 2 张 SVG
-    svg_needed = max(1, 2 - placed_paper) if placed_paper < 2 else 1
-    svg_list = _normalize_svg_diagrams(plan.get("svg_diagrams"), plan, needed=svg_needed)
+    # 仅挂载真实有效的 SVG 规格（绝不为凑数合成假图）
+    svg_list = _normalize_svg_diagrams(plan.get("svg_diagrams"), plan, needed=0)
     remaining_slots = [i for i in none_slots if i not in used_slots]
 
     placed_svgs: list[dict[str, Any]] = []
     unattached_svgs: list[dict[str, Any]] = []
     for k, svg_item in enumerate(svg_list):
-        if placed_paper + len(placed_svgs) >= 3:
+        if placed_paper + len(placed_svgs) >= 2:
             break
         if k < len(remaining_slots):
             idx = remaining_slots[k]
@@ -409,9 +359,21 @@ def _attach_visuals(plan: dict[str, Any], material: str, is_curriculum: bool) ->
     plan["svg_diagrams"] = svg_list
     if unattached_svgs:
         plan["_svg_diagrams_extra"] = unattached_svgs
-    if placed_paper + len(placed_svgs) + len(unattached_svgs) < 2:
-        plan["_chart_fallback"] = True
-    _log(f"[bulk] 视觉规划完成：论文原图 {placed_paper} 张 + 自绘 SVG {len(placed_svgs)} 张（额外备选 {len(unattached_svgs)}）")
+
+    # 若全篇既无原图也无有效 SVG 且无 mermaid，优先给一个结构章节分配 mermaid 架构图
+    has_mermaid = any(isinstance(s, dict) and str((s.get("figure") or {}).get("kind") or "") == "mermaid" for s in secs)
+    if placed_paper == 0 and not placed_svgs and not has_mermaid:
+        for i in remaining_slots:
+            secs[i]["figure"] = {"kind": "mermaid", "caption": str(secs[i].get("heading") or "核心架构流程"), "mermaid_draft": ""}
+            break
+
+    # 确保至少 1 节标记 needs_code=True，保证工程/论文文含真实代码/伪代码/配置块
+    if secs and not any(isinstance(s, dict) and s.get("needs_code") for s in secs):
+        code_idx = min(1, len(secs) - 1)
+        if isinstance(secs[code_idx], dict):
+            secs[code_idx]["needs_code"] = True
+
+    _log(f"[bulk] 视觉规划完成：论文原图 {placed_paper} 张 + 真实校验 SVG {len(placed_svgs)} 张")
 
 
 async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dict[str, Any]:
@@ -421,6 +383,11 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
     is_curriculum = source == "curriculum" or raw_ext.startswith("curr:") or bool(topic.get("series_key"))
     is_arxiv = (not is_curriculum) and bool(re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", raw_ext))
     aid = raw_ext if is_arxiv else ""
+    if aid:
+        used_ids = RUN_CTX.get("used_arxiv_ids") or set()
+        norm_aid = re.sub(r"v\d+$", "", aid)
+        if norm_aid in used_ids:
+            raise RuntimeError(f"空壳选题: 论文 {norm_aid} 近 30 天已发布，跳过重复选题")
     topic_url = str(topic.get("url") or "").strip()
     title = _clean(topic.get("title"))
     abstract = _clean(topic.get("abstract"))[:2500]
@@ -479,11 +446,19 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
         if not material:
             material = f"（未取到全文，仅有摘要）{abstract}"
 
+    # 完整 30 天 / 300 篇查重窗口（移除旧版 [:2000] 截断）：提取全部标题行给规划层与语义查重
+    _recent_title_lines: list[str] = []
+    for raw_ln in (recent_titles or "").splitlines():
+        s = raw_ln.strip()
+        if not s or s.startswith("摘要:"):
+            continue
+        _recent_title_lines.append(s)
+
     dedupe = (
-        "近 5 天已发布/在写的标题（不许撞题：不只是不能重复，措辞也要明显不同，"
-        "与其中任一条的字面相似度要低于 0.75；撞了就换一个切入角度重写标题）：\n"
-        + recent_titles[:2000] + "\n\n"
-    ) if recent_titles else ""
+        f"近 30 天已发布/在写的全部标题（共 {len(_recent_title_lines)} 篇，严禁撞题——既不能重复相同论文/机制，"
+        "措辞与核心关键词也不能高度重叠，撞题请换切入角度重写标题）：\n"
+        + "\n".join(_recent_title_lines) + "\n\n"
+    ) if _recent_title_lines else ""
 
     extra_instruction = _clean(topic.get("extra_instruction"))
     extra_block = f"\n【人工附加要求（优先落实）】\n{extra_instruction[:600]}\n\n" if extra_instruction else ""
@@ -579,9 +554,9 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
     plan.setdefault("slug", default_slug)
     plan.setdefault("summary", (syllabus.get("learning_goal") or abstract)[:200])
     plan.setdefault("goal", syllabus.get("learning_goal") or title)
-    plan.setdefault(
-        "primary_category",
-        syllabus.get("primary_category") or ("AI产品" if source == "aihot" else "AI模型"),
+    plan["primary_category"] = normalize_primary_category(
+        plan.get("primary_category") or syllabus.get("primary_category") or ("AI产品" if source == "aihot" else "AI模型"),
+        context_text=f"{plan.get('title') or title} {plan.get('summary') or abstract}",
     )
     plan.setdefault("topic_tag", syllabus.get("topic_tag") or ("开源生态" if source == "aihot" else "研究论文"))
 
@@ -613,27 +588,26 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
                     continue
     plan["related_ids"] = merged_rel_ids[:8]
 
-    # 标题撞车硬拦截（相似度 >= 0.75 重写；经全局信号量调用）
-    _recent = [t.strip() for t in (recent_titles or "").splitlines() if t.strip()]
-    if _recent:
+    # 标题撞车硬拦截（双轨：SequenceMatcher >= 0.75 OR 关键词 bigram/Jaccard >= 0.50）
+    if _recent_title_lines:
         _t0 = str(plan.get("title") or "")
-        _worst = max(((difflib.SequenceMatcher(None, _t0, rt).ratio(), rt) for rt in _recent), default=(0.0, ""))
-        if _worst[0] >= 0.75:
+        _is_dup, _dup_score, _dup_hit = check_title_duplicate(_t0, _recent_title_lines)
+        if _is_dup:
             try:
                 _r2 = await ainvoke_llm_guarded(
                     _llm(temperature=0.7),
                     [
                         HumanMessage(content=(
-                            "原标题：" + _t0 + "\n与已发布标题「" + str(_worst[1])[:40] + "」太像（相似度 %.2f）。" % _worst[0]
-                            + "只输出一个新标题：不超过 22 字，中文，具体到方法或结论，不要序号、不要书名号、不要引号。"
+                            "原标题：" + _t0 + "\n与近 30 天已发布标题「" + str(_dup_hit)[:40] + "」高度重叠（相似度 %.2f）。" % _dup_score
+                            + "只输出一个新标题：不超过 24 字，中文客观陈述句，不要问号、不要双冒号、不要序号和引号，具体到本文独特方法或实验结论。"
                         )),
                     ],
                     attempts=2,
                     label="bulk-dedupe-title",
                 )
                 _nt = str(_r2.content if isinstance(_r2.content, str) else _r2.content).strip().strip(chr(34)).splitlines()[0].strip()
-                if _nt and len(_nt) <= 40 and _nt != _t0:
-                    _log("[bulk] 标题撞车（%.2f）已改：%s → %s" % (_worst[0], _t0[:18], _nt[:18]))
+                if _nt and len(_nt) <= 28 and _nt != _t0:
+                    _log("[bulk] 标题撞车（%.2f）已改：%s → %s" % (_dup_score, _t0[:18], _nt[:18]))
                     plan["title"] = _nt
             except Exception as _exc:  # noqa: BLE001
                 _log("[bulk] 改标题失败: " + str(_exc)[:80])
@@ -643,7 +617,7 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
         raise RuntimeError(f"[bulk] 计划章节数异常: {len(secs) if isinstance(secs, list) else type(secs)}; keys={list(plan.keys())}; head={content[:300]}")
     plan["sections"] = secs
 
-    # Worked Example 契约规范化
+    # Worked Example 契约规范化（无真实材料则留空，不再造假占位模板）
     plan["worked_example"] = _normalize_worked_example(
         plan.get("worked_example"),
         fallback_title=str(plan.get("title") or title),
@@ -656,12 +630,16 @@ async def plan_from_paper(topic: dict[str, Any], recent_titles: str = "") -> dic
         plan["_anchor_url"] = topic_url
         plan["_anchor_name"] = title[:80]
     plan["_bulk"] = True
+    plan["content_tier"] = "curriculum" if is_curriculum else ("tool" if source in ("aihot", "github_radar") else "paper")
 
-    # 结构与图表规整（蓝图感知，绝不强插八股标题）
+    # 构建结构化一手事实证据包（供分节写作与审稿共享，终结盲写盲审）
+    plan["_evidence_pack"] = build_evidence_pack(plan, material)
+
+    # 结构与图表规整（蓝图感知，绝不强插八股标题，表格底线降为 1 杜绝凑表）
     plan = trim_figures(plan, max_mermaid=BULK_MAX_MERMAID)
     plan = normalize_structure(plan)
-    plan = ensure_table_quota(plan, minimum=2)
-    _ensure_min_target_chars(plan)
+    plan = ensure_table_quota(plan, minimum=1)
+    _ensure_min_target_chars(plan, topic=topic)
     _attach_visuals(plan, material, is_curriculum=is_curriculum)
     return plan
 

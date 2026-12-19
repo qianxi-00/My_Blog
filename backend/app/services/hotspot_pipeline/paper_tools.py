@@ -23,6 +23,7 @@ import json
 import re
 import time
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -443,54 +444,104 @@ def search_papers_multi(
 _FIG_SRC_RE = re.compile(r'<(?:img[^>]+src|object[^>]+data)="([^"]+)"', re.I)
 _SEC_HEAD_RE = re.compile(r'<h([1-3])[^>]*>(.*?)</h\1>', re.S)
 
+_SKIP_SECTION_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s*)?(?:references|bibliography|acknowledg(?:e)?ments?|"
+    r"ethics(?:\s+statement)?|broader\s+impact|impact\s+statement|"
+    r"reproducibility(?:\s+statement)?|checklist|author\s+contributions?|"
+    r"参考文献|致谢)\b",
+    re.I,
+)
+_APPENDIX_SECTION_RE = re.compile(r"^(?:[A-Z]\.?\s+|appendix\b|supplementary\b|附录)", re.I)
 
-def fetch_paper(arxiv_id_or_url: str) -> str:
-    """读一篇 arXiv 论文的 HTML 全文版，返回：章节结构 + 候选配图清单。
 
-    优先 arXiv HTML（ar5iv/arxiv html），能拿到 figure/table 图位与章节标题；
-    没有 HTML 版（老论文）时退回 abstract，函数会说明。
-    """
-    aid = arxiv_id_or_url.strip()
-    m = re.search(r"(\d{4}\.\d{4,5})(v\d+)?", aid)
-    if not m:
-        return f"不是有效的 arXiv ID/URL: {arxiv_id_or_url}"
-    base = m.group(1)
-
-    html_url = f"https://arxiv.org/html/{base}"
-    try:
-        r = _get(html_url)
-        if r.status_code == 200 and len(r.text) > 20000:
-            doc = r.text
+def _replace_math_tags_with_latex(soup_node: Any) -> None:
+    """将 LaTeXML / ar5iv HTML 里的 <math> 节点替换为干净的 LaTeX 表达，避免 MathML 乱码。"""
+    for math_tag in list(soup_node.find_all("math")):
+        latex = (math_tag.get("alttext") or "").strip()
+        if not latex:
+            ann = math_tag.find("annotation", attrs={"encoding": "application/x-tex"})
+            if ann:
+                latex = ann.get_text(" ", strip=True)
+        if latex:
+            latex = re.sub(r"\s+", " ", latex).strip()
+            is_block = (math_tag.get("display") or "").lower() == "block" or bool(
+                math_tag.find_parent(class_=re.compile(r"ltx_equation"))
+            )
+            rep = f" $${latex}$$ " if is_block else f" ${latex}$ "
+            math_tag.replace_with(rep)
         else:
-            # 尝试 ar5iv
-            r5 = _get(f"https://ar5iv.labs.arxiv.org/html/{base}")
-            if r5.status_code == 200 and len(r5.text) > 20000:
-                doc = r5.text
-                html_url = f"https://ar5iv.labs.arxiv.org/html/{base}"
-            else:
-                # 无 HTML 版：退回 abstract
-                ab = _get(f"https://export.arxiv.org/api/query?id_list={base}")
-                title = re.search(r"(?s)<entry>.*?<title>(.*?)</title>", ab.text)
-                summ = re.search(r"(?s)<entry>.*?<summary>(.*?)</summary>", ab.text)
-                t = re.sub(r"\s+", " ", title.group(1)).strip() if title else base
-                s = re.sub(r"\s+", " ", summ.group(1)).strip() if summ else ""
-                return f"[无HTML版，仅摘要] {t}\n{s[:1200]}"
-    except Exception as exc:
-        return f"论文抓取失败: {exc}"
+            txt = re.sub(r"\s+", " ", math_tag.get_text(" ", strip=True)).strip()
+            math_tag.replace_with(f" {txt} " if txt else " ")
 
-    # 章节结构
-    secs = []
-    for level, raw in _SEC_HEAD_RE.findall(doc):
-        name = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", "", raw))).strip()
-        if name and len(name) < 80 and not name.lower().startswith(("references", "参考文献")):
-            secs.append(f"{'  ' * (int(level) - 1)}- {name}")
-    secs_txt = "\n".join(secs[:40]) or "(未识别到章节标题)"
 
-    # 候选配图（figure/table 的图位 + caption），过滤掉 logo/公式小图
-    figs = []
-    for m in re.finditer(
-        r'(?s)<figure.*?</figure>', doc
-    ):
+def _html_table_to_markdown(table_tag: Any, max_rows: int = 12, max_cols: int = 10) -> str:
+    """将 arXiv HTML 中的实验结果 <table> 转为标准 Markdown 表格。"""
+    rows: list[list[str]] = []
+    for tr in table_tag.find_all("tr"):
+        if tr.find_parent("table") is not table_tag:
+            continue
+        cells: list[str] = []
+        for cell in tr.find_all(["th", "td"], recursive=False):
+            txt = re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).strip()
+            txt = txt.replace("|", "\\|")
+            try:
+                colspan = max(1, min(4, int(cell.get("colspan") or 1)))
+            except (TypeError, ValueError):
+                colspan = 1
+            cells.append(txt[:80])
+            for _ in range(colspan - 1):
+                cells.append("")
+        if any(c.strip() for c in cells):
+            rows.append(cells[:max_cols])
+        if len(rows) >= max_rows:
+            break
+
+    if len(rows) < 2:
+        return ""
+    width = max(len(r) for r in rows)
+    if width < 2:
+        return ""
+    norm_rows = [r + [""] * (width - len(r)) for r in rows]
+    # 确保表头非全空
+    header = [c if c else f"Col{i + 1}" for i, c in enumerate(norm_rows[0])]
+    sep = ["---"] * width
+    md_lines = [
+        "| " + " | ".join(header) + " |",
+        "| " + " | ".join(sep) + " |",
+    ]
+    for r in norm_rows[1:]:
+        md_lines.append("| " + " | ".join(r) + " |")
+    return "\n".join(md_lines)
+
+
+def _classify_section_bucket(heading: str) -> str:
+    low = (heading or "").lower()
+    if _SKIP_SECTION_RE.search(heading.strip()):
+        return "skip"
+    if _APPENDIX_SECTION_RE.search(heading.strip()):
+        return "appendix"
+    if any(k in low for k in ("ablation", "experiment", "evaluation", "result", "benchmark", "comparison", "empirical", "performance", "efficiency", "实验", "消融", "评测")):
+        return "experiment"
+    if any(k in low for k in ("method", "approach", "architecture", "framework", "model", "algorithm", "design", "formulation", "mechanism", "overview", "preliminar", "problem", "方法", "架构", "机制")):
+        return "method"
+    if any(k in low for k in ("limitation", "discussion", "conclusion", "future", "局限", "结论", "讨论")):
+        return "conclusion"
+    if any(k in low for k in ("introduction", "motivation", "background", "引言", "背景")):
+        return "intro"
+    return "other"
+
+
+def extract_paper_evidence_from_html(
+    doc: str,
+    html_url: str = "",
+    max_chars: int = 10000,
+) -> dict[str, Any]:
+    """从 arXiv HTML / ar5iv 解析高信息密度一手证据包（摘要、分章节正文与 LaTeX 公式、真实实验 Markdown 表格、候选配图与代码链接）。"""
+    from bs4 import BeautifulSoup
+
+    # 先提取候选配图与内嵌链接（使用原始 HTML 保留完整属性）
+    figs: list[tuple[int, str, str]] = []
+    for m in re.finditer(r"(?s)<figure.*?</figure>", doc):
         block = m.group(0)
         src = _FIG_SRC_RE.search(block)
         cap = re.search(r"(?s)<figcaption.*?>(.*?)</figcaption>", block)
@@ -504,33 +555,280 @@ def fetch_paper(arxiv_id_or_url: str) -> str:
             u = "https:" + u
         elif u.startswith("/"):
             u = "https://arxiv.org" + u
-        elif not u.startswith("http"):
+        elif not u.startswith("http") and html_url:
             u = html_url.rsplit("/", 1)[0] + "/" + u
-        # caption 里有数据/曲线/架构描述的优先（真正有信息量的论文图）
         score = 0
         cl = caption.lower()
-        for kw in ("architecture", "framework", "pipeline", "overview", "图", "架构", "对比", "comparison",
-                   "ablation", "curve", "result", "accuracy", "流程"):
+        for kw in (
+            "architecture", "framework", "pipeline", "overview", "图", "架构", "对比",
+            "comparison", "ablation", "curve", "result", "accuracy", "流程",
+        ):
             if kw in cl:
                 score += 1
         figs.append((score, u, caption))
     figs.sort(key=lambda x: -x[0])
 
     links = extract_paper_links(doc, limit=6)
+
+    soup = BeautifulSoup(doc, "html.parser")
+    for junk in soup.find_all(["script", "style", "nav", "footer", "header", "noscript"]):
+        junk.decompose()
+    # 删除参考文献块，避免噪音混入正文抽取
+    for bib in soup.find_all(class_=re.compile(r"ltx_bibliography|ltx_bibitem", re.I)):
+        bib.decompose()
+
+    _replace_math_tags_with_latex(soup)
+
+    # 1) 标题与摘要
+    title_el = soup.find("h1", class_=re.compile(r"ltx_title", re.I)) or soup.find("h1") or soup.find("title")
+    title = re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)).strip() if title_el else ""
+
+    abstract = ""
+    abs_el = soup.find(class_=re.compile(r"ltx_abstract", re.I)) or soup.find(id=re.compile(r"abstract", re.I))
+    if abs_el:
+        raw_abs = re.sub(r"\s+", " ", abs_el.get_text(" ", strip=True)).strip()
+        abstract = re.sub(r"^Abstract[:.\s]*", "", raw_abs, flags=re.I).strip()
+
+    # 2) 真实实验表格提取（排除公式排版表 ltx_equation / ltx_eqn_table）
+    tables: list[dict[str, Any]] = []
+    seen_tbl_sigs: set[str] = set()
+    for tbl in soup.find_all("table"):
+        cls = " ".join(tbl.get("class") or []).lower()
+        if any(bad in cls for bad in ("ltx_equation", "ltx_eqn", "equation", "formula")):
+            continue
+        if tbl.find_parent(class_=re.compile(r"ltx_equation|ltx_eqn", re.I)):
+            continue
+        md_tbl = _html_table_to_markdown(tbl, max_rows=12, max_cols=10)
+        if not md_tbl:
+            continue
+        sig = re.sub(r"\s+", "", md_tbl)[:120]
+        if sig in seen_tbl_sigs:
+            continue
+        seen_tbl_sigs.add(sig)
+        cap_txt = ""
+        fig_parent = tbl.find_parent(["figure", "div"], class_=re.compile(r"ltx_table|table", re.I)) or tbl.find_parent("figure")
+        if fig_parent:
+            fc = fig_parent.find("figcaption") or fig_parent.find(class_=re.compile(r"ltx_caption", re.I))
+            if fc:
+                cap_txt = clean_figure_caption(fc.get_text(" ", strip=True), max_len=160)
+        num_hits = len(re.findall(r"\b\d+(?:\.\d+)?%?\b", md_tbl))
+        tables.append({"caption": cap_txt, "markdown": md_tbl, "num_hits": num_hits})
+    # 含真实实验数值的表格优先
+    tables.sort(key=lambda t: (-t["num_hits"], -len(t["markdown"])))
+
+    # 3) 章节结构与一手正文段落（含核心公式）
+    secs_outline: list[str] = []
+    sections: list[dict[str, Any]] = []
+
+    ltx_secs = soup.find_all("section", class_=re.compile(r"ltx_section|ltx_subsection", re.I))
+    if ltx_secs:
+        for sec in ltx_secs:
+            h_tag = sec.find(["h2", "h3", "h4"], recursive=False)
+            if not h_tag:
+                continue
+            name = re.sub(r"\s+", " ", h_tag.get_text(" ", strip=True)).strip()
+            if not name or len(name) > 100:
+                continue
+            bucket = _classify_section_bucket(name)
+            if bucket == "skip":
+                continue
+            lvl = int(h_tag.name[1]) if h_tag.name[1].isdigit() else 2
+            secs_outline.append(f"{'  ' * max(0, lvl - 1)}- {name}")
+
+            # 仅收集归属当前 section 的直属段落与公式（不重复收集子 section 内容）
+            paras: list[str] = []
+            for child in sec.find_all(["p", "table"], recursive=True):
+                if child.find_parent("section") is not sec:
+                    continue
+                if child.find_parent(["figure", "figcaption"]):
+                    continue
+                if child.name == "table":
+                    c_cls = " ".join(child.get("class") or []).lower()
+                    if any(eq in c_cls for eq in ("ltx_equation", "ltx_eqn")):
+                        eq_txt = re.sub(r"\s+", " ", child.get_text(" ", strip=True)).strip()
+                        if eq_txt and len(eq_txt) >= 6:
+                            paras.append(f"公式: {eq_txt[:260]}")
+                    continue
+                if child.find_parent("table") is not None:
+                    continue
+                p_txt = re.sub(r"\s+", " ", child.get_text(" ", strip=True)).strip()
+                if len(p_txt) >= 35:
+                    paras.append(p_txt)
+            if paras:
+                sections.append({
+                    "heading": name,
+                    "level": lvl,
+                    "bucket": bucket,
+                    "paragraphs": paras,
+                })
+    else:
+        # 通用 HTML 回退：按 h2/h3 扫描正文段落
+        for level, raw in _SEC_HEAD_RE.findall(doc):
+            name = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", "", raw))).strip()
+            if name and len(name) < 80 and not _SKIP_SECTION_RE.search(name):
+                secs_outline.append(f"{'  ' * (int(level) - 1)}- {name}")
+        cur_heading = "正文核心内容"
+        cur_bucket = "method"
+        cur_paras: list[str] = []
+        for el in soup.find_all(["h2", "h3", "p"]):
+            if el.find_parent(["figure", "figcaption", "table"]):
+                continue
+            if el.name in ("h2", "h3"):
+                if cur_paras and cur_bucket != "skip":
+                    sections.append({"heading": cur_heading, "level": 2, "bucket": cur_bucket, "paragraphs": cur_paras})
+                cur_heading = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()[:100]
+                cur_bucket = _classify_section_bucket(cur_heading)
+                cur_paras = []
+            elif cur_bucket != "skip":
+                p_txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+                if len(p_txt) >= 35:
+                    cur_paras.append(p_txt)
+        if cur_paras and cur_bucket != "skip":
+            sections.append({"heading": cur_heading, "level": 2, "bucket": cur_bucket, "paragraphs": cur_paras})
+
+    # 4) 按信息密度预算组装 ~max_chars 精炼一手证据包
+    bucket_order = ("method", "experiment", "intro", "conclusion", "other", "appendix")
+    bucket_budgets = {
+        "method": int(max_chars * 0.34),
+        "experiment": int(max_chars * 0.24),
+        "intro": int(max_chars * 0.10),
+        "conclusion": int(max_chars * 0.10),
+        "other": int(max_chars * 0.08),
+        "appendix": int(max_chars * 0.03),
+    }
+
+    evidence_blocks: list[str] = []
+    used_body_chars = 0
+    body_cap = int(max_chars * 0.68)
+    for bkt in bucket_order:
+        b_secs = [s for s in sections if s["bucket"] == bkt]
+        if not b_secs or used_body_chars >= body_cap:
+            continue
+        b_budget = min(bucket_budgets[bkt], body_cap - used_body_chars)
+        b_used = 0
+        for s in b_secs:
+            if b_used >= b_budget:
+                break
+            chunk_lines = [f"### {s['heading']}"]
+            # 优先保留含公式/数值/消融结论的高信息密度段落，其次保留首尾关键段
+            scored_p: list[tuple[int, int, str]] = []
+            for pi, p in enumerate(s["paragraphs"]):
+                sc = 0
+                if "$" in p or "公式:" in p:
+                    sc += 4
+                if re.search(r"\b\d+(?:\.\d+)?%|\b\d+(?:\.\d+)?x\b", p, re.I):
+                    sc += 3
+                if pi == 0:
+                    sc += 2
+                if re.search(r"ablation|outperform|limitation|complexity|latency|throughput|memory|accuracy|loss|objective", p, re.I):
+                    sc += 2
+                scored_p.append((sc, pi, p))
+            scored_p.sort(key=lambda x: (-x[0], x[1]))
+            chosen_idx = sorted(pi for _, pi, _ in scored_p[:4])
+            for pi in chosen_idx:
+                p_text = s["paragraphs"][pi][:550]
+                if b_used + len(p_text) > b_budget and len(chunk_lines) > 1:
+                    break
+                chunk_lines.append(p_text)
+                b_used += len(p_text)
+            if len(chunk_lines) > 1:
+                block_txt = "\n".join(chunk_lines)
+                evidence_blocks.append(block_txt)
+                used_body_chars += len(block_txt)
+
+    # 实验对比表格块（最多 4 张表，预算 ~2400 字）
+    table_blocks: list[str] = []
+    tbl_budget = int(max_chars * 0.24)
+    tbl_used = 0
+    for idx_t, tb in enumerate(tables[:4], 1):
+        cap_hdr = f"### 表 {idx_t}: {tb['caption']}" if tb["caption"] else f"### 实验表 {idx_t}"
+        t_chunk = f"{cap_hdr}\n{tb['markdown']}"
+        if tbl_used + len(t_chunk) > tbl_budget and table_blocks:
+            break
+        table_blocks.append(t_chunk)
+        tbl_used += len(t_chunk)
+
+    secs_txt = "\n".join(secs_outline[:32]) or "(未识别到章节标题)"
+    figs_block = (
+        "\n".join(f"- [score={s}] {u}\n  图注: {c}" for s, u, c in figs[:8])
+        if figs
+        else "（论文 HTML 未识别到可用配图）"
+    )
     links_block = (
         f"\n\n## 论文内嵌链接（代码/模型/项目，{len(links)} 条）\n"
         + "\n".join(f"- {u}" for u in links)
     ) if links else ""
 
-    # 正文关键事实（方法/结论段落片段，给写作 subagent 用）
-    return (
-        f"# 论文全文 HTML: {html_url}\n\n"
-        f"## 章节结构（{len(secs)} 节）\n{secs_txt}\n\n"
-        f"## 候选配图（{len(figs)} 张，按信息量排序，取前 8）\n"
-        + "\n".join(f"- [score={s}] {u}\n  图注: {c}" for s, u, c in figs[:8])
-        + links_block
-        + "\n\n（下载其中合适的图用 upload_image；不够的图自己画 mermaid）"
-    )
+    parts: list[str] = [f"# 论文全文 HTML: {html_url or '(inline)'}"]
+    if title:
+        parts.append(f"标题: {title}")
+    if abstract:
+        parts.append(f"## 摘要\n{abstract[:1200]}")
+    parts.append(f"## 章节结构（{len(secs_outline)} 节）\n{secs_txt}")
+    if evidence_blocks:
+        parts.append("## 一手正文与核心公式（按章节精炼抽取）\n" + "\n\n".join(evidence_blocks))
+    if table_blocks:
+        parts.append("## 实验对比表（一手真实表格）\n" + "\n\n".join(table_blocks))
+    parts.append(f"## 候选配图（{len(figs)} 张，按信息量排序，取前 8）\n{figs_block}")
+    formatted = "\n\n".join(parts) + links_block
+
+    return {
+        "title": title,
+        "abstract": abstract,
+        "sections": sections,
+        "tables": tables[:4],
+        "figures": figs[:8],
+        "links": links,
+        "formatted": formatted[: max_chars + 1500],
+    }
+
+
+def fetch_paper(arxiv_id_or_url: str) -> str:
+    """读一篇 arXiv 论文的 HTML 全文版，返回：摘要 + 章节结构 + 一手正文与核心公式 + 真实实验表格 + 候选配图 + 代码链接（约 10,000 字符精炼证据包）。
+
+    优先 arXiv HTML（ar5iv/arxiv html），无 HTML 版时优先抓 arxiv.org/abs 页面（规避 export.arxiv.org 403）。
+    """
+    aid = arxiv_id_or_url.strip()
+    m = re.search(r"(\d{4}\.\d{4,5})(v\d+)?", aid)
+    if not m:
+        return f"不是有效的 arXiv ID/URL: {arxiv_id_or_url}"
+    base = m.group(1)
+
+    html_url = f"https://arxiv.org/html/{base}"
+    try:
+        r = _get(html_url)
+        if r.status_code == 200 and len(r.text) > 12000:
+            doc = r.text
+        else:
+            # 尝试 ar5iv
+            r5 = _get(f"https://ar5iv.labs.arxiv.org/html/{base}")
+            if r5.status_code == 200 and len(r5.text) > 12000:
+                doc = r5.text
+                html_url = f"https://ar5iv.labs.arxiv.org/html/{base}"
+            else:
+                # 无 HTML 版：优先抓 https://arxiv.org/abs/{base}（规避 export.arxiv.org/api 403）
+                ab = _get(f"https://arxiv.org/abs/{base}")
+                if ab.status_code == 200 and ab.text:
+                    t_m = re.search(r'<h1 class="title[^"]*"><span[^>]*>Title:</span>(.*?)</h1>', ab.text, re.S | re.I)
+                    s_m = re.search(r'<blockquote class="abstract[^"]*">(.*?)</blockquote>', ab.text, re.S | re.I)
+                    t = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t_m.group(1)))).strip() if t_m else base
+                    s = html_mod.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s_m.group(1)))).replace("Abstract:", "").strip() if s_m else ""
+                    if s:
+                        links = extract_paper_links(ab.text, limit=4)
+                        l_txt = ("\n内嵌链接: " + ", ".join(links)) if links else ""
+                        return f"[无HTML版，仅摘要] {t}\n{s[:1600]}{l_txt}"
+                # 兜底 export API
+                ab2 = _get(f"https://export.arxiv.org/api/query?id_list={base}")
+                title = re.search(r"(?s)<entry>.*?<title>(.*?)</title>", ab2.text)
+                summ = re.search(r"(?s)<entry>.*?<summary>(.*?)</summary>", ab2.text)
+                t = re.sub(r"\s+", " ", title.group(1)).strip() if title else base
+                s = re.sub(r"\s+", " ", summ.group(1)).strip() if summ else ""
+                return f"[无HTML版，仅摘要] {t}\n{s[:1600]}"
+    except Exception as exc:
+        return f"论文抓取失败: {exc}"
+
+    evidence = extract_paper_evidence_from_html(doc, html_url=html_url, max_chars=10000)
+    return str(evidence["formatted"])
 
 
 # ---------------------------------------------------------------------------

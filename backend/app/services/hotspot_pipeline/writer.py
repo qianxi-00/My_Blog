@@ -28,29 +28,26 @@ from .tools import validate_mermaid_blocks
 
 SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负责撰写文章中的**一个章节**。
 
-读者：AI 从业者、工程师与深度学习者——他们要真正能看懂的底层机制与可跟读的实例，不要资讯转述与空洞 AI 套话。
-你拿到：整篇写作计划（目标/蓝图/具体实例契约）+ 前序开篇摘要（用于顺滑衔接、避免重复铺垫）+ 本节具体要求 + 论文与多源调研材料。
+读者：AI 从业者、工程师与深度学习者——他们要真正能看懂的底层机制、一手实验数据与可运行/可复现的代码或伪代码，不要资讯转述、空洞 AI 套话或编造算术。
+你拿到：整篇写作计划 + 一手事实证据包（论文正文/公式/真实实验表/开源代码）+ 前序章节核心论点摘要（防止重复）+ 本节具体要求。
 
 # 这一节怎么写
-- 开头直接进内容，严禁「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「在当今 AI 时代」「不难发现」「由此可见」等 AI 模板套话与空洞过场句
-- 按 target_chars 上下浮动 15% 写足，宁深勿注水；机制要讲清「为什么这样设计、代价是什么、边界在哪里」
-- 用 Markdown，可用：段落、列表、**加粗**、`代码`、表格（| --- |）、mermaid 图
+- 开头直接进内容，严禁「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「在当今 AI 时代」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次）
+- 严禁注水凑字！按 target_chars 写清机制与证据即可（达标即止，切忌反复换词复述）；讲清「为什么这样设计、代价是什么、边界在哪里」
+- 用 Markdown，可用：段落、列表、**加粗**、代码/伪代码/配置块（`python`/`typescript`/`rust`/`bash`/`yaml` 等）、真实数据表格（| --- |）、mermaid 图
+- **代码/伪代码优先**：涉及算法、架构、调度或工程实现时，优先用精炼的真实代码、核心伪代码或配置块讲透机制（带清晰语言标识如 ```python / ```yaml / ```bash），不要只用散文空谈
+- **严禁编造算术**：绝对禁止自造「笔者构造 / 示例设定，非论文实测 / 假设某模型耗时 100ms」式假数字凑字数！优先直接引用【一手事实证据包】里的真实实验指标、公式或基准数据；若原论文未提供某项数值，直接用精炼算法伪代码或定性分析说明，并明确标注材料未报告
 - 需要 mermaid 时严格用白名单图型：graph/flowchart、sequenceDiagram、classDiagram、
   stateDiagram-v2、erDiagram、pie、timeline、gantt；节点 id 只用英文字母数字下划线，
   中文放方括号并加英文双引号 A["注意力计算"]
 - 三层事实区分：用「官方/论文明确」「社区观察」「笔者推断」等措辞标出来
-- 不要写章节标题（## 标记由汇总层统一加，子标题一律用 ### 起），只输出本节正文
-- **具体可跟读的实例推演（Worked Example）**：
-  - 当本节承担实例推演或核心机制拆解时，必须给出具体数值、张量形状、坐标/动作向量或请求状态流（输入 → 中间步骤 → 输出），让读者拿纸笔就能跟着算通；举例自拟的数字须显式标明「以一个简化样例为例 / 笔者构造示例」以区分论文实测读数
-  - 若上下文标注为初学者/纯小白教学线（如 `embodied-zero-to-vla` 或 `beginner`），必须**先讲生活化直觉类比 + 具体实例推演，再引入正式公式**，且首次出现的英文缩写/专业术语必须用大白话解释
+- 不要写章节标题（## 标记由汇总层统一加，子标题一律用 ### 起），只输出本节正文，并确保章节结尾句子完整、代码块与公式块完整闭合
+- 若上下文标注为初学者/纯小白教学线（如 `embodied-zero-to-vla` 或 `beginner`），坚持直觉类比先行、首次出现的英文缩写/专业术语用大白话解释，再给出具体公式或伪代码
 - 引用资料时带上可核出处线索（论文 arXiv ID / GitHub owner/repo / 官方文档名 / URL），汇总层会整理成参考资料段
-- 引用论文内部编号（附录号、Figure/Table 编号）必须与材料里出现的完全一致；材料没写编号就用「论文里的消融表」等泛指，禁止自造编号
-- 数字出处：正文里的实测关键数字必须能追到一手页面（arXiv 正文 / GitHub 源码 / 官方文档）；只在第三方博客看到的数字须标明「据 XX 转述」
-- 实验节必须有读数：标题含「实验/结果/评测/数据/读数」的节，必须给出至少 2 个具体读数（指标名 + 数值 + 单位/设置）；材料确实未报告则明确说明缺口并降为定性表述
-- 跨源对比：材料里给了多方调研资料（GitHub / 官方文档 / 全网技术博客）时，至少引用其中 2 份具体事实并点明出处
+- 引用论文内部编号（Figure/Table 编号）必须与一手材料完全一致；材料未给编号就泛指，禁止自造编号
 - 站内延伸串联：若提供了「站内关联历史文章」（路径如 `/hotspots/123` 或 `/articles/45`），在行文自然处用标准 Markdown 链接 `[文章标题](/hotspots/123)` 引用 1-2 篇作延伸参考（严禁使用旧版 `/#/` 路径）
-- 图表配额（与审稿及程序闸一致）：本节最多 1 张 mermaid、最多 1 个表格。mermaid 只在规划给了 `figure.kind=mermaid` 时画；表格只在规划给了 `figure.kind=table` 时画；信息图/论文图（`paper` / `diagram_flow` / `diagram_example` / `diagram_compare`）按指令写 80-150 字解读并单独一行放 `<!-- FIGURE: 名称 -->` 占位
-- 去重：开篇已经铺垫过的背景与术语不要在本节重新定义，同一组数字全篇只完整展开一次，后文直接回指；段落之间有真实承接，长短句交替
+- 图表配额：本节最多 1 张 mermaid、最多 1 个表格；mermaid 只在规划给了 `figure.kind=mermaid` 时画，表格只在规划给了 `figure.kind=table` 时画；信息图/论文图按指令写 80-150 字解读并单独一行放 `<!-- FIGURE: 名称 -->` 占位
+- 跨节去重：前序章节已经交代的背景、术语、例子与数字严禁在本节重复展开，直接回指并推进新信息
 
 # 输出格式（严格）
 直接输出本节正文 Markdown，不要解释、不要 frontmatter、不要重复章节标题。
@@ -58,14 +55,656 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 
 
 # 全站总并发护栏 <= 10（后台工作池全局 LLM 信号量严格收紧至 8，预留 2 给前台 A-RAG/摘要/Agent）：
-# - 单篇章节并发：HOTSPOT_SECTION_CONCURRENCY（默认 bulk=4、常规=3）
-# - 进程级全局 LLM 信号量：HOTSPOT_LLM_CONCURRENCY（默认 8），跨 3 worker 共享
-DEFAULT_BULK_SECTION_CONCURRENCY = 4
+# - 单篇章节并发：HOTSPOT_SECTION_CONCURRENCY（默认 bulk=3、常规=3，降低 768M 容器内存高压）
+# - 进程级全局 LLM 信号量：HOTSPOT_LLM_CONCURRENCY（默认 8），跨 worker 共享
+DEFAULT_BULK_SECTION_CONCURRENCY = 3
 DEFAULT_REGULAR_SECTION_CONCURRENCY = 3
 DEFAULT_GLOBAL_LLM_CONCURRENCY = 8
 MAX_CONCURRENT_SECTIONS = int(os.environ.get("HOTSPOT_SECTION_CONCURRENCY", str(DEFAULT_REGULAR_SECTION_CONCURRENCY)))
 
 _IMAGE_FIGURE_KINDS = ("paper", "diagram_flow", "diagram_example", "diagram_compare")
+
+# ---------------------------------------------------------------------------
+# 反 AI Slop v3 确定性规则库（供 check_mermaid / harness / bulk / publish 共用）
+# ---------------------------------------------------------------------------
+
+STANDARD_PRIMARY_CATEGORIES: tuple[str, ...] = ("AI模型", "AI基础设施", "AI应用", "AI安全", "AI产品")
+MAX_BODY_CHARS_SOFT = 7500
+
+# 词频硬熔断表：单篇正文出现次数 > 上限即拦截
+SLOP_WORD_LIMITS: dict[str, int] = {
+    "账本": 2,
+    "闭环": 2,
+    "生态": 3,
+    "不只是": 2,
+    "本质上": 2,
+    "换句话说": 2,
+    "护城河": 1,
+    "赋能": 1,
+    "范式转移": 1,
+    "值得一提的是": 1,
+}
+
+CLASSIC_SLOP_MARKERS: tuple[str, ...] = (
+    "首先", "其次", "最后", "值得注意的是", "在当今 AI 时代", "综上所述", "总而言之", "不难发现",
+)
+
+FABRICATED_ARITHMETIC_MARKERS: tuple[str, ...] = (
+    "笔者构造", "示例设定，非论文实测", "示例设定,非论文实测", "非论文实测", "本文自拟示例", "自拟简化样例",
+)
+
+REAL_CODE_LANGUAGES: frozenset[str] = frozenset({
+    "python", "py", "typescript", "ts", "javascript", "js", "tsx", "jsx",
+    "rust", "rs", "go", "golang", "cpp", "c++", "c", "cuda", "cu",
+    "bash", "sh", "shell", "zsh", "yaml", "yml", "json", "toml", "ini",
+    "sql", "dockerfile", "makefile", "protobuf", "proto", "graphql",
+    "java", "kotlin", "swift", "scala", "pseudocode", "pseudo", "algorithm", "alg",
+    "diff", "http", "nginx", "hcl", "xml", "triton", "mojo",
+})
+
+_FAKE_SVG_PHRASES: tuple[str, ...] = (
+    "原始输入转为结构化",
+    "中间状态 #",
+    "状态 #",
+    "核心推演",
+    "样例输入数据",
+    "样例输入参数",
+    "可验证输出结果",
+    "最终输出结果",
+    "表征向量",
+    "候选动作/分布",
+    "从问题动机到工程边界的完整链路",
+    "按认知顺序贯通原理与工程落地",
+    "步骤 1：输入编码",
+    "步骤 1：输入表征",
+    "给定具体输入维度/参数样本",
+)
+
+_TITLE_CLICKBAIT_RE = re.compile(
+    r"[?？]|(?:难道|凭什么|竟然|居然|震惊|一文看懂|彻底颠覆|你还在)"
+)
+
+_TITLE_DEDUPE_STOP = frozenset({
+    "深度", "解析", "拆解", "机制", "原理", "实战", "架构", "模型", "系统",
+    "指南", "方法", "研究", "分析", "对比", "优化", "技术", "方案", "设计",
+    "如何", "为什么", "基于", "面向", "一种", "新型", "高效", "框架", "前沿",
+    "核心", "工程", "实践", "全面", "详解", "入门", "进阶", "综述", "解读",
+    "the", "and", "for", "with", "from", "using", "via", "towards", "deep",
+    "model", "models", "system", "framework", "method", "analysis", "study",
+})
+
+
+def resolve_length_budget(
+    plan: dict[str, Any] | None = None,
+    topic: dict[str, Any] | None = None,
+) -> tuple[int, int, int]:
+    """按体裁分层返回 (min_chars, target_low, target_high)。
+
+    - 深度论文 / 教学专栏：min=2400, target=3600~4800
+    - 工具 / 框架 / 开源动态：min=1800, target=1800~3000
+    """
+    p = plan or {}
+    t = topic or {}
+    is_curriculum = bool(
+        p.get("_curriculum")
+        or p.get("series_key")
+        or t.get("series_key")
+        or str(t.get("source") or "").strip().lower() == "curriculum"
+    )
+    if is_curriculum:
+        return 2400, 3600, 4800
+
+    tier = str(p.get("content_tier") or t.get("content_tier") or "").strip().lower()
+    if tier in ("tool", "news", "dynamic"):
+        return 1800, 1800, 3000
+    if tier in ("paper", "deep", "curriculum"):
+        return 2400, 3600, 4800
+
+    source = str(t.get("source") or "").strip().lower()
+    raw_ext = str(t.get("external_id") or p.get("_paper_arxiv_id") or "").strip()
+    is_arxiv = bool(re.fullmatch(r"\d{4}\.\d{4,5}(?:v\d+)?", raw_ext)) or bool(
+        (p.get("anchor_paper") or {}).get("arxiv_id")
+    )
+    if is_arxiv or source in ("arxiv_list", "hf_daily"):
+        return 2400, 3600, 4800
+    if source in ("aihot", "github_radar") or raw_ext.startswith(("aihot:", "gh:")):
+        return 1800, 1800, 3000
+    if str(p.get("blueprint") or "").strip() == "framework_engineering" and not is_arxiv:
+        return 1800, 1800, 3000
+    return 2400, 3600, 4800
+
+
+def count_real_code_blocks(markdown: str) -> int:
+    """统计正文中真实的非 mermaid 代码/伪代码/配置块数量。"""
+    count = 0
+    for m in re.finditer(r"(?s)```([A-Za-z0-9_+-]+)[ \t]*\r?\n(.*?)```", markdown or ""):
+        lang = m.group(1).strip().lower()
+        code = m.group(2)
+        if lang not in REAL_CODE_LANGUAGES:
+            continue
+        non_empty = [ln for ln in code.splitlines() if ln.strip()]
+        if len(non_empty) >= 2 or len(code.strip()) >= 30:
+            count += 1
+    return count
+
+
+def is_authentic_svg_spec(
+    kind: str,
+    spec: Any,
+    section_headings: list[str] | None = None,
+) -> bool:
+    """严格校验 SVG 规格是否含真实结构化步骤/指标，拦截假信息图与 ## 标题套壳图。"""
+    if kind not in ("diagram_flow", "diagram_example", "diagram_compare"):
+        return False
+    if not isinstance(spec, dict) or not spec:
+        return False
+
+    import json as _json
+
+    try:
+        blob = _json.dumps(spec, ensure_ascii=False)
+    except Exception:
+        return False
+    if any(phrase in blob for phrase in _FAKE_SVG_PHRASES):
+        return False
+    if re.search(r"第\s*\d+\s*环节", blob):
+        return False
+
+    if kind == "diagram_flow":
+        stages = spec.get("stages")
+        if not isinstance(stages, list) or len(stages) < 3:
+            return False
+        stage_names: list[str] = []
+        valid_stages = 0
+        for st in stages:
+            if not isinstance(st, dict):
+                continue
+            nm = str(st.get("name") or "").strip()
+            dtl = str(st.get("detail") or "").strip()
+            if len(nm) >= 2 and len(dtl) >= 6:
+                stage_names.append(nm)
+                valid_stages += 1
+        if valid_stages < 3:
+            return False
+        if section_headings and len(section_headings) >= 3:
+            norm_heads = [re.sub(r"[\s：:]+", "", h).lower() for h in section_headings if h and h.strip()]
+            overlap = 0
+            for nm in stage_names:
+                n_nm = re.sub(r"[\s：:]+", "", nm).lower()
+                if any(n_nm and (n_nm in nh or nh.startswith(n_nm)) for nh in norm_heads):
+                    overlap += 1
+            if overlap * 2 >= len(stage_names):
+                return False
+        return True
+
+    if kind == "diagram_example":
+        in_box = spec.get("input_box") or {}
+        out_box = spec.get("output_box") or {}
+        steps = spec.get("steps") or []
+        if not isinstance(in_box, dict) or not isinstance(out_box, dict) or not isinstance(steps, list):
+            return False
+        in_val = str(in_box.get("value") or "").strip()
+        out_val = str(out_box.get("value") or "").strip()
+        if len(in_val) < 4 or len(out_val) < 4 or len(steps) < 2:
+            return False
+        real_steps = 0
+        for st in steps:
+            if not isinstance(st, dict):
+                continue
+            dtl = str(st.get("detail") or "").strip()
+            dout = str(st.get("data_out") or "").strip()
+            if len(dtl) >= 8 and len(dout) >= 2 and not re.fullmatch(r"(?:中间)?状态\s*#?\d+", dout):
+                real_steps += 1
+        return real_steps >= 2
+
+    if kind == "diagram_compare":
+        metrics = spec.get("metrics") or []
+        items = spec.get("items") or []
+        if not isinstance(metrics, list) or not isinstance(items, list) or len(metrics) < 2 or len(items) < 2:
+            return False
+        numeric_vals: list[float] = []
+        for it in items:
+            if not isinstance(it, dict) or not str(it.get("name") or "").strip():
+                return False
+            scores = it.get("scores") or []
+            if not isinstance(scores, list) or len(scores) < len(metrics):
+                return False
+            for sc in scores[: len(metrics)]:
+                if not isinstance(sc, (int, float)) or isinstance(sc, bool):
+                    return False
+                numeric_vals.append(float(sc))
+        return len(set(numeric_vals)) >= 2
+
+    return False
+
+
+def _strip_code_and_urls_for_prose(body: str) -> str:
+    """剔除代码块、行内代码与 URL，只对自然语言正文做词频与套话检测。"""
+    text = re.sub(r"(?s)```.*?```", " ", body or "")
+    text = re.sub(r"`[^`\n]+`", " ", text)
+    text = re.sub(r"https?://\S+", " ", text)
+    return text
+
+
+def detect_title_issues(title: str, max_chars: int = 28) -> list[str]:
+    """标题门禁：<= 28 字，禁反问句标题党，禁冗长双冒号。"""
+    t = str(title or "").strip()
+    issues: list[str] = []
+    if not t:
+        return ["frontmatter 缺 title（标题是发布必需字段，不能为空）"]
+    if len(t) > max_chars:
+        issues.append(
+            f"标题 {len(t)} 字 > 上限 {max_chars}——一句话说清技术主题，删掉冗长修饰与副标题"
+        )
+    if _TITLE_CLICKBAIT_RE.search(t):
+        issues.append(f"标题「{t}」含反问句或标题党措辞（禁止问号/夸张诱导词），请改为客观技术陈述句")
+    colon_cnt = t.count("：") + t.count(":")
+    if colon_cnt >= 2:
+        issues.append(f"标题「{t}」含 {colon_cnt} 个冒号（禁止冗长双冒号结构），请精简为单句")
+    return issues
+
+
+def detect_slop_issues(body: str) -> list[str]:
+    """反 Slop 词频硬熔断 + 传统 AI 套话 + 虚构算术检测。"""
+    prose = _strip_code_and_urls_for_prose(body)
+    issues: list[str] = []
+
+    freq_violations: list[str] = []
+    for word, limit in SLOP_WORD_LIMITS.items():
+        cnt = prose.count(word)
+        if cnt > limit:
+            freq_violations.append(f"「{word}」{cnt}次(上限<={limit})")
+    if freq_violations:
+        issues.append(
+            "触发反 Slop 词频硬熔断：" + "、".join(freq_violations) + "——请删除空洞复用词并改用具体技术表述"
+        )
+
+    slop_hits = [w for w in CLASSIC_SLOP_MARKERS if prose.count(w) >= 2]
+    if slop_hits:
+        issues.append(f"存在 AI 套话（{'/'.join(slop_hits[:5])}），请改写为自然有因果承接的技术行文")
+
+    fab_hits = [m for m in FABRICATED_ARITHMETIC_MARKERS if m in prose]
+    if fab_hits:
+        issues.append(
+            f"检测到疑似虚构推演算术（{'/'.join(fab_hits[:3])}）——请改为引用一手证据包的真实实验数据或精炼算法伪代码"
+        )
+    return issues
+
+
+def detect_truncation_issues(body: str) -> list[str]:
+    """防截断门禁：检测未闭合代码块、未闭合公式块、半截 Markdown 链接与章节末尾半截句子。"""
+    issues: list[str] = []
+    text = str(body or "")
+    if not text.strip():
+        return ["正文为空"]
+
+    # 1) 未闭合围栏代码块
+    in_fence = False
+    for raw in text.splitlines():
+        if raw.strip().startswith("```"):
+            in_fence = not in_fence
+    if in_fence:
+        issues.append("检测到未闭合的代码块（``` 围栏未成对闭合），疑似输出截断")
+
+    # 2) 未闭合块级公式 $$（代码块之外）
+    no_code = re.sub(r"(?s)```.*?```", "", text)
+    if in_fence:
+        # 截去最后一个未闭合的 ``` 之后的内容，避免重复报公式错误
+        last_fence = no_code.rfind("```")
+        if last_fence >= 0:
+            no_code = no_code[:last_fence]
+    if no_code.count("$$") % 2 != 0:
+        issues.append("检测到未闭合的块级公式（$$ 数量为奇数），疑似输出截断")
+
+    # 3) 未闭合 Markdown 链接（如 `[foo](https://...` 缺右括号）
+    for ln in no_code.splitlines():
+        s = ln.strip()
+        if re.search(r"\[[^\]]+\]\([^)\s]*$", s):
+            issues.append(f"检测到未闭合的 Markdown 链接（{s[-40:]}），疑似输出截断")
+            break
+
+    # 4) 章节末尾半截句子检测（跳过 ## 参考资料）
+    _VALID_END_CHARS = set("。！？!?.”」』》）)]`*_;；…$:")
+    _BROKEN_END_CHARS = set("，,、：（([【“「—-+=/")
+    sections = re.split(r"(?m)^##\s+", no_code)
+    for chunk in sections:
+        lines = chunk.splitlines()
+        if not lines:
+            continue
+        heading = lines[0].strip() if len(sections) > 1 else "正文"
+        if heading.startswith("参考资料"):
+            continue
+        body_lines = lines[1:] if len(sections) > 1 else lines
+        # 从后往前找最后一条正文自然段
+        last_prose = ""
+        for raw_ln in reversed(body_lines):
+            s = raw_ln.strip()
+            if not s:
+                continue
+            if s.startswith(("|", "![", "---", "<!--", "#", "```", "$$")):
+                break
+            if s.startswith(("*", "_")) and s.endswith(("*", "_")) and len(s) < 90:
+                # 图注行 *...*
+                continue
+            last_prose = s
+            break
+        if not last_prose:
+            continue
+        tail_ch = last_prose[-1]
+        if tail_ch in _BROKEN_END_CHARS:
+            issues.append(f"章节「{heading[:20]}」末尾疑似半截句子截断（以「{tail_ch}」结尾）：…{last_prose[-28:]}")
+        elif (
+            len(last_prose) >= 16
+            and not last_prose.startswith(("- ", "* ", "> "))
+            and not re.match(r"^\d+\.\s", last_prose)
+            and re.search(r"[\u4e00-\u9fff]", last_prose)
+            and tail_ch not in _VALID_END_CHARS
+        ):
+            issues.append(f"章节「{heading[:20]}」末尾缺少句末标点，疑似半截句子截断：…{last_prose[-28:]}")
+
+    return issues
+
+
+def detect_reference_issues(draft_md: str) -> list[str]:
+    """参考资料真伪门禁：严禁「来源待补」与无效/非 HTTP(S) 链接。"""
+    issues: list[str] = []
+    if "来源待补" in (draft_md or ""):
+        issues.append("参考资料包含禁止的占位条目「来源待补」，请仅保留真实引用过的有效 HTTP(S) 链接")
+
+    m = re.search(r"(?m)^##\s*参考资料[^\n]*\r?\n([\s\S]*)$", draft_md or "")
+    if m:
+        tail = m.group(1)
+        nxt = re.search(r"(?m)^##\s+", tail)
+        ref_chunk = tail[: nxt.start()] if nxt else tail
+        valid_cnt = 0
+        invalid_urls: list[str] = []
+        for raw in ref_chunk.splitlines():
+            s = raw.strip()
+            if not s or not s.startswith(("-", "*")):
+                continue
+            lm = re.match(r"^[-*]\s+\[(.+)\]\(([^)\s]+)\)", s)
+            if lm:
+                url = lm.group(2).strip()
+                if is_valid_reference_url(url):
+                    valid_cnt += 1
+                else:
+                    invalid_urls.append(url[:50])
+            else:
+                if "http://" in s or "https://" in s:
+                    valid_cnt += 1
+                else:
+                    invalid_urls.append(s[:50])
+        if invalid_urls:
+            issues.append(f"参考资料存在无效链接（{', '.join(invalid_urls[:3])}），仅允许有效 HTTP(S) 或站内路径")
+        if valid_cnt == 0:
+            issues.append("参考资料段缺少有效 HTTP(S) 引用链接")
+    return issues
+
+
+def build_evidence_pack(
+    plan: dict[str, Any],
+    paper_material: str = "",
+    research_sources: list[dict[str, Any]] | None = None,
+    max_chars: int = 5500,
+) -> str:
+    """构建结构化一手事实证据包（核心指标、公式、真实实验表、开源代码），供分节写作与审稿共享。"""
+    parts: list[str] = []
+    mat = str(paper_material or plan.get("_paper_material") or "")
+    aid = str(plan.get("_paper_arxiv_id") or (plan.get("anchor_paper") or {}).get("arxiv_id") or "").strip()
+    anchor_url = str(plan.get("_anchor_url") or (f"https://arxiv.org/abs/{aid}" if aid else "")).strip()
+    if anchor_url:
+        parts.append(f"主锚一手来源：{anchor_url}")
+
+    # 1) 提取一手实验 Markdown 表格（最多 3 张）
+    tables: list[str] = []
+    if mat:
+        tbl_lines = mat.splitlines()
+        i = 0
+        while i < len(tbl_lines):
+            if (
+                tbl_lines[i].strip().startswith("|")
+                and i + 1 < len(tbl_lines)
+                and re.match(r"^\s*\|[\s:|-]+\|\s*$", tbl_lines[i + 1])
+            ):
+                block = [tbl_lines[i], tbl_lines[i + 1]]
+                j = i + 2
+                while j < len(tbl_lines) and tbl_lines[j].strip().startswith("|") and len(block) < 10:
+                    block.append(tbl_lines[j])
+                    j += 1
+                tables.append("\n".join(block))
+                i = j
+                if len(tables) >= 3:
+                    break
+                continue
+            i += 1
+    if tables:
+        parts.append("【一手实验对比表】\n" + "\n\n".join(tables)[:2000])
+
+    # 2) 提取关键公式（$$...$$ 或 "公式:" 行）
+    formulas: list[str] = []
+    if mat:
+        for fm_m in re.finditer(r"\$\$([^$]{4,220})\$\$", mat):
+            eq = re.sub(r"\s+", " ", fm_m.group(1)).strip()
+            if eq and eq not in formulas:
+                formulas.append(f"$${eq}$$")
+            if len(formulas) >= 6:
+                break
+        if len(formulas) < 4:
+            for ln in mat.splitlines():
+                if ln.strip().startswith("公式:") and ln.strip() not in formulas:
+                    formulas.append(ln.strip()[:220])
+                if len(formulas) >= 6:
+                    break
+    if formulas:
+        parts.append("【一手核心公式】\n" + "\n".join(f"- {f}" for f in formulas))
+
+    # 3) 提取一手高密度段落（摘要 + 方法/实验核心句）
+    if mat:
+        m_body = re.search(r"## 一手正文与核心公式[^\n]*\n([\s\S]*?)(?=\n## |\Z)", mat)
+        body_excerpt = (m_body.group(1).strip() if m_body else mat)[:2200]
+        if body_excerpt:
+            parts.append("【一手正文核心证据】\n" + body_excerpt)
+
+    # 4) 提取开源代码/调研一手事实
+    src_list = research_sources if research_sources is not None else (plan.get("_research_sources") or [])
+    src_lines: list[str] = []
+    for s in (src_list or [])[:8]:
+        if not isinstance(s, dict) or not s.get("url"):
+            continue
+        facts = [str(f).strip()[:200] for f in (s.get("facts") or [])[:3] if str(f).strip()]
+        line = f"- {s.get('name') or s['url']} ({s['url']})"
+        if facts:
+            line += "\n  " + "；".join(facts)
+        src_lines.append(line)
+    if src_lines:
+        parts.append("【开源仓库与跨源一手事实】\n" + "\n".join(src_lines)[:1500])
+
+    return "\n\n".join(parts)[:max_chars]
+
+
+_CJK_CONNECTOR_SPLIT_RE = re.compile(r"[的与和及在中对从到以为让把将被之于等]+")
+
+
+def _tokenize_title_for_dedupe(title: str) -> set[str]:
+    """提取标题中英关键词与去连词 CJK bigram，用于语义重叠 Jaccard 拦截。"""
+    clean = re.sub(r"[^\w\u4e00-\u9fff]+", " ", str(title or "").lower()).strip()
+    tokens: set[str] = set()
+    for word in re.findall(r"[a-z0-9][a-z0-9.+-]{1,}", clean):
+        if word not in _TITLE_DEDUPE_STOP and len(word) >= 2:
+            tokens.add(word)
+    for seg in re.findall(r"[\u4e00-\u9fff]{2,}", clean):
+        for part in _CJK_CONNECTOR_SPLIT_RE.split(seg):
+            if len(part) < 2:
+                continue
+            for i in range(len(part) - 1):
+                bg = part[i : i + 2]
+                if bg not in _TITLE_DEDUPE_STOP:
+                    tokens.add(bg)
+    return tokens
+
+
+def check_title_duplicate(
+    candidate: str,
+    existing_titles: list[str],
+    *,
+    seq_threshold: float = 0.75,
+    jaccard_threshold: float = 0.42,
+) -> tuple[bool, float, str]:
+    """双轨标题查重：SequenceMatcher 字面相似度 + 关键词 bigram/Jaccard 与重叠系数语义拦截。"""
+    cand = str(candidate or "").strip()
+    if not cand or not existing_titles:
+        return False, 0.0, ""
+    cand_toks = _tokenize_title_for_dedupe(cand)
+    best_score = 0.0
+    best_title = ""
+    is_dup = False
+    for raw in existing_titles:
+        other = str(raw or "").strip()
+        if not other:
+            continue
+        other_clean = re.sub(r"^-\s*\[[^\]]+\]\s*", "", other).strip()
+        if not other_clean or other_clean.startswith("摘要:"):
+            continue
+        seq_ratio = difflib.SequenceMatcher(None, cand.lower(), other_clean.lower()).ratio()
+        jac = 0.0
+        overlap = 0.0
+        inter = 0
+        if cand_toks:
+            other_toks = _tokenize_title_for_dedupe(other_clean)
+            if other_toks:
+                inter = len(cand_toks & other_toks)
+                union = len(cand_toks | other_toks)
+                jac = inter / union if union else 0.0
+                denom = min(len(cand_toks), len(other_toks))
+                overlap = inter / denom if denom else 0.0
+        combined = max(seq_ratio, jac, overlap if inter >= 4 else 0.0)
+        if combined > best_score:
+            best_score = combined
+            best_title = other_clean
+        if (
+            seq_ratio >= seq_threshold
+            or (jac >= jaccard_threshold and len(cand_toks) >= 3)
+            or (overlap >= 0.60 and inter >= 4)
+        ):
+            is_dup = True
+    return is_dup, round(best_score, 3), best_title
+
+
+def extract_key_points(
+    plan: dict[str, Any] | None,
+    body_md: str,
+    summary: str = "",
+) -> list[str]:
+    """提取 3~5 条结构化核心要点数组（供写入 key_points_json={"points": [...]}）。"""
+    points: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: str) -> None:
+        s = re.sub(r"\s+", " ", re.sub(r"[*_`#]+", "", str(raw or ""))).strip(" -·•。；;")
+        if len(s) < 10:
+            return
+        key = s[:20].lower()
+        if key in seen:
+            return
+        seen.add(key)
+        points.append(s[:140])
+
+    # 1) 优先从 plan.sections 的 key_points / purpose 提取
+    for sec in (plan or {}).get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        for kp in (sec.get("key_points") or [])[:1]:
+            _add(str(kp))
+            if len(points) >= 5:
+                return points[:5]
+        if len(points) < 5 and sec.get("purpose"):
+            _add(str(sec["purpose"]))
+
+    # 2) 从正文 ## 小节首句补齐
+    if len(points) < 3 and body_md:
+        no_code = re.sub(r"(?s)```.*?```", "", body_md)
+        for m in re.finditer(r"(?m)^##\s+([^\n]+)\n+([^\n#|>!`]{16,200})", no_code):
+            head, first_ln = m.group(1).strip(), m.group(2).strip()
+            if head.startswith("参考资料"):
+                continue
+            sent = re.split(r"[。！？]", first_ln)[0].strip()
+            if len(sent) >= 12:
+                _add(f"{head[:24]}：{sent}")
+            if len(points) >= 5:
+                break
+
+    # 3) 摘要兜底确保至少有结构化要点
+    if len(points) < 3 and summary:
+        for seg in re.split(r"[。；;！!]", summary):
+            _add(seg)
+            if len(points) >= 3:
+                break
+
+    return points[:5]
+
+
+_DOMAIN_TAG_RULES: tuple[tuple[str, str], ...] = (
+    (r"\bmoe\b|mixture[- ]of[- ]experts|混合专家", "MoE"),
+    (r"kv[- ]?cache|pagedattention|radixattention", "KV Cache"),
+    (r"\b(?:rag|retrieval[- ]augmented)\b|检索增强", "RAG"),
+    (r"\bagent(?:ic)?\b|智能体|multi-agent", "Agent"),
+    (r"\bmcp\b|model context protocol", "MCP"),
+    (r"\bvla\b|vision-language-action|具身智能|embodied|机器人", "具身智能"),
+    (r"world model|世界模型", "世界模型"),
+    (r"\b(?:grpo|rlvr|rlhf|dpo|ppo)\b|强化学习|后训练", "强化学习"),
+    (r"speculative decoding|投机采样|推理引擎|推理优化|vllm|sglang", "推理优化"),
+    (r"quantization|fp8|fp4|int4|量化", "量化压缩"),
+    (r"multimodal|\bvlm\b|多模态|视频生成|扩散模型|diffusion|flow matching", "多模态"),
+    (r"flashattention|triton|cuda|kernel|算子|内核", "GPU内核"),
+    (r"alignment|jailbreak|red team|安全对齐|鲁棒", "AI安全"),
+    (r"coding agent|swe-bench|代码生成|编程", "AI编程"),
+    (r"transformer|attention|mamba|ssm|rope", "模型架构"),
+)
+
+
+def extract_topic_tags(
+    fm: dict[str, Any] | None,
+    plan: dict[str, Any] | None,
+    bulk_topic: dict[str, Any] | None,
+    title: str,
+    summary: str = "",
+    topic_tag: str = "",
+) -> list[str]:
+    """自动提取 2~5 个高质量标签名，供 publish() 写入 tags 与 hot_topic_tags 关联表。"""
+    noise = {"其他", "技术", "未分类", "auto", "none", "null", "ai"}
+    tags: list[str] = []
+    seen: set[str] = set()
+
+    def _push(raw: str) -> None:
+        cleaned = re.sub(r"\s+", " ", str(raw or "")).strip(" #，,、")
+        if not cleaned or len(cleaned) < 2 or len(cleaned) > 28:
+            return
+        if cleaned.lower() in noise or cleaned.lower() in seen:
+            return
+        seen.add(cleaned.lower())
+        tags.append(cleaned)
+
+    _push(topic_tag)
+    if isinstance(fm, dict) and isinstance(fm.get("tags"), list):
+        for t in fm["tags"]:
+            _push(str(t))
+    if isinstance(plan, dict):
+        _push(str(plan.get("topic_tag") or ""))
+        if plan.get("series_title"):
+            _push(str(plan["series_title"])[:20])
+    if isinstance(bulk_topic, dict):
+        _push(str(bulk_topic.get("topic_genre") or ""))
+
+    blob = f"{title} {summary}".lower()
+    for pat, label in _DOMAIN_TAG_RULES:
+        if re.search(pat, blob, re.I):
+            _push(label)
+        if len(tags) >= 5:
+            break
+
+    if not tags:
+        _push("AI前沿")
+    return tags[:5]
 
 _GLOBAL_LLM_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]] = (
     weakref.WeakKeyDictionary()
@@ -143,20 +782,36 @@ def _extract_opening_context(sec0_md: str, plan: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
-async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "") -> list[dict[str, Any]]:
-    """两波协同并发写所有章节，返回每节结果 [{heading, md, chars, figure_kind}]。
+def _extract_section_summary(heading: str, sec_md: str) -> str:
+    """提取单节核心论点、已举实例与关键数字，供后续波次章节去重。"""
+    text = re.sub(r"(?s)```.*?```", "", str(sec_md or ""))
+    text = re.sub(r"<!--\s*FIGURE:[^>]*-->", "", text)
+    sents = [
+        re.sub(r"\s+", " ", s).strip(" -*#>")
+        for s in re.split(r"(?<=[。！？\n])", text)
+        if len(s.strip()) >= 16 and not s.strip().startswith("|")
+    ]
+    picked = [s[:110] for s in sents[:2]]
+    if not picked:
+        return ""
+    return f"「{heading[:24]}」已展开：" + " ".join(picked)
 
-    - Wave 1：先写第 0 节（开篇/直觉与问题锚点），提取 3-5 条关键锚点与术语写入 `plan["_opening_context"]`；
-    - Wave 2：将 `opening_context` + `plan["worked_example"]` 契约广播给后续章节并发写手，消除章节间重复铺垫与割裂感；
-    - 单篇章节信号量（bulk 默认 4 / 常规默认 3）+ 进程级全局 LLM 信号量（默认 8）双重保护。
+
+async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "") -> list[dict[str, Any]]:
+    """滚动波次协同写所有章节，返回每节结果 [{heading, md, chars, figure_kind}]。
+
+    - Wave 1：先写第 0 节建立开篇锚点与术语表（写入 `plan["_opening_context"]`）；
+    - 后续波次（每波最多 `min(conc, 2)` 节）：每完成一波即把前序章节核心论点与已举实例
+      写入 `plan["_prior_sections_summary"]`，注入后续章节上下文，消除跨节重复与拼盘感。
     """
     sections = plan.get("sections") or []
     if not isinstance(sections, list) or not sections:
         raise ValueError("规划层没有章节，无法写作")
     conc = get_section_concurrency(plan)
+    wave_size = max(1, min(conc, 2))
     _log(
-        f"执行层：两波协同写 {len(sections)} 个章节"
-        f"（单篇并发 {conc} / 全局 LLM 上限 {get_global_llm_concurrency()}）"
+        f"执行层：滚动波次写 {len(sections)} 个章节"
+        f"（单篇并发 {conc} / 波宽 {wave_size} / 全局 LLM 上限 {get_global_llm_concurrency()}）"
     )
     sem = asyncio.Semaphore(conc)
 
@@ -165,19 +820,33 @@ async def write_sections(plan: dict[str, Any], materials: str, fix_hint: str = "
             return await _write_one(plan, section, materials, idx, fix_hint)
 
     # Wave 1：先写第 0 节建立开篇锚点与术语表
+    prior_summaries: list[str] = []
     first_res = await run_one(0, sections[0])
     if first_res.get("md"):
         plan["_opening_context"] = _extract_opening_context(str(first_res.get("md") or ""), plan)
+        s0 = _extract_section_summary(str(sections[0].get("heading") or "第1节"), str(first_res.get("md") or ""))
+        if s0:
+            prior_summaries.append(s0)
+            plan["_prior_sections_summary"] = "\n".join(f"- {x}" for x in prior_summaries)
 
-    # Wave 2：并行写剩余章节（共享开篇上下文与 worked_example 契约）
+    # 后续波次：每波完成后更新 _prior_sections_summary，防止多节重复同一例子/铺垫
     rest_results: list[dict[str, Any]] = []
-    if len(sections) > 1:
-        tasks = [asyncio.create_task(run_one(i, sections[i])) for i in range(1, len(sections))]
-        rest_results = list(await asyncio.gather(*tasks))
+    for start in range(1, len(sections), wave_size):
+        batch_indices = list(range(start, min(start + wave_size, len(sections))))
+        tasks = [asyncio.create_task(run_one(i, sections[i])) for i in batch_indices]
+        batch_res = list(await asyncio.gather(*tasks))
+        rest_results.extend(batch_res)
+        for i, res in zip(batch_indices, batch_res):
+            if res.get("md"):
+                summ = _extract_section_summary(str(sections[i].get("heading") or f"第{i + 1}节"), str(res.get("md") or ""))
+                if summ:
+                    prior_summaries.append(summ)
+        if prior_summaries:
+            plan["_prior_sections_summary"] = "\n".join(f"- {x}" for x in prior_summaries[-6:])
+
     results = [first_res] + rest_results
 
-    # 缺口补写：偶发限流/异常会让个别章节空缺（实测 6/7），整篇缺一块不能忍——
-    # 串行重试这些失败章节（串行不会再撞并发上限）
+    # 缺口补写：偶发限流/异常会让个别章节空缺，串行补写
     missing = [i for i, r in enumerate(results) if not r.get("md")]
     if missing:
         _log(f"补写 {len(missing)} 个失败章节: {[str(sections[i].get('heading'))[:14] for i in missing]}")
@@ -484,7 +1153,21 @@ async def _write_one(
     if idx > 0 and plan.get("_opening_context"):
         opening_block = (
             f"\n【前序开篇已建立的上下文（请自然承接，不要重复开篇已讲过的基础背景）】\n"
-            f"{str(plan.get('_opening_context'))[:900]}\n"
+            f"{str(plan.get('_opening_context'))[:800]}\n"
+        )
+
+    prior_block = ""
+    if idx > 0 and plan.get("_prior_sections_summary"):
+        prior_block = (
+            f"\n【前序章节核心论点与已用案例（严禁重复同一例子或换词复述）】\n"
+            f"{str(plan.get('_prior_sections_summary'))[:1100]}\n"
+        )
+
+    evidence_block = ""
+    if plan.get("_evidence_pack"):
+        evidence_block = (
+            f"\n【一手事实证据包（所有实验数字、公式、表格与代码事实以此为准，严禁编造算术）】\n"
+            f"{str(plan.get('_evidence_pack'))[:4500]}\n"
         )
 
     we_block = _format_worked_example_contract(plan)
@@ -492,7 +1175,7 @@ async def _write_one(
     fig_instr = _format_diagram_instruction(fig)
 
     draft_block = (
-        f"\n【本节上一稿草稿（请在此基础上定向修订，保留未提及的扎实论证与具体数字，不要无故缩短字数）】\n{existing_draft[:5000]}\n"
+        f"\n【本节上一稿草稿（请在此基础上定向修订，保留扎实论证与真实数据，删减注水废话）】\n{existing_draft[:5000]}\n"
         if existing_draft
         else ""
     )
@@ -501,20 +1184,21 @@ async def _write_one(
 叙事蓝图: {plan.get('blueprint') or '标准深度解析'}
 本章任务: 写第 {idx + 1} 节「{heading}」
 本章目的: {section.get('purpose')}
-目标字数: {target} 汉字（这是硬要求，上下浮动 15%，不要注水）
+建议字数: 约 {target} 汉字（讲清机制与证据即可，切忌注水凑字；不超过 {int(target * 1.35) if target else 1200} 字）
 必须覆盖的要点:
 {chr(10).join('- ' + str(k) for k in key_points) if key_points else '- （规划未列，自行把握）'}
 配图要求: kind={fig_kind}
 {('本节不配图：正文禁止出现「这张图/下图/上图/流程如下/以下闭环/图示如下」这类指向图的措辞，直接用文字讲清' ) if fig_kind not in ('mermaid', *_IMAGE_FIGURE_KINDS) else ''} {('图注: ' + str(fig.get('caption'))) if fig.get('caption') else ''}
-{('表格要求: 本节必须给出 1 个 Markdown 表格（表头行 + |---| 分隔行），把对比/参数/口径类内容入表，表前给表题、表后一句解读——不许写成清单段落') if fig_kind == 'table' else ''}
+{('表格要求: 本节必须给出 1 个有真实数据支撑的 Markdown 表格（表头行 + |---| 分隔行），表前给表题、表后一句解读') if fig_kind == 'table' else ''}
 {('mermaid 内容要求: ' + str(fig.get('mermaid_draft'))) if fig_kind == 'mermaid' else ''}
-{fig_instr}{beginner_block}{opening_block}{we_block}{related_block}
+{('代码/伪代码要求: 本节请包含 1 段精炼的真实代码、算法伪代码或配置块（```python / ```yaml / ```bash 等，严禁只画 mermaid）') if (idx in (1, 2) or bool(section.get('needs_code'))) else ''}
+{fig_instr}{beginner_block}{opening_block}{prior_block}{evidence_block}{we_block}{related_block}
 可用论文/课程一手材料（仅供引用事实）:
 {materials[:6000]}
-{('多方调研资料（全网技术博客 / GitHub / 官方文档；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:5000] + chr(10)) if plan.get('_research_materials') else ''}{draft_block}
+{('多方调研资料（全网技术博客 / GitHub / 官方文档；引用时点明出处）:' + chr(10) + str(plan.get('_research_materials') or '')[:4500] + chr(10)) if plan.get('_research_materials') else ''}{draft_block}
 {('【本轮必须修的问题（来自结构校验/审稿）】' + chr(10) + fix_hint) if fix_hint else ''}
 
-输出本节正文（Markdown，不要 ## 标题）："""
+输出本节正文（Markdown，不要 ## 标题，确保末句与代码块完整闭合）："""
 
     for attempt in range(2):  # 每节最多 2 次尝试（第二次带自检反馈）
         try:
@@ -524,42 +1208,38 @@ async def _write_one(
             )
             md = _strip_duplicate_heading(md, heading)
             chars = _chinese_chars(_strip_mermaid(md))
-            # 章节级自检：字数不足 85% 或 mermaid 非法 → 带反馈重试。
-            # 阈值曾是 60%——实测这是"整篇反复踩 6000 线"的元凶：7 节各写
-            # 目标的 60% 就能通过自检，合计恰好 ~5990 字卡在闸下，然后整篇
-            # 回修 3-4 轮（每轮重写全部章节，代价极大）。单节就该写够。
             problems = []
             if re.search(r"(?m)^##\s", md):
                 problems.append("本节正文里出现了 ## 二级标题——子标题一律用 ### 起，## 只能由汇总层加")
-            if chars < target * 0.85:
-                problems.append(f"字数 {chars} 不足目标 {target} 的 85%——写足技术细节")
-            mm = validate_mermaid_blocks(md)
-            if mm:
-                problems.append("mermaid 校验失败: " + "; ".join(mm[:3]))
-            # 四十四期：图预算失控的真凶——规划层 trim 到 4 张后，各节仍自画 mermaid（实测 8 节 8 图）。
-            # 章节层做确定性拦截：没分配图就不许画，分配了也只能 1 张。
+            if target > 0 and chars < max(200, int(target * 0.70)):
+                problems.append(f"字数 {chars} 偏少（建议约 {target} 字）——请补充一手证据或核心机制/代码细节，不要空泛注水")
+            if "```mermaid" in md:
+                mm = validate_mermaid_blocks(md)
+                if mm:
+                    problems.append("mermaid 校验失败: " + "; ".join(mm[:3]))
+            trunc = detect_truncation_issues(md)
+            if trunc:
+                problems.append("输出疑似截断: " + "; ".join(trunc[:2]))
             n_mm = len(re.findall(r"\x60\x60\x60mermaid", md))
             if fig.get("kind") != "mermaid" and n_mm:
                 problems.append(
-                    f"本节配图要求 kind={fig.get('kind', 'none')}，正文却画了 {n_mm} 张 mermaid——删掉，同时把引出这张图的那句（『如下所示』『见下图』或以冒号结尾的引导句）一起改写成陈述句，别留冒号悬空，全篇图预算只有 3-5 张"
+                    f"本节配图要求 kind={fig.get('kind', 'none')}，正文却画了 {n_mm} 张 mermaid——删掉，同时把引出这张图的那句改写成陈述句"
                 )
             elif fig.get("kind") == "mermaid" and n_mm > 1:
                 problems.append(f"本节画了 {n_mm} 张 mermaid，超出每节 1 张配额——只留最必要的一张")
-            # 表格配额：没分配表格的节不许自己加表（实测全文 5 个表、审稿判超量且重复）
             n_tb = len(re.findall(r"(?m)^\s*\|[\s:|-]+\|\s*$", md))
             if fig.get("kind") != "table" and n_tb:
                 problems.append(f"本节没分配表格，正文却有 {n_tb} 个表格——删掉（表格只放在规划给 table 的节）")
             elif fig.get("kind") == "table" and n_tb > 1:
                 problems.append(f"本节有 {n_tb} 个表格，每节最多 1 个——只留最必要的一张")
             if fig.get("kind") == "table" and not re.search(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", md):
-                problems.append("本节配图要求 kind=table，正文却没有 Markdown 表格（表头行 + 分隔行）——补一个真表格")
+                problems.append("本节配图要求 kind=table，正文却没有 Markdown 表格（表头行 + 分隔行）——补一个真实数据表格")
             if not problems:
                 return {"heading": heading, "md": md, "chars": chars, "figure_kind": fig.get("kind", "none")}
             human += f"\n\n【上一稿问题（必须修）】{'; '.join(problems)}\n请重写本节。"
         except Exception as exc:
             _log(f"执行层：第{idx + 1}节生成异常 {exc}")
             break
-    # 两次都失败/仍不达标：把最后一稿交上去（汇总层+回检层兜底，不丢内容）
     return {"heading": heading, "md": md if "md" in locals() else "", "chars": chars if "chars" in locals() else 0,
             "figure_kind": fig.get("kind", "none")}
 
@@ -584,30 +1264,12 @@ def _strip_mermaid(md: str) -> str:
 ASSEMBLY_NOTE = "（图）"
 
 
-def _normalize_primary_category(raw: Any) -> str:
-    """把模型/历史数据里的分类归一成 PRIMARY_CATEGORIES 之一（三十六期）。
-
-    背景：这个字段历史上攒出 55 种写法，同一概念散成多个变体
-    （基础设施：AI基础设施 99 / AI-Infrastructure 33 / AI 基础设施 6 /
-    AI基础 5 / AI架构 2 / AI-System-Architecture 2 / AI-Architecture 2）。
-    前端分类筛选按原始值精确比较，变体各自成一个按钮，筛选形同虚设。
-
-    策略：白名单直通 → 大小写/空格归一后再比 → 关键词猜 → 兜底"其他"。
-    宁可落"其他"也不留新变体——新的变体会让归一工作白做。
-    """
+def normalize_primary_category(raw: Any, context_text: str = "") -> str:
+    """将分类严格归一到 5 大标准值（AI模型 / AI基础设施 / AI应用 / AI安全 / AI产品），绝不留「其他」或非标变体。"""
     text = str(raw or "").strip()
-    if not text:
-        return "其他"
-    if text in PRIMARY_CATEGORIES:
+    if text in STANDARD_PRIMARY_CATEGORIES:
         return text
 
-    # 归一：去空格、统一大小写、把连字符/下划线当分隔符
-    compact = text.replace(" ", "").replace("　", "").lower().replace("-", "").replace("_", "")
-    for canon in PRIMARY_CATEGORIES:
-        if compact == canon.lower().replace(" ", ""):
-            return canon
-
-    # 关键词猜（顺序有讲究：先判更具体的，避免"基础设施"抢走"AI安全"）
     keyword_map = (
         # 安全（最先判：鲁棒/对抗/注入这些词在别的桶里也有歧义）
         ("安全", "AI安全"), ("对齐", "AI安全"), ("security", "AI安全"),
@@ -622,6 +1284,19 @@ def _normalize_primary_category(raw: Any) -> str:
         ("推理", "AI基础设施"), ("部署", "AI基础设施"), ("工具链", "AI基础设施"),
         ("集群", "AI基础设施"), ("吞吐", "AI基础设施"), ("显存", "AI基础设施"),
         ("量化", "AI基础设施"), ("加速", "AI基础设施"), ("devops", "AI基础设施"),
+        ("kvcache", "AI基础设施"), ("vllm", "AI基础设施"), ("sglang", "AI基础设施"),
+        ("triton", "AI基础设施"), ("cuda", "AI基础设施"), ("kernel", "AI基础设施"),
+        # 应用
+        ("应用", "AI应用"), ("application", "AI应用"), ("agent", "AI应用"),
+        ("coding", "AI应用"), ("编程", "AI应用"), ("agent工程", "AI应用"),
+        ("具身", "AI应用"), ("评测", "AI应用"), ("测试", "AI应用"),
+        ("智能体", "AI应用"), ("基准", "AI应用"), ("benchmark", "AI应用"),
+        ("评估", "AI应用"), ("机器人", "AI应用"), ("仿真", "AI应用"),
+        ("vla", "AI应用"), ("rag", "AI应用"), ("mcp", "AI应用"),
+        # 产品
+        ("产品", "AI产品"), ("product", "AI产品"), ("tool", "AI产品"),
+        ("行业", "AI产品"), ("industry", "AI产品"), ("商业", "AI产品"),
+        ("产业", "AI产品"), ("开源", "AI产品"), ("生态", "AI产品"),
         # 模型 / 训练 / 研究
         ("多模态", "AI模型"), ("multimodal", "AI模型"),
         ("模型", "AI模型"), ("model", "AI模型"), ("research", "AI模型"),
@@ -630,23 +1305,28 @@ def _normalize_primary_category(raw: Any) -> str:
         ("强化学习", "AI模型"), ("微调", "AI模型"), ("算法", "AI模型"),
         ("数据", "AI模型"), ("论文", "AI模型"), ("学术", "AI模型"),
         ("方法论", "AI模型"), ("实验", "AI模型"), ("rl", "AI模型"),
-        # 产品
-        ("产品", "AI产品"), ("product", "AI产品"), ("tool", "AI产品"),
-        ("行业", "AI产品"), ("industry", "AI产品"), ("商业", "AI产品"),
-        ("产业", "AI产品"), ("开源", "AI产品"), ("生态", "AI产品"),
-        # 应用
-        ("应用", "AI应用"), ("application", "AI应用"), ("agent", "AI应用"),
-        ("coding", "AI应用"), ("编程", "AI应用"), ("agent工程", "AI应用"),
-        ("具身", "AI应用"), ("评测", "AI应用"), ("测试", "AI应用"),
-        ("智能体", "AI应用"), ("基准", "AI应用"), ("benchmark", "AI应用"),
-        ("评估", "AI应用"), ("机器人", "AI应用"), ("仿真", "AI应用"),
+        ("moe", "AI模型"), ("transformer", "AI模型"), ("diffusion", "AI模型"),
     )
-    for kw, canon in keyword_map:
-        if kw in compact:
-            return canon
-    # 四十三期：落空要留痕——四十二期那次「其他」就是因为没日志，查不出模型给的是什么
-    _log(f"分类归一落空: {text!r} → 其他（建议把该写法补进 keyword_map）")
-    return "其他"
+
+    for candidate in (text, str(context_text or "").strip()):
+        if not candidate or candidate == "其他":
+            continue
+        compact = candidate.replace(" ", "").replace("　", "").lower().replace("-", "").replace("_", "")
+        for canon in STANDARD_PRIMARY_CATEGORIES:
+            if compact == canon.lower():
+                return canon
+        for kw, canon in keyword_map:
+            if kw in compact:
+                return canon
+
+    if text and text != "其他":
+        _log(f"分类归一兜底: {text!r} → AI模型")
+    return "AI模型"
+
+
+def _normalize_primary_category(raw: Any, context_text: str = "") -> str:
+    """兼容旧调用名：严格归一到 5 大标准分类之一。"""
+    return normalize_primary_category(raw, context_text=context_text)
 
 
 def sanitize_reference_url(url: str) -> str:
@@ -874,14 +1554,14 @@ def assemble(
     # "AI 基础设施"6 / "AI基础"5 是同一个概念）。前端分类筛选按原始值精确
     # 比较，同义变体被拆成一堆只有一个按钮，筛选形同虚设。
     # 这里做归一：命中白名单直接用；否则按关键词猜；都猜不出才落"其他"。
-    primary_category = _normalize_primary_category(plan.get("primary_category"))
-    tags = ["AI", str(plan.get("topic_tag") or "技术")]
+    primary_category = _normalize_primary_category(
+        plan.get("primary_category"),
+        context_text=f"{title} {summary} {plan.get('topic_tag') or ''}",
+    )
+    tags = extract_topic_tags({}, plan, {}, title, summary, str(plan.get("topic_tag") or ""))
 
     # 四十三期：参考资料只收正文真正引用过的来源。
-    # 审稿实测：检索给 12-16 份，assemble 全塞进 frontmatter，正文零引用的有 6 条
-    # （含两条完全跑题的安全评估/Uplift 条目），被判"为凑数堆料"直接扣分。
-    # 四十四期：图预算的最终保险。章节 agent 无视配额（trim 到 4 张后仍出 8 张，
-    # 章节自检重写一次也拦不住），汇总层做硬上限：全文只留前 5 张 mermaid。
+    # 四十四期：图预算的最终保险：全文只留前 4 张 mermaid。
     _mm_budget = [4]
 
     def _cap_mermaid(md: str) -> str:
@@ -904,41 +1584,28 @@ def assemble(
         clean_sources.append({**s, "url": url})
 
     src_items = []
+    seen_ref_urls: set[str] = set()
     for s in clean_sources:
         url = str(s.get("url") or "")
         name = str(s.get("name") or s.get("title") or "来源")
-        if not _cited_in_body(name, url, body_md):
+        if url in seen_ref_urls or not _cited_in_body(name, url, body_md):
             continue
+        seen_ref_urls.add(url)
         src_items.append({"name": _short_source_name(name), "url": url})
-    # 主锚（clean_sources[0]）即使正文只按名称提及、没命中可核引用，也必须留在参考资料里：
-    # 标题/slug/summary 都是围绕它写的，丢掉会自相矛盾（审稿实测判「summary 点名 Clipstral
-    # 与 16 帧视频，但正文与参考资料均无 Clipstral 条目」）
+
+    # 主锚（clean_sources[0]）定义了本文主题，只要 URL 合法就保留在参考资料首位
     _anchor = None
     if clean_sources:
         _au = str(clean_sources[0].get("url") or "")
-        if _au:
-            _anchor = {"name": _short_source_name(str(clean_sources[0].get("name") or clean_sources[0].get("title") or "来源")), "url": _au}
+        if _au and is_valid_reference_url(_au):
+            _anchor = {
+                "name": _short_source_name(str(clean_sources[0].get("name") or clean_sources[0].get("title") or "来源")),
+                "url": _au,
+            }
     if _anchor and all(str(it.get("url") or "") != _anchor["url"] for it in src_items):
         src_items.insert(0, _anchor)
-    if not src_items:
-        # 正文一个来源都没点到（极少见）：退回前 5 条，别让 frontmatter 空着
-        for s in clean_sources[:5]:
-            url = str(s.get("url") or "")
-            if url:
-                src_items.append({"name": _short_source_name(str(s.get("name") or s.get("title") or "来源")), "url": url})
-    if not src_items:
-        src_items = [{"name": "来源待补", "url": "https://arxiv.org/"}]
-    # 参考来源不足 4 条时补齐：把检索阶段真实读过的来源补进参考资料（审稿会数这个）
-    if 0 < len(src_items) < 4:
-        _have = {str(it.get("url") or "") for it in src_items}
-        for _s in clean_sources:
-            if len(src_items) >= 4:
-                break
-            _u = str(_s.get("url") or "")
-            if not _u or _u in _have:
-                continue
-            src_items.append({"name": _short_source_name(str(_s.get("name") or _s.get("title") or "来源")), "url": _u})
-            _have.add(_u)
+        seen_ref_urls.add(_anchor["url"])
+    # 严禁写入「来源待补」占位条，也不再为了凑满 4 条而硬塞正文未引用过的无关链接
 
     fm: dict[str, Any] = {
         "title": title,

@@ -55,10 +55,19 @@ from .planner import plan_article, validate_plan
 from .prompts import KNOWLEDGE_TRACKS, POLISH_SYSTEM_PROMPT
 from .tools import search_aihot
 from .writer import (
+    MAX_BODY_CHARS_SOFT,
     assemble,
+    build_evidence_pack,
+    count_real_code_blocks,
+    detect_reference_issues,
+    detect_slop_issues,
+    detect_title_issues,
+    detect_truncation_issues,
+    is_authentic_svg_spec,
     is_valid_reference_url,
     patch_sections,
     postprocess_draft,
+    resolve_length_budget,
     select_surgical_targets,
     write_sections,
 )
@@ -197,10 +206,10 @@ def _coerce_plan(plan: dict, errs: list[str]) -> dict:
         title = seed.split("：")[0].split(":")[0].strip()[:28] or "技术深度解读"
         out["title"] = title
         fixed.append(f"标题缺失，从 goal/首节兜底为 {title!r}")
-    elif len(title) > 32:
+    elif len(title) > 28:
         # 截到第一个冒号前（"主标题：副标题"式双段结构正是被截的对象）
         head = title.split("：")[0].split(":")[0].strip()
-        out["title"] = head if head and len(head) <= 32 else title[:32]
+        out["title"] = head if head and len(head) <= 28 else title[:28]
         fixed.append(f"标题截到 {len(out['title'])} 字")
 
     secs = out.get("sections") or []
@@ -290,13 +299,19 @@ async def prefetch_paper_sources(plan: dict) -> list[dict]:
 
     timeout = httpx.Timeout(6.0, connect=3.0)
     headers = {"User-Agent": _PREFETCH_UA}
+    import os as _os
+
+    _gh_token = (_os.environ.get("GITHUB_TOKEN") or _os.environ.get("GH_TOKEN") or "").strip()
+    _gh_api_headers = {"Accept": "application/vnd.github+json"}
+    if _gh_token:
+        _gh_api_headers["Authorization"] = f"Bearer {_gh_token}"
 
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=True, headers=headers) as client:
         async def _fetch_github_repo(owner: str, repo: str) -> dict | None:
             api_url = f"https://api.github.com/repos/{owner}/{repo}"
             readme_url = f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md"
             meta_res, rm_res = await asyncio.gather(
-                client.get(api_url, headers={"Accept": "application/vnd.github+json"}),
+                client.get(api_url, headers=_gh_api_headers),
                 client.get(readme_url),
                 return_exceptions=True,
             )
@@ -586,6 +601,11 @@ async def write_sections_node(state: dict) -> dict:
     if not plan.get("_research_done"):
         plan["_research_sources"] = await _gather_research(plan)
         plan["_research_materials"] = _research_materials(plan["_research_sources"])
+        plan["_evidence_pack"] = build_evidence_pack(
+            plan,
+            materials,
+            plan.get("_research_sources") or [],
+        )
         plan["_research_done"] = True
         if plan["_research_sources"]:
             _log(f"多方调研: {len(plan['_research_sources'])} 份资料")
@@ -767,10 +787,14 @@ def _ensure_min_svg_images(
     slug: str,
     plan: dict | None = None,
     *,
-    min_imgs: int = 2,
+    min_imgs: int = 1,
     used_heads: set[str] | None = None,
 ) -> tuple[str, list[dict]]:
-    """确定性保底：若正文图片不足 `min_imgs` 张，用 charts.py 补绘高可读性 SVG 信息图。"""
+    """v3 反假图保底：彻底禁用把 ## 标题或「原始输入转为结构化表征 -> 中间状态 #1」占位文案画成假 SVG！
+
+    仅当正文 0 配图且存在真实数值 Markdown 对比表时，才尝试用 charts.stage_chart 渲染真实数据条形图；
+    无真实数值表则宁缺毋滥，绝不造假。
+    """
     import json as _json
 
     from . import charts as _charts
@@ -778,117 +802,27 @@ def _ensure_min_svg_images(
 
     staged_extra: list[dict] = []
     cur_imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft))
-    if cur_imgs >= min_imgs:
+    if cur_imgs >= max(1, min_imgs) or cur_imgs >= 1:
         return draft, staged_extra
 
-    plan = plan or {}
-    fm, _ = _parse_frontmatter(draft)
-    title = str(plan.get("title") or fm.get("title") or "核心机制解析").strip()[:32]
-    heads = [
-        ln[3:].strip()
-        for ln in draft.splitlines()
-        if ln.startswith("## ") and ln[3:].strip() != "参考资料"
-    ]
     used = used_heads if used_heads is not None else set()
-
-    candidates: list[tuple[str, str, dict, str]] = []
-    # 1) 优先从 worked_example 合成实例推演图
-    we = plan.get("worked_example") if isinstance(plan.get("worked_example"), dict) else {}
-    if hasattr(_charts, "stage_svg_diagram"):
-        steps_raw = we.get("step_by_step") or []
-        steps = [
-            {"title": f"步骤 {i + 1}", "detail": str(st)[:48], "data_out": f"状态 #{i + 1}"}
-            for i, st in enumerate(steps_raw[:4])
-            if str(st).strip()
-        ]
-        if not steps:
-            steps = [
-                {"title": "步骤 1：输入编码", "detail": "原始输入转为结构化表征", "data_out": "输入张量"},
-                {"title": "步骤 2：核心计算", "detail": "执行关键路由/机制推演", "data_out": "中间状态"},
-                {"title": "步骤 3：输出验证", "detail": "输出最终决策并校验边界", "data_out": "可验证结果"},
-            ]
-        candidates.append((
-            "auto-example",
-            "diagram_example",
-            {
-                "title": f"{title} 实例推演",
-                "subtitle": str(we.get("scenario") or fm.get("summary") or "具体样例分步走查")[:48],
-                "input_box": {"label": "具体输入", "value": str(we.get("concrete_input") or "样例输入参数")[:60]},
-                "steps": steps,
-                "output_box": {"label": "具体输出", "value": str(we.get("concrete_output") or "最终输出结果")[:60]},
-            },
-            f"{title}：具体样例分步推演图（自绘 SVG）",
-        ))
-        # 2) 从正文小节合成架构/分析流图
-        if len(heads) >= 3:
-            stages = [
-                {
-                    "name": h[:18],
-                    "detail": f"第 {i + 1} 环节核心推演",
-                    "badge": f"Stage {i + 1}",
-                    "highlight": i in (1, 2),
-                }
-                for i, h in enumerate(heads[:5])
-            ]
-            candidates.append((
-                "auto-flow",
-                "diagram_flow",
-                {
-                    "title": f"{title} 架构与分析流",
-                    "subtitle": str(plan.get("goal") or fm.get("summary") or "模块协作与数据流向")[:48],
-                    "stages": stages,
-                    "takeaway": str(fm.get("summary") or "从问题动机到工程边界的完整链路")[:64],
-                },
-                f"{title}：系统架构与链路流转（自绘 SVG）",
-            ))
-
-    for name, kind, spec, cap in candidates:
-        if cur_imgs >= min_imgs:
-            break
-        try:
-            man_str = _charts.stage_svg_diagram(slug or "chart", name, kind, spec, cap)
-            if not man_str:
-                continue
+    try:
+        man_str = _charts.stage_chart(slug or "chart", draft)
+        if man_str:
             items = _json.loads(man_str).get("staged") or []
-            if not items:
-                continue
-            it = items[0]
-            img_u = it.get("url") or it.get("raw_url") or ""
-            if not img_u or img_u in draft:
-                continue
-            cap_clean = clean_figure_caption(str(it.get("caption") or cap), max_len=160)
-            img_md = f"![{cap_clean}]({img_u})\n\n*{cap_clean}*"
-            draft, _ = _insert_image_in_draft(draft, img_md, used_heads=used)
-            staged_extra.append(it)
-            cur_imgs += 1
-        except Exception as exc:  # noqa: BLE001
-            _log(f"自动补绘 SVG ({kind}) 失败: {str(exc)[:80]}")
-
-    # 3) 若仍不足 min_imgs，复用 stage_chart 与 stage_outline 兜底
-    for fn_name, fn in (("stage_chart", _charts.stage_chart), ("stage_outline", _charts.stage_outline)):
-        if cur_imgs >= min_imgs:
-            break
-        try:
-            man_str = fn(slug or "chart", draft)
-            if not man_str:
-                continue
-            items = _json.loads(man_str).get("staged") or []
-            if not items:
-                continue
-            it = items[0]
-            img_u = it.get("url") or it.get("raw_url") or ""
-            if not img_u or img_u in draft:
-                continue
-            cap_clean = clean_figure_caption(str(it.get("caption") or ""), max_len=160)
-            img_md = f"![{cap_clean}]({img_u})\n\n*{cap_clean}*" if cap_clean else f"![]({img_u})"
-            draft, _ = _insert_image_in_draft(draft, img_md, anchor=str(it.get("anchor") or ""), used_heads=used)
-            staged_extra.append(it)
-            cur_imgs += 1
-        except Exception as exc:  # noqa: BLE001
-            _log(f"兜底图表 {fn_name} 失败: {str(exc)[:80]}")
-
-    if staged_extra:
-        _log(f"确定性补绘自绘 SVG {len(staged_extra)} 张（当前总图片数 {cur_imgs}）")
+            if items:
+                it = items[0]
+                img_u = it.get("url") or it.get("raw_url") or ""
+                if img_u and img_u not in draft:
+                    cap_clean = clean_figure_caption(str(it.get("caption") or ""), max_len=160)
+                    img_md = f"![{cap_clean}]({img_u})\n\n*{cap_clean}*" if cap_clean else f"![]({img_u})"
+                    draft, _ = _insert_image_in_draft(
+                        draft, img_md, anchor=str(it.get("anchor") or ""), used_heads=used
+                    )
+                    staged_extra.append(it)
+                    _log("基于真实数值对比表补绘 1 张数据条形图 SVG")
+    except Exception as exc:  # noqa: BLE001
+        _log(f"真实数据条形图补绘失败（忽略）: {str(exc)[:80]}")
     return draft, staged_extra
 
 
@@ -957,9 +891,17 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         except Exception as exc:  # noqa: BLE001
             _log(f"论文原图暂存失败，继续尝试 SVG 信息图: {exc}")
 
-    # 2) 暂存规划层确定性 SVG 信息图（架构流 / 实例推演 / 对比矩阵）
+    # 2) 暂存规划层经过真实性校验的确定性 SVG 信息图（严禁渲染假信息图）
+    sec_headings = [
+        str((s or {}).get("heading") or "").strip()
+        for s in (plan.get("sections") or [])
+        if isinstance(s, dict) and str((s or {}).get("heading") or "").strip()
+    ]
     if svg_items and hasattr(_charts, "stage_svg_diagram"):
         for sv in svg_items:
+            if not is_authentic_svg_spec(sv["kind"], sv["spec"], section_headings=sec_headings):
+                _log(f"拦截伪造/占位 SVG 规格 ({sv.get('kind')}:{sv.get('name')})")
+                continue
             try:
                 man_str = _charts.stage_svg_diagram(
                     slug,
@@ -1014,15 +956,8 @@ async def _inject_figures(draft: str, plan: dict) -> tuple[str, str]:
         draft, _ = _insert_image_in_draft(draft, img0, anchor=p0.get("anchor") or "", used_heads=used_heads)
         _log("论文原图下载失败，改用原图直链兜底")
 
-    # 5) 数量保底：v2 运行要求 >= 2 张真实图片，不足则确定性补绘 SVG
-    is_v2 = bool(
-        plan.get("_bulk")
-        or plan.get("_curriculum")
-        or plan.get("blueprint")
-        or RUN_CTX.get("profile") in ("bulk", "curriculum", "polish")
-    )
-    min_imgs = 2 if is_v2 else 1
-    draft, extra_staged = _ensure_min_svg_images(draft, slug, plan, min_imgs=min_imgs, used_heads=used_heads)
+    # 5) 仅当 0 配图且存在真实数值对比表时补绘 1 张数据条形图（绝不造假 SVG）
+    draft, extra_staged = _ensure_min_svg_images(draft, slug, plan, min_imgs=1, used_heads=used_heads)
     all_staged.extend(extra_staged)
 
     # 清掉没被替换的占位注释
@@ -1191,10 +1126,10 @@ async def run_harness(
         _log(f"回炉模式: {p.name}（{initial['topic'][:40]}）")
 
     global _PLAN_CTX
-    is_bulk_run = bool(bulk_topic or mode in ("bulk", "curriculum"))
     _recent_titles = recent_titles or await recent_titles_for_dedupe()
     _lesson_history = lesson_history or _recent_titles
-    _used_arxiv_ids = set() if is_bulk_run else await used_arxiv_ids_for_dedupe()
+    # bulk 与 regular 模式统一启用近 30 天已用 arXiv ID 硬查重，防止重复翻炒同一论文
+    _used_arxiv_ids = await used_arxiv_ids_for_dedupe()
     _PLAN_CTX = {
         "recent_titles": _recent_titles,
         "lesson_history": _lesson_history,
@@ -1207,6 +1142,7 @@ async def run_harness(
             "profile": eff_profile,
             "target_hotspot_id": target_hotspot_id,
             "recent_titles": _recent_titles,
+            "used_arxiv_ids": _used_arxiv_ids,
         }
     )
     try:
@@ -1224,27 +1160,32 @@ async def run_harness(
 _SLOP_MARKERS = ("首先", "其次", "最后", "值得注意的是", "在当今 AI 时代", "综上所述", "总而言之", "不难发现")
 
 
-def _deterministic_audit_issues(draft_md: str) -> list[str]:
-    """对既有文章/草稿做零成本结构与反套话体检，产出具体精修提示。"""
+def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = None) -> list[str]:
+    """反 AI Slop v3 零成本确定性硬体检：词频熔断 / 标题门禁 / 截断检测 / 真代码与表图 / 参考资料真伪。"""
     fm, body = _parse_frontmatter(draft_md)
     issues: list[str] = []
     imgs = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", draft_md))
     tbls = len(re.findall(r"(?m)^\|[^\n]*\|\s*$\n\|[\s:|-]+\|\s*$", draft_md))
     mms = len(re.findall(r"```mermaid", draft_md))
+    code_blocks = count_real_code_blocks(draft_md)
     chars = _chinese_chars(body)
-    if imgs < 2:
-        issues.append(f"当前配图仅 {imgs} 张（需 >= 2 张），请保留现有配图并留出清晰机制/实例解读")
-    if tbls < 2:
-        issues.append(f"当前真 Markdown 表格仅 {tbls} 个（需 >= 2 个），请补齐对比或工程参数表")
-    if mms < 2:
-        issues.append(f"当前 Mermaid 图仅 {mms} 张（需 >= 2 张），请补画白名单 Mermaid 架构或流程图")
-    if chars < 4800:
-        issues.append(f"当前正文中文字数 {chars} < 4800，请通过具体数值/张量实例推演与工程对比扩充深度")
-    slop_hits = [w for w in _SLOP_MARKERS if body.count(w) >= 2]
-    if slop_hits:
-        issues.append(f"存在 AI 套话（{'/'.join(slop_hits[:4])}），请改写为自然有因果承接的技术行文")
-    if not fm.get("title"):
-        issues.append("frontmatter 缺少 title 或格式残缺，请补全标准 9 字段 YAML frontmatter")
+    min_chars, _, _ = resolve_length_budget(plan, RUN_CTX.get("bulk_topic"))
+
+    if (imgs + mms) < 1:
+        issues.append("缺少真实架构/流程图（论文原图或白名单 Mermaid 合计需 >= 1 张）")
+    if tbls < 1:
+        issues.append("当前真 Markdown 表格为 0 个（需至少 1 个有数据支撑的对比表）")
+    if code_blocks < 1:
+        issues.append("缺少真实代码/伪代码/配置块（需至少 1 段 python/typescript/rust/bash/yaml 等非 mermaid 代码块）")
+    if chars < min_chars:
+        issues.append(f"当前正文中文字数 {chars} < 体裁底线 {min_chars}，请补充一手证据与机制细节")
+    elif chars > MAX_BODY_CHARS_SOFT:
+        issues.append(f"当前正文中文字数 {chars} > {MAX_BODY_CHARS_SOFT}（严重超长注水），请删减重复铺垫至 3600-4800 字")
+
+    issues.extend(detect_title_issues(str(fm.get("title") or ""), max_chars=28))
+    issues.extend(detect_slop_issues(body))
+    issues.extend(detect_truncation_issues(body))
+    issues.extend(detect_reference_issues(draft_md))
     return issues
 
 
@@ -1298,7 +1239,7 @@ async def _polish_loop(
             _log(f"[polish] 补充调研异常（继续精修）: {str(exc)[:80]}")
 
     # 2) 若无初始分，先跑一次体检诊断（不浪费修订轮次）
-    audit_issues = _deterministic_audit_issues(draft_md)
+    audit_issues = _deterministic_audit_issues(draft_md, plan=plan)
     cur_notes = "\n".join(f"- {x}" for x in audit_issues)
     cur_score = before_score
     if cur_score is None:
@@ -1359,8 +1300,8 @@ async def _polish_loop(
             last_errors = ["精修模型输出过短或为空"]
             continue
 
-        # 补绘不足 2 张图的自绘 SVG 信息图，并跑确定性后处理
-        candidate, extra_staged = _ensure_min_svg_images(candidate, slug0, plan, min_imgs=2)
+        # 若 0 配图且存在真实数值对比表，才补绘 1 张数据条形图（绝不造假 SVG）
+        candidate, extra_staged = _ensure_min_svg_images(candidate, slug0, plan, min_imgs=1)
         if extra_staged:
             _write_pending_manifest(slug0, extra_staged, suffix=f"polish-r{rnd}")
         candidate = postprocess_draft(candidate)

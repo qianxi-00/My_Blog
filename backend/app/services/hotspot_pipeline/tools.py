@@ -320,10 +320,14 @@ def search_github(query: str) -> str:
     description, stars, updated date, and URL — use fetch_url to dig into
     README/releases for primary sources."""
     try:
+        headers = {"User-Agent": _UA, "Accept": "application/vnd.github+json"}
+        gh_token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+        if gh_token:
+            headers["Authorization"] = f"Bearer {gh_token}"
         r = httpx.get(
             "https://api.github.com/search/repositories",
             params={"q": query, "sort": "updated", "order": "desc", "per_page": 8},
-            headers={"User-Agent": _UA, "Accept": "application/vnd.github+json"},
+            headers=headers,
             timeout=_TIMEOUT,
         )
         r.raise_for_status()
@@ -342,40 +346,88 @@ def search_github(query: str) -> str:
         return f"GitHub 搜索失败: {exc}（限额或网络问题，可换 fetch_url 直接抓）"
 
 
+def _parse_arxiv_search_html(html_text: str, limit: int = 6) -> list[dict[str, str]]:
+    """解析 https://arxiv.org/search/ HTML 结果页，规避 export.arxiv.org/api 403 限流。"""
+    import html as _html
+
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html_text or "", "html.parser")
+    out: list[dict[str, str]] = []
+    for li in soup.find_all("li", class_=re.compile(r"arxiv-result", re.I)):
+        a_abs = li.find("a", href=re.compile(r"/abs/\d{4}\.\d{4,5}"))
+        href = str(a_abs.get("href") or "").strip() if a_abs else ""
+        m_id = re.search(r"(\d{4}\.\d{4,5})", href)
+        if not m_id:
+            continue
+        aid = m_id.group(1)
+        url = f"https://arxiv.org/abs/{aid}"
+
+        t_el = li.find(
+            "p",
+            class_=lambda c: bool(c) and "title" in (c if isinstance(c, list) else str(c).split()),
+        )
+        title = re.sub(r"\s+", " ", _html.unescape(t_el.get_text(" ", strip=True))).strip() if t_el else aid
+
+        abs_el = li.find("span", class_=re.compile(r"abstract-full", re.I)) or li.find(
+            "span", class_=re.compile(r"abstract-short", re.I)
+        )
+        summary = ""
+        if abs_el:
+            summary = re.sub(r"\s+", " ", _html.unescape(abs_el.get_text(" ", strip=True))).strip()
+            summary = re.sub(r"\s*(?:△\s*Less|▽\s*More)\s*$", "", summary, flags=re.I).strip()
+
+        date_str = "?"
+        sub_m = re.search(r"Submitted\s+(\d{1,2}\s+[A-Za-z]+,?\s+\d{4})", li.get_text(" ", strip=True))
+        if sub_m:
+            date_str = sub_m.group(1)
+
+        out.append({"id": aid, "title": title, "summary": summary[:260], "date": date_str, "url": url})
+        if len(out) >= limit:
+            break
+    return out
+
+
 @tool
 def search_arxiv(query: str) -> str:
-    """Search arXiv papers (last 6 months). Returns top 6 papers with title,
-    abstract snippet, published date, and abs URL — primary source for
-    research-grade topics."""
+    """Search arXiv papers via https://arxiv.org/search/ HTML (avoiding export.arxiv.org 403),
+    with OpenAlex/HF multi-source fallback. Returns top 6 papers with title, abstract snippet,
+    date, and abs URL."""
     try:
         r = httpx.get(
-            "http://export.arxiv.org/api/query",
+            "https://arxiv.org/search/",
             params={
-                "search_query": f"all:{query}",
-                "start": 0,
-                "max_results": 6,
-                "sortBy": "submittedDate",
-                "sortOrder": "descending",
+                "query": query,
+                "searchtype": "all",
+                "abstracts": "show",
+                "order": "-announced_date_first",
+                "size": "25",
             },
             headers={"User-Agent": _UA},
             timeout=_TIMEOUT,
+            follow_redirects=True,
         )
-        r.raise_for_status()
-        entries = re.findall(r"(?s)<entry>(.*?)</entry>", r.text)
-        if not entries:
-            return "无结果，建议换关键词。"
-        lines = []
-        for e in entries:
-            title = re.search(r"(?s)<title>(.*?)</title>", e)
-            summary = re.search(r"(?s)<summary>(.*?)</summary>", e)
-            pub = re.search(r"<published>(.*?)</published>", e)
-            link = re.search(r'href="([^"]+abs[^"]*)"', e)
-            t = re.sub(r"\s+", " ", title.group(1)).strip() if title else "?"
-            s = re.sub(r"\s+", " ", summary.group(1)).strip()[:220] if summary else ""
-            lines.append(
-                f"- {t} [{(pub.group(1)[:10] if pub else '?')}]\n  {s}\n  {link.group(1) if link else ''}"
-            )
-        return "\n".join(lines)
+        if r.status_code == 200 and r.text:
+            parsed = _parse_arxiv_search_html(r.text, limit=6)
+            if parsed:
+                return "\n".join(
+                    f"- {it['title']} [{it['date']}]\n  {it['summary']}\n  {it['url']}"
+                    for it in parsed
+                )
+    except Exception:
+        pass
+
+    # 安全兜底：走 OpenAlex / HuggingFace 多源检索（绝不硬依赖 403 的 export.arxiv.org）
+    try:
+        from .paper_tools import _search_hf_papers, _search_openalex
+
+        oa = _search_openalex(query, max_results=6, months_back=6)
+        if oa and not oa.startswith("（"):
+            return oa
+        hf = _search_hf_papers(query, max_results=6, months_back=6)
+        if hf and not hf.startswith("（"):
+            return hf
+        return "无结果，建议换关键词或改用 web_search。"
     except Exception as exc:
         return f"arXiv 搜索失败: {exc}"
 

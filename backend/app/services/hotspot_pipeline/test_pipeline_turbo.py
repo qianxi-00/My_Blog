@@ -332,7 +332,7 @@ class TestFiguresAndConcurrencyAndPrompts(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("HOTSPOT_SECTION_CONCURRENCY", None)
             os.environ.pop("HOTSPOT_LLM_CONCURRENCY", None)
-            self.assertEqual(writer.get_section_concurrency({"_bulk": True}), 4)
+            self.assertEqual(writer.get_section_concurrency({"_bulk": True}), 3)
             self.assertEqual(writer.get_section_concurrency({"_bulk": False}), 3)
             self.assertEqual(writer.get_global_llm_concurrency(), 8)
 
@@ -354,9 +354,9 @@ class TestFiguresAndConcurrencyAndPrompts(unittest.TestCase):
 
     def test_bulk_reviewer_prompt_vs_regular_prompt(self) -> None:
         self.assertIn("section_fixes", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
-        self.assertIn(">= 4", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
+        self.assertIn("一手事实证据包", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
         self.assertIn("80 分", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
-        self.assertIn("自绘 SVG", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
+        self.assertIn("7500", prompts.BULK_REVIEWER_SYSTEM_PROMPT)
         # Regular prompt stays intact!
         self.assertIn("85 分", prompts.REVIEWER_SYSTEM_PROMPT)
         self.assertIn("6-10 条", prompts.REVIEWER_SYSTEM_PROMPT)

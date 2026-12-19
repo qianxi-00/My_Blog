@@ -1,8 +1,8 @@
-"""v2 多队列热点工作池：3 并发 worker + 三级优先级调度（P0 日排期 / P1 精修加急 / P2 闲时旧文翻新）。
+"""v3 多队列热点工作池：默认 2 并发 worker + 三级优先级调度（P0 日排期 / P1 精修加急 / P2 闲时旧文翻新）。
 
 用法（容器内）：python -m app.workers.hotspot_worker
 环境变量：
-- HOTSPOT_WORKERS=3（默认 3，配合全局 LLM 信号量 <= 8 保证全站总并发 <= 10）
+- HOTSPOT_WORKERS=2（默认 2，配合 HOTSPOT_SECTION_CONCURRENCY=3 与全局 LLM 信号量 <= 8 缓解 768M 容器内存高压）
 - HOTSPOT_IDLE_SLEEP=15
 - HOTSPOT_PRECLAIM_MINUTES=12（提前 12 分钟预领到点槽位）
 - LEGACY_AUTO_POLISH_DAILY_CAP=10（闲时每日最多自动翻新 10 篇历史旧文）
@@ -27,7 +27,7 @@ from ..core.config import settings
 from ..core.database import async_session_maker
 from ..services.hotspot_pipeline.harness import run_harness, run_polish_or_rework
 
-WORKERS = int(os.environ.get("HOTSPOT_WORKERS", "3"))
+WORKERS = int(os.environ.get("HOTSPOT_WORKERS", "2"))
 IDLE_SLEEP = int(os.environ.get("HOTSPOT_IDLE_SLEEP", "15"))
 PRECLAIM_LEAD_MINUTES = int(os.environ.get("HOTSPOT_PRECLAIM_MINUTES", "12"))
 HEARTBEAT = "/data/pipeline/worker.heartbeat"
@@ -441,14 +441,15 @@ async def enqueue_legacy_auto_polish_if_allowed() -> int | None:
                 rscore = r.get("review_score")
                 md = str(r.get("analysis_md") or "")
                 img_n = len(re.findall(r"!\[[^\]]*\]\([^)]+\)", md))
+                mm_n = len(re.findall(r"```mermaid", md))
                 cn_chars = len(re.findall(r"[\u4e00-\u9fff]", md))
                 reasons: list[str] = []
                 if rscore is not None and int(rscore) < 85:
                     reasons.append(f"审稿分 {rscore}<85")
-                if img_n < 2:
-                    reasons.append(f"配图 {img_n}<2")
-                if cn_chars < 4500:
-                    reasons.append(f"正文字数 {cn_chars}<4500")
+                if (img_n + mm_n) < 1:
+                    reasons.append("缺少架构/流程图")
+                if cn_chars < 2400:
+                    reasons.append(f"正文字数 {cn_chars}<2400")
                 if reasons:
                     picked = (hid, int(rscore) if rscore is not None else None, "；".join(reasons))
                     break

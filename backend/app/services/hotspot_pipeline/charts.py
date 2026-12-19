@@ -1143,20 +1143,14 @@ def stage_svg_diagram(
 
 
 def stage_chart(slug: str, md: str) -> str | None:
-    """把正文里数据最密的那张表画成 SVG 并落到共享卷，返回与 stage_figures 同构的 manifest。"""
+    """把正文里真实数值最密的那张表画成 SVG 并落到共享卷；无真实数值表时返回 None（绝不再回退 render_outline 造假图）。"""
     picked = _pick_table(md)
     if not picked:
-        svg0 = render_outline(md)
-        if not svg0:
-            return None
-        return _stage(svg0, slug, "outline-1", "全文结构与分析路径（据正文小节自绘）")
+        return None
     head, rows, ci, anchor = picked
     svg = render_bar_chart(head, rows, ci, anchor or "关键读数")
     if not svg:
-        svg0 = render_outline(md)
-        if not svg0:
-            return None
-        return _stage(svg0, slug, "outline-1", "全文结构与分析路径（据正文小节自绘）")
+        return None
     caption = f"{anchor}｜{_clip(head[0], 16)} 与 {_clip(head[ci], 16)} 对照（据原文表格自绘）"
     return _stage(svg, slug, "chart-1", caption, anchor)
 
