@@ -69,7 +69,7 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
     title: embedded ? 'AI 实时情报中枢 · DevLog' : '大模型额度重置监控 · DevLog',
     description: embedded
       ? undefined
-      : '持续跟踪 Codex、Antigravity、Claude 与 Grok Bot 的公开配额重置及重置卡发放记录。',
+      : '持续跟踪 Codex、Antigravity、Claude 与 Grok Bot 的公开配额重置及重置卡发放记录，支持导出标准 RFC 5545 .ics 循环日历提醒。',
     restoreOnUnmount: !embedded,
   });
 
@@ -311,7 +311,11 @@ const AiResets: React.FC<AiResetsProps> = ({ embedded = false }) => {
                   )}
                 </div>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  勾选你常用的 AI 编程 / 对话工具（本地持久化保存），一键导出标准循环 `.ics` 日历导入 Apple / Google / Outlook。
+                  勾选你常用的 AI 编程 / 对话工具（本地持久化保存），一键导出标准循环{' '}
+                  <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-200">
+                    .ics
+                  </code>{' '}
+                  日历导入 Apple / Google / Outlook。
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 shrink-0">
