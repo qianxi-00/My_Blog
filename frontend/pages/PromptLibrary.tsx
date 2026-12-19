@@ -7,14 +7,20 @@ import {
   Braces,
   Check,
   Copy,
+  Download,
   FlaskConical,
   Flame,
+  GitCompare,
+  GitFork,
   Heart,
   Layers,
   Plus,
   Search,
+  Send,
   Sparkles,
+  Swords,
   ThumbsUp,
+  Trash2,
   TrendingUp,
   X,
 } from 'lucide-react';
@@ -37,7 +43,16 @@ import { getMyBookmarks, toggleBookmark } from '../api/users';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
-import { extractPromptVariables, normalizePromptContent } from '../utils/promptTemplates';
+import {
+  PromptFork,
+  computePromptDiff,
+  deletePromptFork,
+  exportPromptForksJson,
+  extractPromptVariables,
+  normalizePromptContent,
+  readPromptForks,
+  stripMarkdownForPreview,
+} from '../utils/promptTemplates';
 
 const CATEGORIES: Array<PromptCategory | 'All'> = [
   'All',
@@ -110,6 +125,10 @@ const PromptLibrary: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [sortMode, setSortMode] = useState<PromptPublicSort>('popular');
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [forksOnly, setForksOnly] = useState(false);
+  const [forks, setForks] = useState<PromptFork[]>(() => readPromptForks());
+  const [diffFork, setDiffFork] = useState<PromptFork | null>(null);
+  const [copiedForkId, setCopiedForkId] = useState<string | null>(null);
 
   // 全库真实统计 + 热榜 Top 5
   const [publicStats, setPublicStats] = useState<PromptPublicStats | null>(null);
@@ -156,6 +175,17 @@ const PromptLibrary: React.FC = () => {
   useEffect(() => {
     void loadStatsAndTop();
   }, [loadStatsAndTop]);
+
+  // 同步本地 Fork 派生仓（跨页返回或跨标签保存时自动刷新）
+  useEffect(() => {
+    const syncForks = () => setForks(readPromptForks());
+    window.addEventListener('focus', syncForks);
+    window.addEventListener('storage', syncForks);
+    return () => {
+      window.removeEventListener('focus', syncForks);
+      window.removeEventListener('storage', syncForks);
+    };
+  }, []);
 
   // 同步云端/本地书签收藏
   useEffect(() => {
@@ -239,6 +269,41 @@ const PromptLibrary: React.FC = () => {
     }
     return map;
   }, [publicStats]);
+
+  // 自动隐藏全库计数为 0 的空分类 Tab（除非当前主动选中）
+  const visibleCategories = useMemo(() => {
+    return CATEGORIES.filter((cat) => {
+      if (cat === 'All' || filter === cat) return true;
+      if (!publicStats || publicStats.total <= 0) return true;
+      return (categoryCountMap.get(cat) ?? 0) > 0;
+    });
+  }, [filter, publicStats, categoryCountMap]);
+
+  const activeCategoryCount = useMemo(() => {
+    if (!publicStats || publicStats.total <= 0) return CATEGORIES.length - 1;
+    const nonEmpty = CATEGORIES.filter((c) => c !== 'All' && (categoryCountMap.get(c) ?? 0) > 0).length;
+    return nonEmpty > 0 ? nonEmpty : CATEGORIES.length - 1;
+  }, [publicStats, categoryCountMap]);
+
+  // 过滤本地派生仓视图
+  const visibleForks = useMemo(() => {
+    const kw = searchTerm.trim().toLowerCase();
+    return forks.filter((fork) => {
+      if (filter !== 'All' && fork.sourceCategory !== filter) return false;
+      if (!kw) return true;
+      return (
+        fork.title.toLowerCase().includes(kw) ||
+        fork.sourceTitle.toLowerCase().includes(kw) ||
+        fork.content.toLowerCase().includes(kw) ||
+        (fork.note || '').toLowerCase().includes(kw)
+      );
+    });
+  }, [forks, filter, searchTerm]);
+
+  const activeForkDiff = useMemo(
+    () => (diffFork ? computePromptDiff(diffFork.sourceContent, diffFork.content) : null),
+    [diffFork],
+  );
 
   // 缓存每条 Prompt 解析出的变量数，避免重复扫描
   const variableCountMap = useMemo(() => {
@@ -402,6 +467,65 @@ const PromptLibrary: React.FC = () => {
     setShowSubmitModal(true);
   };
 
+  const handleSubmitFromFork = (fork: PromptFork) => {
+    const validCat = CATEGORIES.includes(fork.sourceCategory as PromptCategory) && fork.sourceCategory !== 'All'
+      ? (fork.sourceCategory as PromptCategory)
+      : 'Dev';
+    setSubmitForm({
+      title: fork.title,
+      description:
+        fork.description ||
+        `基于「${fork.sourceTitle}」定制改写${fork.note ? `（${fork.note}）` : ''}`,
+      content: fork.content,
+      category: validCat,
+    });
+    if (!isAuthenticated) {
+      showToast('投稿前请先登录账号，登录后可提交你的派生版本', 'info');
+      navigate('/login');
+      return;
+    }
+    setShowSubmitModal(true);
+  };
+
+  const handleCopyFork = async (fork: PromptFork) => {
+    const ok = await copyToClipboard(fork.content);
+    if (!ok) {
+      showToast('复制失败，请进入竞技场手动复制', 'error');
+      return;
+    }
+    setCopiedForkId(fork.id);
+    showToast('已复制派生版 Prompt', 'success');
+    window.setTimeout(() => {
+      setCopiedForkId((curr) => (curr === fork.id ? null : curr));
+    }, 1800);
+  };
+
+  const handleDeleteFork = (fork: PromptFork) => {
+    const next = deletePromptFork(fork.id);
+    setForks(next);
+    if (diffFork?.id === fork.id) setDiffFork(null);
+    showToast(`已移除派生版本「${fork.title}」`, 'info');
+  };
+
+  const handleExportForksJson = () => {
+    if (forks.length === 0) {
+      showToast('暂无可导出的本地派生版本', 'info');
+      return;
+    }
+    const json = exportPromptForksJson(forks);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    a.href = url;
+    a.download = `prompt-forks-${stamp}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`已导出 ${forks.length} 条派生版本 JSON 备份`, 'success');
+  };
+
   const handleSubmitPrompt = async () => {
     if (!isAuthenticated) {
       showToast('投稿需要先登录（登录后可在个人中心管理自己的提示词）', 'info');
@@ -449,7 +573,7 @@ const PromptLibrary: React.FC = () => {
               AI 提示词工作台
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-              工程化精选 Prompt 模板库——支持自动变量填槽、多格式一键复制、带参分享链接、SSE 流式试跑与 AI 一键润色。
+              工程化精选 Prompt IDE——支持双路流式 A/B 竞技场、实时词级 Diff、本地 Fork 派生仓、4 语言 SDK 代码生成与 AI 一键润色。
             </p>
           </div>
 
@@ -474,7 +598,7 @@ const PromptLibrary: React.FC = () => {
               {statsLoading && !publicStats ? '—' : formatCompactNumber(kpiTotal)}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-              覆盖 7 大工程与创作场景
+              覆盖 {activeCategoryCount} 大工程与创作场景
             </div>
           </div>
 
@@ -513,7 +637,8 @@ const PromptLibrary: React.FC = () => {
               {favoriteIds.length}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-              {isAuthenticated ? '已开启云端书签同步' : '本地收藏 · 登录后云端同步'}
+              {isAuthenticated ? '云端书签同步' : '本地收藏'}
+              {forks.length > 0 ? ` · ${forks.length} 个本地派生` : ''}
             </div>
           </div>
         </div>
@@ -570,6 +695,7 @@ const PromptLibrary: React.FC = () => {
               type="button"
               onClick={() => {
                 setFavoritesOnly((v) => !v);
+                setForksOnly(false);
                 setPage(1);
               }}
               className={`h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
@@ -585,6 +711,27 @@ const PromptLibrary: React.FC = () => {
               )}
             </button>
 
+            {/* 🍴 我的派生仓（My Forks） */}
+            <button
+              type="button"
+              onClick={() => {
+                setForksOnly((v) => !v);
+                setFavoritesOnly(false);
+                setPage(1);
+              }}
+              className={`h-10 inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                forksOnly
+                  ? 'border-violet-300 dark:border-violet-500/40 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              <GitFork className="w-3.5 h-3.5" />
+              <span>我的派生仓</span>
+              {forks.length > 0 && (
+                <span className="tabular-nums text-[11px] opacity-80">({forks.length})</span>
+              )}
+            </button>
+
             <button
               type="submit"
               className="h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold transition-colors shrink-0"
@@ -594,9 +741,9 @@ const PromptLibrary: React.FC = () => {
           </div>
         </form>
 
-        {/* 7 大分类 Chips（带全库真实计数） */}
+        {/* 分类 Chips（带全库真实计数，计数为 0 且未选中时自动隐藏） */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide">
-          {CATEGORIES.map((cat) => {
+          {visibleCategories.map((cat) => {
             const count = cat === 'All' ? publicStats?.total : categoryCountMap.get(cat);
             const isActive = filter === cat;
             return (
@@ -648,19 +795,160 @@ const PromptLibrary: React.FC = () => {
           {/* 当前结果栏 */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="text-xs text-slate-500 dark:text-slate-400">
-              {favoritesOnly ? '我的收藏' : CATEGORY_LABELS[filter]}
+              {forksOnly ? '我的派生仓 (My Forks)' : favoritesOnly ? '我的收藏' : CATEGORY_LABELS[filter]}
               {searchTerm ? ` · “${searchTerm}”` : ''}
               <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
               <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">
-                {favoritesOnly ? visiblePrompts.length : totalResultCount} 条模板
+                {forksOnly
+                  ? `${visibleForks.length} 个派生版本`
+                  : `${favoritesOnly ? visiblePrompts.length : totalResultCount} 条模板`}
               </span>
             </div>
-            <div className="text-[11px] text-slate-400 dark:text-slate-500">
-              点击卡片进入详情页体验自动变量填槽与 SSE 流式实验室
-            </div>
+            {forksOnly ? (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportForksJson}
+                  disabled={forks.length === 0}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>导出 JSON 备份</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setForksOnly(false)}
+                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                >
+                  返回模板库
+                </button>
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                点击卡片进入详情页体验 A/B 竞技场、实时 Diff 与 SDK 代码生成
+              </div>
+            )}
           </div>
 
-          {loading ? (
+          {forksOnly ? (
+            visibleForks.length === 0 ? (
+              <EmptyState
+                icon={<GitFork className="w-5 h-5" />}
+                title={forks.length === 0 ? '派生仓还是空的' : '没有匹配的派生版本'}
+                description={
+                  forks.length === 0
+                    ? '进入任意提示词详情页切换「⚔️ A/B 竞技场」，改写或用 AI 润色后点击「采纳 B 版保存至我的 Fork」，即可沉淀你的个人定制版。'
+                    : '尝试清空关键词或切换分类筛选。'
+                }
+                action={
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setForksOnly(false);
+                      setFilter('All');
+                      setSearchInput('');
+                      setSearchTerm('');
+                    }}
+                  >
+                    浏览全部模板
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visibleForks.map((fork) => {
+                  const isCopied = copiedForkId === fork.id;
+                  const cleanForkPreview = stripMarkdownForPreview(fork.content);
+                  const catLabel =
+                    CATEGORY_LABELS[fork.sourceCategory as PromptCategory] || fork.sourceCategory;
+                  return (
+                    <article
+                      key={fork.id}
+                      className="group flex flex-col rounded-2xl border border-violet-200/70 dark:border-violet-500/25 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-violet-300 dark:hover:border-violet-500/45 transition-colors min-w-0"
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-200/80 dark:border-violet-500/30">
+                            <GitFork className="w-3 h-3" />
+                            <span>Fork #{fork.sourcePromptId}</span>
+                          </span>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700/80">
+                            {catLabel}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteFork(fork)}
+                          title="删除此派生版本"
+                          aria-label="删除此派生版本"
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-white line-clamp-1">
+                        {fork.title}
+                      </h3>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                        派生自：{fork.sourceTitle}
+                        {fork.note ? ` · ${fork.note}` : ''}
+                      </p>
+
+                      <div className="mt-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-3 break-words">
+                        {cleanForkPreview || fork.content}
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                        <span>更新于 {new Date(fork.updatedAt).toLocaleDateString('zh-CN')}</span>
+                        <span>{fork.content.length} 字符</span>
+                      </div>
+
+                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDiffFork(fork)}
+                          className="flex-1 min-w-[88px] inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 transition-colors"
+                        >
+                          <GitCompare className="w-3.5 h-3.5 text-violet-500" />
+                          <span>对比原版</span>
+                        </button>
+                        <Link
+                          to={`/prompts/${fork.sourcePromptId}?mode=arena&fork=${encodeURIComponent(fork.id)}`}
+                          className="flex-1 min-w-[92px] inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 transition-colors whitespace-nowrap"
+                        >
+                          <Swords className="w-3.5 h-3.5" />
+                          <span>A/B 竞技场</span>
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => handleSubmitFromFork(fork)}
+                          title="将此派生版一键投稿至社区"
+                          className="inline-flex items-center justify-center gap-1 h-8 px-2.5 rounded-lg text-xs font-medium border border-sky-200/80 dark:border-sky-500/30 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-100/70 dark:hover:bg-sky-500/20 transition-colors whitespace-nowrap"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>投稿</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyFork(fork)}
+                          title="复制派生版内容"
+                          className="inline-flex items-center justify-center h-8 px-2 rounded-lg text-xs font-medium border border-slate-200/80 dark:border-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+                        >
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )
+          ) : loading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <CardSkeleton key={idx} />
@@ -766,13 +1054,13 @@ const PromptLibrary: React.FC = () => {
                     </Link>
                     {prompt.description && (
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
-                        {prompt.description}
+                        {stripMarkdownForPreview(prompt.description) || prompt.description}
                       </p>
                     )}
 
-                    {/* 等宽代码预览（归一化双重转义换行，杜绝卡片露馅 \n\n##） */}
-                    <div className="mt-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 font-mono whitespace-pre-line line-clamp-3 break-words">
-                      {normalizePromptContent(prompt.content)}
+                    {/* 社论级纯文本摘要预览（剥离 ## / ### / ** 等 Markdown 裸符号） */}
+                    <div className="mt-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-3 break-words">
+                      {stripMarkdownForPreview(prompt.content)}
                     </div>
 
                     {/* 使用/点赞计数 */}
@@ -836,7 +1124,7 @@ const PromptLibrary: React.FC = () => {
           )}
 
           {/* 分页 */}
-          {totalPages > 1 && !favoritesOnly && (
+          {totalPages > 1 && !favoritesOnly && !forksOnly && (
             <div className="flex items-center justify-center gap-2 pt-4">
               <Button
                 variant="outline"
@@ -968,8 +1256,8 @@ const PromptLibrary: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs font-mono text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-4 leading-relaxed break-words">
-                    {normalizePromptContent(quickPrompt.content)}
+                  <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3 text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line line-clamp-4 leading-relaxed break-words">
+                    {stripMarkdownForPreview(quickPrompt.content)}
                   </div>
                 </div>
 
@@ -999,6 +1287,108 @@ const PromptLibrary: React.FC = () => {
           </div>
         </aside>
       </div>
+
+      {/* ===== 派生版本 vs 原版 词级 Diff Modal ===== */}
+      <Modal
+        open={Boolean(diffFork)}
+        onClose={() => setDiffFork(null)}
+        maxWidthClassName="max-w-3xl"
+        title={diffFork ? `对比原版 · ${diffFork.title}` : '对比原版'}
+        description={
+          diffFork && activeForkDiff
+            ? activeForkDiff.hasChanges
+              ? `相对原版「${diffFork.sourceTitle}」：+${activeForkDiff.stats.addedChars} 字 / -${activeForkDiff.stats.removedChars} 字`
+              : `与原版「${diffFork.sourceTitle}」内容完全一致`
+            : undefined
+        }
+        footer={
+          diffFork ? (
+            <>
+              <Button variant="outline" size="sm" onClick={() => setDiffFork(null)}>
+                关闭
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const target = diffFork;
+                  setDiffFork(null);
+                  handleSubmitFromFork(target);
+                }}
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>一键投稿</span>
+              </Button>
+              <Link to={`/prompts/${diffFork.sourcePromptId}?mode=arena&fork=${encodeURIComponent(diffFork.id)}`}>
+                <Button variant="secondary" size="sm">
+                  <Swords className="w-3.5 h-3.5" />
+                  <span>在 A/B 竞技场打开</span>
+                </Button>
+              </Link>
+            </>
+          ) : undefined
+        }
+      >
+        {activeForkDiff && (
+          <div className="max-h-[62vh] overflow-y-auto rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/80 font-mono text-xs divide-y divide-slate-200/50 dark:divide-slate-800/60">
+            {activeForkDiff.lines.map((line, idx) => {
+              const rowStyle =
+                line.type === 'add'
+                  ? 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                  : line.type === 'remove'
+                    ? 'bg-rose-50/80 dark:bg-rose-500/10 text-rose-900 dark:text-rose-200'
+                    : line.type === 'modify'
+                      ? 'bg-amber-50/40 dark:bg-amber-500/5 text-slate-800 dark:text-slate-200'
+                      : 'text-slate-600 dark:text-slate-400';
+              const marker =
+                line.type === 'add'
+                  ? '+'
+                  : line.type === 'remove'
+                    ? '-'
+                    : line.type === 'modify'
+                      ? '~'
+                      : ' ';
+              return (
+                <div key={idx} className={`flex items-start gap-2 px-3 py-1.5 leading-relaxed ${rowStyle}`}>
+                  <span className="w-7 shrink-0 text-right select-none text-[10px] opacity-50 tabular-nums">
+                    {line.newLineNumber ?? line.oldLineNumber ?? ''}
+                  </span>
+                  <span className="w-3 shrink-0 select-none font-bold opacity-70">{marker}</span>
+                  <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                    {line.type === 'modify' && line.tokens ? (
+                      line.tokens.map((tok, tIdx) => {
+                        if (tok.type === 'remove') {
+                          return (
+                            <del
+                              key={tIdx}
+                              className="bg-rose-200/70 dark:bg-rose-500/30 text-rose-800 dark:text-rose-200 rounded px-0.5 line-through"
+                            >
+                              {tok.text}
+                            </del>
+                          );
+                        }
+                        if (tok.type === 'add') {
+                          return (
+                            <ins
+                              key={tIdx}
+                              className="bg-emerald-200/70 dark:bg-emerald-500/30 text-emerald-900 dark:text-emerald-200 rounded px-0.5 no-underline font-semibold"
+                            >
+                              {tok.text}
+                            </ins>
+                          );
+                        }
+                        return <React.Fragment key={tIdx}>{tok.text}</React.Fragment>;
+                      })
+                    ) : (
+                      <span>{line.type === 'remove' ? line.oldText : line.newText}</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
 
       {/* ===== 提交新提示词 Modal ===== */}
       <Modal

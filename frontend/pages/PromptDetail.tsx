@@ -14,6 +14,9 @@ import {
   ExternalLink,
   FileCode2,
   FlaskConical,
+  Gauge,
+  GitCompare,
+  GitFork,
   Heart,
   Link2,
   Loader2,
@@ -22,9 +25,12 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  Swords,
+  Terminal,
   Wand2,
+  Zap,
 } from 'lucide-react';
-import { Button } from '../components/Shared';
+import { Button, Modal } from '../components/Shared';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import {
@@ -46,6 +52,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import {
+  PromptTemplateVariable,
+  calculateStreamTelemetry,
+  computePromptDiff,
   decodePromptVarsParam,
   encodePromptVarsParam,
   extractOptimizedPromptFromMarkdown,
@@ -55,9 +64,15 @@ import {
   formatPromptAsOpenAiMessages,
   formatPromptAsPlainText,
   normalizePromptContent,
+  readPromptForks,
+  savePromptFork,
   splitPromptHighlightTokens,
   splitTextWithUrls,
 } from '../utils/promptTemplates';
+import {
+  PromptCodeGenLanguage,
+  generatePromptSdkCode,
+} from '../utils/promptCodeGen';
 import { recordRecentVisit } from '../utils/commandHistory';
 
 const MarkdownContent = lazy(() => import('../components/MarkdownContent'));
@@ -110,6 +125,38 @@ const formatDate = (v?: string) => {
 };
 
 type MobileTab = 'template' | 'lab' | 'optimize';
+type WorkspaceMode = 'standard' | 'arena';
+
+interface ArenaLaneState {
+  streaming: boolean;
+  thinking: string;
+  thinkingOpen: boolean;
+  output: string;
+  usage: PromptStreamUsage | null;
+  error: string | null;
+  startedAtMs: number | null;
+  firstTokenAtMs: number | null;
+  endedAtMs: number | null;
+}
+
+const createEmptyArenaLane = (): ArenaLaneState => ({
+  streaming: false,
+  thinking: '',
+  thinkingOpen: false,
+  output: '',
+  usage: null,
+  error: null,
+  startedAtMs: null,
+  firstTokenAtMs: null,
+  endedAtMs: null,
+});
+
+const CODEGEN_LANGUAGES: Array<{ key: PromptCodeGenLanguage; label: string }> = [
+  { key: 'python', label: 'Python (AsyncOpenAI)' },
+  { key: 'typescript', label: 'TypeScript (fetch SSE)' },
+  { key: 'langchain', label: 'LangChain' },
+  { key: 'curl', label: 'cURL' },
+];
 
 const PromptDetail: React.FC = () => {
   const { id } = useParams();
@@ -122,6 +169,9 @@ const PromptDetail: React.FC = () => {
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [loading, setLoading] = useState(true);
   const [mobileTab, setMobileTab] = useState<MobileTab>('template');
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() =>
+    searchParams.get('mode') === 'arena' || searchParams.get('fork') ? 'arena' : 'standard',
+  );
 
   // 收藏、点赞、复制状态
   const [isBookmarked, setIsBookmarked] = useState(false);
@@ -129,8 +179,32 @@ const PromptDetail: React.FC = () => {
   const [isLiked, setIsLiked] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
   const [copiedMode, setCopiedMode] = useState<
-    'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt' | null
+    'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt' | 'sdk' | 'arenaA' | 'arenaB' | null
   >(null);
+
+  // 多语言 SDK 代码生成器 Modal 状态
+  const [showCodeGenModal, setShowCodeGenModal] = useState(false);
+  const [codeGenLang, setCodeGenLang] = useState<PromptCodeGenLanguage>('python');
+  const [codeGenTarget, setCodeGenTarget] = useState<'base' | 'variantB'>('base');
+
+  // ⚔️ 双路流式 A/B 竞技场状态
+  const [variantA, setVariantA] = useState('');
+  const [variantB, setVariantB] = useState('');
+  const [activeForkId, setActiveForkId] = useState<string | null>(null);
+  const [savedForkCount, setSavedForkCount] = useState(0);
+  const [arenaSyncParams, setArenaSyncParams] = useState(true);
+  const [arenaTempA, setArenaTempA] = useState(0.7);
+  const [arenaTempB, setArenaTempB] = useState(0.7);
+  const [arenaThinkingA, setArenaThinkingA] = useState(false);
+  const [arenaThinkingB, setArenaThinkingB] = useState(false);
+  const [arenaShowDiff, setArenaShowDiff] = useState(true);
+  const [arenaOptStreaming, setArenaOptStreaming] = useState(false);
+  const [laneA, setLaneA] = useState<ArenaLaneState>(() => createEmptyArenaLane());
+  const [laneB, setLaneB] = useState<ArenaLaneState>(() => createEmptyArenaLane());
+  const [arenaNowMs, setArenaNowMs] = useState<number>(() => Date.now());
+  const arenaAbortARef = useRef<AbortController | null>(null);
+  const arenaAbortBRef = useRef<AbortController | null>(null);
+  const arenaOptAbortRef = useRef<AbortController | null>(null);
 
   // 自动变量填槽
   const [varValues, setVarValues] = useState<Record<string, string>>({});
@@ -165,8 +239,20 @@ const PromptDetail: React.FC = () => {
     return () => {
       labAbortRef.current?.abort();
       optAbortRef.current?.abort();
+      arenaAbortARef.current?.abort();
+      arenaAbortBRef.current?.abort();
+      arenaOptAbortRef.current?.abort();
     };
   }, [promptId]);
+
+  // A/B 竞技场实时遥测计时器（仅在有流运行时启动 120ms 刷新）
+  useEffect(() => {
+    if (!laneA.streaming && !laneB.streaming) return;
+    const timer = window.setInterval(() => {
+      setArenaNowMs(performance.now());
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [laneA.streaming, laneB.streaming]);
 
   // 加载 Prompt 详情
   useEffect(() => {
@@ -191,6 +277,26 @@ const PromptDetail: React.FC = () => {
         const data = await getPrompt(promptId);
         if (!active) return;
         setPrompt(data);
+        const norm = normalizePromptContent(data.content);
+        const allForks = readPromptForks();
+        const promptForks = allForks.filter((f) => f.sourcePromptId === data.id);
+        setSavedForkCount(promptForks.length);
+        const requestedForkId = searchParams.get('fork');
+        const matchedFork = requestedForkId
+          ? allForks.find((f) => f.id === requestedForkId)
+          : undefined;
+
+        setVariantA(norm);
+        setVariantB(matchedFork ? matchedFork.content : norm);
+        setActiveForkId(matchedFork ? matchedFork.id : null);
+        if (matchedFork?.variables && Object.keys(decodePromptVarsParam(searchParams.get('vars'))).length === 0) {
+          setVarValues(matchedFork.variables);
+        }
+        if (searchParams.get('mode') === 'arena' || matchedFork) {
+          setWorkspaceMode('arena');
+        }
+        setLaneA(createEmptyArenaLane());
+        setLaneB(createEmptyArenaLane());
         recordRecentVisit({
           path: `/prompts/${data.id}`,
           title: data.title,
@@ -271,6 +377,112 @@ const PromptDetail: React.FC = () => {
 
   const activeLabPrompt = labPromptOverride ?? filledPrompt;
 
+  // A/B 竞技场派生状态：合并 A/B 两版模板变量、填充结果、词级 Diff 与双路遥测
+  const arenaVariables = useMemo<PromptTemplateVariable[]>(() => {
+    const merged = new Map<string, PromptTemplateVariable>();
+    for (const v of extractPromptVariables(variantA)) {
+      merged.set(v.key, { ...v });
+    }
+    for (const v of extractPromptVariables(variantB)) {
+      const existing = merged.get(v.key);
+      if (existing) {
+        existing.occurrences += v.occurrences;
+      } else {
+        merged.set(v.key, { ...v });
+      }
+    }
+    return Array.from(merged.values());
+  }, [variantA, variantB]);
+
+  const filledVariantA = useMemo(
+    () => fillPromptTemplate(variantA, varValues),
+    [variantA, varValues],
+  );
+
+  const filledVariantB = useMemo(
+    () => fillPromptTemplate(variantB, varValues),
+    [variantB, varValues],
+  );
+
+  const arenaDiff = useMemo(
+    () => computePromptDiff(variantA, variantB),
+    [variantA, variantB],
+  );
+
+  const telemetryA = useMemo(
+    () =>
+      calculateStreamTelemetry({
+        startedAtMs: laneA.startedAtMs,
+        firstTokenAtMs: laneA.firstTokenAtMs,
+        endedAtMs: laneA.endedAtMs,
+        nowMs: arenaNowMs,
+        outputChars: laneA.output.length,
+      }),
+    [laneA.startedAtMs, laneA.firstTokenAtMs, laneA.endedAtMs, laneA.output.length, arenaNowMs],
+  );
+
+  const telemetryB = useMemo(
+    () =>
+      calculateStreamTelemetry({
+        startedAtMs: laneB.startedAtMs,
+        firstTokenAtMs: laneB.firstTokenAtMs,
+        endedAtMs: laneB.endedAtMs,
+        nowMs: arenaNowMs,
+        outputChars: laneB.output.length,
+      }),
+    [laneB.startedAtMs, laneB.firstTokenAtMs, laneB.endedAtMs, laneB.output.length, arenaNowMs],
+  );
+
+  const effectiveTempB = arenaSyncParams ? arenaTempA : arenaTempB;
+  const effectiveThinkingB = arenaSyncParams ? arenaThinkingA : arenaThinkingB;
+  const arenaAnyStreaming = laneA.streaming || laneB.streaming;
+
+  const activeSdkCodeResult = useMemo(() => {
+    const useVariantB = codeGenTarget === 'variantB' && Boolean(variantB.trim());
+    const rawTemplate = useVariantB ? variantB : normalizedContent;
+    const filled = useVariantB ? filledVariantB : activeLabPrompt;
+    const temp =
+      workspaceMode === 'arena'
+        ? useVariantB
+          ? effectiveTempB
+          : arenaTempA
+        : temperature;
+    const thinking =
+      workspaceMode === 'arena'
+        ? useVariantB
+          ? effectiveThinkingB
+          : arenaThinkingA
+        : enableThinking;
+
+    return generatePromptSdkCode(codeGenLang, {
+      title: prompt?.title ? (useVariantB ? `${prompt.title} (Variant B)` : prompt.title) : undefined,
+      rawTemplate,
+      filledPrompt: filled,
+      variables: varValues,
+      inputText: labInput,
+      temperature: temp,
+      enableThinking: thinking,
+      maxTokens: 1800,
+    });
+  }, [
+    codeGenLang,
+    codeGenTarget,
+    variantB,
+    normalizedContent,
+    filledVariantB,
+    activeLabPrompt,
+    workspaceMode,
+    effectiveTempB,
+    arenaTempA,
+    temperature,
+    effectiveThinkingB,
+    arenaThinkingA,
+    enableThinking,
+    prompt?.title,
+    varValues,
+    labInput,
+  ]);
+
   const composedForAI = useMemo(() => {
     const base = activeLabPrompt.trim();
     const extra = labInput.trim();
@@ -279,7 +491,19 @@ const PromptDetail: React.FC = () => {
   }, [activeLabPrompt, labInput]);
 
   const triggerCopyFeedback = useCallback(
-    (mode: 'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt') => {
+    (
+      mode:
+        | 'raw'
+        | 'filled'
+        | 'md'
+        | 'openai'
+        | 'share'
+        | 'lab'
+        | 'opt'
+        | 'sdk'
+        | 'arenaA'
+        | 'arenaB',
+    ) => {
       setCopiedMode(mode);
       window.setTimeout(() => {
         setCopiedMode((curr) => (curr === mode ? null : curr));
@@ -290,7 +514,17 @@ const PromptDetail: React.FC = () => {
 
   const handleCopyText = async (
     text: string,
-    mode: 'raw' | 'filled' | 'md' | 'openai' | 'share' | 'lab' | 'opt',
+    mode:
+      | 'raw'
+      | 'filled'
+      | 'md'
+      | 'openai'
+      | 'share'
+      | 'lab'
+      | 'opt'
+      | 'sdk'
+      | 'arenaA'
+      | 'arenaB',
     label: string,
     shouldTrackUsage = false,
   ) => {
@@ -570,6 +804,232 @@ const PromptDetail: React.FC = () => {
     showToast('已将 AI 润色版本载入实验室，可直接试跑', 'success');
   };
 
+  const handleLoadOptimizedIntoArena = () => {
+    const extracted = extractOptimizedPromptFromMarkdown(optOutput);
+    if (!extracted) return;
+    setVariantB(extracted);
+    setWorkspaceMode('arena');
+    showToast('已将 AI 润色版本载入 A/B 竞技场 Variant B', 'success');
+  };
+
+  // A/B 竞技场：在 Variant B 内一键 AI 润色生成改写版
+  const handleGenerateVariantBWithAI = async () => {
+    if (!prompt || arenaOptStreaming) return;
+    const baseSource = variantA.trim() || normalizedContent;
+    if (!baseSource) return;
+
+    arenaOptAbortRef.current?.abort();
+    const controller = new AbortController();
+    arenaOptAbortRef.current = controller;
+    setArenaOptStreaming(true);
+
+    let rawBuffer = '';
+    try {
+      await streamPromptOptimize(
+        {
+          prompt: baseSource,
+          goal: optGoal,
+          context: optContext.trim() || '请保留原有变量占位符并产出更清晰、高信噪比的改写版本',
+        },
+        (event: PromptStreamEvent) => {
+          if (event.type === 'text') {
+            rawBuffer += event.content;
+            const extracted = extractOptimizedPromptFromMarkdown(rawBuffer);
+            if (extracted) {
+              setVariantB(extracted);
+            }
+          } else if (event.type === 'error') {
+            showToast(event.message, 'error');
+          }
+        },
+        controller.signal,
+      );
+      if (rawBuffer.trim()) {
+        const finalPrompt = extractOptimizedPromptFromMarkdown(rawBuffer);
+        if (finalPrompt) setVariantB(finalPrompt);
+        showToast('AI 润色改写版已填入 Variant B，可查看 Diff 并发起双路盲测', 'success');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        showToast(errorText(err, 'AI 生成改写版失败'), 'error');
+      }
+    } finally {
+      setArenaOptStreaming(false);
+      if (arenaOptAbortRef.current === controller) {
+        arenaOptAbortRef.current = null;
+      }
+    }
+  };
+
+  // A/B 竞技场：单路流式执行器（供双路并发盲测调用）
+  const runArenaLane = async (
+    lane: 'A' | 'B',
+    promptText: string,
+    laneTemp: number,
+    laneThinking: boolean,
+  ) => {
+    const abortRef = lane === 'A' ? arenaAbortARef : arenaAbortBRef;
+    const setLane = lane === 'A' ? setLaneA : setLaneB;
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const startMs = performance.now();
+    setArenaNowMs(startMs);
+    setLane({
+      streaming: true,
+      thinking: '',
+      thinkingOpen: laneThinking,
+      output: '',
+      usage: null,
+      error: null,
+      startedAtMs: startMs,
+      firstTokenAtMs: null,
+      endedAtMs: null,
+    });
+
+    let firstTokenRecorded = false;
+    let textStarted = false;
+
+    try {
+      await streamPromptLab(
+        {
+          prompt: promptText,
+          input_text: labInput.trim() || undefined,
+          variables: {},
+          enable_thinking: laneThinking,
+          temperature: laneTemp,
+          max_tokens: 1800,
+        },
+        (event: PromptStreamEvent) => {
+          switch (event.type) {
+            case 'reasoning': {
+              const now = performance.now();
+              if (!firstTokenRecorded && event.content) {
+                firstTokenRecorded = true;
+                setLane((prev) => ({
+                  ...prev,
+                  firstTokenAtMs: prev.firstTokenAtMs ?? now,
+                  thinking: prev.thinking + event.content,
+                }));
+              } else {
+                setLane((prev) => ({ ...prev, thinking: prev.thinking + event.content }));
+              }
+              break;
+            }
+            case 'text': {
+              const now = performance.now();
+              const shouldCloseThinking = !textStarted;
+              if (!textStarted) textStarted = true;
+              if (!firstTokenRecorded && event.content) {
+                firstTokenRecorded = true;
+              }
+              setLane((prev) => ({
+                ...prev,
+                firstTokenAtMs: prev.firstTokenAtMs ?? (event.content ? now : null),
+                thinkingOpen: shouldCloseThinking ? false : prev.thinkingOpen,
+                output: prev.output + event.content,
+              }));
+              break;
+            }
+            case 'usage':
+              setLane((prev) => ({ ...prev, usage: event.usage }));
+              break;
+            case 'done':
+              setLane((prev) => ({
+                ...prev,
+                usage: event.usage ?? prev.usage,
+                endedAtMs: performance.now(),
+              }));
+              break;
+            case 'error':
+              setLane((prev) => ({
+                ...prev,
+                error: event.message,
+                endedAtMs: performance.now(),
+              }));
+              break;
+          }
+        },
+        controller.signal,
+      );
+    } catch (err: any) {
+      if (err?.name !== 'AbortError') {
+        const msg = errorText(err, `Variant ${lane} 流式运行失败`);
+        setLane((prev) => ({ ...prev, error: msg, endedAtMs: performance.now() }));
+      }
+    } finally {
+      const endMs = performance.now();
+      setArenaNowMs(endMs);
+      setLane((prev) => ({
+        ...prev,
+        streaming: false,
+        endedAtMs: prev.endedAtMs ?? endMs,
+      }));
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
+  // ⚡ 双路并发盲测：同时发起 A / B 两条 SSE 流
+  const handleRunArenaBoth = async () => {
+    if (!prompt || arenaAnyStreaming) return;
+    if (!filledVariantA.trim() || !filledVariantB.trim()) {
+      showToast('请确保 Variant A 与 Variant B 内容均不为空', 'error');
+      return;
+    }
+
+    recordPromptUsage(prompt.id).catch(() => {});
+    setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
+
+    await Promise.allSettled([
+      runArenaLane('A', filledVariantA, arenaTempA, arenaThinkingA),
+      runArenaLane('B', filledVariantB, effectiveTempB, effectiveThinkingB),
+    ]);
+  };
+
+  const handleStopArenaBoth = () => {
+    arenaAbortARef.current?.abort();
+    arenaAbortBRef.current?.abort();
+    const now = performance.now();
+    setArenaNowMs(now);
+    setLaneA((prev) => ({ ...prev, streaming: false, endedAtMs: prev.endedAtMs ?? now }));
+    setLaneB((prev) => ({ ...prev, streaming: false, endedAtMs: prev.endedAtMs ?? now }));
+    showToast('已停止双路流式生成', 'info');
+  };
+
+  // 一键采纳 B 版保存至本地 Fork 派生仓
+  const handleAdoptVariantBAsFork = () => {
+    if (!prompt) return;
+    const cleanB = variantB.trim();
+    if (!cleanB) {
+      showToast('Variant B 内容为空，无法保存', 'error');
+      return;
+    }
+    const saved = savePromptFork({
+      id: activeForkId || undefined,
+      sourcePromptId: prompt.id,
+      sourceTitle: prompt.title,
+      sourceCategory: prompt.category,
+      sourceContent: normalizedContent,
+      title: `${prompt.title} (Fork)`,
+      description: prompt.description,
+      content: cleanB,
+      note: arenaDiff.hasChanges
+        ? `A/B 竞技场采纳 B 版 (+${arenaDiff.stats.addedChars}/-${arenaDiff.stats.removedChars} 字)`
+        : 'A/B 竞技场保存版本',
+      variables: Object.keys(varValues).length > 0 ? varValues : undefined,
+      temperature: effectiveTempB,
+      enableThinking: effectiveThinkingB,
+    });
+    setActiveForkId(saved.id);
+    const updatedCount = readPromptForks().filter((f) => f.sourcePromptId === prompt.id).length;
+    setSavedForkCount(updatedCount);
+    showToast('已采纳 B 版并保存至「我的派生仓」（可在提示词库对比原版、导出 JSON 或一键投稿）', 'success');
+  };
+
   // 双 AI 联动 1：带入小魄罗继续追问
   const handleSendToPoro = () => {
     if (!composedForAI) return;
@@ -730,6 +1190,18 @@ const PromptDetail: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => {
+                setCodeGenTarget(workspaceMode === 'arena' && arenaDiff.hasChanges ? 'variantB' : 'base');
+                setShowCodeGenModal(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-sky-50/70 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 text-xs font-semibold transition-colors"
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              <span>SDK 代码生成</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => void handleCopyShareLink()}
               title={
                 filledVarCount > 0
@@ -787,6 +1259,619 @@ const PromptDetail: React.FC = () => {
         </div>
       </header>
 
+      {/* ===== 工作台模式切换栏：标准实验室 vs ⚔️ A/B 竞技场 ===== */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5">
+        <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100/90 dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('standard')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              workspaceMode === 'standard'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <FlaskConical className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+            <span>标准实验室</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceMode('arena')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+              workspaceMode === 'arena'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Swords className="w-3.5 h-3.5 text-violet-600 dark:text-violet-400" />
+            <span>A/B 竞技场</span>
+            <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-violet-100 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300">
+              PRO
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {savedForkCount > 0 && (
+            <Link
+              to="/prompts"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-violet-200/80 dark:border-violet-500/30 bg-violet-50/70 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300 font-medium hover:bg-violet-100/70 dark:hover:bg-violet-500/20 transition-colors"
+            >
+              <GitFork className="w-3.5 h-3.5" />
+              <span>已派生 {savedForkCount} 版</span>
+            </Link>
+          )}
+          <span className="text-[11px] text-slate-400 dark:text-slate-500 hidden sm:inline">
+            {workspaceMode === 'arena'
+              ? '双路 SSE 并发盲测 · 实时 TTFT/吐字速率遥测 · 零依赖词级 Diff'
+              : '支持自动变量填槽、SSE 流式试跑、AI 一键润色与 4 语言 SDK 导出'}
+          </span>
+        </div>
+      </div>
+
+      {workspaceMode === 'arena' ? (
+        /* ===== ⚔️ 双路流式 A/B 对比竞技场 ===== */
+        <div className="space-y-5">
+          {/* 1. 共享变量填槽 + 补充输入 + 参数同步控制栏 */}
+          <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Swords className="w-4 h-4 text-violet-600 dark:text-violet-400" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  双路并发盲测控制台
+                </h2>
+                {arenaVariables.length > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/70 dark:border-sky-500/25">
+                    共享 {arenaVariables.length} 个变量槽位
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {/* 参数同步 / 独立模式开关 */}
+                <button
+                  type="button"
+                  disabled={arenaAnyStreaming}
+                  onClick={() => setArenaSyncParams((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors ${
+                    arenaSyncParams
+                      ? 'border-sky-300 dark:border-sky-500/40 bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                      : 'border-violet-300 dark:border-violet-500/40 bg-violet-50 dark:bg-violet-500/10 text-violet-700 dark:text-violet-300'
+                  }`}
+                >
+                  <Gauge className="w-3.5 h-3.5" />
+                  <span>{arenaSyncParams ? 'A/B 同步参数' : 'A/B 独立参数'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setArenaShowDiff((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium transition-colors ${
+                    arenaShowDiff
+                      ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  <span>{arenaShowDiff ? '隐藏词级 Diff' : '查看词级 Diff'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 共享变量填槽网格 */}
+            {arenaVariables.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                {arenaVariables.map((v) => (
+                  <div key={v.key} className="space-y-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-slate-700 dark:text-slate-200 truncate">
+                        {v.key}
+                      </label>
+                      <span className="text-[10.5px] font-mono text-slate-400 dark:text-slate-500 shrink-0">
+                        {v.rawToken}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={varValues[v.key] || ''}
+                      onChange={(e) =>
+                        setVarValues((prev) => ({ ...prev, [v.key]: e.target.value }))
+                      }
+                      disabled={arenaAnyStreaming}
+                      placeholder={v.placeholder}
+                      className="w-full h-9 px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 共享测试样例输入 + 发起/停止按钮 */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-end">
+              <div className="lg:col-span-8 space-y-1">
+                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  共享测试输入 / 待处理样例（可选，将同时注入 A/B 两路）
+                </label>
+                <textarea
+                  value={labInput}
+                  onChange={(e) => setLabInput(e.target.value.slice(0, 4000))}
+                  rows={2}
+                  disabled={arenaAnyStreaming}
+                  placeholder="输入一段相同的测试问题、代码或文本，横向盲测 Variant A 与 Variant B 的生成质量与速度…"
+                  className="w-full p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 resize-y"
+                />
+              </div>
+
+              <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-2">
+                {arenaAnyStreaming ? (
+                  <button
+                    type="button"
+                    onClick={handleStopArenaBoth}
+                    className="w-full h-10 px-4 rounded-xl bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>停止双路流式生成</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleRunArenaBoth()}
+                    className="w-full h-10 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors shadow-sm"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>双路并发盲测</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleAdoptVariantBAsFork}
+                  disabled={!variantB.trim()}
+                  className="w-full h-9 px-3 rounded-xl border border-violet-300/90 dark:border-violet-500/40 bg-violet-50/70 dark:bg-violet-500/10 hover:bg-violet-100/80 dark:hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  <GitFork className="w-3.5 h-3.5" />
+                  <span>采纳 B 版保存至我的 Fork</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 并排编辑器：Variant A（基线版）vs Variant B（改写版 / AI 润色版） */}
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Variant A 卡片 */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-950/40">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[11px] font-mono font-bold">
+                    A
+                  </span>
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Variant A · 基线版
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={arenaAnyStreaming}
+                    onClick={() => setVariantA(normalizedContent)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>重置原版</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3.5 space-y-3 flex-1 flex flex-col">
+                <textarea
+                  value={variantA}
+                  onChange={(e) => setVariantA(e.target.value)}
+                  disabled={arenaAnyStreaming}
+                  rows={8}
+                  className="w-full flex-1 p-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 text-xs font-mono leading-relaxed text-slate-800 dark:text-slate-200 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/15 resize-y"
+                />
+                {/* A 路参数控制（同步模式下自动联动 B 路） */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={arenaAnyStreaming}
+                    onClick={() => setArenaThinkingA((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors ${
+                      arenaThinkingA
+                        ? 'border-sky-400 dark:border-sky-500 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                        : 'border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <Brain className="w-3 h-3" />
+                    <span>思考 {arenaThinkingA ? '开' : '关'}</span>
+                  </button>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-0.5">
+                    {TEMPERATURE_PRESETS.map((p) => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        disabled={arenaAnyStreaming}
+                        onClick={() => setArenaTempA(p.value)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors ${
+                          arenaTempA === p.value
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {p.value}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Variant B 卡片 */}
+            <div className="rounded-2xl border border-violet-200/80 dark:border-violet-500/30 bg-white dark:bg-slate-900 overflow-hidden flex flex-col">
+              <div className="px-4 py-3 border-b border-violet-200/60 dark:border-violet-500/20 flex flex-wrap items-center justify-between gap-2 bg-violet-50/40 dark:bg-violet-500/5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-violet-600 text-white text-[11px] font-mono font-bold">
+                    B
+                  </span>
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                    Variant B · 改写 / 润色版
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={arenaAnyStreaming || arenaOptStreaming}
+                    onClick={() => setVariantB(variantA)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                  >
+                    <span>同步 A 版</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arenaAnyStreaming || arenaOptStreaming}
+                    onClick={() => void handleGenerateVariantBWithAI()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold transition-colors disabled:opacity-50"
+                  >
+                    {arenaOptStreaming ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Wand2 className="w-3 h-3" />
+                    )}
+                    <span>{arenaOptStreaming ? '润色中…' : 'AI 润色生成 B 版'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-3.5 space-y-3 flex-1 flex flex-col">
+                <textarea
+                  value={variantB}
+                  onChange={(e) => setVariantB(e.target.value)}
+                  disabled={arenaAnyStreaming}
+                  rows={8}
+                  placeholder="在此改写 Prompt 措辞、调整结构或点击右上角「AI 润色生成 B 版」…"
+                  className="w-full flex-1 p-3 rounded-xl border border-violet-200/70 dark:border-violet-500/25 bg-slate-50/70 dark:bg-slate-950/70 text-xs font-mono leading-relaxed text-slate-800 dark:text-slate-200 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-500/15 resize-y"
+                />
+                {/* B 路参数控制 */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={arenaAnyStreaming || arenaSyncParams}
+                    onClick={() => setArenaThinkingB((v) => !v)}
+                    className={`inline-flex items-center gap-1.5 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-60 ${
+                      effectiveThinkingB
+                        ? 'border-violet-400 dark:border-violet-500 bg-violet-50 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                        : 'border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    <Brain className="w-3 h-3" />
+                    <span>
+                      思考 {effectiveThinkingB ? '开' : '关'}
+                      {arenaSyncParams ? '（跟随 A）' : ''}
+                    </span>
+                  </button>
+                  <div className="inline-flex items-center rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-0.5">
+                    {TEMPERATURE_PRESETS.map((p) => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        disabled={arenaAnyStreaming || arenaSyncParams}
+                        onClick={() => setArenaTempB(p.value)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-medium transition-colors disabled:opacity-60 ${
+                          effectiveTempB === p.value
+                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {p.value}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* 3. 内置轻量零依赖 词/行级 Diff 视图 */}
+          {arenaShowDiff && (
+            <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <GitCompare className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                    实时词/行级 Diff（Variant A → Variant B）
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums">
+                  {arenaDiff.hasChanges ? (
+                    <>
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                        +{arenaDiff.stats.addedChars} 字
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                        -{arenaDiff.stats.removedChars} 字
+                      </span>
+                      <span className="text-slate-400 dark:text-slate-500 hidden sm:inline">
+                        ({arenaDiff.stats.modifiedLines} 改 / {arenaDiff.stats.addedLines} 增 /{' '}
+                        {arenaDiff.stats.removedLines} 删)
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-slate-400 dark:text-slate-500">
+                      两版内容一致 · 修改 Variant B 或点击「AI 润色生成 B 版」即时查看差异
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="max-h-64 overflow-y-auto bg-slate-50/70 dark:bg-slate-950/70 font-mono text-xs divide-y divide-slate-200/50 dark:divide-slate-800/60">
+                {arenaDiff.lines.map((line, idx) => {
+                  const rowCls =
+                    line.type === 'add'
+                      ? 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-900 dark:text-emerald-200'
+                      : line.type === 'remove'
+                        ? 'bg-rose-50/80 dark:bg-rose-500/10 text-rose-900 dark:text-rose-200'
+                        : line.type === 'modify'
+                          ? 'bg-amber-50/40 dark:bg-amber-500/5 text-slate-800 dark:text-slate-200'
+                          : 'text-slate-500 dark:text-slate-400';
+                  const sign =
+                    line.type === 'add'
+                      ? '+'
+                      : line.type === 'remove'
+                        ? '-'
+                        : line.type === 'modify'
+                          ? '~'
+                          : ' ';
+                  return (
+                    <div key={idx} className={`flex items-start gap-2 px-3 py-1 leading-relaxed ${rowCls}`}>
+                      <span className="w-7 shrink-0 text-right select-none text-[10px] opacity-50 tabular-nums">
+                        {line.newLineNumber ?? line.oldLineNumber ?? ''}
+                      </span>
+                      <span className="w-3 shrink-0 select-none font-bold opacity-70">{sign}</span>
+                      <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+                        {line.type === 'modify' && line.tokens ? (
+                          line.tokens.map((tok, tIdx) => {
+                            if (tok.type === 'remove') {
+                              return (
+                                <del
+                                  key={tIdx}
+                                  className="bg-rose-200/80 dark:bg-rose-500/30 text-rose-800 dark:text-rose-200 rounded px-0.5 line-through"
+                                >
+                                  {tok.text}
+                                </del>
+                              );
+                            }
+                            if (tok.type === 'add') {
+                              return (
+                                <ins
+                                  key={tIdx}
+                                  className="bg-emerald-200/80 dark:bg-emerald-500/30 text-emerald-900 dark:text-emerald-200 rounded px-0.5 no-underline font-semibold"
+                                >
+                                  {tok.text}
+                                </ins>
+                              );
+                            }
+                            return <React.Fragment key={tIdx}>{tok.text}</React.Fragment>;
+                          })
+                        ) : (
+                          <span>{line.type === 'remove' ? line.oldText : line.newText}</span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 4. 双路 SSE 实时吐字对比输出区 + 底部实时遥测指标 */}
+          <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {(
+              [
+                {
+                  key: 'A' as const,
+                  title: 'Variant A 输出（基线版）',
+                  lane: laneA,
+                  setLane: setLaneA,
+                  telemetry: telemetryA,
+                  otherTelemetry: telemetryB,
+                  copyKey: 'arenaA' as const,
+                  accentBorder: 'border-slate-200/80 dark:border-slate-800',
+                  badgeCls: 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900',
+                },
+                {
+                  key: 'B' as const,
+                  title: 'Variant B 输出（改写版）',
+                  lane: laneB,
+                  setLane: setLaneB,
+                  telemetry: telemetryB,
+                  otherTelemetry: telemetryA,
+                  copyKey: 'arenaB' as const,
+                  accentBorder: 'border-violet-200/80 dark:border-violet-500/30',
+                  badgeCls: 'bg-violet-600 text-white',
+                },
+              ] as const
+            ).map((item) => {
+              const fasterTtft =
+                item.telemetry.ttftMs !== null &&
+                item.otherTelemetry.ttftMs !== null &&
+                item.telemetry.ttftMs < item.otherTelemetry.ttftMs;
+              const fasterSpeed =
+                item.telemetry.charsPerSecond > 0 &&
+                item.otherTelemetry.charsPerSecond > 0 &&
+                item.telemetry.charsPerSecond > item.otherTelemetry.charsPerSecond;
+
+              return (
+                <div
+                  key={item.key}
+                  className={`rounded-2xl border ${item.accentBorder} bg-white dark:bg-slate-900 overflow-hidden flex flex-col`}
+                >
+                  <div className="px-4 py-3 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-mono font-bold shrink-0 ${item.badgeCls}`}
+                      >
+                        {item.key}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                        {item.title}
+                      </span>
+                      {item.lane.streaming && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500 shrink-0" />
+                      )}
+                    </div>
+
+                    {item.lane.output && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopyText(
+                            item.lane.output,
+                            item.copyKey,
+                            `Variant ${item.key} 输出`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600"
+                      >
+                        {copiedMode === item.copyKey ? (
+                          <Check className="w-3 h-3 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedMode === item.copyKey ? '已复制' : '复制'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 错误与思考块 */}
+                  {item.lane.error && (
+                    <div className="mx-4 mt-3 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+                      {item.lane.error}
+                    </div>
+                  )}
+
+                  {item.lane.thinking && (
+                    <div className="mx-4 mt-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          item.setLane((prev) => ({ ...prev, thinkingOpen: !prev.thinkingOpen }))
+                        }
+                        className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          <Brain className="w-3 h-3 text-sky-500" />
+                          <span>思考过程（{item.lane.thinking.length} 字）</span>
+                        </span>
+                        {item.lane.thinkingOpen ? (
+                          <ChevronDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
+                      </button>
+                      {item.lane.thinkingOpen && (
+                        <div className="px-3 pb-2.5 pt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 whitespace-pre-wrap break-words max-h-36 overflow-y-auto border-t border-slate-200/60 dark:border-slate-800/70">
+                          {item.lane.thinking}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 主输出区 */}
+                  <div className="p-4 min-h-[220px] max-h-[460px] overflow-y-auto text-sm flex-1">
+                    {item.lane.output || item.lane.streaming ? (
+                      <Suspense
+                        fallback={
+                          <div className="text-xs text-slate-400 py-4">正在渲染 Markdown…</div>
+                        }
+                      >
+                        <MarkdownContent
+                          allowHtml={false}
+                          enableMermaid={false}
+                          compact
+                          variant="chat"
+                        >
+                          {item.lane.output ||
+                            (item.lane.thinking ? '思考完成，准备吐字…' : '等待首字响应…')}
+                        </MarkdownContent>
+                      </Suspense>
+                    ) : (
+                      <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center text-xs text-slate-400 dark:text-slate-500 gap-1.5">
+                        <Zap className="w-5 h-5 opacity-50" />
+                        <span>点击上方「双路并发盲测」开始并排流式对比</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 底部实时遥测指标条 */}
+                  <div className="px-4 py-2.5 border-t border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
+                    <div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">TTFT 首字</div>
+                      <div
+                        className={`font-semibold ${
+                          fasterTtft
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {item.telemetry.ttftMs !== null ? `${item.telemetry.ttftMs} ms` : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">总耗时</div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        {item.lane.startedAtMs !== null
+                          ? `${item.telemetry.elapsedSeconds.toFixed(2)} s`
+                          : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">输出字符</div>
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        {item.telemetry.outputChars}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-400 dark:text-slate-500">吐字速率</div>
+                      <div
+                        className={`font-semibold ${
+                          fasterSpeed
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        {item.telemetry.charsPerSecond > 0
+                          ? `${item.telemetry.charsPerSecond} c/s`
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        </div>
+      ) : (
+        <>
       {/* ===== 移动端分段 Tab 切换（< lg 显示，避免 390px 无尽长滚） ===== */}
       <div className="lg:hidden grid grid-cols-3 gap-1 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900">
         {(
@@ -1228,6 +2313,14 @@ const PromptDetail: React.FC = () => {
                           <FlaskConical className="w-3 h-3" />
                           <span>载入实验室试跑</span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={handleLoadOptimizedIntoArena}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-[11px] font-semibold transition-colors"
+                        >
+                          <Swords className="w-3 h-3" />
+                          <span>送入 A/B 竞技场</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1512,6 +2605,110 @@ const PromptDetail: React.FC = () => {
           </div>
         </aside>
       </div>
+        </>
+      )}
+
+      {/* ===== 生产级多语言 SDK 代码一键生成器 Modal ===== */}
+      <Modal
+        open={showCodeGenModal}
+        onClose={() => setShowCodeGenModal(false)}
+        maxWidthClassName="max-w-3xl"
+        title="生产级多语言 SDK 代码生成器"
+        description="基于当前变量填槽、Temperature 与 Thinking 开关即时生成，所有凭据均使用环境变量占位。"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setShowCodeGenModal(false)}>
+              关闭
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                void handleCopyText(
+                  activeSdkCodeResult.code,
+                  'sdk',
+                  `${activeSdkCodeResult.label} 代码`,
+                  true,
+                )
+              }
+            >
+              {copiedMode === 'sdk' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>{copiedMode === 'sdk' ? '已复制代码' : '复制生产代码'}</span>
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3.5">
+          {/* 语言标签切换 + 模板源切换 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950">
+              {CODEGEN_LANGUAGES.map((lang) => (
+                <button
+                  key={lang.key}
+                  type="button"
+                  onClick={() => setCodeGenLang(lang.key)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    codeGenLang === lang.key
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {lang.label}
+                </button>
+              ))}
+            </div>
+
+            {arenaDiff.hasChanges && (
+              <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setCodeGenTarget('base')}
+                  className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                    codeGenTarget === 'base'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  基线版 A
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCodeGenTarget('variantB')}
+                  className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                    codeGenTarget === 'variantB'
+                      ? 'bg-violet-600 text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  改写版 B
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* 依赖提示 & 参数快照 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-2 min-w-0">
+              <Terminal className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <code className="font-mono text-slate-700 dark:text-slate-200 truncate">
+                {activeSdkCodeResult.installHint}
+              </code>
+            </div>
+            <span className="font-mono text-[10.5px] text-slate-400 shrink-0">
+              {activeSdkCodeResult.filename}
+            </span>
+          </div>
+
+          {/* 代码预览区 */}
+          <pre className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-950 text-slate-100 p-4 text-xs leading-relaxed font-mono overflow-x-auto max-h-[52vh] overflow-y-auto">
+            <code>{activeSdkCodeResult.code}</code>
+          </pre>
+        </div>
+      </Modal>
     </div>
   );
 };
