@@ -4,12 +4,14 @@ import {
   Activity,
   AlertTriangle,
   ArrowRightLeft,
+  Award,
   BookOpen,
   Brain,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardList,
   Copy,
   Download,
   Eye,
@@ -19,6 +21,7 @@ import {
   Gauge,
   Layers,
   Loader2,
+  MessageSquareWarning,
   Microscope,
   Scissors,
   ShieldCheck,
@@ -45,6 +48,14 @@ import {
   extractRunnableCodeBlocks,
   lintTechDraft,
 } from '../utils/slopLinter';
+import {
+  RefereeDecision,
+  RefereeDimensionStatus,
+  RebuttalPriority,
+  buildRefereeReportMarkdown,
+  buildReviewer2PoroPrompt,
+  evaluateRefereeScorecard,
+} from '../utils/refereeScorecard';
 
 type PaperCriticLens = 'mechanism' | 'reviewer2' | 'deslop' | 'blueprint';
 
@@ -258,6 +269,77 @@ const STATUS_BAR: Record<SlopDimension['status'], string> = {
   fail: 'bg-rose-500',
 };
 
+const REFEREE_DECISION_STYLE: Record<
+  RefereeDecision,
+  { badge: string; scoreText: string; ring: string }
+> = {
+  'Oral Top 2%': {
+    badge: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/35',
+    scoreText: 'text-emerald-600 dark:text-emerald-400',
+    ring: 'border-emerald-500/40',
+  },
+  Spotlight: {
+    badge: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35',
+    scoreText: 'text-sky-600 dark:text-sky-400',
+    ring: 'border-sky-500/40',
+  },
+  'Weak Accept': {
+    badge: 'bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-500/35',
+    scoreText: 'text-indigo-600 dark:text-indigo-400',
+    ring: 'border-indigo-500/40',
+  },
+  Borderline: {
+    badge: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
+    scoreText: 'text-amber-600 dark:text-amber-400',
+    ring: 'border-amber-500/40',
+  },
+  'Reject — Needs Empirical Revision': {
+    badge: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
+    scoreText: 'text-rose-600 dark:text-rose-400',
+    ring: 'border-rose-500/40',
+  },
+};
+
+const REFEREE_DIM_BADGE: Record<RefereeDimensionStatus, string> = {
+  strong: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/30',
+  acceptable: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/30',
+  weak: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/30',
+};
+
+const REFEREE_DIM_BAR: Record<RefereeDimensionStatus, string> = {
+  strong: 'bg-emerald-500',
+  acceptable: 'bg-amber-500',
+  weak: 'bg-rose-500',
+};
+
+const REBUTTAL_PRIORITY_BADGE: Record<RebuttalPriority, string> = {
+  P0: 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/35',
+  P1: 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35',
+  P2: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35',
+};
+
+const RADAR_CX = 140;
+const RADAR_CY = 122;
+const RADAR_MAX_R = 78;
+
+function getRadarVertex(index: number, total: number, radius: number): { x: number; y: number } {
+  const angle = -Math.PI / 2 + (index * 2 * Math.PI) / total;
+  return {
+    x: Number((RADAR_CX + radius * Math.cos(angle)).toFixed(1)),
+    y: Number((RADAR_CY + radius * Math.sin(angle)).toFixed(1)),
+  };
+}
+
+function buildRadarPolygonPoints(values: number[], maxVal = 10): string {
+  return values
+    .map((val, idx) => {
+      const ratio = Math.max(0.08, Math.min(1, val / maxVal));
+      const pt = getRadarVertex(idx, values.length, RADAR_MAX_R * ratio);
+      return `${pt.x},${pt.y}`;
+    })
+    .join(' ');
+}
+
 const PaperDeconstructor: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -303,6 +385,8 @@ const PaperDeconstructor: React.FC = () => {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [copiedOutput, setCopiedOutput] = useState(false);
   const [copiedReview, setCopiedReview] = useState(false);
+  const [copiedReferee, setCopiedReferee] = useState(false);
+  const [checkedRebuttals, setCheckedRebuttals] = useState<Record<string, boolean>>({});
   const [selectedCodeIdx, setSelectedCodeIdx] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -364,10 +448,18 @@ const PaperDeconstructor: React.FC = () => {
     };
   }, [searchParams, showToast]);
 
-  // Real-time 0ms anti-AI Slop linter & paragraph information density heatmap
+  // Real-time 0ms anti-AI Slop linter, paragraph information density heatmap & 5-dim NeurIPS/ICLR scorecard
   const normalizedDraft = useMemo(() => draft.replace(/\r\n/g, '\n'), [draft]);
   const lintReport = useMemo(() => lintTechDraft(normalizedDraft), [normalizedDraft]);
   const densitySegments = useMemo(() => analyzeParagraphDensity(normalizedDraft), [normalizedDraft]);
+  const refereeScorecard = useMemo(
+    () =>
+      evaluateRefereeScorecard(normalizedDraft, {
+        lintReport,
+        hasAiOutput: output.trim().length > 0,
+      }),
+    [lintReport, normalizedDraft, output],
+  );
 
   const isDeslopAvailable =
     output.trim().length > 0 &&
@@ -496,6 +588,7 @@ const PaperDeconstructor: React.FC = () => {
     setDraftTitle(preset.title);
     setSourceRef({ type: 'preset', title: preset.title });
     setSelectedTerm(null);
+    setCheckedRebuttals({});
     setEditorView(preset.id === 'slop-draft' ? 'highlight' : 'edit');
     showToast(`已载入示例：${preset.label}`, 'success');
   };
@@ -758,6 +851,77 @@ const PaperDeconstructor: React.FC = () => {
     showToast('已将脱水精修稿应用至左侧编辑器，0ms 体检已实时重算', 'success');
   }, [output, showToast]);
 
+  const handleDownloadRefereeReport = useCallback(() => {
+    if (refereeScorecard.isEmpty) {
+      showToast('请先输入待评审的技术稿件正文', 'error');
+      return;
+    }
+    const md = buildRefereeReportMarkdown({
+      title: draftTitle || sourceRef.title || 'Untitled Technical Manuscript',
+      scorecard: refereeScorecard,
+      lintReport,
+    });
+    const rawSlug = (draftTitle || sourceRef.title || 'manuscript')
+      .replace(/[\\/:*?"<>|\s]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+    const filename = `referee-scorecard-${rawSlug || 'report'}.md`;
+
+    try {
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 NeurIPS/ICLR 评审报告：${filename}`, 'success');
+    } catch {
+      showToast('导出评审报告失败，请使用「复制评审卡」按钮', 'error');
+    }
+  }, [draftTitle, lintReport, refereeScorecard, showToast, sourceRef.title]);
+
+  const handleCopyRefereeReport = useCallback(async () => {
+    if (refereeScorecard.isEmpty) {
+      showToast('请先输入待评审的技术稿件正文', 'error');
+      return;
+    }
+    const md = buildRefereeReportMarkdown({
+      title: draftTitle || sourceRef.title || 'Untitled Technical Manuscript',
+      scorecard: refereeScorecard,
+      lintReport,
+    });
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      setCopiedReferee(true);
+      showToast('已复制 NeurIPS/ICLR 五维评审体检报告（Markdown）', 'success');
+      window.setTimeout(() => setCopiedReferee(false), 1800);
+    } else {
+      showToast('复制失败，请稍后重试', 'error');
+    }
+  }, [draftTitle, lintReport, refereeScorecard, showToast, sourceRef.title]);
+
+  const handleAskReviewer2Poro = useCallback(() => {
+    if (refereeScorecard.isEmpty) {
+      showToast('请先输入或载入一篇稿件后再开启 Reviewer #2 模拟辩论', 'error');
+      return;
+    }
+    const question = buildReviewer2PoroPrompt({
+      title: draftTitle || sourceRef.title || '当前技术稿件',
+      draft: normalizedDraft,
+      scorecard: refereeScorecard,
+    });
+    window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+    showToast('已唤醒小魄罗进入 Reviewer #2 模拟辩论模式', 'info');
+  }, [draftTitle, normalizedDraft, refereeScorecard, showToast, sourceRef.title]);
+
+  const handleToggleRebuttalItem = useCallback((id: string) => {
+    setCheckedRebuttals((prev) => ({ ...prev, [id]: !prev[id] }));
+  }, []);
+
   // Highlighted preview segments (preserves exact spans + paragraph anchors for heatmap jump)
   const highlightedNodes = useMemo(() => {
     if (!normalizedDraft) return null;
@@ -874,6 +1038,12 @@ const PaperDeconstructor: React.FC = () => {
     : null;
   const charRatio = Math.min(1, draft.length / MAX_INPUT_CHARS);
   const primaryRunnable = runnableBlocks[selectedCodeIdx] || runnableBlocks[0] || null;
+  const refereeDecisionStyle = REFEREE_DECISION_STYLE[refereeScorecard.decision];
+  const radarDataPoints = useMemo(
+    () => buildRadarPolygonPoints(refereeScorecard.dimensions.map((d) => d.score), 10),
+    [refereeScorecard.dimensions],
+  );
+  const completedRebuttalCount = refereeScorecard.rebuttalChecklist.filter((item) => checkedRebuttals[item.id]).length;
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6 overflow-x-hidden">
@@ -1075,6 +1245,7 @@ const PaperDeconstructor: React.FC = () => {
                     setSourceRef({ type: 'paste', title: '' });
                     setSelectedTerm(null);
                     setFocusedSegmentIdx(null);
+                    setCheckedRebuttals({});
                     setEditorView('edit');
                   }}
                   title="清空输入"
@@ -1914,6 +2085,327 @@ const PaperDeconstructor: React.FC = () => {
           </div>
         </section>
       </div>
+
+      {/* ================= WAVE 16: NeurIPS / ICLR 5-Dimension Referee Scorecard & Rebuttal Workshop ================= */}
+      <section
+        data-testid="referee-scorecard-panel"
+        className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 shadow-sm p-4 sm:p-6 space-y-5 min-w-0"
+      >
+        {/* Scorecard Header & Decision Banner */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200/70 dark:border-slate-800">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <Award className="w-4 h-4 text-primary-500 shrink-0" />
+              <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white">
+                🏛️ 顶会审稿人五维评分卡 &amp; Rebuttal 改稿清单
+              </h2>
+              <span
+                data-testid="referee-overall-badge"
+                className={`px-2.5 py-0.5 rounded-md text-xs font-mono font-bold border ${refereeDecisionStyle.badge}`}
+              >
+                NeurIPS {refereeScorecard.overallScore} / 10
+              </span>
+              <span
+                data-testid="referee-decision-badge"
+                className={`px-2.5 py-0.5 rounded-md text-xs font-semibold border ${refereeDecisionStyle.badge}`}
+              >
+                {refereeScorecard.decision}
+              </span>
+              <span
+                data-testid="referee-confidence-badge"
+                className="px-2 py-0.5 rounded-md text-[11px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700"
+              >
+                Confidence {refereeScorecard.confidence} / 5
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              0ms 本地定量审计 Soundness / Empirical Grounding / Reproducibility / Signal-to-Noise / Citation &amp; Attribution 五维证据，自动生成按提分收益排序的作者 Rebuttal 行动单。
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={refereeScorecard.isEmpty}
+              onClick={handleDownloadRefereeReport}
+              data-testid="export-referee-report-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-primary-500/35 bg-primary-500/10 text-primary-700 dark:text-primary-300 hover:bg-primary-500/20 disabled:opacity-40 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>导出评审报告 (.md)</span>
+            </button>
+            <button
+              type="button"
+              disabled={refereeScorecard.isEmpty}
+              onClick={() => void handleCopyRefereeReport()}
+              data-testid="copy-referee-report-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-primary-400 disabled:opacity-40 transition-colors"
+            >
+              {copiedReferee ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              <span>{copiedReferee ? '已复制评审卡' : '复制评审卡'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={refereeScorecard.isEmpty}
+              onClick={handleAskReviewer2Poro}
+              data-testid="ask-reviewer2-poro-btn"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white shadow-sm disabled:opacity-40 transition-colors"
+            >
+              <MessageSquareWarning className="w-3.5 h-3.5" />
+              <span>模拟 Reviewer #2 灵魂拷问</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 5-Axis SVG Radar + 5-Dimension Progress Bars */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+          {/* Radar Chart */}
+          <div className="lg:col-span-5 flex flex-col items-center justify-center rounded-xl border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-4 space-y-3 min-w-0">
+            <svg
+              viewBox="0 0 280 240"
+              data-testid="referee-radar-svg"
+              className="w-full max-w-[280px] h-auto"
+              role="img"
+              aria-label={`顶会审稿五维雷达图：总评 ${refereeScorecard.overallScore} 分（${refereeScorecard.decision}）`}
+            >
+              {/* Concentric pentagon grid rings */}
+              {[2, 4, 6, 8, 10].map((lvl) => (
+                <polygon
+                  key={`ring-${lvl}`}
+                  points={buildRadarPolygonPoints([lvl, lvl, lvl, lvl, lvl], 10)}
+                  fill="none"
+                  strokeWidth={lvl === 10 ? 1.2 : 0.8}
+                  className="stroke-slate-300/80 dark:stroke-slate-700/80"
+                />
+              ))}
+
+              {/* Axis spokes */}
+              {refereeScorecard.dimensions.map((dim, idx) => {
+                const end = getRadarVertex(idx, 5, RADAR_MAX_R);
+                return (
+                  <line
+                    key={`axis-${dim.id}`}
+                    x1={RADAR_CX}
+                    y1={RADAR_CY}
+                    x2={end.x}
+                    y2={end.y}
+                    strokeWidth={0.9}
+                    className="stroke-slate-300/75 dark:stroke-slate-700/75"
+                  />
+                );
+              })}
+
+              {/* Score polygon */}
+              <polygon
+                data-testid="referee-radar-polygon"
+                points={radarDataPoints}
+                className="fill-primary-500/25 stroke-primary-500 dark:fill-primary-400/25 dark:stroke-primary-400"
+                strokeWidth={2}
+                strokeLinejoin="round"
+              />
+
+              {/* Vertices + Axis Labels */}
+              {refereeScorecard.dimensions.map((dim, idx) => {
+                const ratio = Math.max(0.08, Math.min(1, dim.score / 10));
+                const pt = getRadarVertex(idx, 5, RADAR_MAX_R * ratio);
+                const lbl = getRadarVertex(idx, 5, RADAR_MAX_R + 22);
+                const anchor =
+                  lbl.x < RADAR_CX - 14 ? 'end' : lbl.x > RADAR_CX + 14 ? 'start' : 'middle';
+                return (
+                  <g key={`node-${dim.id}`}>
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={3.5}
+                      className="fill-primary-600 dark:fill-primary-400 stroke-white dark:stroke-slate-900"
+                      strokeWidth={1.2}
+                    />
+                    <text
+                      x={lbl.x}
+                      y={lbl.y}
+                      textAnchor={anchor}
+                      dominantBaseline="middle"
+                      className="fill-slate-600 dark:fill-slate-300 text-[10px] font-semibold"
+                    >
+                      {dim.shortLabel} ({dim.score})
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+
+            {/* Evidence Telemetry Strip */}
+            <div className="flex flex-wrap justify-center gap-1.5 text-[11px] font-mono">
+              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                arXiv {refereeScorecard.evidence.arxivRefs}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                GitHub {refereeScorecard.evidence.githubRefs}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                DOI {refereeScorecard.evidence.doiRefs}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-300">
+                Mermaid {refereeScorecard.evidence.mermaidDiagrams}
+              </span>
+              {refereeScorecard.evidence.placeholderPenalties > 0 && (
+                <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30 text-rose-700 dark:text-rose-300 font-semibold">
+                  占位扣分 ×{refereeScorecard.evidence.placeholderPenalties}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* 5-Dimension Progress Bars */}
+          <div className="lg:col-span-7 space-y-2.5 min-w-0">
+            {refereeScorecard.dimensions.map((dim) => (
+              <div
+                key={dim.id}
+                data-testid={`referee-dimension-${dim.id}`}
+                className="rounded-xl border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3 space-y-1.5 min-w-0"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                      {dim.key}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {dim.labelZh}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${REFEREE_DIM_BADGE[dim.status]}`}
+                  >
+                    {dim.score} / 10
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${REFEREE_DIM_BAR[dim.status]}`}
+                    style={{ width: `${dim.score * 10}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                  {dim.summary}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Strengths vs Weaknesses Two-Column Grid */}
+        <div
+          data-testid="referee-sw-grid"
+          className="grid grid-cols-1 md:grid-cols-2 gap-4"
+        >
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5 space-y-2 min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>Top Strengths（核心加分项）</span>
+            </div>
+            <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              {refereeScorecard.strengths.map((item, idx) => (
+                <li key={`str-${idx}`} className="flex items-start gap-2">
+                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                  <span className="min-w-0 break-words">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="rounded-xl border border-rose-500/25 bg-rose-500/5 p-3.5 space-y-2 min-w-0">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-rose-800 dark:text-rose-300">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>Top Weaknesses（审稿拒稿风险点）</span>
+            </div>
+            <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+              {refereeScorecard.weaknesses.map((item, idx) => (
+                <li key={`weak-${idx}`} className="flex items-start gap-2">
+                  <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0" />
+                  <span className="min-w-0 break-words">{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+
+        {/* Prioritized Rebuttal Action Checklist */}
+        <div data-testid="referee-rebuttal-list" className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+              <ClipboardList className="w-4 h-4 text-primary-500" />
+              <span>Prioritized Rebuttal Checklist（按提分收益排序的作者改稿行动单）</span>
+            </div>
+            {refereeScorecard.rebuttalChecklist.length > 0 && (
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                已完成 {completedRebuttalCount} / {refereeScorecard.rebuttalChecklist.length} 项
+              </span>
+            )}
+          </div>
+
+          {refereeScorecard.rebuttalChecklist.length === 0 ? (
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/8 border border-emerald-500/25 text-xs text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>五维量化指标均已达标，当前无需强制 Rebuttal 补强。</span>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {refereeScorecard.rebuttalChecklist.map((item) => {
+                const done = Boolean(checkedRebuttals[item.id]);
+                return (
+                  <div
+                    key={item.id}
+                    data-testid={`rebuttal-item-${item.dimensionId}`}
+                    data-priority={item.priority}
+                    className={`rounded-xl border p-3 transition-colors ${
+                      done
+                        ? 'border-emerald-500/30 bg-emerald-500/5 opacity-75'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleToggleRebuttalItem(item.id)}
+                        aria-label={`标记改稿任务「${item.title}」为${done ? '未完成' : '已完成'}`}
+                        className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition-colors ${
+                          done
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900'
+                        }`}
+                      >
+                        {done && <Check className="w-3 h-3" />}
+                      </button>
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${REBUTTAL_PRIORITY_BADGE[item.priority]}`}
+                          >
+                            {item.priority}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                            +{item.estimatedGain} pts
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {item.dimensionName}
+                          </span>
+                          <span className={done ? 'line-through opacity-75' : ''}>{item.title}</span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          证据缺口：{item.evidenceGap}
+                        </div>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {item.action}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 };
