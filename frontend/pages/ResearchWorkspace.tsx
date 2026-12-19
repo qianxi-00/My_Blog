@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
+  BarChart3,
   Bookmark,
   BookOpen,
   Brain,
@@ -25,6 +26,7 @@ import {
   Pin,
   Plus,
   Quote,
+  Radar,
   RefreshCw,
   Search,
   Sparkles,
@@ -34,6 +36,7 @@ import {
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import api from '../api/config';
 import { getLearningPaths, type LearningPath } from '../api/hotspots';
@@ -68,7 +71,9 @@ import {
   WORKSPACE_MEMOS_CHANGED_EVENT,
   addWorkspaceMemo,
   aggregateWorkspaceSnapshot,
+  buildFlashcardDraftFromNote,
   buildObsidianKnowledgeBundleMarkdown,
+  convertWorkspaceNoteToFlashcard,
   deleteWorkspaceNoteEntry,
   downloadObsidianKnowledgeBundle,
   downloadWorkspaceBackupJson,
@@ -78,6 +83,10 @@ import {
   searchWorkspaceNotes,
   togglePinWorkspaceMemo,
   updateWorkspaceNoteEntry,
+  type FiveDimKnowledgeRadar,
+  type KnowledgeRadarDimensionId,
+  type NoteToFlashcardDraft,
+  type SrsSevenDayForecast,
   type WorkspaceBackupImportResult,
   type WorkspaceNoteEntry,
   type WorkspaceNoteKindFilter,
@@ -107,6 +116,15 @@ const BOOKMARK_TYPE_LABELS: Record<BookmarkTargetType, { label: string; cls: str
   },
 };
 
+const DECK_TRACK_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'custom', label: '自建闪卡（通用）' },
+  { value: 'rl-post-training', label: '强化学习与后训练' },
+  { value: 'llm-arch-inference', label: '大模型架构与推理' },
+  { value: 'agent-engineering', label: 'Agent 工程架构' },
+  { value: 'multimodal-world-models', label: '多模态与世界模型' },
+  { value: 'embodied-zero-to-vla', label: '具身智能从零到 VLA' },
+];
+
 function formatShortTime(iso?: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
@@ -120,6 +138,430 @@ function formatShortTime(iso?: string | null): string {
   if (diffDay < 7) return `${diffDay} 天前`;
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+
+interface SrsForecastChartCardProps {
+  forecast: SrsSevenDayForecast;
+  selectedIdx: number;
+  onSelectIdx: (idx: number) => void;
+}
+
+const SrsForecastChartCard: React.FC<SrsForecastChartCardProps> = ({
+  forecast,
+  selectedIdx,
+  onSelectIdx,
+}) => {
+  const safeIdx = Math.min(Math.max(0, selectedIdx), Math.max(0, forecast.days.length - 1));
+  const selectedDay = forecast.days[safeIdx] ?? forecast.days[0];
+  const maxVal = Math.max(4, forecast.maxDailyDue);
+  const chartTop = 26;
+  const chartBottom = 136;
+  const chartHeight = chartBottom - chartTop;
+  const barWidth = 34;
+  const slotStep = 54;
+  const startX = 32;
+
+  return (
+    <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between gap-4 shadow-sm min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="space-y-0.5 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+            <BarChart3 className="w-4 h-4 shrink-0" />
+            <span>未来 7 日 SM-2 复习负载预测</span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            按间隔重复到期窗口预测今日至第 7 天复习压力，点击柱子查看当日构成
+          </p>
+        </div>
+        <div className="flex flex-col items-end gap-1 shrink-0">
+          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/50">
+            7 日共 {forecast.totalNext7Days} 张
+          </span>
+          {forecast.beyond7DaysCount > 0 && (
+            <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+              7日后巩固 {forecast.beyond7DaysCount} 张
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="w-full overflow-hidden">
+        <svg
+          viewBox="0 0 420 182"
+          role="img"
+          aria-label="未来 7 日 SM-2 记忆复习负载预测柱状图"
+          className="w-full h-auto select-none"
+        >
+          <defs>
+            <linearGradient id="srsBarTodayGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#f59e0b" />
+              <stop offset="100%" stopColor="#ea580c" />
+            </linearGradient>
+            <linearGradient id="srsBarFutureGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#6366f1" />
+              <stop offset="100%" stopColor="#4f46e5" />
+            </linearGradient>
+          </defs>
+
+          {/* 水平参考网格线 */}
+          {[0, 0.5, 1].map((ratio) => {
+            const y = chartBottom - ratio * chartHeight;
+            const tickVal = Math.round(maxVal * ratio);
+            return (
+              <g key={ratio}>
+                <line
+                  x1={22}
+                  y1={y}
+                  x2={406}
+                  y2={y}
+                  stroke="currentColor"
+                  className="text-slate-200 dark:text-slate-800"
+                  strokeDasharray={ratio === 0 ? undefined : '3 3'}
+                  strokeWidth={1}
+                />
+                {ratio > 0 && (
+                  <text
+                    x={16}
+                    y={y + 3}
+                    textAnchor="end"
+                    className="fill-slate-400 dark:fill-slate-500 text-[9px] tabular-nums"
+                  >
+                    {tickVal}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+
+          {/* 7 日柱状图 */}
+          {forecast.days.map((day, idx) => {
+            const x = startX + idx * slotStep;
+            const centerX = x + barWidth / 2;
+            const isSelected = idx === safeIdx;
+            const barH =
+              day.dueCount > 0
+                ? Math.max(10, Math.round((day.dueCount / maxVal) * chartHeight))
+                : 4;
+            const barY = chartBottom - barH;
+            const fill =
+              day.dueCount === 0
+                ? 'currentColor'
+                : day.dayOffset === 0
+                  ? 'url(#srsBarTodayGrad)'
+                  : 'url(#srsBarFutureGrad)';
+
+            return (
+              <g
+                key={day.dateKey}
+                data-forecast-day={day.dayOffset}
+                data-due-count={day.dueCount}
+                onClick={() => onSelectIdx(idx)}
+                className="cursor-pointer"
+              >
+                {isSelected && (
+                  <rect
+                    x={x - 5}
+                    y={chartTop - 6}
+                    width={barWidth + 10}
+                    height={chartHeight + 42}
+                    rx={10}
+                    className="fill-indigo-50/80 dark:fill-indigo-950/35"
+                  />
+                )}
+                <rect
+                  x={x}
+                  y={barY}
+                  width={barWidth}
+                  height={barH}
+                  rx={6}
+                  fill={fill}
+                  className={
+                    day.dueCount === 0
+                      ? 'text-slate-200 dark:text-slate-700/80'
+                      : isSelected
+                        ? 'opacity-100'
+                        : 'opacity-85 hover:opacity-100 transition-opacity'
+                  }
+                />
+                <text
+                  x={centerX}
+                  y={barY - 6}
+                  textAnchor="middle"
+                  className={`text-[11px] font-semibold tabular-nums ${
+                    day.dueCount > 0
+                      ? day.dayOffset === 0
+                        ? 'fill-amber-600 dark:fill-amber-400'
+                        : 'fill-indigo-600 dark:fill-indigo-300'
+                      : 'fill-slate-400 dark:fill-slate-500'
+                  }`}
+                >
+                  {day.dueCount}
+                </text>
+                <text
+                  x={centerX}
+                  y={chartBottom + 16}
+                  textAnchor="middle"
+                  className={`text-[11px] ${
+                    isSelected
+                      ? 'fill-slate-900 dark:fill-white font-semibold'
+                      : 'fill-slate-600 dark:fill-slate-400'
+                  }`}
+                >
+                  {day.label}
+                </text>
+                <text
+                  x={centerX}
+                  y={chartBottom + 30}
+                  textAnchor="middle"
+                  className="fill-slate-400 dark:fill-slate-500 text-[9px]"
+                >
+                  {day.dayOffset <= 1 ? day.dateKey.slice(5) : day.shortLabel}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* 选中日负载明细与快速入口 */}
+      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="space-y-0.5 min-w-0">
+          <div className="font-semibold text-slate-800 dark:text-slate-100">
+            {selectedDay.label}（{selectedDay.dateKey}）预计到期{' '}
+            <span className="tabular-nums text-amber-600 dark:text-amber-400">
+              {selectedDay.dueCount}
+            </span>{' '}
+            张
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+            {forecast.totalNext7Days === 0
+              ? '暂无排期复习：去 /deck 开启首轮复习，或在下方将笔记一键转为闪卡'
+              : selectedDay.dayOffset === 0
+                ? `含已逾期/新自建 ${selectedDay.overdueCount} 张 · 当日排期 ${selectedDay.scheduledCount} 张`
+                : `SM-2 排期到期 ${selectedDay.scheduledCount} 张${
+                    forecast.peakDay && forecast.peakDay.dueCount > 0
+                      ? ` · 本周峰值：${forecast.peakDay.label}（${forecast.peakDay.dueCount} 张）`
+                      : ''
+                  }`}
+          </div>
+        </div>
+        <Link
+          to="/deck"
+          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+        >
+          <span>去 /deck 消化</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      </div>
+    </div>
+  );
+};
+
+interface KnowledgeRadarChartCardProps {
+  radar: FiveDimKnowledgeRadar;
+  selectedDimId: KnowledgeRadarDimensionId;
+  onSelectDimId: (id: KnowledgeRadarDimensionId) => void;
+}
+
+const RADAR_LABEL_ANCHORS: ReadonlyArray<{
+  x: number;
+  y: number;
+  anchor: 'start' | 'middle' | 'end';
+}> = [
+  { x: 190, y: 24, anchor: 'middle' }, // Top: 强化学习与对齐
+  { x: 278, y: 98, anchor: 'start' }, // Top-Right: 架构与推理
+  { x: 248, y: 212, anchor: 'start' }, // Bottom-Right: 优化器与训练
+  { x: 132, y: 212, anchor: 'end' }, // Bottom-Left: 智能体与检索
+  { x: 102, y: 98, anchor: 'end' }, // Top-Left: 多模态与具身
+];
+
+function getPentagonPoint(
+  cx: number,
+  cy: number,
+  radius: number,
+  vertexIndex: number,
+): { x: number; y: number } {
+  const angleRad = ((vertexIndex * 72 - 90) * Math.PI) / 180;
+  return {
+    x: Math.round((cx + radius * Math.cos(angleRad)) * 10) / 10,
+    y: Math.round((cy + radius * Math.sin(angleRad)) * 10) / 10,
+  };
+}
+
+const KnowledgeRadarChartCard: React.FC<KnowledgeRadarChartCardProps> = ({
+  radar,
+  selectedDimId,
+  onSelectDimId,
+}) => {
+  const cx = 190;
+  const cy = 128;
+  const maxRadius = 74;
+
+  const selectedDim =
+    radar.dimensions.find((d) => d.id === selectedDimId) ?? radar.dimensions[0];
+
+  const dataPoints = radar.dimensions.map((dim, idx) => {
+    const r = dim.score > 0 ? Math.max(8, (dim.score / 100) * maxRadius) : 4;
+    return { dim, ...getPentagonPoint(cx, cy, r, idx) };
+  });
+
+  const dataPolygonPoints = dataPoints.map((p) => `${p.x},${p.y}`).join(' ');
+
+  return (
+    <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between gap-4 shadow-sm min-w-0">
+      <div className="flex items-start justify-between gap-2">
+        <div className="space-y-0.5 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            <Radar className="w-4 h-4 shrink-0" />
+            <span>个人五维 AI 学科积淀雷达</span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            融合课程打卡、研究笔记与 SM-2 闪卡覆盖度，刻画五大核心方向掌控力
+          </p>
+        </div>
+        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/60 shrink-0">
+          综合 {radar.overallScore}%
+        </span>
+      </div>
+
+      <div className="w-full overflow-hidden">
+        <svg
+          viewBox="0 0 380 236"
+          role="img"
+          aria-label="个人五维 AI 学科积淀雷达图"
+          className="w-full h-auto select-none"
+        >
+          <defs>
+            <linearGradient id="knowledgeRadarFill" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stopColor="#6366f1" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#0ea5e9" stopOpacity="0.22" />
+            </linearGradient>
+          </defs>
+
+          {/* 4 层同心五边形网格 */}
+          {[0.25, 0.5, 0.75, 1].map((level) => {
+            const pts = [0, 1, 2, 3, 4]
+              .map((idx) => {
+                const pt = getPentagonPoint(cx, cy, maxRadius * level, idx);
+                return `${pt.x},${pt.y}`;
+              })
+              .join(' ');
+            return (
+              <polygon
+                key={level}
+                points={pts}
+                fill="none"
+                stroke="currentColor"
+                className="text-slate-200 dark:text-slate-800"
+                strokeWidth={level === 1 ? 1.2 : 0.9}
+                strokeDasharray={level === 1 ? undefined : '2 3'}
+              />
+            );
+          })}
+
+          {/* 5 条径向轴 */}
+          {[0, 1, 2, 3, 4].map((idx) => {
+            const edge = getPentagonPoint(cx, cy, maxRadius, idx);
+            return (
+              <line
+                key={idx}
+                x1={cx}
+                y1={cy}
+                x2={edge.x}
+                y2={edge.y}
+                stroke="currentColor"
+                className="text-slate-200 dark:text-slate-800"
+                strokeWidth={1}
+              />
+            );
+          })}
+
+          {/* 数据覆盖多边形 */}
+          <polygon
+            data-radar-polygon="true"
+            points={dataPolygonPoints}
+            fill="url(#knowledgeRadarFill)"
+            stroke="#6366f1"
+            strokeWidth={2}
+            strokeLinejoin="round"
+          />
+
+          {/* 5 个顶点与可点击标签 */}
+          {dataPoints.map(({ dim, x, y }, idx) => {
+            const labelPos = RADAR_LABEL_ANCHORS[idx] ?? RADAR_LABEL_ANCHORS[0];
+            const isSelected = dim.id === selectedDim.id;
+            return (
+              <g
+                key={dim.id}
+                data-radar-dim={dim.id}
+                data-radar-score={dim.score}
+                onClick={() => onSelectDimId(dim.id)}
+                className="cursor-pointer"
+              >
+                <circle
+                  cx={x}
+                  cy={y}
+                  r={isSelected ? 5.5 : 4}
+                  fill={dim.color}
+                  stroke="#ffffff"
+                  strokeWidth={1.5}
+                />
+                <text
+                  x={labelPos.x}
+                  y={labelPos.y}
+                  textAnchor={labelPos.anchor}
+                  className={`text-[11px] ${
+                    isSelected
+                      ? 'fill-indigo-600 dark:fill-indigo-300 font-semibold'
+                      : 'fill-slate-700 dark:fill-slate-300 font-medium'
+                  }`}
+                >
+                  {dim.shortLabel}
+                </text>
+                <text
+                  x={labelPos.x}
+                  y={labelPos.y + 13}
+                  textAnchor={labelPos.anchor}
+                  className="fill-slate-400 dark:fill-slate-500 text-[10px] tabular-nums"
+                >
+                  {dim.score}%
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+
+      {/* 选中维度明细与补强建议 */}
+      <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-100 dark:border-slate-800 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: selectedDim.color }}
+            />
+            <span>{selectedDim.label}</span>
+            <span className="tabular-nums text-indigo-600 dark:text-indigo-400">
+              {selectedDim.score}%
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            课程打卡 {selectedDim.courseCompleted}
+            {selectedDim.courseTotal > 0 ? `/${selectedDim.courseTotal}` : ''} · 笔记{' '}
+            {selectedDim.notesCount} 条 · 闪卡 {selectedDim.cardsTracked} 张（已掌握{' '}
+            {selectedDim.cardsMastered}）
+          </div>
+        </div>
+        <Link
+          to={selectedDim.recommendedTrackUrl}
+          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline shrink-0"
+        >
+          <span>去补强</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      </div>
+    </div>
+  );
+};
 
 const ResearchWorkspace: React.FC = () => {
   usePageMeta({
@@ -152,12 +594,21 @@ const ResearchWorkspace: React.FC = () => {
   const [memoDraft, setMemoDraft] = useState('');
   const [memoTagInput, setMemoTagInput] = useState('');
 
-  // Tab 1: 全站笔记总库检索 & 原地编辑/删除确认
+  // Wave 12: 可视化分析舱选中状态
+  const [selectedForecastDayIdx, setSelectedForecastDayIdx] = useState<number>(0);
+  const [selectedRadarDimId, setSelectedRadarDimId] =
+    useState<KnowledgeRadarDimensionId>('rl-alignment');
+
+  // Tab 1: 全站笔记总库检索、#标签速筛、笔记转闪卡闭环 & 原地编辑/删除确认
   const [noteQuery, setNoteQuery] = useState('');
   const [noteKindFilter, setNoteKindFilter] = useState<WorkspaceNoteKindFilter>('all');
+  const [noteTagFilter, setNoteTagFilter] = useState<string | null>(null);
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
   const [editingNoteText, setEditingNoteText] = useState('');
   const [confirmDeleteNoteKey, setConfirmDeleteNoteKey] = useState<string | null>(null);
+  const [flashcardDraft, setFlashcardDraft] = useState<NoteToFlashcardDraft | null>(null);
+  const [flashcardTagInput, setFlashcardTagInput] = useState('');
+  const [convertedNoteKeys, setConvertedNoteKeys] = useState<Record<string, string>>({});
 
   // Tab 2: 稍后精读与云端书签筛选
   const [readingFilter, setReadingFilter] = useState<ReadingFilter>('all');
@@ -299,10 +750,10 @@ const ResearchWorkspace: React.FC = () => {
     });
   }, [localVersion, learningPaths, roadmapTracks, remoteDeckCards, cloudBookmarks]);
 
-  // Tab 1 检索结果
+  // Tab 1 检索结果（支持多词 + 类型 + #标签云速筛）
   const filteredNotes = useMemo(
-    () => searchWorkspaceNotes(snapshot.notes, noteQuery, noteKindFilter),
-    [snapshot.notes, noteQuery, noteKindFilter],
+    () => searchWorkspaceNotes(snapshot.notes, noteQuery, noteKindFilter, noteTagFilter),
+    [snapshot.notes, noteQuery, noteKindFilter, noteTagFilter],
   );
 
   // Tab 2 精读检索过滤
@@ -415,6 +866,54 @@ const ResearchWorkspace: React.FC = () => {
     },
     [bumpLocal],
   );
+
+  // Wave 12 动作：点击 #标签云 速筛
+  const handleToggleNoteTag = useCallback((tag: string) => {
+    setNoteTagFilter((cur) => (cur === tag ? null : tag));
+  }, []);
+
+  // Wave 12 动作：「笔记 / 闪念 → /deck 自建闪卡」知识内化闭环
+  const handleOpenFlashcardConverter = useCallback((entry: WorkspaceNoteEntry) => {
+    const draft = buildFlashcardDraftFromNote(entry);
+    setFlashcardDraft(draft);
+    setFlashcardTagInput(draft.tags.join(' '));
+    setEditingNoteKey(null);
+    setConfirmDeleteNoteKey(null);
+  }, []);
+
+  const handleCancelFlashcardConverter = useCallback(() => {
+    setFlashcardDraft(null);
+    setFlashcardTagInput('');
+  }, []);
+
+  const handleConfirmConvertToFlashcard = useCallback(() => {
+    if (!flashcardDraft) return;
+    const question = flashcardDraft.question.trim();
+    const answer = flashcardDraft.answer.trim();
+    if (!question || !answer) {
+      showToast('闪卡正面问题与背面解析均不能为空', 'info');
+      return;
+    }
+    const parsedTags = flashcardTagInput
+      .split(/[,，\s]+/)
+      .map((t) => t.trim().replace(/^#+/, ''))
+      .filter(Boolean);
+    try {
+      const { created } = convertWorkspaceNoteToFlashcard({
+        ...flashcardDraft,
+        question,
+        answer,
+        tags: parsedTags.length > 0 ? parsedTags : flashcardDraft.tags,
+      });
+      setConvertedNoteKeys((prev) => ({ ...prev, [flashcardDraft.noteKey]: created.id }));
+      setFlashcardDraft(null);
+      setFlashcardTagInput('');
+      bumpLocal();
+      showToast('已一键存入 /deck 自建闪卡库，今日 SM-2 复习负载 +1', 'success');
+    } catch {
+      showToast('创建闪卡失败，请检查问题与解析内容', 'error');
+    }
+  }, [flashcardDraft, flashcardTagInput, bumpLocal, showToast]);
 
   const handleCopySingleNote = useCallback(
     async (entry: WorkspaceNoteEntry) => {
@@ -827,6 +1326,23 @@ const ResearchWorkspace: React.FC = () => {
           </form>
         </section>
 
+        {/* Wave 12: 📊 个人认知掌控度可视化分析舱（零依赖原生 SVG） */}
+        <section
+          aria-label="个人认知掌控度可视化分析舱"
+          className="grid grid-cols-1 lg:grid-cols-2 gap-4"
+        >
+          <SrsForecastChartCard
+            forecast={snapshot.srsForecast}
+            selectedIdx={selectedForecastDayIdx}
+            onSelectIdx={setSelectedForecastDayIdx}
+          />
+          <KnowledgeRadarChartCard
+            radar={snapshot.knowledgeRadar}
+            selectedDimId={selectedRadarDimId}
+            onSelectDimId={setSelectedRadarDimId}
+          />
+        </section>
+
         {/* 四大工作区页签导航 */}
         <nav
           aria-label="研究工作区页签"
@@ -917,6 +1433,54 @@ const ResearchWorkspace: React.FC = () => {
               </div>
             </div>
 
+            {/* Wave 12: 可点击 #标签 云速筛胶囊 */}
+            {snapshot.noteTagCloud.length > 0 && (
+              <div
+                aria-label="笔记标签速筛"
+                className="flex items-center gap-1.5 flex-wrap rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800/80 px-3 py-2"
+              >
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                  <Tag className="w-3 h-3" />
+                  <span>标签速筛</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setNoteTagFilter(null)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                    noteTagFilter === null
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  全部标签
+                </button>
+                {snapshot.noteTagCloud.map((item) => {
+                  const isActive = noteTagFilter === item.tag;
+                  return (
+                    <button
+                      key={item.tag}
+                      type="button"
+                      onClick={() => handleToggleNoteTag(item.tag)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                        isActive
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300'
+                      }`}
+                    >
+                      <span>#{item.tag}</span>
+                      <span
+                        className={`text-[10px] tabular-nums ${
+                          isActive ? 'text-indigo-100' : 'text-slate-400 dark:text-slate-500'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredNotes.length === 0 ? (
               <div className="rounded-2xl bg-white dark:bg-slate-900/80 border border-dashed border-slate-300 dark:border-slate-800 p-10 text-center space-y-3">
                 <BookOpen className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600" />
@@ -955,6 +1519,8 @@ const ResearchWorkspace: React.FC = () => {
                   const uniqueKey = `${entry.docKey}:${entry.id}`;
                   const isEditing = editingNoteKey === uniqueKey;
                   const isConfirmingDelete = confirmDeleteNoteKey === uniqueKey;
+                  const isConvertingFlashcard = flashcardDraft?.noteKey === uniqueKey;
+                  const isConverted = Boolean(convertedNoteKeys[uniqueKey]);
 
                   return (
                     <article
@@ -1056,24 +1622,155 @@ const ResearchWorkspace: React.FC = () => {
                           )
                         )}
 
-                        {/* 标签 */}
+                        {/* 标签（支持直接点击触发速筛） */}
                         {entry.tags.length > 0 && (
                           <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                            {entry.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                              >
-                                #{tag}
+                            {entry.tags.map((tag) => {
+                              const tagActive = noteTagFilter === tag;
+                              return (
+                                <button
+                                  key={tag}
+                                  type="button"
+                                  onClick={() => handleToggleNoteTag(tag)}
+                                  className={`px-2 py-0.5 rounded-md text-[11px] transition-colors ${
+                                    tagActive
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300'
+                                  }`}
+                                >
+                                  #{tag}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Wave 12: 「笔记 → /deck 闪卡」微调内化面板 */}
+                        {isConvertingFlashcard && flashcardDraft && (
+                          <div
+                            data-flashcard-converter={uniqueKey}
+                            className="mt-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200/90 dark:border-amber-800/60 p-3 space-y-2.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                                <Zap className="w-3.5 h-3.5" />
+                                <span>转化为 /deck 自建记忆闪卡</span>
                               </span>
-                            ))}
+                              <button
+                                type="button"
+                                onClick={handleCancelFlashcardConverter}
+                                aria-label="关闭闪卡转化面板"
+                                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                正面问题提示（可微调）
+                              </label>
+                              <input
+                                type="text"
+                                aria-label="闪卡正面问题提示"
+                                value={flashcardDraft.question}
+                                onChange={(e) =>
+                                  setFlashcardDraft((prev) =>
+                                    prev ? { ...prev, question: e.target.value } : prev,
+                                  )
+                                }
+                                className="w-full rounded-lg bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                                背面解析 / 答案（可微调）
+                              </label>
+                              <textarea
+                                aria-label="闪卡背面解析"
+                                value={flashcardDraft.answer}
+                                onChange={(e) =>
+                                  setFlashcardDraft((prev) =>
+                                    prev ? { ...prev, answer: e.target.value } : prev,
+                                  )
+                                }
+                                rows={3}
+                                className="w-full rounded-lg bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40 resize-none"
+                              />
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <select
+                                aria-label="闪卡归属卡组"
+                                value={flashcardDraft.deckTrack}
+                                onChange={(e) =>
+                                  setFlashcardDraft((prev) =>
+                                    prev ? { ...prev, deckTrack: e.target.value } : prev,
+                                  )
+                                }
+                                className="w-full rounded-lg bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                              >
+                                {DECK_TRACK_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="text"
+                                aria-label="闪卡标签"
+                                value={flashcardTagInput}
+                                onChange={(e) => setFlashcardTagInput(e.target.value)}
+                                placeholder="标签（空格或逗号分隔）"
+                                className="w-full rounded-lg bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 px-2.5 py-1.5 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-end gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={handleCancelFlashcardConverter}
+                                className="px-2.5 py-1 rounded-lg text-xs text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleConfirmConvertToFlashcard}
+                                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white transition-colors"
+                              >
+                                <Zap className="w-3 h-3" />
+                                <span>存入 /deck 闪卡库</span>
+                              </button>
+                            </div>
                           </div>
                         )}
                       </div>
 
                       {/* 底部操作栏 */}
-                      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1">
+                      <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenFlashcardConverter(entry)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-colors ${
+                              isConverted
+                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60'
+                                : 'bg-amber-50 text-amber-700 border border-amber-200/80 hover:bg-amber-100/90 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60 dark:hover:bg-amber-950/70'
+                            }`}
+                          >
+                            <span>{isConverted ? '✓ 已转闪卡' : '⚡ 一键转为记忆闪卡'}</span>
+                          </button>
+                          {isConverted && (
+                            <Link
+                              to="/deck?track=custom"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline"
+                            >
+                              <span>去 /deck</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </Link>
+                          )}
                           {entry.docUrl && (
                             <Link
                               to={entry.docUrl}

@@ -58,6 +58,7 @@ import {
   SRS_STATS_STORAGE_KEY,
   SrsDailyStats,
   SrsProgressMap,
+  addCustomCard,
   computeDeckMetrics,
   getCardStatus,
   getEffectiveStreak,
@@ -194,11 +195,79 @@ export interface WorkspaceReadingSummary {
   totalSavedCount: number;
 }
 
+export interface SrsForecastDay {
+  dayOffset: number;
+  dateKey: string;
+  label: string;
+  shortLabel: string;
+  dueCount: number;
+  overdueCount: number;
+  scheduledCount: number;
+}
+
+export interface SrsSevenDayForecast {
+  days: SrsForecastDay[];
+  totalNext7Days: number;
+  maxDailyDue: number;
+  peakDay: SrsForecastDay | null;
+  beyond7DaysCount: number;
+}
+
+export type KnowledgeRadarDimensionId =
+  | 'rl-alignment'
+  | 'arch-inference'
+  | 'optim-training'
+  | 'agent-retrieval'
+  | 'multimodal-embodied';
+
+export interface KnowledgeRadarDimension {
+  id: KnowledgeRadarDimensionId;
+  label: string;
+  shortLabel: string;
+  color: string;
+  score: number;
+  courseCompleted: number;
+  courseTotal: number;
+  coursePercent: number;
+  notesCount: number;
+  cardsTracked: number;
+  cardsMastered: number;
+  cardsCoveragePercent: number;
+  recommendedTrackUrl: string;
+}
+
+export interface FiveDimKnowledgeRadar {
+  dimensions: KnowledgeRadarDimension[];
+  overallScore: number;
+  strongestDimension: KnowledgeRadarDimension | null;
+  weakestDimension: KnowledgeRadarDimension | null;
+  totalSignals: number;
+}
+
+export interface WorkspaceTagCloudItem {
+  tag: string;
+  count: number;
+}
+
+export interface NoteToFlashcardDraft {
+  noteKey: string;
+  question: string;
+  answer: string;
+  keyInsight: string;
+  deckTrack: string;
+  tags: string[];
+  sourceTitle: string;
+  sourceUrl: string | null;
+}
+
 export interface WorkspaceSnapshot {
   generatedAt: string;
   srs: WorkspaceSrsSummary;
+  srsForecast: SrsSevenDayForecast;
+  knowledgeRadar: FiveDimKnowledgeRadar;
   learning: WorkspaceLearningSummary;
   notes: WorkspaceNoteEntry[];
+  noteTagCloud: WorkspaceTagCloudItem[];
   readerNotesCount: number;
   quotesCount: number;
   memosCount: number;
@@ -789,7 +858,9 @@ function buildWorkspaceNoteEntries(
         content: item.content,
         quote: item.quote,
         heading: item.heading,
-        tags: [parsed.docType === 'article' ? '原创文章' : 'AI热点'],
+        tags: extractMemoTags(`${item.content || ''} ${item.quote || ''}`, [
+          parsed.docType === 'article' ? '原创文章' : 'AI热点',
+        ]),
         createdAt,
         updatedAt,
       });
@@ -830,22 +901,60 @@ function buildWorkspaceNoteEntries(
 }
 
 /**
- * 跨文章、跨热点、跨全局闪念的多词全文检索与类型筛选。
+ * 提取全站笔记与灵感闪念的高频 `#标签` 云（按频次降序）。
+ */
+export function extractWorkspaceTagCloud(
+  entries: ReadonlyArray<WorkspaceNoteEntry>,
+  maxTags = 18,
+): WorkspaceTagCloudItem[] {
+  const counts = new Map<string, { display: string; count: number }>();
+  for (const entry of entries) {
+    const perEntrySeen = new Set<string>();
+    for (const raw of entry.tags || []) {
+      const clean = String(raw || '').trim().replace(/^#+/, '');
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (perEntrySeen.has(key)) continue;
+      perEntrySeen.add(key);
+      const prev = counts.get(key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        counts.set(key, { display: clean, count: 1 });
+      }
+    }
+  }
+  return Array.from(counts.values())
+    .sort((a, b) => b.count - a.count || a.display.localeCompare(b.display, 'zh-Hans-CN'))
+    .slice(0, Math.max(1, maxTags))
+    .map((item) => ({ tag: item.display, count: item.count }));
+}
+
+/**
+ * 跨文章、跨热点、跨全局闪念的多词全文检索、类型筛选与 `#标签` 速筛。
  */
 export function searchWorkspaceNotes(
   entries: ReadonlyArray<WorkspaceNoteEntry>,
   query: string,
   kindFilter: WorkspaceNoteKindFilter = 'all',
+  tagFilter: string | null = null,
 ): WorkspaceNoteEntry[] {
   const tokens = (query || '')
     .trim()
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean);
+  const normalizedTag = (tagFilter || '').trim().replace(/^#+/, '').toLowerCase();
 
   return entries.filter((entry) => {
     if (kindFilter !== 'all' && entry.kind !== kindFilter) {
       return false;
+    }
+    if (normalizedTag) {
+      const hasTag = (entry.tags || []).some(
+        (t) => t.trim().replace(/^#+/, '').toLowerCase() === normalizedTag,
+      );
+      if (!hasTag) return false;
     }
     if (tokens.length === 0) return true;
     const haystack = [
@@ -860,6 +969,645 @@ export function searchWorkspaceNotes(
       .toLowerCase();
     return tokens.every((tok) => haystack.includes(tok));
   });
+}
+
+// ============================================================================
+// 3.5 Wave 12 个人认知掌控度可视化引擎（7日 SM-2 负载预测 / 五维学科雷达 / 笔记转闪卡）
+// ============================================================================
+
+const FORECAST_SHORT_LABELS = ['今日', '明日', '后天', '+3天', '+4天', '+5天', '+6天'] as const;
+
+/**
+ * 基于 SM-2 进度映射与本地自建卡，预测未来 7 日（今日至第 7 天）每日预计到期复习负载。
+ */
+export function computeSrsSevenDayForecast(params?: {
+  progressMap?: SrsProgressMap;
+  customCards?: ReadonlyArray<FlashcardItem>;
+  nowMs?: number;
+}): SrsSevenDayForecast {
+  const nowMs = params?.nowMs ?? Date.now();
+  const progressMap = params?.progressMap ?? readSrsProgress();
+  const customCards = params?.customCards ?? readCustomCards();
+
+  const startOfToday = new Date(nowMs);
+  startOfToday.setHours(0, 0, 0, 0);
+  const baseYear = startOfToday.getFullYear();
+  const baseMonth = startOfToday.getMonth();
+  const baseDate = startOfToday.getDate();
+
+  const boundaries: number[] = [];
+  for (let d = 0; d <= 7; d += 1) {
+    boundaries.push(new Date(baseYear, baseMonth, baseDate + d).getTime());
+  }
+
+  const days: SrsForecastDay[] = [];
+  for (let d = 0; d < 7; d += 1) {
+    const dt = new Date(boundaries[d]);
+    const label =
+      d === 0 ? '今日' : d === 1 ? '明日' : `${dt.getMonth() + 1}/${dt.getDate()}`;
+    days.push({
+      dayOffset: d,
+      dateKey: formatLocalDateKey(boundaries[d]),
+      label,
+      shortLabel: FORECAST_SHORT_LABELS[d],
+      dueCount: 0,
+      overdueCount: 0,
+      scheduledCount: 0,
+    });
+  }
+
+  let beyond7DaysCount = 0;
+
+  for (const prog of Object.values(progressMap)) {
+    if (!prog || typeof prog.nextReviewAt !== 'number' || !Number.isFinite(prog.nextReviewAt)) {
+      continue;
+    }
+    const nextAt = prog.nextReviewAt;
+    if (nextAt <= nowMs) {
+      days[0].overdueCount += 1;
+      days[0].dueCount += 1;
+    } else if (nextAt < boundaries[1]) {
+      days[0].scheduledCount += 1;
+      days[0].dueCount += 1;
+    } else if (nextAt >= boundaries[7]) {
+      beyond7DaysCount += 1;
+    } else {
+      for (let d = 1; d < 7; d += 1) {
+        if (nextAt >= boundaries[d] && nextAt < boundaries[d + 1]) {
+          days[d].scheduledCount += 1;
+          days[d].dueCount += 1;
+          break;
+        }
+      }
+    }
+  }
+
+  for (const card of customCards) {
+    if (!progressMap[card.id]) {
+      days[0].overdueCount += 1;
+      days[0].dueCount += 1;
+    }
+  }
+
+  let totalNext7Days = 0;
+  let maxDailyDue = 0;
+  let peakDay: SrsForecastDay | null = null;
+
+  for (const day of days) {
+    totalNext7Days += day.dueCount;
+    if (day.dueCount > maxDailyDue) {
+      maxDailyDue = day.dueCount;
+      peakDay = day;
+    }
+  }
+
+  return {
+    days,
+    totalNext7Days,
+    maxDailyDue,
+    peakDay,
+    beyond7DaysCount,
+  };
+}
+
+interface RadarDimensionSpec {
+  id: KnowledgeRadarDimensionId;
+  label: string;
+  shortLabel: string;
+  color: string;
+  curriculumKeys: readonly string[];
+  roadmapTrackIds: readonly string[];
+  deckTracks: readonly string[];
+  keywords: readonly string[];
+  recommendedTrackUrl: string;
+}
+
+const ASCII_SHORT_KW_RE = /^[a-z0-9][a-z0-9.\-+]{0,4}$/;
+const RADAR_KW_REGEX_CACHE = new Map<string, RegExp | null>();
+
+function matchRadarKeyword(kw: string, haystack: string): boolean {
+  let cached = RADAR_KW_REGEX_CACHE.get(kw);
+  if (cached === undefined) {
+    if (ASCII_SHORT_KW_RE.test(kw)) {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      cached = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i');
+    } else {
+      cached = null;
+    }
+    RADAR_KW_REGEX_CACHE.set(kw, cached);
+  }
+  if (cached) {
+    return cached.test(haystack);
+  }
+  return haystack.includes(kw);
+}
+
+const KNOWLEDGE_RADAR_SPECS: readonly RadarDimensionSpec[] = [
+  {
+    id: 'rl-alignment',
+    label: '强化学习与对齐',
+    shortLabel: '强化学习与对齐',
+    color: '#8b5cf6',
+    curriculumKeys: ['rl-post-training'],
+    roadmapTrackIds: ['rl-post-training-mastery'],
+    deckTracks: ['rl-post-training', 'rl-combo'],
+    keywords: [
+      '强化学习',
+      '对齐',
+      '后训练',
+      'rlhf',
+      'ppo',
+      'dpo',
+      'grpo',
+      'rlvr',
+      'reward',
+      '奖励',
+      '策略梯度',
+      '贝尔曼',
+      'bellman',
+      'advantage',
+      '优势函数',
+      'critic',
+      'actor',
+      'mdp',
+      'q-learning',
+      'reinforce',
+      'rl',
+    ],
+    recommendedTrackUrl: '/constellation?track=rl-post-training',
+  },
+  {
+    id: 'arch-inference',
+    label: '架构与推理',
+    shortLabel: '架构与推理',
+    color: '#0ea5e9',
+    curriculumKeys: ['llm-arch-inference'],
+    roadmapTrackIds: ['attention-inference-engine'],
+    deckTracks: ['llm-arch-inference'],
+    keywords: [
+      '架构',
+      '推理',
+      'kv cache',
+      'kv缓存',
+      'flashattention',
+      'flash-attention',
+      'pagedattention',
+      'mla',
+      'gqa',
+      'mqa',
+      'mha',
+      'moe',
+      'rope',
+      '旋转位置',
+      'transformer',
+      'attention',
+      '注意力',
+      'vllm',
+      'sglang',
+      'speculative',
+      '投机解码',
+      '量化',
+      'int4',
+      'fp8',
+      'awq',
+      'gptq',
+      '推理引擎',
+      'roofline',
+    ],
+    recommendedTrackUrl: '/constellation?track=llm-arch-inference',
+  },
+  {
+    id: 'optim-training',
+    label: '优化器与训练',
+    shortLabel: '优化器与训练',
+    color: '#f59e0b',
+    curriculumKeys: [],
+    roadmapTrackIds: ['optimizers-distributed-systems'],
+    deckTracks: [],
+    keywords: [
+      '优化器',
+      '训练',
+      '分布式',
+      'adam',
+      'adamw',
+      'muon',
+      'lion',
+      'soap',
+      'sgd',
+      'newton-schulz',
+      'lora',
+      'qlora',
+      'deepspeed',
+      'zero',
+      'fsdp',
+      'megatron',
+      '并行',
+      '梯度累积',
+      '梯度裁剪',
+      '梯度检查点',
+      'scaling law',
+      'scaling-law',
+      'chinchilla',
+      '预训练',
+      'sft',
+      '微调',
+      '混合精度',
+      'bf16',
+      'triton',
+      'cuda',
+      '算子融合',
+      'optimizer',
+      'pretrain',
+      'distributed',
+    ],
+    recommendedTrackUrl: '/roadmaps?track=optimizers-distributed-systems',
+  },
+  {
+    id: 'agent-retrieval',
+    label: '智能体与检索',
+    shortLabel: '智能体与检索',
+    color: '#10b981',
+    curriculumKeys: ['agent-engineering'],
+    roadmapTrackIds: ['production-agent-sag2'],
+    deckTracks: ['agent-engineering'],
+    keywords: [
+      '智能体',
+      'agent',
+      'rag',
+      'sag2',
+      '超图',
+      '检索',
+      'bm25',
+      'fts5',
+      'mcp',
+      'react',
+      'tool',
+      '工具调用',
+      '记忆',
+      'memory',
+      '上下文工程',
+      'context engineering',
+      '沙箱',
+      'sandbox',
+      '多智能体',
+      'langgraph',
+      'workflow',
+      'harness',
+      'rerank',
+    ],
+    recommendedTrackUrl: '/constellation?track=agent-engineering',
+  },
+  {
+    id: 'multimodal-embodied',
+    label: '多模态与具身',
+    shortLabel: '多模态与具身',
+    color: '#f43f5e',
+    curriculumKeys: ['multimodal-world-models', 'embodied-zero-to-vla'],
+    roadmapTrackIds: ['multimodal-world-models-path', 'embodied-zero-to-vla-path'],
+    deckTracks: ['multimodal-world-models', 'embodied-zero-to-vla'],
+    keywords: [
+      '多模态',
+      '具身',
+      '世界模型',
+      'vla',
+      'vlm',
+      'vit',
+      'clip',
+      'siglip',
+      'dit',
+      'diffusion',
+      '扩散',
+      'flow matching',
+      '视频生成',
+      '机器人',
+      'robot',
+      'embodied',
+      'world model',
+      'jepa',
+      'v-jepa',
+      '视觉',
+      'ocr',
+      'asr',
+      'sim2real',
+    ],
+    recommendedTrackUrl: '/constellation?track=multimodal-world-models',
+  },
+];
+
+/**
+ * 将任意文本（笔记标题/标签/正文、闪卡内容或卡片 ID）归类到匹配的五维 AI 学科方向。
+ */
+export function classifyTextToRadarDimensions(text: string): KnowledgeRadarDimensionId[] {
+  const haystack = String(text || '').toLowerCase();
+  if (!haystack.trim()) return [];
+  const matched: KnowledgeRadarDimensionId[] = [];
+  for (const spec of KNOWLEDGE_RADAR_SPECS) {
+    if (spec.keywords.some((kw) => matchRadarKeyword(kw, haystack))) {
+      matched.push(spec.id);
+    }
+  }
+  return matched;
+}
+
+/**
+ * 计算个人五维 AI 学科积淀雷达（综合课程/路线图打卡、研究笔记/闪念与 SM-2 闪卡覆盖度）。
+ */
+export function computeFiveDimKnowledgeRadar(params: {
+  curriculumTracks: ReadonlyArray<WorkspaceCurriculumTrackSummary>;
+  roadmapSummaries: ReadonlyArray<WorkspaceRoadmapSummary>;
+  notes: ReadonlyArray<WorkspaceNoteEntry>;
+  progressMap?: SrsProgressMap;
+  customCards?: ReadonlyArray<FlashcardItem>;
+  remoteDeckCards?: ReadonlyArray<FlashcardItem> | null;
+  nowMs?: number;
+}): FiveDimKnowledgeRadar {
+  const nowMs = params.nowMs ?? Date.now();
+  const progressMap = params.progressMap ?? readSrsProgress();
+  const customCards = params.customCards ?? readCustomCards();
+  const remoteDeckCards = params.remoteDeckCards ?? [];
+
+  const cardById = new Map<string, FlashcardItem>();
+  for (const c of remoteDeckCards) cardById.set(c.id, c);
+  for (const c of customCards) cardById.set(c.id, c);
+
+  const curriculumByKey = new Map(params.curriculumTracks.map((t) => [t.seriesKey, t]));
+  const roadmapById = new Map(params.roadmapSummaries.map((r) => [r.trackId, r]));
+
+  const notesCountByDim = new Map<KnowledgeRadarDimensionId, number>();
+  const cardsTrackedByDim = new Map<KnowledgeRadarDimensionId, Set<string>>();
+  const cardsMasteredByDim = new Map<KnowledgeRadarDimensionId, Set<string>>();
+
+  for (const spec of KNOWLEDGE_RADAR_SPECS) {
+    notesCountByDim.set(spec.id, 0);
+    cardsTrackedByDim.set(spec.id, new Set<string>());
+    cardsMasteredByDim.set(spec.id, new Set<string>());
+  }
+
+  // 1. 统计笔记与灵感闪念在五维上的覆盖度
+  for (const entry of params.notes) {
+    const text = [
+      entry.docTitle,
+      entry.heading || '',
+      entry.content,
+      entry.quote || '',
+      ...(entry.tags || []),
+    ].join(' ');
+    const dims = classifyTextToRadarDimensions(text);
+    for (const dimId of dims) {
+      notesCountByDim.set(dimId, (notesCountByDim.get(dimId) ?? 0) + 1);
+    }
+  }
+
+  // 2. 统计 SM-2 已复习闪卡 + 自建闪卡在五维上的覆盖度与掌握度
+  const activeCardIds = new Set<string>([
+    ...Object.keys(progressMap),
+    ...customCards.map((c) => c.id),
+  ]);
+
+  for (const cardId of activeCardIds) {
+    const card = cardById.get(cardId);
+    const prog = progressMap[cardId];
+    const isMastered = prog ? getCardStatus(prog, nowMs) === 'mastered' : false;
+
+    const matchedDims = new Set<KnowledgeRadarDimensionId>();
+    if (card) {
+      for (const spec of KNOWLEDGE_RADAR_SPECS) {
+        if (spec.deckTracks.includes(card.deck_track)) {
+          matchedDims.add(spec.id);
+        }
+      }
+      const cardText = [
+        card.id,
+        card.deck_track,
+        card.deck_track_label || '',
+        card.question,
+        card.answer,
+        card.key_insight,
+        card.source_title,
+        ...(card.tags || []),
+      ].join(' ');
+      for (const dimId of classifyTextToRadarDimensions(cardText)) {
+        matchedDims.add(dimId);
+      }
+    } else {
+      // 纯本地离线场景：直接根据 cardId（如 curriculum:rl-post-training:1 / foundation:kv-cache）识别方向
+      for (const spec of KNOWLEDGE_RADAR_SPECS) {
+        if (spec.curriculumKeys.some((k) => cardId.includes(k))) {
+          matchedDims.add(spec.id);
+        }
+      }
+      for (const dimId of classifyTextToRadarDimensions(cardId)) {
+        matchedDims.add(dimId);
+      }
+    }
+
+    for (const dimId of matchedDims) {
+      cardsTrackedByDim.get(dimId)?.add(cardId);
+      if (isMastered) {
+        cardsMasteredByDim.get(dimId)?.add(cardId);
+      }
+    }
+  }
+
+  // 3. 合成五维得分（0..100）
+  const dimensions: KnowledgeRadarDimension[] = KNOWLEDGE_RADAR_SPECS.map((spec) => {
+    let courseCompleted = 0;
+    let courseTotal = 0;
+
+    // 若路线图已加载，优先累加对应的路线图节点；否则/补充对应专栏讲次（避免重复统计同一专栏）
+    let roadmapMatched = false;
+    for (const rmId of spec.roadmapTrackIds) {
+      const rm = roadmapById.get(rmId);
+      if (rm && rm.total > 0) {
+        courseCompleted += rm.completed;
+        courseTotal += rm.total;
+        roadmapMatched = true;
+      }
+    }
+    if (!roadmapMatched) {
+      for (const key of spec.curriculumKeys) {
+        const track = curriculumByKey.get(key);
+        if (track && track.total > 0) {
+          courseCompleted += track.completed;
+          courseTotal += track.total;
+        }
+      }
+    }
+
+    const coursePercent =
+      courseTotal > 0 ? Math.min(100, Math.round((courseCompleted / courseTotal) * 100)) : 0;
+
+    const notesCount = notesCountByDim.get(spec.id) ?? 0;
+    const notesScore =
+      notesCount <= 0 ? 0 : Math.min(100, Math.round((Math.log2(notesCount + 1) / Math.log2(7)) * 100));
+
+    const cardsTracked = cardsTrackedByDim.get(spec.id)?.size ?? 0;
+    const cardsMastered = cardsMasteredByDim.get(spec.id)?.size ?? 0;
+    const cardUnits = cardsTracked + cardsMastered;
+    const cardsCoveragePercent =
+      cardUnits <= 0 ? 0 : Math.min(100, Math.round((Math.log2(cardUnits + 1) / Math.log2(9)) * 100));
+
+    const score =
+      courseCompleted === 0 && notesCount === 0 && cardsTracked === 0
+        ? 0
+        : courseTotal > 0
+          ? Math.min(100, Math.round(coursePercent * 0.45 + notesScore * 0.25 + cardsCoveragePercent * 0.3))
+          : Math.min(100, Math.round(notesScore * 0.45 + cardsCoveragePercent * 0.55));
+
+    return {
+      id: spec.id,
+      label: spec.label,
+      shortLabel: spec.shortLabel,
+      color: spec.color,
+      score,
+      courseCompleted,
+      courseTotal,
+      coursePercent,
+      notesCount,
+      cardsTracked,
+      cardsMastered,
+      cardsCoveragePercent,
+      recommendedTrackUrl: spec.recommendedTrackUrl,
+    };
+  });
+
+  const overallScore = Math.round(
+    dimensions.reduce((sum, d) => sum + d.score, 0) / dimensions.length,
+  );
+  const totalSignals = dimensions.reduce(
+    (sum, d) => sum + d.courseCompleted + d.notesCount + d.cardsTracked,
+    0,
+  );
+
+  const sortedDesc = [...dimensions].sort((a, b) => b.score - a.score);
+  const strongestDimension = sortedDesc[0] && sortedDesc[0].score > 0 ? sortedDesc[0] : null;
+  const weakestDimension = [...dimensions].sort((a, b) => a.score - b.score)[0] ?? null;
+
+  return {
+    dimensions,
+    overallScore,
+    strongestDimension,
+    weakestDimension,
+    totalSignals,
+  };
+}
+
+/**
+ * 自动为一条研究笔记或灵感闪念推断最匹配的 `/deck` 卡组赛道。
+ */
+export function inferDeckTrackFromNote(entry: WorkspaceNoteEntry): string {
+  const text = [
+    entry.docTitle,
+    entry.heading || '',
+    entry.content,
+    entry.quote || '',
+    ...(entry.tags || []),
+  ].join(' ');
+  const dims = classifyTextToRadarDimensions(text);
+  const primary = dims[0];
+  if (primary === 'rl-alignment') return 'rl-post-training';
+  if (primary === 'arch-inference') return 'llm-arch-inference';
+  if (primary === 'agent-retrieval') return 'agent-engineering';
+  if (primary === 'multimodal-embodied') {
+    const lower = text.toLowerCase();
+    if (/(具身|embodied|vla|机器人|robot|sim2real)/i.test(lower)) {
+      return 'embodied-zero-to-vla';
+    }
+    return 'multimodal-world-models';
+  }
+  return 'custom';
+}
+
+/**
+ * 从全站研究笔记或灵感闪念自动预填充一条记忆闪卡草稿（支持用户微调后写入 `devlog:srs-*`）。
+ */
+export function buildFlashcardDraftFromNote(entry: WorkspaceNoteEntry): NoteToFlashcardDraft {
+  const cleanTags = Array.from(
+    new Set(
+      (entry.tags || [])
+        .map((t) => t.trim().replace(/^#+/, ''))
+        .filter(Boolean),
+    ),
+  );
+  const domainTags = cleanTags.filter((t) => t !== '原创文章' && t !== 'AI热点');
+
+  let question = '';
+  if (entry.source === 'reader') {
+    if (entry.heading && entry.heading.trim()) {
+      question = `关于《${entry.docTitle}》「${entry.heading.trim()}」的核心原理与关键结论是什么？`;
+    } else if (domainTags.length > 0) {
+      question = `结合《${entry.docTitle}》（${domainTags.slice(0, 2).map((t) => `#${t}`).join(' ')}），其核心机制与工程要点是什么？`;
+    } else {
+      question = `关于《${entry.docTitle}》的核心原理与关键收获是什么？`;
+    }
+  } else if (domainTags.length > 0) {
+    question = `关于 ${domainTags.slice(0, 3).map((t) => `#${t}`).join(' ')} 的核心洞察与复盘要点是什么？`;
+  } else {
+    const firstLine = (entry.content || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 36);
+    question = firstLine
+      ? `请回忆并阐述：「${firstLine}${entry.content.trim().length > 36 ? '…' : ''}」的核心逻辑是什么？`
+      : '请回忆这条科研灵感闪念的核心推导与结论？';
+  }
+
+  const answerParts: string[] = [];
+  if (entry.quote && entry.quote.trim()) {
+    answerParts.push(`> ${entry.quote.trim()}`);
+  }
+  if (entry.content && entry.content.trim()) {
+    answerParts.push(entry.content.trim());
+  }
+  const answer = answerParts.join('\n\n') || entry.docTitle;
+
+  const firstInsightLine = (entry.content || entry.quote || entry.docTitle)
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .find(Boolean) || '';
+
+  const tags = Array.from(new Set([...cleanTags, '笔记转卡'])).slice(0, 5);
+
+  return {
+    noteKey: `${entry.docKey}:${entry.id}`,
+    question,
+    answer,
+    keyInsight: firstInsightLine.slice(0, 80),
+    deckTrack: inferDeckTrackFromNote(entry),
+    tags,
+    sourceTitle: entry.docTitle,
+    sourceUrl: entry.docUrl,
+  };
+}
+
+/**
+ * 将笔记闪卡草稿直接写入 `devlog:srs-custom-cards:v1`，与 `/deck` 主动回忆闪卡仓 100% 无缝互通。
+ */
+export function convertWorkspaceNoteToFlashcard(
+  draft: NoteToFlashcardDraft,
+  nowMs: number = Date.now(),
+): { cards: FlashcardItem[]; created: FlashcardItem } {
+  const { cards, created } = addCustomCard(
+    {
+      question: draft.question,
+      answer: draft.answer,
+      key_insight: draft.keyInsight,
+      deck_track: draft.deckTrack || 'custom',
+      tags: draft.tags,
+      difficulty: 'intermediate',
+    },
+    nowMs,
+  );
+
+  const enriched: FlashcardItem = {
+    ...created,
+    source_title: draft.sourceTitle?.trim() || '个人科研工作台笔记',
+    source_url: draft.sourceUrl || '/workspace',
+  };
+
+  const nextCards = cards.map((c) => (c.id === created.id ? enriched : c));
+  writeCustomCards(nextCards);
+  return { cards: nextCards, created: enriched };
 }
 
 function normalizeStarredItems(): WorkspaceStarredItem[] {
@@ -915,8 +1663,14 @@ export function aggregateWorkspaceSnapshot(
   const vaultStats = getVaultStats(vaultItems);
   const titleMap = buildLocalDocTitleMap(vaultItems, cloudBookmarks, options.titleLookup);
 
-  // 1. SM-2 闪卡统计
+  // 1. SM-2 闪卡统计与未来 7 日负载预测
+  const srsProgressMap = readSrsProgress();
   const srs = computeSrsSummary(nowMs, options.remoteDeckCards);
+  const srsForecast = computeSrsSevenDayForecast({
+    progressMap: srsProgressMap,
+    customCards: srs.customCards,
+    nowMs,
+  });
 
   // 2. 56 讲专栏 & 6 大路线图进度与推荐
   const completedLessonKeys = readCompletedLessonKeys();
@@ -964,8 +1718,20 @@ export function aggregateWorkspaceSnapshot(
     roadmapTracks: options.roadmapTracks,
   });
 
-  // 3. 全站随文笔记 + 高亮摘录 + 全局科研灵感闪念
+  // 3. 全站随文笔记 + 高亮摘录 + 全局科研灵感闪念 + 标签云
   const notesBundle = buildWorkspaceNoteEntries(titleMap);
+  const noteTagCloud = extractWorkspaceTagCloud(notesBundle.entries);
+
+  // 3.5 五维 AI 学科积淀雷达
+  const knowledgeRadar = computeFiveDimKnowledgeRadar({
+    curriculumTracks,
+    roadmapSummaries,
+    notes: notesBundle.entries,
+    progressMap: srsProgressMap,
+    customCards: srs.customCards,
+    remoteDeckCards: options.remoteDeckCards,
+    nowMs,
+  });
 
   // 4. 本地派生 Prompt
   const promptForks = readPromptForks();
@@ -976,6 +1742,8 @@ export function aggregateWorkspaceSnapshot(
   return {
     generatedAt: new Date(nowMs).toISOString(),
     srs,
+    srsForecast,
+    knowledgeRadar,
     learning: {
       completedLessons: overallCurriculum.completed,
       totalLessons: overallCurriculum.total,
@@ -988,6 +1756,7 @@ export function aggregateWorkspaceSnapshot(
       nextRecommendation,
     },
     notes: notesBundle.entries,
+    noteTagCloud,
     readerNotesCount: notesBundle.readerNotesCount,
     quotesCount: notesBundle.quotesCount,
     memosCount: notesBundle.memosCount,
