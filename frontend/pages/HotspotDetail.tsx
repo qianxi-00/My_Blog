@@ -9,6 +9,7 @@ import ReactionBar from '../components/ReactionBar';
 import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
 import ReaderStudioBar, { getReaderThemeClasses } from '../components/ReaderStudioBar';
 import ArticleNotebookDrawer from '../components/ArticleNotebookDrawer';
+import ConceptGlossaryPopover from '../components/ConceptGlossaryPopover';
 import ReadingOutline, {
   ReadingOutlineMobileDrawer,
   ReadingOutlineTrigger,
@@ -47,6 +48,8 @@ import {
 const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
 // 评论区依赖 MarkdownContent，延后到正文渲染后再挂载加载，绝不阻塞阅读首屏
 const LazyHotspotComments = lazyWithRetry(() => import('../components/HotspotComments'));
+
+const DEFAULT_SITE_TITLE = '千禧的个人博客 — AI 与大模型实战笔记';
 
 const formatDateTime = (value?: string) => {
   if (!value) return '暂无';
@@ -191,17 +194,20 @@ const HotspotDetail: React.FC = () => {
     return () => window.cancelAnimationFrame(rafId);
   }, [loading, hotspot?.id]);
 
-  // 更新页面标题并写入 Cmd+K 最近浏览记录
+  // 更新页面标题并写入 Cmd+K 最近浏览记录（卸载时恢复）
   useEffect(() => {
-    if (hotspot?.title) {
-      document.title = `${hotspot.title} - AI 热点解读`;
-      recordRecentVisit({
-        path: `/hotspots/${hotspot.id}`,
-        title: hotspot.title,
-        type: 'hotspot',
-        category: hotspot.primary_category || undefined,
-      });
-    }
+    if (!hotspot?.title) return;
+    const prevTitle = document.title;
+    document.title = `${hotspot.title} · DevLog`;
+    recordRecentVisit({
+      path: `/hotspots/${hotspot.id}`,
+      title: hotspot.title,
+      type: 'hotspot',
+      category: hotspot.primary_category || undefined,
+    });
+    return () => {
+      document.title = prevTitle || DEFAULT_SITE_TITLE;
+    };
   }, [hotspot?.id, hotspot?.title, hotspot?.primary_category]);
 
   // 连载专栏双保险：当浏览任意一讲时，比对轻量级全局专栏目录 /hotspots/paths，
@@ -346,6 +352,12 @@ const HotspotDetail: React.FC = () => {
   );
 
   const themeClasses = useMemo(() => getReaderThemeClasses(readerPrefs), [readerPrefs]);
+
+  const conceptScanText = useMemo(() => {
+    if (hotspot?.analysis_md) return hotspot.analysis_md;
+    if (hotspot?.rendered_html) return hotspot.rendered_html.replace(/<[^>]+>/g, ' ');
+    return '';
+  }, [hotspot?.analysis_md, hotspot?.rendered_html]);
 
   const handleQuoteToComment = useCallback((selectedText: string) => {
     setCommentsReady(true);
@@ -578,7 +590,7 @@ const HotspotDetail: React.FC = () => {
     <div
       data-zen-mode={zenMode ? 'true' : 'false'}
       data-paper-theme={readerPrefs.paperTheme}
-      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-36 md:pb-24 xl:pb-0`}
+      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-36 md:pb-24`}
     >
       <ReadingProgressBar />
 
@@ -723,8 +735,11 @@ const HotspotDetail: React.FC = () => {
                 </div>
 
                 {displayTags.length > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    {displayTags.slice(0, 6).map((tag) => (
+                  <div
+                    aria-label="热点技术标签"
+                    className="mt-3 flex flex-wrap items-center gap-1.5"
+                  >
+                    {displayTags.map((tag) => (
                       <Link
                         key={tag}
                         to={`/hotspots?search=${encodeURIComponent(tag)}`}
@@ -749,6 +764,13 @@ const HotspotDetail: React.FC = () => {
                   onToggleZen={handleToggleZen}
                   noteCount={notes.length}
                   onOpenNotebook={() => setNotebookOpen(true)}
+                />
+                <ConceptGlossaryPopover
+                  proseContainerRef={proseContainerRef}
+                  title={hotspot.title}
+                  summary={hotspot.summary}
+                  tags={displayTags}
+                  contentText={conceptScanText}
                 />
                 {tldrPoints.length > 0 && (
                   <section
@@ -814,7 +836,7 @@ const HotspotDetail: React.FC = () => {
                   </section>
                 )}
 
-                <section ref={proseContainerRef} className={`min-w-0 ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}>
+                <section ref={proseContainerRef} className={`min-w-0 pb-24 ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}>
                   {hasPreRendered ? (
                     <PreRenderedArticle
                       html={hotspot.rendered_html as string}
@@ -921,6 +943,34 @@ const HotspotDetail: React.FC = () => {
                     >
                       <span aria-hidden="true">📥</span>
                       <span>离线缓存</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const posterQuote = tldrPoints[0] || hotspot.summary || '';
+                        window.dispatchEvent(
+                          new CustomEvent('devlog:open-share-poster', {
+                            detail: {
+                              type: 'hotspot',
+                              id: hotspot.id,
+                              title: hotspot.title,
+                              subtitle: hotspot.summary || posterQuote,
+                              quote: posterQuote,
+                              category: hotspot.primary_category || 'AI 热点',
+                              tags: displayTags,
+                              url: canonicalUrl,
+                              metrics: {
+                                heatScore: hotspot.heat_score,
+                                sources: sources.length,
+                              },
+                            },
+                          }),
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-amber-300 dark:hover:border-amber-500/50 hover:text-amber-600 dark:hover:text-amber-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                    >
+                      <span aria-hidden="true">🖼️</span>
+                      <span>生成分享海报</span>
                     </button>
                   </div>
                 </div>
