@@ -2,8 +2,10 @@
 Markdown 解析服务
 """
 
+import html as html_mod
 import re
-from typing import Tuple, Dict, Any
+import secrets
+from typing import Tuple, Dict, Any, List
 
 import markdown
 from markdown.extensions.toc import TocExtension
@@ -12,6 +14,136 @@ from markdown.extensions.fenced_code import FencedCodeExtension
 from markdown.extensions.tables import TableExtension
 from bs4 import BeautifulSoup
 import yaml
+
+
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*([^\r\n]*)$")
+_MERMAID_CONTAINER_DIV_RE = re.compile(
+    r"""(<div\b[^>]*\bclass=(?:"[^"]*\bmermaid-chart-container\b[^"]*"|'[^']*\bmermaid-chart-container\b[^']*')[^>]*)(>)""",
+    re.IGNORECASE,
+)
+_EXISTING_MERMAID_SOURCE_ATTR_RE = re.compile(
+    r"""\s+data-mermaid-source=(?:"[^"]*"|'[^']*')""",
+    re.IGNORECASE,
+)
+_MERMAID_CONTAINER_CLASSES = (
+    "flex justify-center my-8 p-6 bg-white dark:bg-slate-800 rounded-xl "
+    "border border-slate-200 dark:border-slate-700 shadow-sm overflow-x-auto "
+    "mermaid-chart-container"
+)
+
+
+def escape_mermaid_source_attr(raw_mermaid_code: str) -> str:
+    """Strictly escape raw Mermaid source for safe embedding in HTML attributes."""
+    normalized = (raw_mermaid_code or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+    escaped = html_mod.escape(normalized, quote=True)
+    # Encode newlines as numeric entities so attributes stay single-line and nl2br-safe.
+    return escaped.replace("\n", "&#10;")
+
+
+def build_mermaid_container_html(raw_mermaid_code: str, svg_html: str = "") -> str:
+    """Build a `.mermaid-chart-container` block carrying a strictly escaped `data-mermaid-source`."""
+    escaped_source = escape_mermaid_source_attr(raw_mermaid_code)
+    if not escaped_source:
+        return ""
+
+    inner = (svg_html or "").strip()
+    if inner:
+        return (
+            f'<div class="{_MERMAID_CONTAINER_CLASSES}" '
+            f'data-mermaid-source="{escaped_source}">{inner}</div>'
+        )
+
+    return (
+        f'<div class="mermaid-chart-container mermaid-fallback my-8" '
+        f'data-mermaid="{escaped_source}" '
+        f'data-mermaid-source="{escaped_source}"></div>'
+    )
+
+
+def attach_mermaid_source_attr(container_html: str, raw_mermaid_code: str) -> str:
+    """Attach or update a strictly escaped `data-mermaid-source` on an existing `.mermaid-chart-container`."""
+    escaped_source = escape_mermaid_source_attr(raw_mermaid_code)
+    if not escaped_source or not container_html:
+        return container_html
+
+    def _inject(match: re.Match[str]) -> str:
+        opening = _EXISTING_MERMAID_SOURCE_ATTR_RE.sub("", match.group(1))
+        return f'{opening} data-mermaid-source="{escaped_source}"{match.group(2)}'
+
+    return _MERMAID_CONTAINER_DIV_RE.sub(_inject, container_html, count=1)
+
+
+def _extract_mermaid_fences(content: str) -> Tuple[str, List[Tuple[str, str]]]:
+    """Replace top-level fenced ```mermaid blocks with unique placeholders before markdown conversion."""
+    lines = (content or "").splitlines(keepends=True)
+    output_lines: List[str] = []
+    placeholders: List[Tuple[str, str]] = []
+    nonce = secrets.token_hex(6)
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    is_mermaid = False
+    mermaid_lines: List[str] = []
+
+    for line in lines:
+        stripped_end = line.rstrip("\r\n")
+        if not in_fence:
+            open_match = _FENCE_OPEN_RE.match(stripped_end)
+            if open_match:
+                marker = open_match.group(1)
+                info = (open_match.group(2) or "").strip()
+                lang = info.split()[0].lower() if info else ""
+                # Per CommonMark, backtick fences cannot contain backticks in info string.
+                if marker[0] == "`" and "`" in info:
+                    output_lines.append(line)
+                    continue
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                is_mermaid = lang == "mermaid"
+                if is_mermaid:
+                    mermaid_lines = []
+                else:
+                    output_lines.append(line)
+                continue
+            output_lines.append(line)
+        else:
+            close_candidate = stripped_end.lstrip(" \t")
+            is_closing = (
+                len(stripped_end) - len(close_candidate) <= 3
+                and len(close_candidate) >= fence_len
+                and set(close_candidate.rstrip(" \t")) == {fence_char}
+            )
+            if is_closing:
+                if is_mermaid:
+                    raw_mermaid = "".join(mermaid_lines)
+                    block_html = build_mermaid_container_html(raw_mermaid)
+                    if block_html:
+                        token = f"DEVLOGMERMAID{nonce}IDX{len(placeholders)}END"
+                        placeholders.append((token, block_html))
+                        output_lines.append(f"\n{token}\n\n")
+                else:
+                    output_lines.append(line)
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+                is_mermaid = False
+                mermaid_lines = []
+            else:
+                if is_mermaid:
+                    mermaid_lines.append(line)
+                else:
+                    output_lines.append(line)
+
+    # Unclosed mermaid fence at EOF: preserve original text safely instead of dropping it.
+    if in_fence and is_mermaid:
+        output_lines.append(f"{fence_char * fence_len}mermaid\n")
+        output_lines.extend(mermaid_lines)
+
+    return "".join(output_lines), placeholders
 
 
 def parse_markdown(content: str) -> Tuple[str, str]:
@@ -24,6 +156,8 @@ def parse_markdown(content: str) -> Tuple[str, str]:
     Returns:
         (html_content, toc_html): 转换后的 HTML 和目录 HTML
     """
+    prepared_content, mermaid_placeholders = _extract_mermaid_fences(content)
+
     # 配置 Markdown 扩展
     md = markdown.Markdown(
         extensions=[
@@ -46,7 +180,10 @@ def parse_markdown(content: str) -> Tuple[str, str]:
     )
     
     # 转换 HTML
-    html_content = md.convert(content)
+    html_content = md.convert(prepared_content)
+    for token, block_html in mermaid_placeholders:
+        html_content = html_content.replace(f"<p>{token}</p>", block_html)
+        html_content = html_content.replace(token, block_html)
     
     # 获取目录
     toc_html = getattr(md, "toc", "")
