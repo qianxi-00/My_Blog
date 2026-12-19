@@ -19,6 +19,37 @@ export interface PageMetaOptions {
 
 const BRAND_SUFFIX_RE = /(?:·|—|-|\|)\s*DevLog\s*$/i;
 
+const PRIVATE_NOINDEX_PREFIXES = [
+  '/admin',
+  '/write',
+  '/login',
+  '/register',
+  '/forgot-password',
+  '/unsubscribe',
+] as const;
+
+const PRIVATE_NOINDEX_EXACT = new Set(['/user']);
+
+/**
+ * 判断规范化路由是否属于后台 / 鉴权 / 编辑私密页面，需要设置 `noindex, nofollow`。
+ * 注意：`/user` 为当前登录用户中心（私密），而 `/user/:username` 为公开作者主页（允许索引）。
+ */
+export function isPrivateNoIndexRoute(pathname?: string | null): boolean {
+  const canonicalUrl = buildCanonicalUrl(pathname || '/');
+  let cleanPathname = '/';
+  try {
+    cleanPathname = new URL(canonicalUrl).pathname.toLowerCase();
+  } catch {
+    cleanPathname = '/';
+  }
+  if (PRIVATE_NOINDEX_EXACT.has(cleanPathname)) {
+    return true;
+  }
+  return PRIVATE_NOINDEX_PREFIXES.some(
+    (prefix) => cleanPathname === prefix || cleanPathname.startsWith(`${prefix}/`),
+  );
+}
+
 const TRACKING_QUERY_PARAMS = new Set([
   'fbclid',
   'gclid',
@@ -244,6 +275,47 @@ function syncHeadMeta(options: Pick<PageMetaOptions, 'title' | 'description' | '
     writeMetaContent('property', 'og:description', nextDesc);
     writeMetaContent('name', 'twitter:description', nextDesc);
   }
+}
+
+export interface RouteSyncResult {
+  canonicalUrl: string;
+  robots: 'noindex, nofollow' | null;
+}
+
+/**
+ * 路由级全局基线同步：
+ * - 将 `<link rel="canonical">` 与 `<meta property="og:url">` 精确同步至 `https://blog.qianxi7988.me<cleanPathname>`；
+ * - 若命中后台 / 编辑 / 鉴权等私密路由（如 `/admin`、`/admin/*`、`/write`），自动写入 `<meta name="robots" content="noindex, nofollow" />`；
+ * - 切回公开路由时自动移除 `noindex` 标签，防止误隔离；
+ * - 子页面随后调用带自定义 `canonicalPath` 的 `usePageMeta` 可正常覆盖且互不冲突。
+ * 在 SSR / 无 `document` 环境安全空操作。
+ */
+export function syncRouteCanonicalAndRobots(
+  pathname: string,
+  siteOrigin: string = DEFAULT_SITE_ORIGIN,
+): RouteSyncResult {
+  const canonicalUrl = buildCanonicalUrl(pathname || '/', siteOrigin);
+  const robots: 'noindex, nofollow' | null = isPrivateNoIndexRoute(pathname)
+    ? 'noindex, nofollow'
+    : null;
+
+  if (typeof document === 'undefined' || !document.head) {
+    return { canonicalUrl, robots };
+  }
+
+  writeLinkHref('canonical', canonicalUrl);
+  writeMetaContent('property', 'og:url', canonicalUrl);
+
+  if (robots) {
+    writeMetaContent('name', 'robots', robots);
+  } else {
+    const existing = document.head.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    if (existing && /noindex/i.test(existing.getAttribute('content') || '')) {
+      existing.remove();
+    }
+  }
+
+  return { canonicalUrl, robots };
 }
 
 /**
