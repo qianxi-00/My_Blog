@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
+  Award,
   BarChart3,
   Bookmark,
   BookOpen,
@@ -10,8 +11,10 @@ import {
   CheckCircle2,
   Cloud,
   CloudOff,
+  Code2,
   Compass,
   Copy,
+  Crown,
   Download,
   Edit3,
   ExternalLink,
@@ -20,21 +23,25 @@ import {
   FileText,
   Flame,
   GitFork,
+  GraduationCap,
   HardDrive,
   Layers,
   Lightbulb,
+  Lock,
   Pin,
   Plus,
   Quote,
   Radar,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Star,
   Tag,
   Target,
   Trash2,
   Upload,
+  Workflow,
   X,
   Zap,
 } from 'lucide-react';
@@ -61,6 +68,18 @@ import {
   extractPromptVariables,
   type PromptFork,
 } from '../utils/promptTemplates';
+import { formatVaultTimestamp } from '../utils/personalSnippets';
+import {
+  RESEARCH_OS_PASSPORT_CHANGED_EVENT,
+  RESEARCH_OS_PASSPORT_SCHEMA,
+  aggregateResearchOsAchievements,
+  buildLabSnippetLaunchUrl,
+  buildStudioBlueprintLaunchUrl,
+  downloadFullResearchOsPassport,
+  importFullResearchOsPassport,
+  type ResearchOsAchievementsSnapshot,
+  type ResearchOsPassportImportResult,
+} from '../utils/researchPassportBundle';
 import { type FlashcardItem, triggerTextFileDownload } from '../utils/srsScheduler';
 import {
   ROADMAP_PROGRESS_EVENT,
@@ -563,6 +582,375 @@ const KnowledgeRadarChartCard: React.FC<KnowledgeRadarChartCardProps> = ({
   );
 };
 
+interface CertHubAndAssetsSectionProps {
+  achievements: ResearchOsAchievementsSnapshot;
+  onFilterPinnedMemoTag: (tag: string) => void;
+}
+
+const CertHubAndAssetsSection: React.FC<CertHubAndAssetsSectionProps> = ({
+  achievements,
+  onFilterPinnedMemoTag,
+}) => {
+  const [showAllLabs, setShowAllLabs] = useState(false);
+  const [showAllStudios, setShowAllStudios] = useState(false);
+
+  const visibleLabs = showAllLabs
+    ? achievements.labSnippets
+    : achievements.labSnippets.slice(0, 4);
+  const visibleStudios = showAllStudios
+    ? achievements.studioBlueprints
+    : achievements.studioBlueprints.slice(0, 4);
+
+  return (
+    <section
+      aria-label="五大专栏学术认证勋章墙与实验资产舱"
+      data-workspace-section="cert-hub"
+      className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 space-y-5 shadow-sm"
+    >
+      {/* 顶部标题与宗师解锁进度 */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            <GraduationCap className="w-4 h-4 shrink-0" />
+            <span>🎓 五大专栏学术认证勋章墙 &amp; 实验资产舱</span>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            聚合五大 AI 系统专栏通关认证证书、全栈宗师荣誉徽章，以及个人在 /lab 与 /studio 沉淀的代码与架构资产
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
+            <Award className="w-3.5 h-3.5" />
+            <span>
+              已认证 {achievements.earnedCoreCount}/{achievements.totalCoreCount} 大专栏
+            </span>
+          </span>
+          {achievements.highestScorePct > 0 && (
+            <span className="px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
+              最高分 {achievements.highestScorePct}%
+            </span>
+          )}
+          <Link
+            to="/deck?mode=exam"
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 dark:bg-indigo-600 dark:hover:bg-indigo-500 transition-colors"
+          >
+            <span>统考认证大厅</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      </div>
+
+      {/* 6 枚荣誉勋章网格（5 大专栏 + 全栈综合宗师统考） */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {achievements.certBadges.map((slot) => {
+          const { track, earned, cert, examUrl } = slot;
+          const isGrand = Boolean(track.isGrandMaster);
+
+          return (
+            <div
+              key={track.id}
+              data-cert-track={track.id}
+              data-cert-earned={earned ? 'true' : 'false'}
+              className={`rounded-xl p-3.5 border flex flex-col justify-between gap-3 transition-colors min-w-0 ${
+                earned
+                  ? isGrand
+                    ? 'bg-gradient-to-br from-amber-50/90 via-yellow-50/50 to-white dark:from-amber-950/35 dark:via-slate-900 dark:to-slate-900 border-amber-300/90 dark:border-amber-700/70 shadow-sm'
+                    : 'bg-gradient-to-br from-indigo-50/60 via-white to-white dark:from-indigo-950/25 dark:via-slate-900/90 dark:to-slate-900 border-indigo-200/90 dark:border-indigo-800/70 shadow-sm'
+                  : 'bg-slate-50/70 dark:bg-slate-950/50 border-slate-200/80 dark:border-slate-800/80 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              <div className="space-y-2 min-w-0">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 border"
+                      style={{
+                        backgroundColor: earned ? `${track.accentHex}22` : undefined,
+                        borderColor: earned ? `${track.accentHex}66` : undefined,
+                        color: earned ? track.accentHex : undefined,
+                      }}
+                    >
+                      {isGrand ? (
+                        <Crown className={`w-4 h-4 ${earned ? '' : 'text-slate-400'}`} />
+                      ) : earned ? (
+                        <ShieldCheck className="w-4 h-4" />
+                      ) : (
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </span>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        {track.title}
+                      </h3>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        {isGrand
+                          ? `5 大专栏进度 ${achievements.earnedCoreCount}/${achievements.totalCoreCount}`
+                          : `${track.lessonCount} 讲系统专栏 · ${track.certCodePrefix}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {earned && cert ? (
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums bg-emerald-100/90 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 shrink-0">
+                      {cert.scorePct}%
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-200/70 text-slate-600 dark:bg-slate-800 dark:text-slate-400 shrink-0">
+                      待挑战
+                    </span>
+                  )}
+                </div>
+
+                {earned && cert ? (
+                  <div className="rounded-lg bg-white/80 dark:bg-slate-950/70 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300 truncate">
+                        {cert.certId}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                        {cert.correctCount}/{cert.totalCount} · {cert.issuedDate}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400 truncate">
+                      {cert.gradeTier}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                    {track.tagline}
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-200/60 dark:border-slate-800/70 flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                  {earned ? '已获防伪荣誉证书' : '得分 ≥ 80% 自动签发'}
+                </span>
+                <Link
+                  to={examUrl}
+                  className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 hover:underline ${
+                    earned
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-indigo-600 dark:text-indigo-400'
+                  }`}
+                >
+                  <span>{earned ? '回看证书' : '前往统考'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 实验资产舱：/lab 实验夹 + /studio 蓝图夹 */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-1">
+        {/* /lab 实验代码夹 */}
+        <div
+          data-assets-cabin="lab"
+          className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-4 space-y-3 min-w-0"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Code2 className="w-4 h-4 text-sky-500 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                /lab 个人实验代码夹
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-sky-100 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 shrink-0">
+                {achievements.labSnippets.length} 份
+              </span>
+            </div>
+            <Link
+              to="/lab"
+              className="inline-flex items-center gap-1 text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline shrink-0"
+            >
+              <span>打开 /lab</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          {visibleLabs.length === 0 ? (
+            <div className="rounded-lg bg-white dark:bg-slate-900/70 border border-dashed border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-3">
+              <span>尚未保存 /lab 实验代码，可在浏览器 Python/JS 沙盒中一键存入保险箱。</span>
+              <Link
+                to="/lab"
+                className="px-2.5 py-1 rounded-lg bg-sky-600 text-white font-medium hover:bg-sky-500 shrink-0"
+              >
+                去写代码
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {visibleLabs.map((snippet) => (
+                <div
+                  key={snippet.id}
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-3 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold uppercase bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300 shrink-0">
+                        {snippet.lang === 'python' ? 'PY' : 'JS'}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {snippet.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      <span>{formatVaultTimestamp(snippet.updatedAt) || '已保存'}</span>
+                      {snippet.tags.slice(0, 3).map((tag) => (
+                        <span key={tag} className="truncate">
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <Link
+                    to={buildLabSnippetLaunchUrl(snippet)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950/80 shrink-0"
+                  >
+                    <span>直达运行</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </Link>
+                </div>
+              ))}
+              {achievements.labSnippets.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllLabs((v) => !v)}
+                  className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                >
+                  {showAllLabs
+                    ? '收起实验列表'
+                    : `展开全部 ${achievements.labSnippets.length} 份实验代码`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* /studio 架构与公式蓝图夹 */}
+        <div
+          data-assets-cabin="studio"
+          className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800/80 p-4 space-y-3 min-w-0"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Workflow className="w-4 h-4 text-violet-500 shrink-0" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                /studio 架构与公式蓝图夹
+              </h3>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-violet-100 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 shrink-0">
+                {achievements.studioBlueprints.length} 份
+              </span>
+            </div>
+            <Link
+              to="/studio"
+              className="inline-flex items-center gap-1 text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline shrink-0"
+            >
+              <span>打开 /studio</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+
+          {visibleStudios.length === 0 ? (
+            <div className="rounded-lg bg-white dark:bg-slate-900/70 border border-dashed border-slate-200 dark:border-slate-800 p-4 text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-3">
+              <span>尚未保存 /studio 蓝图，可在画廊保存 Mermaid 架构图或 KaTeX 公式对照草稿。</span>
+              <Link
+                to="/studio"
+                className="px-2.5 py-1 rounded-lg bg-violet-600 text-white font-medium hover:bg-violet-500 shrink-0"
+              >
+                去绘图推导
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {visibleStudios.map((bp) => (
+                <div
+                  key={bp.id}
+                  className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 px-3 py-2.5 flex items-center justify-between gap-3 hover:border-violet-400 dark:hover:border-violet-600 transition-colors"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300 shrink-0">
+                        {bp.mode === 'mermaid' ? '架构图' : '公式推导'}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {bp.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      <span>{formatVaultTimestamp(bp.updatedAt) || '已保存'}</span>
+                      {bp.tags.slice(0, 3).map((tag) => (
+                        <span key={tag} className="truncate">
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <Link
+                    to={buildStudioBlueprintLaunchUrl(bp)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-950/50 dark:text-violet-300 dark:hover:bg-violet-950/80 shrink-0"
+                  >
+                    <span>直达打开</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </Link>
+                </div>
+              ))}
+              {achievements.studioBlueprints.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllStudios((v) => !v)}
+                  className="text-xs font-medium text-violet-600 dark:text-violet-400 hover:underline"
+                >
+                  {showAllStudios
+                    ? '收起蓝图列表'
+                    : `展开全部 ${achievements.studioBlueprints.length} 份蓝图草稿`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Wave 14 跨模块钉入备忘与文献篮贯通条 */}
+      {(achievements.pinnedCompareMemosCount > 0 ||
+        achievements.pinnedPapersMemosCount > 0 ||
+        achievements.paperBasketCount > 0) && (
+        <div className="flex flex-wrap items-center gap-2 pt-1 text-xs text-slate-600 dark:text-slate-400">
+          <span className="font-medium text-slate-500 dark:text-slate-400">跨模块研究联动：</span>
+          {achievements.pinnedCompareMemosCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onFilterPinnedMemoTag('架构对比')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 transition-colors"
+            >
+              <span>/compare 架构对比备忘 {achievements.pinnedCompareMemosCount} 条</span>
+            </button>
+          )}
+          {achievements.pinnedPapersMemosCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onFilterPinnedMemoTag('文献综述')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 transition-colors"
+            >
+              <span>/papers 文献综述备忘 {achievements.pinnedPapersMemosCount} 条</span>
+            </button>
+          )}
+          {achievements.paperBasketCount > 0 && (
+            <Link
+              to="/papers"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60 hover:underline"
+            >
+              <span>文献综述篮 {achievements.paperBasketCount} 篇 →</span>
+            </Link>
+          )}
+        </div>
+      )}
+    </section>
+  );
+};
+
 const ResearchWorkspace: React.FC = () => {
   usePageMeta({
     title: '个人科研工作台 · DevLog',
@@ -627,6 +1015,11 @@ const ResearchWorkspace: React.FC = () => {
   const [importResult, setImportResult] = useState<WorkspaceBackupImportResult | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Wave 15: 全站 Research OS 数字学术护照导入导出
+  const [passportImportResult, setPassportImportResult] =
+    useState<ResearchOsPassportImportResult | null>(null);
+  const passportFileInputRef = useRef<HTMLInputElement | null>(null);
+
   // 同步 URL ?tab= 参数变化
   useEffect(() => {
     const param = searchParams.get('tab') as WorkspaceTab | null;
@@ -662,12 +1055,14 @@ const ResearchWorkspace: React.FC = () => {
     window.addEventListener(ROADMAP_PROGRESS_EVENT, onSync);
     window.addEventListener(OFFLINE_VAULT_CHANGED_EVENT, onSync);
     window.addEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, onSync);
+    window.addEventListener(RESEARCH_OS_PASSPORT_CHANGED_EVENT, onSync);
     return () => {
       window.removeEventListener('storage', onSync);
       window.removeEventListener(LEARNING_PROGRESS_EVENT, onSync);
       window.removeEventListener(ROADMAP_PROGRESS_EVENT, onSync);
       window.removeEventListener(OFFLINE_VAULT_CHANGED_EVENT, onSync);
       window.removeEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, onSync);
+      window.removeEventListener(RESEARCH_OS_PASSPORT_CHANGED_EVENT, onSync);
     };
   }, []);
 
@@ -749,6 +1144,12 @@ const ResearchWorkspace: React.FC = () => {
       cloudBookmarks,
     });
   }, [localVersion, learningPaths, roadmapTracks, remoteDeckCards, cloudBookmarks]);
+
+  // Wave 15: 聚合五大专栏认证勋章墙、/lab 实验夹、/studio 蓝图夹与跨模块研究成就
+  const achievements = useMemo(() => {
+    void localVersion;
+    return aggregateResearchOsAchievements();
+  }, [localVersion]);
 
   // Tab 1 检索结果（支持多词 + 类型 + #标签云速筛）
   const filteredNotes = useMemo(
@@ -1021,6 +1422,56 @@ const ResearchWorkspace: React.FC = () => {
     );
   }, [showToast]);
 
+  // Wave 15 动作：导出 / 恢复全站 Research OS 数字学术护照 (.json)
+  const handleExportResearchPassport = useCallback(() => {
+    const { ok, bundle } = downloadFullResearchOsPassport();
+    if (ok) {
+      const s = bundle.summary;
+      showToast(
+        `已导出全站学术护照：证书 ${s.certificates} 张 · 笔记/闪念 ${s.reader_notes + s.workspace_memos} 条 · 实验/蓝图 ${s.lab_snippets + s.studio_blueprints} 份 · 闪卡 ${s.srs_tracked + s.srs_custom_cards} 项`,
+        'success',
+      );
+    } else {
+      showToast('导出学术护照失败，请检查浏览器下载权限', 'error');
+    }
+  }, [showToast]);
+
+  const handleImportResearchPassportFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = importFullResearchOsPassport(text);
+        setPassportImportResult(res);
+        if (res.ok) {
+          bumpLocal();
+          showToast(res.summaryMessage || '全站学术护照已无损合并到本机工作台', 'success');
+        } else {
+          showToast(res.error || '导入学术护照失败', 'error');
+        }
+      } catch {
+        const failRes: ResearchOsPassportImportResult = {
+          ok: false,
+          error: '读取学术护照文件失败，请确认文件完整未损坏',
+        };
+        setPassportImportResult(failRes);
+        showToast(failRes.error || '读取学术护照文件失败', 'error');
+      }
+    },
+    [bumpLocal, showToast],
+  );
+
+  const handleFilterPinnedMemoTag = useCallback(
+    (tag: string) => {
+      handleSelectTab('notes');
+      setNoteKindFilter('memo');
+      setNoteTagFilter(tag);
+    },
+    [handleSelectTab],
+  );
+
   const handleImportJsonFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
@@ -1028,6 +1479,46 @@ const ResearchWorkspace: React.FC = () => {
       if (!file) return;
       try {
         const text = await file.text();
+        // 自动识别 v2 全站数字学术护照，无缝路由至无损合并恢复器
+        let isV2Passport = false;
+        try {
+          const preview = JSON.parse(text) as { schema?: unknown } | null;
+          isV2Passport = Boolean(
+            preview && typeof preview === 'object' && preview.schema === RESEARCH_OS_PASSPORT_SCHEMA,
+          );
+        } catch {
+          isV2Passport = false;
+        }
+        if (isV2Passport) {
+          const v2Res = importFullResearchOsPassport(text);
+          setPassportImportResult(v2Res);
+          if (v2Res.ok && v2Res.stats) {
+            setImportResult({
+              ok: true,
+              stats: {
+                lessons: v2Res.stats.lessons,
+                notedDocs: 0,
+                notes: v2Res.stats.readerNotes,
+                promptForks: v2Res.stats.promptForks,
+                promptFavorites: 0,
+                starredItems: v2Res.stats.starredItems,
+                recentVisits: 0,
+              },
+              workspaceStats: {
+                memos: v2Res.stats.memos,
+                srsTracked: v2Res.stats.srsTracked,
+                customCards: v2Res.stats.srsCustomCards,
+                roadmapExtra: v2Res.stats.roadmapExtra,
+              },
+            });
+            bumpLocal();
+            showToast(v2Res.summaryMessage || '全站学术护照已无损合并到本机工作台', 'success');
+          } else {
+            setImportResult({ ok: false, error: v2Res.error || '导入学术护照失败' });
+            showToast(v2Res.error || '导入学术护照失败', 'error');
+          }
+          return;
+        }
         const res = importWorkspaceBackupJson(text, importMode);
         setImportResult(res);
         if (res.ok) {
@@ -1090,21 +1581,49 @@ const ResearchWorkspace: React.FC = () => {
     <div className="min-h-screen bg-slate-50/70 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 overflow-x-hidden pb-24 md:pb-16">
       <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 space-y-6">
         {/* 顶部标题与状态条 */}
-        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <header className="flex flex-col gap-3.5">
           <div className="space-y-1.5 min-w-0">
             <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700 border border-indigo-200/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-800/60">
               <Brain className="w-3.5 h-3.5" />
               <span>Personal Second Brain · Local-First</span>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white break-words">
               个人 AI 研究工作台
             </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
+            <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl">
               将散落在文章、AI 热点、56 讲专栏、6 大路线图、SM-2 闪卡与 Prompt 实验室里的研究资产收束为一站式个人第二大脑。
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 w-full">
+            <button
+              type="button"
+              data-passport-action="export"
+              onClick={handleExportResearchPassport}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 shadow-sm transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>🛂 导出学术护照 (.json)</span>
+            </button>
+
+            <button
+              type="button"
+              data-passport-action="import"
+              onClick={() => passportFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:border-indigo-400 dark:hover:border-indigo-600 transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>恢复学术护照 (.json)</span>
+            </button>
+            <input
+              ref={passportFileInputRef}
+              data-passport-input="import"
+              type="file"
+              accept="application/json,.json"
+              onChange={(e) => void handleImportResearchPassportFile(e)}
+              className="hidden"
+            />
+
             {isAuthenticated ? (
               <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60">
                 <Cloud className="w-3.5 h-3.5" />
@@ -1144,6 +1663,35 @@ const ResearchWorkspace: React.FC = () => {
             </button>
           </div>
         </header>
+
+        {/* Wave 15: 全站学术护照导入恢复结果提示条 */}
+        {passportImportResult && (
+          <div
+            data-passport-status={passportImportResult.ok ? 'ok' : 'error'}
+            className={`rounded-xl px-4 py-3 text-xs border flex items-center justify-between gap-3 ${
+              passportImportResult.ok
+                ? 'bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
+                : 'bg-rose-50/90 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span className="break-words">
+                {passportImportResult.ok
+                  ? passportImportResult.summaryMessage
+                  : `学术护照导入失败：${passportImportResult.error}`}
+              </span>
+            </div>
+            <button
+              type="button"
+              aria-label="关闭学术护照提示"
+              onClick={() => setPassportImportResult(null)}
+              className="p-1 rounded-md hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* 顶部「🎯 今日科研焦点舱」 */}
         <section
@@ -1342,6 +1890,12 @@ const ResearchWorkspace: React.FC = () => {
             onSelectDimId={setSelectedRadarDimId}
           />
         </section>
+
+        {/* Wave 15: 🎓 五大专栏学术认证勋章墙 & 实验资产舱 */}
+        <CertHubAndAssetsSection
+          achievements={achievements}
+          onFilterPinnedMemoTag={handleFilterPinnedMemoTag}
+        />
 
         {/* 四大工作区页签导航 */}
         <nav
