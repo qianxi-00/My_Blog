@@ -12,7 +12,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import String, and_, case, cast, delete, select, func, or_
-from sqlalchemy.orm import load_only, noload, selectinload
+from sqlalchemy.orm import joinedload, load_only, noload, selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.database import get_db
@@ -52,8 +52,38 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
+_AUTHOR_PUBLIC_COLUMNS = (
+    User.id,
+    User.username,
+    User.display_name,
+    User.avatar_url,
+    User.bio,
+    User.qq,
+    User.wechat,
+    User.github,
+    User.bilibili,
+    User.email,
+    User.role,
+)
+
+
+def _article_scalar_options():
+    """显式禁用 Article 全部默认 selectin 关联，供纯标量读写/维护端点使用。"""
+    return (
+        noload(Article.author),
+        noload(Article.tags),
+        noload(Article.comments),
+        noload(Article.images),
+        noload(Article.likes),
+    )
+
+
 def _article_list_options():
-    """文章列表显式列投影：禁止读取 content_md / content_html / toc_html / ai_intro 及多余关联。"""
+    """文章列表显式列投影：禁止读取 content_md / content_html / toc_html / ai_intro 及多余关联。
+
+    author 走多对一 joinedload（与主表合并为 1 条 SQL），tags 走单次 selectinload，
+    comments/images/likes 强制 noload，将单次列表请求锁定在常数级 <=3 条 SQL。
+    """
     return (
         load_only(
             Article.id,
@@ -73,7 +103,7 @@ def _article_list_options():
             Article.comment_count,
             Article.created_at,
         ),
-        selectinload(Article.author),
+        joinedload(Article.author).load_only(*_AUTHOR_PUBLIC_COLUMNS),
         selectinload(Article.tags),
         noload(Article.comments),
         noload(Article.images),
@@ -82,14 +112,35 @@ def _article_list_options():
 
 
 def _article_detail_options():
-    """文章详情关联选项：避免 Article.comments/images/likes 触发无用 selectin 查询。"""
+    """文章详情关联选项：author 走单次 joinedload，避免 comments/images/likes 触发无用 selectin 查询。"""
     return (
-        selectinload(Article.author),
+        joinedload(Article.author).load_only(*_AUTHOR_PUBLIC_COLUMNS),
         selectinload(Article.tags),
         noload(Article.comments),
         noload(Article.images),
         noload(Article.likes),
     )
+
+
+async def _resolve_or_create_tags(db: AsyncSession, tag_names: List[str]) -> List[Tag]:
+    """批量查询并按需创建标签，消除逐条 select(Tag) 的 N+1 循环查询。"""
+    ordered_names = list(dict.fromkeys(name.strip() for name in tag_names if name and name.strip()))
+    if not ordered_names:
+        return []
+    existing_rows = (
+        await db.execute(select(Tag).where(Tag.name.in_(ordered_names)))
+    ).scalars().all()
+    existing_map = {t.name: t for t in existing_rows}
+    new_tags: List[Tag] = []
+    for name in ordered_names:
+        if name not in existing_map:
+            tag = Tag(name=name)
+            db.add(tag)
+            existing_map[name] = tag
+            new_tags.append(tag)
+    if new_tags:
+        await db.flush()
+    return [existing_map[name] for name in ordered_names]
 
 
 def _parse_toc_json(raw: Any) -> List[Dict[str, Any]]:
@@ -274,12 +325,14 @@ async def get_articles(
     else:
         total = await db.scalar(base_id_query.with_only_columns(func.count(Article.id))) or 0
 
-    # 分页
-    offset = (page - 1) * page_size
-    query = query.offset(offset).limit(page_size)
-
-    result = await db.execute(query)
-    articles = result.scalars().all()
+    # 分页（total==0 时跳过列表与标签查询）
+    if int(total) == 0:
+        articles = []
+    else:
+        offset = (page - 1) * page_size
+        query = query.offset(offset).limit(page_size)
+        result = await db.execute(query)
+        articles = result.scalars().all()
 
     resp = PaginatedResponse(
         data=[ArticleListResponse.model_validate(a) for a in articles],
@@ -443,15 +496,18 @@ async def get_pending_review_articles(
         select(func.count(Article.id)).where(Article.status == "pending_review")
     )).scalar() or 0
 
-    query = (
-        select(Article)
-        .options(*_article_list_options())
-        .where(Article.status == "pending_review")
-        .order_by(Article.updated_at.asc(), Article.id.asc())
-        .offset((page - 1) * page_size)
-        .limit(page_size)
-    )
-    articles = (await db.execute(query)).scalars().all()
+    if int(total) == 0:
+        articles = []
+    else:
+        query = (
+            select(Article)
+            .options(*_article_list_options())
+            .where(Article.status == "pending_review")
+            .order_by(Article.updated_at.asc(), Article.id.asc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        articles = (await db.execute(query)).scalars().all()
 
     return PaginatedResponse(
         data=[ArticleListResponse.model_validate(a) for a in articles],
@@ -529,9 +585,18 @@ async def batch_articles_action(
     if not unique_ids:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="ids 不能为空")
 
-    rows = (
-        await db.execute(select(Article).where(Article.id.in_(unique_ids)))
-    ).scalars().all()
+    stmt = select(Article).where(Article.id.in_(unique_ids))
+    if payload.action == "delete":
+        # 删除需保留 comments/likes/tags 的 ORM 级联删除，仅跳过无关的 author/images
+        stmt = stmt.options(noload(Article.author), noload(Article.images))
+    elif payload.action == "publish":
+        stmt = stmt.options(*_article_scalar_options())
+    else:
+        stmt = stmt.options(
+            load_only(Article.id, Article.slug, Article.status, Article.is_pinned),
+            *_article_scalar_options(),
+        )
+    rows = (await db.execute(stmt)).scalars().all()
     by_id = {int(a.id): a for a in rows}
     affected_ids = [i for i in unique_ids if i in by_id]
     not_found_ids = [i for i in unique_ids if i not in by_id]
@@ -568,6 +633,7 @@ async def batch_articles_action(
                 await db.delete(by_id[aid])
 
         await db.commit()
+        db.expire_all()
         for aid in affected_ids:
             await _invalidate_article_caches(aid, slug_map.get(aid))
             schedule_purge(purge_article(aid, slug_map.get(aid)))
@@ -889,9 +955,10 @@ async def like_article(
     user_id = get_user_identifier(request)
 
     result = await db.execute(
-        select(ArticleLike)
+        select(ArticleLike.id)
         .where(ArticleLike.article_id == article_id)
         .where(ArticleLike.user_identifier == user_id)
+        .limit(1)
     )
     existing_like = result.scalar_one_or_none()
 
@@ -922,9 +989,10 @@ async def get_article_like_status(
     user_id = get_user_identifier(request)
 
     result = await db.execute(
-        select(ArticleLike)
+        select(ArticleLike.id)
         .where(ArticleLike.article_id == article_id)
         .where(ArticleLike.user_identifier == user_id)
+        .limit(1)
     )
     existing_like = result.scalar_one_or_none()
 
@@ -980,24 +1048,15 @@ async def create_article(
     # NOTE: 必须先预加载 tags 关系，否则在异步环境中访问 article.tags 会触发懒加载
     # 导致 MissingGreenlet 错误 (https://sqlalche.me/e/20/xd2s)
     if article_data.tags:
-        # 重新查询文章并预加载 tags 关系（此时 tags 为空列表）
+        # 重新查询文章并预加载 author/tags 关系（禁用 comments/images/likes 默认 selectin）
         result = await db.execute(
             select(Article)
-            .options(selectinload(Article.tags))
+            .options(*_article_detail_options())
             .where(Article.id == article.id)
         )
         article = result.scalar_one()
-        
-        for tag_name in article_data.tags:
-            # 查找或创建标签
-            result = await db.execute(select(Tag).where(Tag.name == tag_name))
-            tag = result.scalar_one_or_none()
-            
-            if not tag:
-                tag = Tag(name=tag_name)
-                db.add(tag)
-                await db.flush()
-            
+
+        for tag in await _resolve_or_create_tags(db, article_data.tags):
             article.tags.append(tag)
     
     await db.commit()
@@ -1007,6 +1066,7 @@ async def create_article(
     result = await db.execute(
         select(Article)
         .options(*_article_detail_options())
+        .execution_options(populate_existing=True)
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
@@ -1032,7 +1092,7 @@ async def update_article(
     set_private_no_store(response)
     result = await db.execute(
         select(Article)
-        .options(selectinload(Article.tags))
+        .options(*_article_detail_options())
         .where(Article.id == article_id)
     )
     article = result.scalar_one_or_none()
@@ -1064,17 +1124,9 @@ async def update_article(
     if "tags" in update_data:
         # 清除现有标签
         article.tags.clear()
-        
-        # 添加新标签
-        for tag_name in update_data.pop("tags"):
-            result = await db.execute(select(Tag).where(Tag.name == tag_name))
-            tag = result.scalar_one_or_none()
-            
-            if not tag:
-                tag = Tag(name=tag_name)
-                db.add(tag)
-                await db.flush()
-            
+
+        # 批量查询/创建新标签
+        for tag in await _resolve_or_create_tags(db, update_data.pop("tags") or []):
             article.tags.append(tag)
     
     # 更新其他字段
@@ -1088,6 +1140,7 @@ async def update_article(
     result = await db.execute(
         select(Article)
         .options(*_article_detail_options())
+        .execution_options(populate_existing=True)
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
@@ -1110,7 +1163,11 @@ async def delete_article(
     删除文章（作者或超级管理员）
     """
     set_private_no_store(response)
-    result = await db.execute(select(Article).where(Article.id == article_id))
+    result = await db.execute(
+        select(Article)
+        .options(noload(Article.author), noload(Article.images))
+        .where(Article.id == article_id)
+    )
     article = result.scalar_one_or_none()
     
     if not article:
@@ -1314,19 +1371,17 @@ async def upload_markdown(
     tags = frontmatter.get("tags", [])
     if isinstance(tags, str):
         tags = [t.strip() for t in tags.split(",")]
-    
-    for tag_name in tags:
-        if not tag_name:
-            continue
-        result = await db.execute(select(Tag).where(Tag.name == tag_name))
-        tag = result.scalar_one_or_none()
-        
-        if not tag:
-            tag = Tag(name=tag_name)
-            db.add(tag)
-            await db.flush()
-        
-        article.tags.append(tag)
+
+    resolved_tags = await _resolve_or_create_tags(db, [t for t in tags if t])
+    if resolved_tags:
+        result = await db.execute(
+            select(Article)
+            .options(*_article_detail_options())
+            .where(Article.id == article.id)
+        )
+        article = result.scalar_one()
+        for tag in resolved_tags:
+            article.tags.append(tag)
     
     await db.commit()
     await db.refresh(article)
@@ -1335,6 +1390,7 @@ async def upload_markdown(
     result = await db.execute(
         select(Article)
         .options(*_article_detail_options())
+        .execution_options(populate_existing=True)
         .where(Article.id == article.id)
     )
     article = result.scalar_one()
@@ -1423,7 +1479,22 @@ async def generate_ai_intro(
     """
     import json as _json
 
-    article = (await db.execute(select(Article).where(Article.id == article_id))).scalar_one_or_none()
+    article = (
+        await db.execute(
+            select(Article)
+            .options(
+                load_only(
+                    Article.id,
+                    Article.title,
+                    Article.content_md,
+                    Article.ai_intro,
+                    Article.ai_intro_adopted,
+                ),
+                *_article_scalar_options(),
+            )
+            .where(Article.id == article_id)
+        )
+    ).scalar_one_or_none()
     if not article:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
     if not article.content_md:
@@ -1489,7 +1560,12 @@ async def fix_read_time(db: AsyncSession = Depends(get_db)):
     """
     [维护] 重新计算所有文章的阅读时间
     """
-    result = await db.execute(select(Article))
+    result = await db.execute(
+        select(Article).options(
+            load_only(Article.id, Article.title, Article.content_md, Article.read_time_minutes),
+            *_article_scalar_options(),
+        )
+    )
     articles = result.scalars().all()
 
     count = 0

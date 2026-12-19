@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response,
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import case, select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, load_only, noload, selectinload
 
 from ...core.cache import set_private_no_store
 from ...core.database import get_db
@@ -63,6 +63,20 @@ async def get_comment_author(
 
 
 SUPPORTED_COMMENT_TARGETS = {"article", "hotspot"}
+
+_COMMENT_USER_COLUMNS = (
+    User.id,
+    User.username,
+    User.display_name,
+    User.avatar_url,
+    User.role,
+)
+
+# 读路径与非删除写路径统一禁止 Comment.parent / Comment.article 隐式 selectin 级联
+_COMMENT_READ_NOLOAD = (
+    noload(Comment.parent),
+    noload(Comment.article),
+)
 
 
 async def _invalidate_hotspot_caches_if_needed(target_type: str) -> None:
@@ -151,50 +165,84 @@ async def _resolve_comment_target(
         )
 
     if normalized_type == "article":
-        query = select(Article).where(Article.id == target_id)
+        # 仅做标量列投影，彻底杜绝 Article 默认 5 路 selectin 级联加载正文/评论/点赞/图片
+        query = select(Article.id, Article.title, Article.author_id).where(Article.id == target_id)
         if require_published:
             query = query.where(Article.status == "published")
         result = await db.execute(query)
-        target = result.scalar_one_or_none()
+        target = result.first()
         if not target:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文章不存在")
         return normalized_type, target
 
-    query = select(HotTopic).where(HotTopic.id == target_id)
+    query = select(HotTopic.id, HotTopic.title).where(HotTopic.id == target_id)
     if require_published:
         query = query.where(HotTopic.status == "published")
     result = await db.execute(query)
-    target = result.scalar_one_or_none()
+    target = result.first()
     if not target:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="热点不存在")
     return normalized_type, target
 
 
-async def _recount_article_comment_count(db: AsyncSession, article_id: int | None) -> None:
-    if not article_id:
+async def _recount_article_comment_counts(db: AsyncSession, article_ids: set[int]) -> None:
+    """批量重算多篇文章的已通过评论数（1 次 GROUP BY + 1 次 UPDATE，杜绝循环内 N+1）。"""
+    ids = sorted({int(aid) for aid in article_ids if aid})
+    if not ids:
         return
 
-    count_result = await db.execute(
-        select(func.count())
-        .select_from(Comment)
-        .where(Comment.target_type == "article")
-        .where(Comment.article_id == article_id)
-        .where(Comment.status == "approved")
-    )
-    count = count_result.scalar() or 0
+    rows = (
+        await db.execute(
+            select(Comment.article_id, func.count(Comment.id))
+            .where(Comment.target_type == "article")
+            .where(Comment.article_id.in_(ids))
+            .where(Comment.status == "approved")
+            .group_by(Comment.article_id)
+        )
+    ).all()
+    counts = {int(aid): int(cnt or 0) for aid, cnt in rows if aid is not None}
+
+    if len(ids) == 1:
+        aid = ids[0]
+        await db.execute(
+            update(Article)
+            .where(Article.id == aid)
+            .values(comment_count=counts.get(aid, 0))
+        )
+        return
 
     await db.execute(
         update(Article)
-        .where(Article.id == article_id)
-        .values(comment_count=count)
+        .where(Article.id.in_(ids))
+        .values(
+            comment_count=case(
+                {aid: counts.get(aid, 0) for aid in ids},
+                value=Article.id,
+                else_=0,
+            )
+        )
     )
+
+
+async def _recount_article_comment_count(db: AsyncSession, article_id: int | None) -> None:
+    if not article_id:
+        return
+    await _recount_article_comment_counts(db, {int(article_id)})
 
 
 async def _get_target_titles(db: AsyncSession, comments: List[Comment]) -> Dict[Tuple[str, int], str]:
     title_map: Dict[Tuple[str, int], str] = {}
 
-    article_ids = sorted({c.target_id for c in comments if c.target_type == "article"})
-    hotspot_ids = sorted({c.target_id for c in comments if c.target_type == "hotspot"})
+    article_ids = sorted(
+        {
+            int(cid)
+            for c in comments
+            if c.target_type == "article"
+            for cid in (c.target_id, c.article_id)
+            if cid
+        }
+    )
+    hotspot_ids = sorted({int(c.target_id) for c in comments if c.target_type == "hotspot" and c.target_id})
 
     if article_ids:
         result = await db.execute(select(Article.id, Article.title).where(Article.id.in_(article_ids)))
@@ -211,8 +259,8 @@ async def _get_target_titles(db: AsyncSession, comments: List[Comment]) -> Dict[
 
 def _to_pending_response(comment: Comment, title_map: Dict[Tuple[str, int], str]) -> CommentPendingResponse:
     target_title = title_map.get((comment.target_type, comment.target_id))
-    if not target_title and comment.article:
-        target_title = comment.article.title
+    if not target_title and comment.article_id:
+        target_title = title_map.get(("article", int(comment.article_id)))
     target_title = target_title or "未知目标"
 
     return CommentPendingResponse(
@@ -245,7 +293,11 @@ async def _get_target_comments(
 
     result = await db.execute(
         select(Comment)
-        .options(selectinload(Comment.admin), selectinload(Comment.user))
+        .options(
+            joinedload(Comment.admin),
+            joinedload(Comment.user).load_only(*_COMMENT_USER_COLUMNS),
+            *_COMMENT_READ_NOLOAD,
+        )
         .where(Comment.target_type == normalized_type)
         .where(Comment.target_id == resolved_target.id)
         .where(Comment.status == "approved")
@@ -271,6 +323,7 @@ async def _create_target_comment(
     if comment_data.parent_id:
         result = await db.execute(
             select(Comment)
+            .options(*_COMMENT_READ_NOLOAD)
             .where(Comment.id == comment_data.parent_id)
             .where(Comment.target_type == normalized_type)
             .where(Comment.target_id == resolved_target.id)
@@ -483,7 +536,9 @@ async def like_comment(
     db: AsyncSession = Depends(get_db),
 ):
     """点赞评论"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     comment = result.scalar_one_or_none()
 
     if not comment:
@@ -492,9 +547,10 @@ async def like_comment(
     user_id = get_user_identifier(request)
 
     result = await db.execute(
-        select(CommentLike)
+        select(CommentLike.id)
         .where(CommentLike.comment_id == comment_id)
         .where(CommentLike.user_identifier == user_id)
+        .limit(1)
     )
     existing_like = result.scalar_one_or_none()
 
@@ -521,9 +577,10 @@ async def get_like_status(
     user_id = get_user_identifier(request)
 
     result = await db.execute(
-        select(CommentLike)
+        select(CommentLike.id)
         .where(CommentLike.comment_id == comment_id)
         .where(CommentLike.user_identifier == user_id)
+        .limit(1)
     )
     existing_like = result.scalar_one_or_none()
 
@@ -538,7 +595,9 @@ async def report_comment(
     db: AsyncSession = Depends(get_db),
 ):
     """举报评论"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     comment = result.scalar_one_or_none()
 
     if not comment:
@@ -631,6 +690,8 @@ async def batch_comments_action(
     query = select(Comment).where(Comment.id.in_(unique_ids))
     if payload.action == "delete":
         query = query.options(selectinload(Comment.replies))
+    else:
+        query = query.options(*_COMMENT_READ_NOLOAD)
     rows = (await db.execute(query)).scalars().all()
     by_id = {int(c.id): c for c in rows}
     affected_ids = [i for i in unique_ids if i in by_id]
@@ -671,8 +732,7 @@ async def batch_comments_action(
             await db.commit()
 
         if touched_article_ids:
-            for aid in sorted(touched_article_ids):
-                await _recount_article_comment_count(db, aid)
+            await _recount_article_comment_counts(db, touched_article_ids)
             await db.commit()
 
         if touched_hotspot:
@@ -700,7 +760,7 @@ async def get_pending_comments(
     """获取待审核评论（管理员）"""
     result = await db.execute(
         select(Comment)
-        .options(selectinload(Comment.article))
+        .options(*_COMMENT_READ_NOLOAD)
         .where(Comment.status == "pending")
         .order_by(Comment.created_at.desc())
     )
@@ -718,7 +778,7 @@ async def get_reported_comments(
     """获取被举报的评论（管理员）"""
     result = await db.execute(
         select(Comment)
-        .options(selectinload(Comment.article), selectinload(Comment.reports))
+        .options(selectinload(Comment.reports), *_COMMENT_READ_NOLOAD)
         .where(Comment.is_reported == True)
         .order_by(Comment.created_at.desc())
     )
@@ -752,7 +812,7 @@ async def get_approved_comments(
     """获取已通过评论（管理员）"""
     result = await db.execute(
         select(Comment)
-        .options(selectinload(Comment.article))
+        .options(*_COMMENT_READ_NOLOAD)
         .where(Comment.status == "approved")
         .order_by(Comment.created_at.desc())
     )
@@ -769,7 +829,9 @@ async def approve_comment(
     admin: User = Depends(get_current_admin),
 ):
     """审核通过评论（管理员）"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     comment = result.scalar_one_or_none()
 
     if not comment:
@@ -795,7 +857,9 @@ async def reject_comment(
     admin: User = Depends(get_current_admin),
 ):
     """拒绝评论（管理员）"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     comment = result.scalar_one_or_none()
 
     if not comment:
@@ -821,7 +885,9 @@ async def dismiss_report(
     admin: User = Depends(get_current_admin),
 ):
     """驳回举报（举报无效，保留评论）"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     comment = result.scalar_one_or_none()
 
     if not comment:
@@ -885,7 +951,11 @@ async def update_comment(
 
     result = await db.execute(
         select(Comment)
-        .options(selectinload(Comment.admin), selectinload(Comment.user))
+        .options(
+            joinedload(Comment.admin),
+            joinedload(Comment.user).load_only(*_COMMENT_USER_COLUMNS),
+            *_COMMENT_READ_NOLOAD,
+        )
         .where(Comment.id == comment_id)
     )
     comment = result.scalar_one_or_none()
@@ -979,7 +1049,9 @@ async def admin_reply_comment(
     admin: User = Depends(get_current_admin),
 ):
     """管理员回复评论"""
-    result = await db.execute(select(Comment).where(Comment.id == comment_id))
+    result = await db.execute(
+        select(Comment).options(*_COMMENT_READ_NOLOAD).where(Comment.id == comment_id)
+    )
     parent_comment = result.scalar_one_or_none()
 
     if not parent_comment:
