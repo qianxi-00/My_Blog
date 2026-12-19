@@ -9,6 +9,7 @@ import {
   CloudOff,
   Download,
   ExternalLink,
+  FileCode2,
   FileText,
   Flame,
   GraduationCap,
@@ -30,23 +31,30 @@ import PreRenderedArticle from './PreRenderedArticle';
 import {
   cacheCurriculumTrackToVault,
   clearOfflineVault,
+  exportVaultPayloadToFile,
   FALLBACK_CURRICULUM_TRACKS,
   formatBytes,
+  formatQuotaPercent,
   getVaultStats,
+  loadVaultSearchIndex,
   makeVaultKey,
   normalizeOpenVaultEventDetail,
   OFFLINE_VAULT_CHANGED_EVENT,
   OFFLINE_VAULT_EVENT,
+  readStorageQuotaEstimate,
   readVaultIndex,
   readVaultPayload,
   removeItemFromVault,
   saveItemToVault,
+  searchVaultItems,
   type CurriculumPackProgress,
   type OfflineVaultItemKind,
   type OfflineVaultItemMeta,
+  type OfflineVaultKindFilter,
   type OfflineVaultPayload,
   type OpenOfflineVaultEventDetail,
   type SaveVaultItemInput,
+  type StorageQuotaSnapshot,
 } from '../utils/offlineVault';
 
 type ModalTab = 'vault' | 'packs' | 'quick';
@@ -192,13 +200,13 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [swReady, setSwReady] = useState<boolean>(false);
-  const [storageEstimate, setStorageEstimate] = useState<{ usage: number; quota: number } | null>(
-    null,
-  );
+  const [quotaSnapshot, setQuotaSnapshot] = useState<StorageQuotaSnapshot | null>(null);
 
-  // 搜索与筛选
+  // 搜索、全文索引与分类筛选
   const [searchQuery, setSearchQuery] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | OfflineVaultItemKind>('all');
+  const [kindFilter, setKindFilter] = useState<OfflineVaultKindFilter>('all');
+  const [fullTextIndex, setFullTextIndex] = useState<Record<string, string>>({});
+  const [indexingFullText, setIndexingFullText] = useState(false);
 
   // 专栏整包状态
   const [tracks, setTracks] = useState<LearningPath[]>([]);
@@ -223,6 +231,9 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
   // 离线直读阅读器预览状态
   const [readerPayload, setReaderPayload] = useState<OfflineVaultPayload | null>(null);
   const [loadingReader, setLoadingReader] = useState(false);
+  const [readerNotice, setReaderNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(
+    null,
+  );
 
   const inRouter = useInRouterContext();
   const navRef = useRef<((to: string) => void) | null>(null);
@@ -230,22 +241,19 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
   const stats = useMemo(() => getVaultStats(items), [items]);
   const cachedKeySet = useMemo(() => new Set(items.map((item) => item.key)), [items]);
 
-  const refreshEstimate = useCallback(async () => {
-    try {
-      if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
-        const est = await navigator.storage.estimate();
-        if (typeof est.usage === 'number' && typeof est.quota === 'number') {
-          setStorageEstimate({ usage: est.usage, quota: est.quota });
-        }
-      }
-    } catch {
-      // ignore
-    }
+  const refreshEstimate = useCallback(async (overrideTotalBytes?: number) => {
+    const totalBytes =
+      typeof overrideTotalBytes === 'number'
+        ? overrideTotalBytes
+        : getVaultStats(readVaultIndex()).totalBytes;
+    const snapshot = await readStorageQuotaEstimate(totalBytes);
+    setQuotaSnapshot(snapshot);
   }, []);
 
   const refreshItems = useCallback(() => {
-    setItems(readVaultIndex());
-    void refreshEstimate();
+    const next = readVaultIndex();
+    setItems(next);
+    void refreshEstimate(getVaultStats(next).totalBytes);
   }, [refreshEstimate]);
 
   const handleSaveSingle = useCallback(
@@ -281,6 +289,7 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
       const normalized = normalizeOpenVaultEventDetail(custom.detail);
       setOpen(true);
       setReaderPayload(null);
+      setReaderNotice(null);
       setConfirmClear(false);
       refreshItems();
 
@@ -385,6 +394,7 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
         event.stopPropagation();
         if (readerPayload) {
           setReaderPayload(null);
+          setReaderNotice(null);
         } else {
           setOpen(false);
         }
@@ -397,8 +407,31 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
     };
   }, [open, readerPayload]);
 
+  // 弹窗开启时在内存构建离线正文全文检索索引（不改动轻量 localStorage 元数据索引）
+  useEffect(() => {
+    if (!open || items.length === 0) {
+      if (items.length === 0) {
+        setFullTextIndex({});
+      }
+      return;
+    }
+    let alive = true;
+    setIndexingFullText(true);
+    void loadVaultSearchIndex(items)
+      .then((idx) => {
+        if (alive) setFullTextIndex(idx);
+      })
+      .finally(() => {
+        if (alive) setIndexingFullText(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, items]);
+
   const handleOpenOfflineReader = async (item: OfflineVaultItemMeta) => {
     setLoadingReader(true);
+    setReaderNotice(null);
     try {
       const payload = await readVaultPayload(item.kind, item.id);
       if (!payload) {
@@ -411,6 +444,29 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
       setReaderPayload(payload);
     } finally {
       setLoadingReader(false);
+    }
+  };
+
+  const handleExportReader = (format: 'md' | 'html') => {
+    if (!readerPayload) return;
+    try {
+      const result = exportVaultPayloadToFile(readerPayload, format);
+      if (result.ok) {
+        setReaderNotice({
+          tone: 'success',
+          text: `已导出「${result.filename}」（${formatBytes(result.bytes)}）`,
+        });
+      } else {
+        setReaderNotice({
+          tone: 'error',
+          text: '当前环境不支持直接下载文件，请使用桌面或移动端浏览器打开后导出。',
+        });
+      }
+    } catch {
+      setReaderNotice({
+        tone: 'error',
+        text: '导出失败，请稍后重试。',
+      });
     }
   };
 
@@ -437,6 +493,8 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
     await clearOfflineVault();
     setConfirmClear(false);
     setReaderPayload(null);
+    setReaderNotice(null);
+    setFullTextIndex({});
     refreshItems();
     setNotice({ tone: 'success', text: '离线飞行阅读仓已清空，本地缓存空间已全部释放。' });
   };
@@ -495,19 +553,23 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
     setManualId('');
   };
 
-  const filteredItems = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return items.filter((item) => {
-      if (kindFilter !== 'all' && item.kind !== kindFilter) return false;
-      if (!q) return true;
-      return (
-        item.title.toLowerCase().includes(q) ||
-        (item.category || '').toLowerCase().includes(q) ||
-        (item.seriesTitle || '').toLowerCase().includes(q) ||
-        (item.summary || '').toLowerCase().includes(q)
-      );
-    });
-  }, [items, kindFilter, searchQuery]);
+  const filteredMatches = useMemo(
+    () => searchVaultItems(items, searchQuery, kindFilter, fullTextIndex),
+    [items, searchQuery, kindFilter, fullTextIndex],
+  );
+
+  const effectiveQuota: StorageQuotaSnapshot = useMemo(
+    () =>
+      quotaSnapshot || {
+        supported: false,
+        usageBytes: stats.totalBytes,
+        quotaBytes: 0,
+        availableBytes: 0,
+        usagePercent: 0,
+        vaultSharePercent: 0,
+      },
+    [quotaSnapshot, stats.totalBytes],
+  );
 
   const displayTracks: LearningPath[] = useMemo(() => {
     if (tracks.length > 0) return tracks;
@@ -592,59 +654,109 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
             </button>
           </div>
 
-          {/* 统计仪表条（在非阅读预览态显示） */}
+          {/* 统计仪表条 + 浏览器存储配额微仪表（在非阅读预览态显示） */}
           {!readerPayload && (
-            <div className="px-4 sm:px-6 py-3 border-b border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-slate-600 dark:text-slate-300">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <BookOpen className="w-3.5 h-3.5 text-sky-500" />
-                  <span>
-                    已缓存 <strong className="text-slate-900 dark:text-white">{stats.count}</strong> 篇
+            <div className="px-4 sm:px-6 py-3 border-b border-slate-200/70 dark:border-slate-800/80 bg-white dark:bg-slate-900 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-slate-600 dark:text-slate-300">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <BookOpen className="w-3.5 h-3.5 text-sky-500" />
+                    <span>
+                      已缓存 <strong className="text-slate-900 dark:text-white">{stats.count}</strong> 篇
+                    </span>
                   </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <HardDrive className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>
-                    阅读仓占用 <strong className="text-slate-900 dark:text-white">{formatBytes(stats.totalBytes)}</strong>
+                  <span className="inline-flex items-center gap-1.5">
+                    <HardDrive className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>
+                      阅读仓占用 <strong className="text-slate-900 dark:text-white">{formatBytes(stats.totalBytes)}</strong>
+                    </span>
                   </span>
-                </span>
-                {storageEstimate && storageEstimate.quota > 0 && (
-                  <span className="hidden sm:inline text-slate-400 dark:text-slate-500">
-                    站点总配额 {formatBytes(storageEstimate.usage)} / {formatBytes(storageEstimate.quota)}
-                  </span>
-                )}
-                {swReady && (
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>PWA 引擎就绪</span>
-                  </span>
-                )}
+                  {swReady && (
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>PWA 引擎就绪</span>
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleClearAll()}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                        confirmClear
+                          ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
+                          : 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-500/30 hover:bg-rose-50 dark:hover:bg-rose-500/10'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>{confirmClear ? '再次点击确认清空' : '清空释放空间'}</span>
+                    </button>
+                  )}
+                  {confirmClear && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClear(false)}
+                      className="px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
+                    >
+                      取消
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                {items.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClearAll()}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
-                      confirmClear
-                        ? 'bg-rose-600 text-white border-rose-600 hover:bg-rose-700'
-                        : 'bg-white dark:bg-slate-900 text-rose-600 dark:text-rose-400 border-rose-200 dark:border-rose-500/30 hover:bg-rose-50 dark:hover:bg-rose-500/10'
-                    }`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{confirmClear ? '再次点击确认清空' : '清空释放空间'}</span>
-                  </button>
-                )}
-                {confirmClear && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200"
-                  >
-                    取消
-                  </button>
-                )}
+              <div
+                data-testid="vault-quota-meter"
+                className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 text-[11px] text-slate-500 dark:text-slate-400"
+              >
+                <div className="flex-1 min-w-0 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden flex">
+                  {effectiveQuota.supported ? (
+                    <>
+                      <div
+                        className="h-full bg-indigo-500 transition-all duration-300"
+                        style={{
+                          width: `${effectiveQuota.vaultSharePercent}%`,
+                          minWidth: stats.totalBytes > 0 ? '3px' : undefined,
+                        }}
+                        title={`阅读仓占用 ${formatBytes(stats.totalBytes)}`}
+                      />
+                      <div
+                        className={`h-full transition-all duration-300 ${
+                          effectiveQuota.usagePercent >= 90
+                            ? 'bg-rose-500'
+                            : effectiveQuota.usagePercent >= 70
+                            ? 'bg-amber-500'
+                            : 'bg-sky-400/75'
+                        }`}
+                        style={{
+                          width: `${Math.max(0, effectiveQuota.usagePercent - effectiveQuota.vaultSharePercent)}%`,
+                          minWidth:
+                            effectiveQuota.usageBytes > stats.totalBytes ? '2px' : undefined,
+                        }}
+                        title={`站点其他缓存 ${formatBytes(Math.max(0, effectiveQuota.usageBytes - stats.totalBytes))}`}
+                      />
+                    </>
+                  ) : (
+                    <div
+                      className="h-full bg-indigo-500/80 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, stats.totalBytes > 0 ? Math.max(4, Math.round((stats.totalBytes / (50 * 1024 * 1024)) * 100)) : 0)}%`,
+                      }}
+                    />
+                  )}
+                </div>
+                <span className="shrink-0 tabular-nums">
+                  {effectiveQuota.supported ? (
+                    <>
+                      已用 {formatBytes(effectiveQuota.usageBytes)} / {formatBytes(effectiveQuota.quotaBytes)}
+                      （占比 {formatQuotaPercent(effectiveQuota.usagePercent, effectiveQuota.usageBytes)} · 可用{' '}
+                      {formatBytes(effectiveQuota.availableBytes)}）
+                    </>
+                  ) : (
+                    <>已缓存 {formatBytes(stats.totalBytes)}（当前浏览器未提供配额估算）</>
+                  )}
+                </span>
               </div>
             </div>
           )}
@@ -675,20 +787,43 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
           {/* 离线直读阅读器预览模式 */}
           {readerPayload ? (
             <div className="flex-1 overflow-y-auto flex flex-col">
-              <div className="sticky top-0 z-10 px-4 sm:px-6 py-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div className="sticky top-0 z-10 px-4 sm:px-6 py-3 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={() => setReaderPayload(null)}
+                  onClick={() => {
+                    setReaderPayload(null);
+                    setReaderNotice(null);
+                  }}
                   className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>返回离线书库</span>
                 </button>
-                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-600 dark:text-sky-300 border border-sky-500/20">
                     <CloudOff className="w-3 h-3" />
                     <span>离线本地直读</span>
                   </span>
+                  <button
+                    type="button"
+                    data-testid="vault-export-md"
+                    onClick={() => handleExportReader('md')}
+                    title="导出独立 Markdown 文件（.md）"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 text-sky-500" />
+                    <span>导出 .md</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="vault-export-html"
+                    onClick={() => handleExportReader('html')}
+                    title="导出自包含学术排版离线网页（.html）"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-colors"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5" />
+                    <span>导出 .html</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleNavigateRoute(readerPayload.meta.routePath)}
@@ -699,6 +834,27 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                   </button>
                 </div>
               </div>
+
+              {readerNotice && (
+                <div
+                  data-testid="vault-reader-notice"
+                  className={`px-4 sm:px-6 py-2 text-xs flex items-center justify-between gap-2 border-b ${
+                    readerNotice.tone === 'success'
+                      ? 'bg-emerald-50/90 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-200/70 dark:border-emerald-500/20'
+                      : 'bg-rose-50/90 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200/70 dark:border-rose-500/20'
+                  }`}
+                >
+                  <span className="truncate">{readerNotice.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setReaderNotice(null)}
+                    aria-label="关闭导出提示"
+                    className="shrink-0 opacity-70 hover:opacity-100"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
               <article className="px-4 sm:px-8 py-6 max-w-3xl mx-auto w-full">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-3">
@@ -805,41 +961,71 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                 {activeTab === 'vault' && (
                   <div className="space-y-4">
                     {items.length > 0 && (
-                      <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                        <div className="relative flex-1">
-                          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="搜索已离线标题、专栏或分类…"
-                            className="w-full pl-9 pr-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
-                          />
+                      <div className="space-y-2">
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                          <div className="relative flex-1">
+                            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              data-testid="vault-search-input"
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="搜索标题、摘要、专栏或已缓存正文全文…"
+                              className="w-full pl-9 pr-8 py-2 text-xs sm:text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500/40"
+                            />
+                            {searchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setSearchQuery('')}
+                                aria-label="清空搜索词"
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-xs">
+                            {(['all', 'article', 'hotspot'] as const).map((k) => (
+                              <button
+                                key={k}
+                                type="button"
+                                data-testid={`vault-filter-${k}`}
+                                onClick={() => setKindFilter(k)}
+                                className={`px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
+                                  kindFilter === k
+                                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {k === 'all'
+                                  ? `全部 (${stats.count})`
+                                  : k === 'article'
+                                  ? `原创深文 (${stats.articleCount})`
+                                  : `前沿与专栏 (${stats.hotspotCount})`}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1 text-xs">
-                          {(['all', 'article', 'hotspot'] as const).map((k) => (
-                            <button
-                              key={k}
-                              type="button"
-                              onClick={() => setKindFilter(k)}
-                              className={`px-2.5 py-1.5 rounded-lg font-medium border transition-colors ${
-                                kindFilter === k
-                                  ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35'
-                                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              {k === 'all'
-                                ? `全部 (${stats.count})`
-                                : k === 'article'
-                                ? `原创 (${stats.articleCount})`
-                                : `热点/专栏 (${stats.hotspotCount})`}
-                            </button>
-                          ))}
-                        </div>
+
+                        {(searchQuery.trim() || kindFilter !== 'all' || indexingFullText) && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+                            <span>
+                              {searchQuery.trim() || kindFilter !== 'all'
+                                ? `命中 ${filteredMatches.length} / ${stats.count} 篇（含正文全文检索）`
+                                : '已准备就绪，支持按标题、摘要与正文全文检索'}
+                            </span>
+                            {indexingFullText && (
+                              <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                                <span>正在建立正文索引…</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
 
-                    {filteredItems.length === 0 ? (
+                    {filteredMatches.length === 0 ? (
                       <div className="py-12 px-4 text-center rounded-2xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/30">
                         <Plane className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600 mb-3" />
                         <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -851,6 +1037,19 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                           点击下方「一键打包整条 AI 教学专栏」，或在任意文章/热点详情页点「离线缓存」，登机断网前 10 秒备好整套干货！
                         </p>
                         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                          {items.length > 0 && (searchQuery.trim() || kindFilter !== 'all') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSearchQuery('');
+                                setKindFilter('all');
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium transition-colors"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              <span>清除筛选</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setActiveTab('packs')}
@@ -871,9 +1070,10 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        {filteredItems.map((item) => (
+                        {filteredMatches.map(({ item, matchedIn, snippet }) => (
                           <div
                             key={item.key}
+                            data-testid={`vault-item-${item.key}`}
                             className="p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/80 hover:border-sky-400/50 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                           >
                             <div className="min-w-0 flex-1">
@@ -890,7 +1090,7 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                                   ) : (
                                     <Flame className="w-3 h-3" />
                                   )}
-                                  <span>{item.kind === 'article' ? '原创' : '热点'}</span>
+                                  <span>{item.kind === 'article' ? '原创深文' : '前沿与专栏'}</span>
                                 </span>
                                 {item.seriesTitle && (
                                   <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-indigo-500/10 text-indigo-700 dark:text-indigo-300">
@@ -903,10 +1103,20 @@ const OfflineVaultModal: React.FC<OfflineVaultModalProps> = ({ initialOpen = fal
                                     {item.category}
                                   </span>
                                 )}
+                                {(matchedIn === 'content' || matchedIn === 'summary') && (
+                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                                    {matchedIn === 'content' ? '正文命中' : '摘要命中'}
+                                  </span>
+                                )}
                               </div>
                               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug line-clamp-1">
                                 {item.title}
                               </h3>
+                              {snippet && (
+                                <p className="mt-1 text-[11px] leading-relaxed text-slate-500 dark:text-slate-400 line-clamp-2">
+                                  {snippet}
+                                </p>
+                              )}
                               <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-400 dark:text-slate-500">
                                 <span>大小 {formatBytes(item.sizeBytes)}</span>
                                 {item.imageUrls.length > 0 && (
