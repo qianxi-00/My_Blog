@@ -234,6 +234,16 @@ const ForumThreadDetailPage: React.FC = () => {
   );
 
   useEffect(() => {
+    const prev = document.title;
+    document.title = thread?.title
+      ? `${thread.title} · 极客社区 · DevLog`
+      : '极客技术社区 · DevLog';
+    return () => {
+      document.title = prev;
+    };
+  }, [thread?.title]);
+
+  useEffect(() => {
     void fetchAll(1);
     window.scrollTo(0, 0);
   }, [fetchAll]);

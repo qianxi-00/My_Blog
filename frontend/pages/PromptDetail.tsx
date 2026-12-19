@@ -234,6 +234,16 @@ const PromptDetail: React.FC = () => {
   const [optError, setOptError] = useState<string | null>(null);
   const optAbortRef = useRef<AbortController | null>(null);
 
+  useEffect(() => {
+    const prev = document.title;
+    document.title = prompt?.title
+      ? `${prompt.title} · Prompt 竞技场 · DevLog`
+      : 'Prompt 竞技场 · DevLog';
+    return () => {
+      document.title = prev;
+    };
+  }, [prompt?.title]);
+
   // 卸载或切换 ID 时中止未完成的流
   useEffect(() => {
     return () => {

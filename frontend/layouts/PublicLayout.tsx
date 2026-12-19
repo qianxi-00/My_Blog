@@ -3,6 +3,7 @@ import { Outlet, Link, useLocation } from 'react-router-dom';
 import {
   Activity,
   BarChart3,
+  BookA,
   Download,
   Flame,
   FlaskConical,
@@ -12,9 +13,12 @@ import {
   Layers,
   Network,
   Newspaper,
+  Radar,
   Radio,
   RefreshCw,
   Rss,
+  ScanSearch,
+  Swords,
   Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
@@ -76,15 +80,9 @@ const AIHOT_SUB_ITEMS = [
   },
 ] as const;
 
-const GEEK_LAB_SUB_ITEMS = [
+const GEEK_LAB_SIMULATION_ITEMS = [
   {
-    label: '神经知识星图',
-    desc: '知识拓扑图谱与 56 讲课程打卡',
-    path: '/constellation',
-    icon: Network,
-  },
-  {
-    label: '算法与显存实验室',
+    label: '算法显存沙盒',
     desc: 'Muon / GRPO / KV-Cache 实时仿真',
     path: '/lab',
     icon: FlaskConical,
@@ -96,23 +94,61 @@ const GEEK_LAB_SUB_ITEMS = [
     icon: GitCompareArrows,
   },
   {
-    label: '间隔重复闪卡',
-    desc: 'SM-2 主动回忆核心概念复习',
+    label: '论文拆解与反 Slop 体检',
+    desc: '流式审稿诊断与证据链拆解',
+    path: '/deconstruct',
+    icon: ScanSearch,
+  },
+  {
+    label: 'Prompt A/B 竞技场',
+    desc: '双路流式盲测、Diff 与 SDK 生成',
+    path: '/prompts',
+    icon: Swords,
+  },
+] as const;
+
+const GEEK_LAB_KNOWLEDGE_ITEMS = [
+  {
+    label: '神经知识星图',
+    desc: '知识拓扑图谱与 56 讲课程打卡',
+    path: '/constellation',
+    icon: Network,
+  },
+  {
+    label: 'AI 技术雷达与演进史',
+    desc: '四象限技术成熟度与关键里程碑',
+    path: '/radar',
+    icon: Radar,
+  },
+  {
+    label: 'SM-2 记忆闪卡',
+    desc: '间隔重复主动回忆核心概念复习',
     path: '/deck',
     icon: Layers,
   },
   {
-    label: 'AI 工程透明观测台',
+    label: '核心概念词典',
+    desc: '公式直觉与站内延伸阅读双向索引',
+    path: '/glossary',
+    icon: BookA,
+  },
+  {
+    label: '透明观测台',
     desc: 'SAG2 语料指标与反 Slop 分布',
     path: '/observatory',
     icon: Activity,
   },
   {
-    label: '定制 RSS 订阅',
+    label: '专属订阅定制',
     desc: '高信噪比主题过滤与聚合推送',
     path: '/digest',
     icon: Rss,
   },
+] as const;
+
+const GEEK_LAB_SUB_ITEMS = [
+  ...GEEK_LAB_SIMULATION_ITEMS,
+  ...GEEK_LAB_KNOWLEDGE_ITEMS,
 ] as const;
 
 const PublicLayoutInner: React.FC = () => {
@@ -320,7 +356,9 @@ const PublicLayoutInner: React.FC = () => {
     location.pathname.startsWith('/ai-resets');
 
   const isGeekLabActive = GEEK_LAB_SUB_ITEMS.some(
-    (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`),
+    (item) =>
+      item.path !== '/prompts' &&
+      (location.pathname === item.path || location.pathname.startsWith(`${item.path}/`)),
   );
 
   const isRouteActive = (path: string) => {
@@ -499,74 +537,125 @@ const PublicLayoutInner: React.FC = () => {
                 {isGeekLabMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute left-0 top-full pt-2 z-50 w-[348px]"
+                    className="absolute left-1/2 -translate-x-1/2 top-full pt-2 z-50 w-[620px] xl:w-[660px] max-w-[calc(100vw-2rem)]"
                   >
-                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2 space-y-0.5">
-                      {GEEK_LAB_SUB_ITEMS.map((sub) => {
-                        const SubIcon = sub.icon;
-                        const subActive =
-                          location.pathname === sub.path ||
-                          location.pathname.startsWith(`${sub.path}/`);
-                        return (
-                          <Link
-                            key={sub.path}
-                            to={sub.path}
-                            role="menuitem"
-                            onClick={() => setIsGeekLabMenuOpen(false)}
-                            className={`flex items-start gap-3 px-3 py-2 rounded-lg transition-colors no-underline hover:no-underline ${
-                              subActive
-                                ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
-                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
-                            }`}
-                          >
-                            <span
-                              className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
-                                subActive
-                                  ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
-                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
-                              }`}
-                            >
-                              <SubIcon className="w-3.5 h-3.5" />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="text-sm font-medium leading-tight">{sub.label}</div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                                {sub.desc}
-                              </div>
-                            </div>
-                          </Link>
-                        );
-                      })}
+                    <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+                      <div className="grid grid-cols-2 divide-x divide-slate-100 dark:divide-slate-800">
+                        {/* 左栏：交互仿真与拆解 */}
+                        <div className="p-2.5 space-y-1">
+                          <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
+                            🔬 交互仿真与拆解
+                          </div>
+                          {GEEK_LAB_SIMULATION_ITEMS.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const subActive =
+                              location.pathname === sub.path ||
+                              location.pathname.startsWith(`${sub.path}/`);
+                            return (
+                              <Link
+                                key={sub.path}
+                                to={sub.path}
+                                role="menuitem"
+                                onClick={() => setIsGeekLabMenuOpen(false)}
+                                className={`flex items-start gap-2.5 px-2.5 py-2 rounded-lg transition-colors no-underline hover:no-underline ${
+                                  subActive
+                                    ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                                    subActive
+                                      ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
+                                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <SubIcon className="w-3.5 h-3.5" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-[13px] font-medium leading-tight">{sub.label}</div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                    {sub.desc}
+                                  </div>
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
 
-                      <div className="border-t border-slate-100 dark:border-slate-800 my-1.5 pt-1.5 grid grid-cols-2 gap-1.5 px-1 pb-0.5">
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={openOfflineVault}
-                          className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                        >
-                          <span className="inline-flex items-center gap-1.5 truncate">
+                        {/* 右栏：知识图谱与助记 */}
+                        <div className="p-2.5 space-y-0.5">
+                          <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
+                            🌌 知识图谱与助记
+                          </div>
+                          {GEEK_LAB_KNOWLEDGE_ITEMS.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const subActive =
+                              location.pathname === sub.path ||
+                              location.pathname.startsWith(`${sub.path}/`);
+                            return (
+                              <Link
+                                key={sub.path}
+                                to={sub.path}
+                                role="menuitem"
+                                onClick={() => setIsGeekLabMenuOpen(false)}
+                                className={`flex items-start gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors no-underline hover:no-underline ${
+                                  subActive
+                                    ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                                }`}
+                              >
+                                <span
+                                  className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                                    subActive
+                                      ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
+                                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <SubIcon className="w-3.5 h-3.5" />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-[13px] font-medium leading-tight">{sub.label}</div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                    {sub.desc}
+                                  </div>
+                                </div>
+                              </Link>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                          DevLog 十一大极客矩阵
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={openOfflineVault}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                          >
                             <Download className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                            <span className="truncate">离线阅读仓</span>
-                          </span>
-                          <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-slate-400 shrink-0">
-                            o
-                          </kbd>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onClick={openShortcutsHud}
-                          className="flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
-                        >
-                          <span className="inline-flex items-center gap-1.5 truncate">
+                            <span>离线阅读仓</span>
+                            <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[10px] font-mono text-slate-400 shrink-0">
+                              o
+                            </kbd>
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={openShortcutsHud}
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                          >
                             <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                            <span className="truncate">快捷键</span>
-                          </span>
-                          <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono text-slate-400 shrink-0">
-                            ?
-                          </kbd>
-                        </button>
+                            <span>快捷键</span>
+                            <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[10px] font-mono text-slate-400 shrink-0">
+                              ?
+                            </kbd>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -823,40 +912,64 @@ const PublicLayoutInner: React.FC = () => {
                   极客实验室
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                  6 模块 + 工具
+                  10 模块 + 工具
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {GEEK_LAB_SUB_ITEMS.map((sub) => {
-                  const SubIcon = sub.icon;
-                  return (
-                    <Link
-                      key={sub.path}
-                      to={sub.path}
-                      onClick={() => setIsMobileMenuOpen(false)}
-                      className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
-                    >
-                      <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                      <span className="truncate">{sub.label}</span>
-                    </Link>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={openOfflineVault}
-                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
-                >
-                  <Download className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                  <span className="truncate">离线阅读仓</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={openShortcutsHud}
-                  className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
-                >
-                  <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                  <span className="truncate">快捷键 ?</span>
-                </button>
+              <div className="space-y-2">
+                <div className="px-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  🔬 交互仿真与拆解
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {GEEK_LAB_SIMULATION_ITEMS.map((sub) => {
+                    const SubIcon = sub.icon;
+                    return (
+                      <Link
+                        key={sub.path}
+                        to={sub.path}
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
+                      >
+                        <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                        <span className="truncate">{sub.label}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+                <div className="px-1 pt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                  🌌 知识图谱与助记
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {GEEK_LAB_KNOWLEDGE_ITEMS.map((sub) => {
+                    const SubIcon = sub.icon;
+                    return (
+                      <Link
+                        key={sub.path}
+                        to={sub.path}
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
+                      >
+                        <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                        <span className="truncate">{sub.label}</span>
+                      </Link>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={openOfflineVault}
+                    className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
+                  >
+                    <Download className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                    <span className="truncate">离线阅读仓</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={openShortcutsHud}
+                    className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 transition-colors min-w-0"
+                  >
+                    <Keyboard className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                    <span className="truncate">快捷键 ?</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1021,6 +1134,24 @@ const PublicLayoutInner: React.FC = () => {
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 定制 RSS
+              </Link>
+              <Link
+                to="/radar"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                技术雷达
+              </Link>
+              <Link
+                to="/deconstruct"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                论文拆解
+              </Link>
+              <Link
+                to="/glossary"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                概念词典
               </Link>
               <button
                 type="button"

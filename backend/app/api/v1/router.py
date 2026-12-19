@@ -62,6 +62,13 @@ try:
 except ImportError:
     pass
 
+# Wave 6 可选路由零冲突挂载（radar 自带 /radar 前缀）
+try:
+    from . import radar as _radar_api
+    api_router.include_router(_radar_api.router)
+except ImportError:
+    pass
+
 
 @api_router.get("/health", tags=["Health"])
 async def api_v1_health(response: Response):

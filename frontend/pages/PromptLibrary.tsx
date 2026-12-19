@@ -173,6 +173,14 @@ const PromptLibrary: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    const prev = document.title;
+    document.title = 'Prompt 提示词工作台 · DevLog';
+    return () => {
+      document.title = prev;
+    };
+  }, []);
+
+  useEffect(() => {
     void loadStatsAndTop();
   }, [loadStatsAndTop]);
 
