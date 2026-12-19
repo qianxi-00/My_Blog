@@ -1,16 +1,20 @@
 /**
- * 个人中心 Tab 5: 我的 AI 对话（云端永久同步，DeepSeek 风格时间分组与批量清理）
+ * 个人中心 Tab 5: 我的 AI 对话（云端永久同步，DeepSeek 风格时间分组、0ms 检索、批量清理与归档导出）
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bot,
   CheckSquare,
   Cloud,
+  Download,
+  FileJson,
   Play,
   RefreshCw,
+  Search,
   Sparkles,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ListSkeleton } from '../Skeleton';
 import { useConfirm } from '../ConfirmDialog';
@@ -23,15 +27,146 @@ import {
 } from '../../api/chat';
 import { formatCompactTokens } from '../chat/ChatComposerExtras';
 import {
+  SearchableChatSessionItem,
+  filterHistorySessions,
+} from '../pet/PetHistoryPopover';
+import { downloadTextFile } from '../../utils/aihotTools';
+import {
   SESSION_BUCKET_LABELS,
   SESSION_FILTER_OPTIONS,
   SessionBatchDeleteBucket,
   SessionTimeFilter,
+  classifySessionTimeBucket,
   getLocalTzOffsetMinutes,
   groupSessionsByTime,
   parseSessionDate,
 } from '../../utils/sessionBuckets';
 import { errorText } from '../../utils/errors';
+
+export interface AiChatsArchivePayload {
+  schema: 'devlog.ai_chats.archive/v1';
+  exported_at: string;
+  total_sessions: number;
+  total_messages: number;
+  total_context_tokens: number;
+  sessions: Array<{
+    id: string;
+    title: string;
+    bucket: string;
+    message_count: number;
+    last_context_tokens: number;
+    enable_thinking: boolean;
+    enable_web_search: boolean;
+    preview?: string;
+    created_at: string;
+    updated_at: string;
+  }>;
+}
+
+function getSessionPreviewText(item: SearchableChatSessionItem): string {
+  return String(item.preview || item.first_message || '').trim();
+}
+
+function formatArchiveDateTag(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}`;
+}
+
+/**
+ * 构建 AI 研究会话归档 JSON 载荷（纯函数，便于测试与跨工具导入）
+ */
+export function buildAiChatsArchivePayload(
+  sessions: ReadonlyArray<SearchableChatSessionItem>,
+  exportedAt: Date = new Date(),
+): AiChatsArchivePayload {
+  let totalMessages = 0;
+  let totalContextTokens = 0;
+
+  const normalized = sessions.map((item) => {
+    const messageCount = Math.max(0, Number(item.message_count) || 0);
+    const contextTokens = Math.max(0, Number(item.last_context_tokens) || 0);
+    totalMessages += messageCount;
+    totalContextTokens += contextTokens;
+    const bucketKey = classifySessionTimeBucket(item.updated_at || item.created_at, exportedAt);
+    const preview = getSessionPreviewText(item);
+    return {
+      id: item.id,
+      title: (item.title || '未命名对话').trim() || '未命名对话',
+      bucket: SESSION_BUCKET_LABELS[bucketKey] || bucketKey,
+      message_count: messageCount,
+      last_context_tokens: contextTokens,
+      enable_thinking: Boolean(item.enable_thinking),
+      enable_web_search: Boolean(item.enable_web_search),
+      ...(preview ? { preview } : {}),
+      created_at: item.created_at,
+      updated_at: item.updated_at || item.created_at,
+    };
+  });
+
+  return {
+    schema: 'devlog.ai_chats.archive/v1',
+    exported_at: exportedAt.toISOString(),
+    total_sessions: normalized.length,
+    total_messages: totalMessages,
+    total_context_tokens: totalContextTokens,
+    sessions: normalized,
+  };
+}
+
+/**
+ * 构建 AI 研究会话归档 Markdown 文档（可直接存入 Obsidian / Notion / Git）
+ */
+export function buildAiChatsArchiveMarkdown(
+  sessions: ReadonlyArray<SearchableChatSessionItem>,
+  exportedAt: Date = new Date(),
+): string {
+  const payload = buildAiChatsArchivePayload(sessions, exportedAt);
+  const lines: string[] = [
+    '# 我的 AI 研究会话归档',
+    '',
+    `- 导出时间：${exportedAt.toLocaleString('zh-CN', { hour12: false })}`,
+    `- 会话总数：${payload.total_sessions} 条`,
+    `- 消息累计：${payload.total_messages} 条`,
+    `- 上下文累计：${formatCompactTokens(payload.total_context_tokens)} tokens`,
+    '',
+    '---',
+    '',
+  ];
+
+  if (payload.sessions.length === 0) {
+    lines.push('_当前筛选条件下暂无可归档的 AI 会话。_', '');
+    return lines.join('\n');
+  }
+
+  payload.sessions.forEach((session, idx) => {
+    const flags: string[] = [];
+    if (session.enable_thinking) flags.push('深度思考');
+    if (session.enable_web_search) flags.push('联网搜索');
+    const updatedDate = parseSessionDate(session.updated_at || session.created_at);
+    const updatedText = updatedDate
+      ? updatedDate.toLocaleString('zh-CN', { hour12: false })
+      : session.updated_at || '未知';
+    const safeTitle = session.title.replace(/\r?\n/g, ' ');
+
+    lines.push(`## ${idx + 1}. ${safeTitle}`);
+    lines.push('');
+    lines.push(`- **时间分组**：${session.bucket}`);
+    lines.push(`- **会话 ID**：\`${session.id}\``);
+    lines.push(`- **消息数量**：${session.message_count} 条`);
+    lines.push(
+      `- **上下文占用**：${formatCompactTokens(session.last_context_tokens)} / 500K`,
+    );
+    lines.push(`- **模式**：${flags.length > 0 ? flags.join(' · ') : '标准问答'}`);
+    lines.push(`- **最近更新**：${updatedText}`);
+    if (session.preview) {
+      lines.push('');
+      lines.push(`> 摘要：${session.preview.replace(/\r?\n/g, ' ')}`);
+    }
+    lines.push('');
+  });
+
+  return lines.join('\n');
+}
 
 const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthError }) => {
   const { showToast } = useToast();
@@ -40,6 +175,7 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [timeFilter, setTimeFilter] = useState<SessionTimeFilter>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [batchDeleting, setBatchDeleting] = useState(false);
@@ -63,10 +199,22 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
     void fetchSessions();
   }, [fetchSessions]);
 
-  const groups = useMemo(() => groupSessionsByTime(sessions, timeFilter), [sessions, timeFilter]);
-  const visibleIds = useMemo(() => groups.flatMap((g) => g.items.map((i) => i.id)), [groups]);
+  const keywordMatched = useMemo(
+    () => filterHistorySessions(sessions as SearchableChatSessionItem[], searchQuery),
+    [sessions, searchQuery],
+  );
+  const groups = useMemo(
+    () => groupSessionsByTime(keywordMatched, timeFilter),
+    [keywordMatched, timeFilter],
+  );
+  const visibleSessions = useMemo(
+    () => groups.flatMap((g) => g.items as SearchableChatSessionItem[]),
+    [groups],
+  );
+  const visibleIds = useMemo(() => visibleSessions.map((i) => i.id), [visibleSessions]);
   const allVisibleSelected =
     visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
+  const hasActiveFilter = timeFilter !== 'all' || searchQuery.trim().length > 0;
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) => {
@@ -87,6 +235,38 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
       }
       return next;
     });
+  };
+
+  const handleExportArchive = (format: 'md' | 'json') => {
+    const targets = hasActiveFilter
+      ? visibleSessions
+      : (sessions as SearchableChatSessionItem[]);
+    if (targets.length === 0) {
+      showToast('当前没有可导出的 AI 会话', 'error');
+      return;
+    }
+    const now = new Date();
+    const dateTag = formatArchiveDateTag(now);
+    const ok =
+      format === 'md'
+        ? downloadTextFile(
+            `devlog-ai-chats-archive-${dateTag}.md`,
+            buildAiChatsArchiveMarkdown(targets, now),
+            'text/markdown;charset=utf-8',
+          )
+        : downloadTextFile(
+            `devlog-ai-chats-archive-${dateTag}.json`,
+            JSON.stringify(buildAiChatsArchivePayload(targets, now), null, 2),
+            'application/json;charset=utf-8',
+          );
+    if (ok) {
+      showToast(
+        `已导出 ${targets.length} 条 AI 研究会话归档 (.${format})`,
+        'success',
+      );
+    } else {
+      showToast('导出失败，请检查浏览器下载权限', 'error');
+    }
   };
 
   const handleResume = (session: MyChatSessionItem) => {
@@ -196,7 +376,7 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               小魄罗 AI 同步对话
               <span className="ml-2 text-xs font-mono font-normal text-slate-400 tabular-nums">
-                ({sessions.length})
+                ({hasActiveFilter ? `${visibleIds.length} / ${sessions.length}` : sessions.length})
               </span>
             </h2>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25">
@@ -205,12 +385,34 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
             </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            默认按今天 / 近 7 天 / 近一个月 / 近一年归类展示，支持多选或按时间分组一键清理
+            支持 0ms 标题/摘要瞬时检索、按时间归类批量清理，以及一键导出 .md / .json 研究归档
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap shrink-0">
           {sessions.length > 0 && (
             <>
+              <button
+                type="button"
+                data-testid="ai-chats-export-md"
+                onClick={() => handleExportArchive('md')}
+                disabled={hasActiveFilter && visibleIds.length === 0}
+                title="一键导出我的 AI 研究会话归档 (.md)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-200/90 dark:border-sky-500/30 bg-sky-50/70 hover:bg-sky-100/80 dark:bg-sky-500/10 dark:hover:bg-sky-500/20 text-xs font-medium text-sky-700 dark:text-sky-300 disabled:opacity-40 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出归档 .md
+              </button>
+              <button
+                type="button"
+                data-testid="ai-chats-export-json"
+                onClick={() => handleExportArchive('json')}
+                disabled={hasActiveFilter && visibleIds.length === 0}
+                title="一键导出我的 AI 研究会话归档 (.json)"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-40 transition-colors"
+              >
+                <FileJson className="w-3.5 h-3.5" />
+                .json
+              </button>
               <button
                 type="button"
                 onClick={() => void handleBatchDeleteBucket('empty_or_untitled')}
@@ -250,54 +452,79 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
         </div>
       </div>
 
-      {/* 时间范围筛选条 + 批量操作条 */}
+      {/* 0ms 搜索框 + 时间范围筛选条 + 批量操作条 */}
       {sessions.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-1">
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {SESSION_FILTER_OPTIONS.map((opt) => {
-              const active = timeFilter === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setTimeFilter(opt.key)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                    active
-                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
-                      : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
+        <div className="space-y-3 pt-1">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              data-testid="ai-chats-search-input"
+              aria-label="瞬时搜索 AI 对话"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="瞬时搜索会话标题或摘要（支持空格多词）…"
+              className="w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 pl-8 pr-8 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="清空搜索词"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
-          {batchMode && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={toggleSelectAllVisible}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                {allVisibleSelected ? (
-                  <CheckSquare className="w-3.5 h-3.5 text-sky-500" />
-                ) : (
-                  <Square className="w-3.5 h-3.5" />
-                )}
-                {allVisibleSelected ? '取消全选' : `全选当前 (${visibleIds.length})`}
-              </button>
-              <button
-                type="button"
-                disabled={selectedIds.size === 0 || batchDeleting}
-                onClick={() => void handleBatchDeleteSelected()}
-                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium disabled:opacity-40 transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                删除已选 ({selectedIds.size})
-              </button>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {SESSION_FILTER_OPTIONS.map((opt) => {
+                const active = timeFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setTimeFilter(opt.key)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                      active
+                        ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                        : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
-          )}
+
+            {batchMode && (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisible}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  {allVisibleSelected ? (
+                    <CheckSquare className="w-3.5 h-3.5 text-sky-500" />
+                  ) : (
+                    <Square className="w-3.5 h-3.5" />
+                  )}
+                  {allVisibleSelected ? '取消全选' : `全选当前 (${visibleIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0 || batchDeleting}
+                  onClick={() => void handleBatchDeleteSelected()}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-medium disabled:opacity-40 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除已选 ({selectedIds.size})
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -327,13 +554,20 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
         </div>
       ) : groups.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 py-10 text-center space-y-2">
-          <p className="text-sm text-slate-500 dark:text-slate-400">当前时间范围内没有同步对话</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            {searchQuery.trim()
+              ? `未找到包含「${searchQuery.trim()}」的同步对话`
+              : '当前时间范围内没有同步对话'}
+          </p>
           <button
             type="button"
-            onClick={() => setTimeFilter('all')}
+            onClick={() => {
+              setTimeFilter('all');
+              setSearchQuery('');
+            }}
             className="text-xs font-medium text-sky-600 dark:text-sky-400 hover:underline"
           >
-            查看全部时间段
+            重置筛选查看全部
           </button>
         </div>
       ) : (
@@ -364,9 +598,11 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
                 const pct = Math.min(100, Math.round((tokens / 500_000) * 100));
                 const checked = selectedIds.has(item.id);
                 const updatedDate = parseSessionDate(item.updated_at || item.created_at);
+                const previewText = getSessionPreviewText(item as SearchableChatSessionItem);
                 return (
                   <div
                     key={item.id}
+                    data-testid={`ai-chat-item-${item.id}`}
                     className={`cv-auto-compact rounded-xl border p-4 transition-colors ${
                       checked
                         ? 'border-sky-400 dark:border-sky-500/60 bg-sky-50/40 dark:bg-sky-500/10'
@@ -405,6 +641,11 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
                               </span>
                             )}
                           </div>
+                          {previewText && (
+                            <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1">
+                              {previewText}
+                            </p>
+                          )}
                           <div className="flex items-center gap-3 flex-wrap text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             <span>{item.message_count} 条消息</span>
                             <span className="text-slate-300 dark:text-slate-700">·</span>
@@ -426,7 +667,7 @@ const AiChatsTab: React.FC<{ onAuthError: (e: any) => boolean }> = ({ onAuthErro
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0 flex-wrap">
                         <button
                           type="button"
                           onClick={() => handleResume(item)}
