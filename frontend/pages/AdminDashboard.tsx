@@ -28,7 +28,9 @@ import {
   Settings,
   TrendingUp,
   Upload,
+  Zap,
 } from 'lucide-react';
+import api from '../api/config';
 import {
   DailyStat,
   getDailyStats,
@@ -38,6 +40,7 @@ import {
   StatsOverview,
 } from '../api/stats';
 import {
+  extractApiError,
   getAdminPendingSummary,
   getPipelineOverview,
   getPublicOverviewCounts,
@@ -47,6 +50,7 @@ import {
 } from '../api/adminOps';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
+import { useToast } from '../components/Toast';
 import {
   AdminBadge,
   AdminPageHeader,
@@ -58,9 +62,62 @@ import QualityRadarPanel from './admin/QualityRadarPanel';
 
 type DashboardTab = 'overview' | 'user-articles';
 
+interface DashboardEcosystemDomain {
+  domain: string;
+  label: string;
+  main_count: number;
+  sag2_count: number;
+  diff: number;
+  synced: boolean;
+}
+
+interface DashboardEcosystemStatus {
+  static_cache: {
+    seo_articles: { count: number; updated_at?: string | null };
+    seo_hotspots: { count: number; updated_at?: string | null };
+    content_hotspots: { count: number; updated_at?: string | null };
+    home_bootstrap: { exists: boolean; updated_at?: string | null };
+    home_bootstrap_updated_at?: string | null;
+    total_files: number;
+  };
+  sag2_reconciliation: {
+    corpus_ready: boolean;
+    total_main: number;
+    total_sag2: number;
+    total_abs_diff: number;
+    all_synced: boolean;
+    domains: DashboardEcosystemDomain[];
+  };
+  research_os: {
+    total_modules: number;
+    healthy_modules: number;
+  };
+}
+
+interface DashboardStaticRefreshResult {
+  checked: number;
+  updated: number;
+  globals_refreshed: boolean;
+  elapsed_ms: number;
+  message?: string;
+}
+
+const formatCompactTime = (raw?: string | null): string => {
+  if (!raw) return '未生成';
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+};
+
 const AdminDashboard: React.FC = () => {
   const { admin } = useAuth();
   const { theme } = useTheme();
+  const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
   const [chartDays, setChartDays] = useState<7 | 30>(7);
@@ -73,6 +130,8 @@ const AdminDashboard: React.FC = () => {
   const [pendingSummary, setPendingSummary] = useState<PendingSummary | null>(null);
   const [pipelineOverview, setPipelineOverview] = useState<PipelineOverview | null>(null);
   const [publicCounts, setPublicCounts] = useState<PublicOverviewCounts | null>(null);
+  const [ecosystemStatus, setEcosystemStatus] = useState<DashboardEcosystemStatus | null>(null);
+  const [refreshingStaticCache, setRefreshingStaticCache] = useState(false);
 
   const fetchData = useCallback(
     async (silent = false) => {
@@ -82,7 +141,7 @@ const AdminDashboard: React.FC = () => {
         setLoading(true);
       }
 
-      const [overviewRes, dailyRes, popularRes, pendingRes, pipelineRes, publicRes] =
+      const [overviewRes, dailyRes, popularRes, pendingRes, pipelineRes, publicRes, ecoRes] =
         await Promise.allSettled([
           getStatsOverview(),
           getDailyStats(chartDays),
@@ -90,6 +149,7 @@ const AdminDashboard: React.FC = () => {
           getAdminPendingSummary(),
           getPipelineOverview(),
           getPublicOverviewCounts(),
+          api.get<DashboardEcosystemStatus>('/admin/ops/ecosystem-status').then((r) => r.data),
         ]);
 
       if (overviewRes.status === 'fulfilled') setOverview(overviewRes.value);
@@ -109,12 +169,36 @@ const AdminDashboard: React.FC = () => {
       }
       if (pipelineRes.status === 'fulfilled') setPipelineOverview(pipelineRes.value);
       if (publicRes.status === 'fulfilled') setPublicCounts(publicRes.value);
+      if (ecoRes.status === 'fulfilled') setEcosystemStatus(ecoRes.value);
 
       setLoading(false);
       setRefreshing(false);
     },
     [chartDays]
   );
+
+  const handleRefreshStaticCache = useCallback(async () => {
+    setRefreshingStaticCache(true);
+    try {
+      const res = await api
+        .post<DashboardStaticRefreshResult>(
+          '/admin/ops/refresh-static-cache',
+          {},
+          { timeout: 60000 }
+        )
+        .then((r) => r.data);
+      showToast(
+        res.message ||
+          `静态元数据与首页快照已刷新：校验 ${res.checked} 篇、更新 ${res.updated} 篇（耗时 ${res.elapsed_ms} ms）`,
+        'success'
+      );
+      await fetchData(true);
+    } catch (err) {
+      showToast(extractApiError(err, '刷新全站静态元数据与首页快照失败'), 'error');
+    } finally {
+      setRefreshingStaticCache(false);
+    }
+  }, [fetchData, showToast]);
 
   useEffect(() => {
     void fetchData(false);
@@ -514,6 +598,105 @@ const AdminDashboard: React.FC = () => {
 
           {/* Content Quality & Anti-Slop Audit Radar */}
           <QualityRadarPanel compact onDispatched={() => void fetchData(true)} />
+
+          {/* Wave 10: Static Prerender Cache & SAG2 Real-Time Reconciliation Console */}
+          {ecosystemStatus && (
+            <section className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <Zap className="w-4 h-4 text-amber-500 shrink-0" />
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    ⚡ 静态预渲染缓存与 SAG2 实时对账控制台
+                  </h3>
+                  <AdminBadge
+                    tone={ecosystemStatus.sag2_reconciliation.all_synced ? 'emerald' : 'amber'}
+                    dot
+                    size="xs"
+                  >
+                    {ecosystemStatus.sag2_reconciliation.all_synced
+                      ? '100% 同步'
+                      : `待对账（差值 ${ecosystemStatus.sag2_reconciliation.total_abs_diff}）`}
+                  </AdminBadge>
+                  <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    Research OS {ecosystemStatus.research_os.healthy_modules}/
+                    {ecosystemStatus.research_os.total_modules} 模块在线
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshStaticCache()}
+                    disabled={refreshingStaticCache}
+                    className="inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${refreshingStaticCache ? 'animate-spin' : ''}`}
+                    />
+                    {refreshingStaticCache
+                      ? '刷新中…'
+                      : '🔄 一键秒级刷新全站静态元数据 & 首页快照'}
+                  </button>
+                  <Link
+                    to="/admin/ops"
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-700 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors"
+                  >
+                    运维驾驶舱
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {ecosystemStatus.sag2_reconciliation.domains.map((item) => (
+                    <div
+                      key={item.domain}
+                      className={`rounded-lg border px-3 py-2.5 min-w-0 ${
+                        item.synced
+                          ? 'bg-emerald-50/40 dark:bg-emerald-500/5 border-emerald-200/70 dark:border-emerald-500/20'
+                          : 'bg-amber-50/40 dark:bg-amber-500/5 border-amber-200/80 dark:border-amber-500/25'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 truncate">
+                          {item.label}
+                        </span>
+                        <span
+                          className={`text-[10px] font-semibold shrink-0 ${
+                            item.synced
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {item.synced ? '100% 同步' : '待对账'}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                        {item.sag2_count.toLocaleString()} / {item.main_count.toLocaleString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="lg:col-span-5 grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                  <div className="rounded-lg bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
+                    <div className="text-slate-400 dark:text-slate-500 font-mono">SEO / 静态内容</div>
+                    <div className="mt-1 font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      文章 {ecosystemStatus.static_cache.seo_articles.count} · 热点{' '}
+                      {ecosystemStatus.static_cache.content_hotspots.count}
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-slate-50/70 dark:bg-slate-800/40 border border-slate-200/70 dark:border-slate-800 px-3 py-2">
+                    <div className="text-slate-400 dark:text-slate-500 font-mono">home-bootstrap</div>
+                    <div className="mt-1 font-semibold text-slate-800 dark:text-slate-100 truncate">
+                      {formatCompactTime(ecosystemStatus.static_cache.home_bootstrap_updated_at)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
           {/* Charts Row: Traffic Trend + 7-Day Pipeline Production */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

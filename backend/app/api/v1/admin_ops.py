@@ -12,6 +12,8 @@
 - POST /api/v1/admin/ops/hotspots/batch-rework          —— 批量入炉精修 / 彻底回炉
 - GET  /api/v1/admin/ops/system-health                  —— 数据库/预渲染覆盖率/缓存/SMTP 脱敏健康摘要
 - POST /api/v1/admin/ops/cache/refresh                  —— 清理核心缓存并尽力重建全局快照
+- POST /api/v1/admin/ops/refresh-static-cache           —— 一键刷新 Scheme A 静态元数据/全局快照并清理进程字节缓存
+- GET  /api/v1/admin/ops/ecosystem-status               —— 静态缓存统计、主库/SAG2 四域实时对账与 Research OS 健康矩阵
 
 所有接口强制管理员鉴权 + `Cache-Control: private, no-store`。
 """
@@ -47,8 +49,10 @@ from ...models.user import User
 from ...services import prerender_service
 from ...services.quality_audit_service import (
     DEFAULT_V3_POLISH_INSTRUCTION as _DEFAULT_V3_POLISH_INSTRUCTION,
+    collect_ecosystem_status,
     collect_sag2_status,
     collect_system_health,
+    refresh_static_cache_and_snapshots,
     resolve_sqlite_file_path as _resolve_sqlite_file_path,
     run_content_quality_radar,
     run_hotspot_quality_audit,
@@ -1193,6 +1197,40 @@ async def refresh_site_cache(
         "refreshed_at": _now_cst().isoformat(),
         "snapshots_refreshed": snapshots_refreshed,
     }
+
+
+class RefreshStaticCacheRequest(BaseModel):
+    refresh_seo_html: bool = False
+    force_write: bool = False
+
+
+@router.post("/refresh-static-cache")
+async def refresh_static_cache(
+    payload: Optional[RefreshStaticCacheRequest] = None,
+    response: Response = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """一键刷新全站 Scheme A 静态热点元数据 + 全局快照并清理进程内字节缓存（管理员鉴权）。"""
+    if response is not None:
+        set_private_no_store(response)
+    req = payload or RefreshStaticCacheRequest()
+    return await refresh_static_cache_and_snapshots(
+        db,
+        refresh_seo_html=req.refresh_seo_html,
+        force_write=req.force_write,
+    )
+
+
+@router.get("/ecosystem-status")
+async def get_ecosystem_status(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin),
+):
+    """汇总静态缓存文件统计、主库 vs 只读 SAG2 四域对账差值与 Research OS 核心模块健康快照。"""
+    set_private_no_store(response)
+    return await collect_ecosystem_status(db)
 
 
 async def _ping_sandbox_health() -> tuple[bool, str]:

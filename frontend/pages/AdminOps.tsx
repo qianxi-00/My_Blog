@@ -22,6 +22,7 @@ import {
   Sparkles,
   Zap,
 } from 'lucide-react';
+import api from '../api/config';
 import {
   EmailStatusResponse,
   extractApiError,
@@ -85,6 +86,86 @@ type ExtendedSag2Status = Sag2StatusResponse & {
   jev_model?: string;
 };
 
+interface StaticSubdirStat {
+  count: number;
+  gz_count: number;
+  total_bytes: number;
+  updated_at?: string | null;
+}
+
+interface StaticFileStat {
+  exists: boolean;
+  gz_exists: boolean;
+  size_bytes: number;
+  updated_at?: string | null;
+}
+
+interface Sag2DomainReconciliation {
+  domain: 'article' | 'hotspot' | 'prompt' | 'forum' | string;
+  label: string;
+  main_count: number;
+  sag2_count: number;
+  diff: number;
+  abs_diff: number;
+  synced: boolean;
+  sync_rate_pct: number;
+  status: 'synced' | 'drift' | 'not_built' | string;
+}
+
+interface EcosystemStatusResponse {
+  static_cache: {
+    base_dir_exists: boolean;
+    seo_articles: StaticSubdirStat;
+    seo_hotspots: StaticSubdirStat;
+    content_hotspots: StaticSubdirStat;
+    content_articles: StaticSubdirStat;
+    home_bootstrap: StaticFileStat;
+    hotspots_meta: StaticFileStat;
+    home_bootstrap_updated_at?: string | null;
+    hotspots_meta_updated_at?: string | null;
+    total_files: number;
+  };
+  sag2_reconciliation: {
+    corpus_ready: boolean;
+    readonly_mode: boolean;
+    journal_mode?: string | null;
+    updated_at?: string | null;
+    total_passages: number;
+    vocab_size: number;
+    total_main: number;
+    total_sag2: number;
+    total_abs_diff: number;
+    all_synced: boolean;
+    overall_status: 'synced' | 'drift' | 'not_built' | string;
+    domains: Sag2DomainReconciliation[];
+  };
+  research_os: {
+    total_modules: number;
+    healthy_modules: number;
+    local_cache_entries: number;
+    local_cache_bytes: number;
+    modules: Array<{ key: string; label: string; route: string; healthy: boolean }>;
+    open_protocols: Array<{ key: string; label: string; path: string; healthy: boolean }>;
+  };
+  generated_at?: string;
+  scan_ms?: number;
+}
+
+interface RefreshStaticCacheResponse {
+  checked: number;
+  updated: number;
+  created_from_bodies?: number;
+  unchanged?: number;
+  skipped_missing?: number;
+  seo_refreshed?: number;
+  errors?: number;
+  globals_refreshed: boolean;
+  local_cache_cleared?: boolean;
+  elapsed_ms: number;
+  refreshed_at?: string;
+  message?: string;
+}
+
 const AdminOps: React.FC = () => {
   const { admin } = useAuth();
   const { showToast } = useToast();
@@ -94,8 +175,14 @@ const AdminOps: React.FC = () => {
   const [emailForbidden, setEmailForbidden] = useState(false);
   const [sag2Status, setSag2Status] = useState<ExtendedSag2Status | null>(null);
   const [sag2Error, setSag2Error] = useState<string | null>(null);
+  const [ecosystemStatus, setEcosystemStatus] = useState<EcosystemStatusResponse | null>(null);
+  const [ecosystemError, setEcosystemError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+
+  // Static cache & bootstrap one-click refresh state
+  const [refreshingStaticCache, setRefreshingStaticCache] = useState(false);
+  const [lastStaticRefresh, setLastStaticRefresh] = useState<RefreshStaticCacheResponse | null>(null);
 
   // SAG2 rebuild state
   const [rebuildingSag2, setRebuildingSag2] = useState(false);
@@ -124,10 +211,11 @@ const AdminOps: React.FC = () => {
       if (silent) setRefreshing(true);
       else setLoading(true);
 
-      const [healthRes, emailRes, sag2Res] = await Promise.allSettled([
+      const [healthRes, emailRes, sag2Res, ecoRes] = await Promise.allSettled([
         getSystemHealth(),
         getEmailStatus(),
         getSag2Status(),
+        api.get<EcosystemStatusResponse>('/admin/ops/ecosystem-status').then((r) => r.data),
       ]);
 
       let fallbackSmtp: EmailStatusResponse | null = null;
@@ -159,6 +247,13 @@ const AdminOps: React.FC = () => {
         setSag2Error(extractApiError(sag2Res.reason, '读取 SAG2 知识库状态失败'));
       }
 
+      if (ecoRes.status === 'fulfilled') {
+        setEcosystemStatus(ecoRes.value);
+        setEcosystemError(null);
+      } else {
+        setEcosystemError(extractApiError(ecoRes.reason, '读取静态缓存与生态对账状态失败'));
+      }
+
       setLoading(false);
       setRefreshing(false);
     },
@@ -168,6 +263,30 @@ const AdminOps: React.FC = () => {
   useEffect(() => {
     void fetchDiagnostics(false);
   }, [fetchDiagnostics]);
+
+  const handleRefreshStaticCache = async () => {
+    setRefreshingStaticCache(true);
+    try {
+      const res = await api
+        .post<RefreshStaticCacheResponse>(
+          '/admin/ops/refresh-static-cache',
+          {},
+          { timeout: 60000 },
+        )
+        .then((r) => r.data);
+      setLastStaticRefresh(res);
+      showToast(
+        res.message ||
+          `静态元数据与首页快照已刷新：校验 ${res.checked} 篇、更新 ${res.updated} 篇（耗时 ${res.elapsed_ms} ms）`,
+        'success',
+      );
+      await fetchDiagnostics(true);
+    } catch (err) {
+      showToast(extractApiError(err, '刷新静态元数据与首页快照失败'), 'error');
+    } finally {
+      setRefreshingStaticCache(false);
+    }
+  };
 
   const handleRebuildSag2 = async () => {
     setRebuildingSag2(true);
@@ -354,6 +473,264 @@ const AdminOps: React.FC = () => {
               </div>
             </AdminCard>
           </div>
+
+          {/* Wave 10: Static Prerender Cache & SAG2 4-Domain Real-Time Reconciliation Console */}
+          <AdminCard padding="md" className="space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="w-7 h-7 rounded-lg bg-amber-50 dark:bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                    <Zap className="w-4 h-4" />
+                  </span>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    ⚡ 静态预渲染缓存与 SAG2 实时对账控制台
+                  </h3>
+                  {ecosystemStatus && (
+                    <AdminBadge
+                      tone={ecosystemStatus.sag2_reconciliation.all_synced ? 'emerald' : 'amber'}
+                      dot
+                      size="xs"
+                    >
+                      {ecosystemStatus.sag2_reconciliation.all_synced
+                        ? '100% 同步'
+                        : ecosystemStatus.sag2_reconciliation.corpus_ready
+                          ? `待对账（差值 ${ecosystemStatus.sag2_reconciliation.total_abs_diff}）`
+                          : '待对账（语料未构建）'}
+                    </AdminBadge>
+                  )}
+                  {ecosystemStatus?.sag2_reconciliation.journal_mode && (
+                    <AdminBadge
+                      tone={
+                        ecosystemStatus.sag2_reconciliation.journal_mode === 'delete'
+                          ? 'emerald'
+                          : 'amber'
+                      }
+                      size="xs"
+                    >
+                      SAG2: {ecosystemStatus.sag2_reconciliation.journal_mode.toUpperCase()} · ?mode=ro
+                    </AdminBadge>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  零 SSH 一键刷新 Scheme A 静态元数据与首页快照、清空进程字节缓存，并实时对账主库与只读 SAG2 四域文档数及 Research OS 模块健康度
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshStaticCache()}
+                  disabled={refreshingStaticCache}
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${refreshingStaticCache ? 'animate-spin' : ''}`}
+                  />
+                  {refreshingStaticCache
+                    ? '刷新静态元数据与快照中…'
+                    : '🔄 一键秒级刷新全站静态元数据 & 首页快照'}
+                </button>
+              </div>
+            </div>
+
+            {lastStaticRefresh && (
+              <div className="rounded-lg bg-emerald-50/80 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 px-3.5 py-2.5 text-xs text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  校验 {lastStaticRefresh.checked} 篇 · 更新 {lastStaticRefresh.updated} 篇 · 全局快照
+                  {lastStaticRefresh.globals_refreshed ? '已重建' : '降级'}
+                </span>
+                <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
+                  耗时 {lastStaticRefresh.elapsed_ms} ms
+                </span>
+              </div>
+            )}
+
+            {ecosystemError && !ecosystemStatus ? (
+              <div className="rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/25 px-4 py-3 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{ecosystemError}</span>
+              </div>
+            ) : ecosystemStatus ? (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* Left: blog.db vs ?mode=ro sag2_corpus.db 4-Domain Matrix */}
+                <div className="lg:col-span-6 space-y-3 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      主库 vs 只读 SAG2 四域实时对账
+                    </span>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      主库 {ecosystemStatus.sag2_reconciliation.total_main.toLocaleString()} · SAG2{' '}
+                      {ecosystemStatus.sag2_reconciliation.total_sag2.toLocaleString()}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {ecosystemStatus.sag2_reconciliation.domains.map((item) => (
+                      <div
+                        key={item.domain}
+                        className={`rounded-xl border p-3 transition-colors ${
+                          item.synced
+                            ? 'bg-emerald-50/40 dark:bg-emerald-500/5 border-emerald-200/75 dark:border-emerald-500/20'
+                            : 'bg-amber-50/50 dark:bg-amber-500/5 border-amber-200/80 dark:border-amber-500/25'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                              {item.label}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                              {item.domain}
+                            </div>
+                          </div>
+                          <AdminBadge
+                            tone={item.synced ? 'emerald' : 'amber'}
+                            dot
+                            size="xs"
+                          >
+                            {item.synced ? '100% 同步' : '待对账'}
+                          </AdminBadge>
+                        </div>
+
+                        <div className="mt-2.5 flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            主库{' '}
+                            <strong className="text-slate-900 dark:text-slate-100">
+                              {item.main_count.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span className="text-slate-500 dark:text-slate-400">
+                            SAG2{' '}
+                            <strong className="text-slate-900 dark:text-slate-100">
+                              {item.sag2_count.toLocaleString()}
+                            </strong>
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] font-medium ${
+                              item.diff === 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            Δ {item.diff > 0 ? `+${item.diff}` : item.diff}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Right: Scheme A Static Cache Counts & Research OS Module Health */}
+                <div className="lg:col-span-6 space-y-3 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      Scheme A 静态快照产物 & Research OS 健康矩阵
+                    </span>
+                    <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                      共 {ecosystemStatus.static_cache.total_files.toLocaleString()} 份产物 · 扫描{' '}
+                      {ecosystemStatus.scan_ms ?? 0} ms
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 p-3">
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        seo/articles
+                      </div>
+                      <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-50 tabular-nums">
+                        {ecosystemStatus.static_cache.seo_articles.count.toLocaleString()}
+                        <span className="ml-1 text-[11px] font-normal text-slate-400">HTML</span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 truncate tabular-nums">
+                        更新：{formatIsoTime(ecosystemStatus.static_cache.seo_articles.updated_at)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 p-3">
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        seo/hotspots
+                      </div>
+                      <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-50 tabular-nums">
+                        {ecosystemStatus.static_cache.seo_hotspots.count.toLocaleString()}
+                        <span className="ml-1 text-[11px] font-normal text-slate-400">HTML</span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 truncate tabular-nums">
+                        更新：{formatIsoTime(ecosystemStatus.static_cache.seo_hotspots.updated_at)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 p-3">
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        content/hotspots
+                      </div>
+                      <div className="mt-1 text-lg font-semibold text-slate-900 dark:text-slate-50 tabular-nums">
+                        {ecosystemStatus.static_cache.content_hotspots.count.toLocaleString()}
+                        <span className="ml-1 text-[11px] font-normal text-slate-400">JSON</span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 truncate tabular-nums">
+                        更新：{formatIsoTime(ecosystemStatus.static_cache.content_hotspots.updated_at)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 p-3">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                          home-bootstrap.json
+                        </span>
+                        <AdminBadge
+                          tone={ecosystemStatus.static_cache.home_bootstrap.exists ? 'emerald' : 'amber'}
+                          size="xs"
+                        >
+                          {ecosystemStatus.static_cache.home_bootstrap.exists ? '已就绪' : '待生成'}
+                        </AdminBadge>
+                      </div>
+                      <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-50 tabular-nums">
+                        {formatBytes(ecosystemStatus.static_cache.home_bootstrap.size_bytes)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400 dark:text-slate-500 truncate tabular-nums">
+                        更新：{formatIsoTime(ecosystemStatus.static_cache.home_bootstrap_updated_at)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Research OS Core Modules Health Strip */}
+                  <div className="rounded-xl bg-slate-50/60 dark:bg-slate-950/40 border border-slate-200/75 dark:border-slate-800 px-3 py-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300">
+                        Research OS 核心模块健康快照
+                      </span>
+                      <span className="tabular-nums text-slate-500 dark:text-slate-400">
+                        {ecosystemStatus.research_os.healthy_modules} /{' '}
+                        {ecosystemStatus.research_os.total_modules} 就绪 · 字节缓存{' '}
+                        {ecosystemStatus.research_os.local_cache_entries} 条（
+                        {formatBytes(ecosystemStatus.research_os.local_cache_bytes)}）
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ecosystemStatus.research_os.modules.map((mod) => (
+                        <span
+                          key={mod.key}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border ${
+                            mod.healthy
+                              ? 'bg-white dark:bg-slate-900 border-emerald-200/80 dark:border-emerald-500/25 text-slate-700 dark:text-slate-200'
+                              : 'bg-amber-50/60 dark:bg-amber-500/10 border-amber-200/80 dark:border-amber-500/25 text-amber-700 dark:text-amber-300'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              mod.healthy ? 'bg-emerald-500' : 'bg-amber-500'
+                            }`}
+                          />
+                          {mod.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </AdminCard>
 
           {/* Dedicated SAG2 Zero-Vector Corpus & Read-Only Sandbox Health Panel */}
           <AdminCard padding="md" className="space-y-5">

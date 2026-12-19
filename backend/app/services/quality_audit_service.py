@@ -9,22 +9,28 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
 import os
 import re
 import time as time_mod
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Literal, Optional, Sequence
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ..core.cache import local_cache
 from ..core.config import settings
-from ..core.redis import get_redis
+from ..core.redis import CacheKeys, cache_delete, cache_delete_pattern, get_redis
 from ..models.article import Article, ArticleBody, ArticleTag
+from ..models.forum import ForumThread
 from ..models.hot_topic import HotTopic, HotTopicBody, HotTopicTag
 from ..models.hotspot_bulk import HotspotReworkJob
+from ..models.prompt import Prompt
+from . import prerender_service
 from .email_service import email_service
 
 logger = logging.getLogger(__name__)
@@ -936,4 +942,478 @@ async def run_content_quality_radar(
         "storage": storage,
         "anomalies_total": report["anomalies_total"],
         "anomalies": report["anomalies"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Wave 10: Admin Cockpit 3.0 — One-Click Static Cache Refresh & Ecosystem Matrix
+# ---------------------------------------------------------------------------
+
+_CST_TZ = timezone(timedelta(hours=8))
+_RECONCILE_DOMAINS: tuple[tuple[str, str], ...] = (
+    ("article", "原创文章"),
+    ("hotspot", "前沿热点"),
+    ("prompt", "提示词库"),
+    ("forum", "社区论坛"),
+)
+_SAG2_DOMAIN_ALIASES: Dict[str, str] = {
+    "article": "article",
+    "articles": "article",
+    "hotspot": "hotspot",
+    "hotspots": "hotspot",
+    "prompt": "prompt",
+    "prompts": "prompt",
+    "forum": "forum",
+    "forum_threads": "forum",
+}
+_OPEN_PROTOCOL_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("rss_feed", "RSS 2.0 订阅源", "/feed.xml"),
+    ("atom_feed", "Atom 1.0 订阅源", "/atom.xml"),
+    ("json_feed", "JSON Feed 1.1", "/feed.json"),
+    ("sitemap", "Sitemap 站点地图", "/sitemap.xml"),
+    ("llms_txt", "llms.txt 语料声明", "/llms.txt"),
+    ("custom_opml", "定制 OPML 导出", "/api/v1/feeds/custom.opml"),
+)
+_RESEARCH_OS_MODULE_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("search_bm25", "统一 BM25 搜索", "app.api.v1.search", "/api/v1/search"),
+    ("compare", "架构对决 Compare", "app.api.v1.compare", "/compare"),
+    ("deck_srs", "SM-2 知识闪卡 Deck", "app.api.v1.deck", "/deck"),
+    ("radar", "四象限技术雷达", "app.api.v1.radar", "/radar"),
+    ("benchmarks", "模型基准矩阵", "app.api.v1.benchmarks", "/benchmarks"),
+    ("roadmaps", "通关路线图", "app.api.v1.roadmaps", "/roadmaps"),
+    ("papers", "开源论文库", "app.api.v1.papers", "/papers"),
+    ("collections", "数字专著书架", "app.api.v1.collections", "/collections"),
+    ("briefings", "自动精读周刊", "app.api.v1.briefings", "/briefings"),
+)
+
+
+def _mtime_iso_utc(mtime: float) -> str:
+    return datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+
+
+def _scan_static_subdir(directory: Path, suffix: str) -> Dict[str, Any]:
+    """扫描静态缓存子目录中的主产物数量、.gz 数量、体积与最新更新时间（只读）。"""
+    count = 0
+    gz_count = 0
+    total_bytes = 0
+    latest_mtime: Optional[float] = None
+    gz_suffix = f"{suffix}.gz"
+
+    if directory.is_dir():
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not entry.is_file():
+                        continue
+                    name = entry.name
+                    if name.endswith(gz_suffix):
+                        gz_count += 1
+                        continue
+                    if not name.endswith(suffix):
+                        continue
+                    count += 1
+                    try:
+                        st = entry.stat()
+                        total_bytes += int(st.st_size)
+                        if latest_mtime is None or st.st_mtime > latest_mtime:
+                            latest_mtime = st.st_mtime
+                    except OSError:
+                        pass
+        except OSError as exc:
+            logger.warning("扫描静态目录失败 %s: %s", directory, exc)
+
+    return {
+        "count": count,
+        "gz_count": gz_count,
+        "total_bytes": total_bytes,
+        "updated_at": _mtime_iso_utc(latest_mtime) if latest_mtime is not None else None,
+    }
+
+
+def _stat_static_file(file_path: Path) -> Dict[str, Any]:
+    """检查单个静态快照文件及其 .gz 伴生文件（只读）。"""
+    gz_path = file_path.with_name(file_path.name + ".gz")
+    if not file_path.is_file():
+        return {
+            "exists": False,
+            "gz_exists": gz_path.is_file(),
+            "size_bytes": 0,
+            "updated_at": None,
+        }
+    try:
+        st = file_path.stat()
+        return {
+            "exists": True,
+            "gz_exists": gz_path.is_file(),
+            "size_bytes": int(st.st_size),
+            "updated_at": _mtime_iso_utc(st.st_mtime),
+        }
+    except OSError:
+        return {
+            "exists": False,
+            "gz_exists": gz_path.is_file(),
+            "size_bytes": 0,
+            "updated_at": None,
+        }
+
+
+def _collect_static_cache_fs_stats(base_dir: Path) -> Dict[str, Any]:
+    """采集 Scheme A 静态预渲染缓存目录统计（纯文件只读）。"""
+    seo_articles = _scan_static_subdir(base_dir / "seo" / "articles", ".html")
+    seo_hotspots = _scan_static_subdir(base_dir / "seo" / "hotspots", ".html")
+    content_hotspots = _scan_static_subdir(base_dir / "content" / "hotspots", ".json")
+    content_articles = _scan_static_subdir(base_dir / "content" / "articles", ".json")
+    home_bootstrap = _stat_static_file(base_dir / "data" / "home-bootstrap.json")
+    hotspots_meta = _stat_static_file(base_dir / "data" / "hotspots-meta.json")
+
+    total_files = (
+        seo_articles["count"]
+        + seo_hotspots["count"]
+        + content_hotspots["count"]
+        + content_articles["count"]
+        + (1 if home_bootstrap["exists"] else 0)
+        + (1 if hotspots_meta["exists"] else 0)
+    )
+    return {
+        "base_dir_exists": base_dir.is_dir(),
+        "seo_articles": seo_articles,
+        "seo_hotspots": seo_hotspots,
+        "content_hotspots": content_hotspots,
+        "content_articles": content_articles,
+        "home_bootstrap": home_bootstrap,
+        "hotspots_meta": hotspots_meta,
+        "home_bootstrap_updated_at": home_bootstrap["updated_at"],
+        "hotspots_meta_updated_at": hotspots_meta["updated_at"],
+        "total_files": total_files,
+    }
+
+
+def _read_sag2_live_domain_counts(
+    sag2_data_dir: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """以物理只读方式（?mode=ro + PRAGMA query_only=ON）直接读取 sag2_corpus.db 四域文档计数。"""
+    from .sag2 import sag2_retriever
+
+    db_path = sag2_retriever.get_sag2_db_path(sag2_data_dir)
+    result: Dict[str, Any] = {
+        "corpus_ready": False,
+        "readonly_mode": True,
+        "journal_mode": None,
+        "updated_at": None,
+        "total_passages": 0,
+        "vocab_size": 0,
+        "doc_counts": {k: 0 for k, _ in _RECONCILE_DOMAINS},
+    }
+    if not db_path.is_file():
+        return result
+
+    try:
+        conn = sag2_retriever._open_readonly_db(db_path)
+        try:
+            jm_row = conn.execute("PRAGMA journal_mode").fetchone()
+            if jm_row and jm_row[0]:
+                result["journal_mode"] = str(jm_row[0]).lower()
+
+            meta_map: Dict[str, str] = {}
+            try:
+                for row in conn.execute("SELECT key, value FROM sag2_meta").fetchall():
+                    meta_map[str(row["key"])] = str(row["value"])
+            except Exception:
+                pass
+
+            result["updated_at"] = meta_map.get("updated_at") or meta_map.get("built_at")
+            result["total_passages"] = int(meta_map.get("total_passages") or 0)
+            result["vocab_size"] = int(meta_map.get("vocab_size") or 0)
+
+            counts: Dict[str, int] = {k: 0 for k, _ in _RECONCILE_DOMAINS}
+            read_from_docs_table = False
+            try:
+                rows = conn.execute(
+                    "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
+                ).fetchall()
+                for row in rows:
+                    norm = _SAG2_DOMAIN_ALIASES.get(str(row["doc_type"]).strip().lower())
+                    if norm:
+                        counts[norm] += int(row["cnt"] or 0)
+                read_from_docs_table = True
+            except Exception:
+                pass
+
+            if not read_from_docs_table and meta_map.get("doc_counts_json"):
+                parsed = sag2_retriever._safe_json_loads(meta_map.get("doc_counts_json"), {})
+                if isinstance(parsed, dict):
+                    for raw_k, raw_v in parsed.items():
+                        norm = _SAG2_DOMAIN_ALIASES.get(str(raw_k).strip().lower())
+                        if norm:
+                            counts[norm] += int(raw_v or 0)
+
+            result["doc_counts"] = counts
+            result["corpus_ready"] = True
+        finally:
+            conn.close()
+    except Exception as exc:
+        logger.warning("只读读取 sag2_corpus.db 实时对账降级: %s", exc)
+        result["error"] = str(exc)[:160]
+
+    return result
+
+
+async def _query_main_db_domain_counts(db: AsyncSession) -> Dict[str, int]:
+    """按与 sag2_indexer.py 一致的公开可见口径查询主库四域文档数。"""
+    counts: Dict[str, int] = {k: 0 for k, _ in _RECONCILE_DOMAINS}
+
+    queries = (
+        ("article", select(func.count(Article.id)).where(Article.status == "published")),
+        ("hotspot", select(func.count(HotTopic.id)).where(HotTopic.status == "published")),
+        ("prompt", select(func.count(Prompt.id)).where(Prompt.status == "approved")),
+        (
+            "forum",
+            select(func.count(ForumThread.id)).where(
+                ForumThread.status == "approved",
+                or_(ForumThread.is_hidden.is_(False), ForumThread.is_hidden.is_(None)),
+            ),
+        ),
+    )
+    for domain, stmt in queries:
+        try:
+            counts[domain] = int((await db.execute(stmt)).scalar() or 0)
+        except (OperationalError, ProgrammingError) as exc:
+            logger.warning("查询主库域 %s 计数降级: %s", domain, exc)
+            counts[domain] = 0
+
+    return counts
+
+
+async def refresh_static_cache_and_snapshots(
+    db: AsyncSession,
+    *,
+    refresh_seo_html: bool = False,
+    force_write: bool = False,
+    materialize_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """一键刷新全站 Scheme A 静态热点元数据 + 全局快照 + 清理进程内字节缓存。"""
+    t0 = time_mod.perf_counter()
+    base_dir = materialize_dir or prerender_service.get_materialize_dir()
+
+    meta_summary = await prerender_service.refresh_static_hotspot_metadata(
+        db,
+        materialize_dir=base_dir,
+        refresh_seo_html=refresh_seo_html,
+        refresh_globals=False,
+        force_write=force_write,
+    )
+
+    globals_refreshed = False
+    try:
+        await prerender_service.materialize_global_snapshots(db, materialize_dir=base_dir)
+        globals_refreshed = True
+    except Exception as exc:
+        logger.warning("refresh_static_cache_and_snapshots materialize_global_snapshots 降级: %s", exc)
+
+    # 清理核心分布式缓存键（若启用 Redis）与本进程 LocalVersionedBytesCache
+    exact_keys = (
+        CacheKeys.SETTINGS_PUBLIC,
+        CacheKeys.SETTINGS_ALL,
+        CacheKeys.STATS_HOME_BOOTSTRAP,
+        CacheKeys.STATS_PUBLIC_OVERVIEW,
+        CacheKeys.STATS_OVERVIEW,
+        CacheKeys.ARTICLES_TAGS,
+        CacheKeys.ARTICLES_CATEGORIES,
+        CacheKeys.ARTICLES_ARCHIVES,
+    )
+    for key in exact_keys:
+        try:
+            await cache_delete(key)
+        except Exception:
+            pass
+    for pattern in ("articles:*", "hotspots:*", "prompts:*", "stats:*", "feeds:*"):
+        try:
+            await cache_delete_pattern(pattern)
+        except Exception:
+            pass
+
+    local_cache.clear()
+    local_cache.bump_version()
+
+    checked = int(meta_summary.get("total_checked", 0) or 0)
+    updated_existing = int(meta_summary.get("updated", 0) or 0)
+    created_from_bodies = int(meta_summary.get("created_from_bodies", 0) or 0)
+    updated = updated_existing + created_from_bodies
+    unchanged = int(meta_summary.get("unchanged", 0) or 0)
+    skipped_missing = int(meta_summary.get("skipped_missing", 0) or 0)
+    seo_refreshed = int(meta_summary.get("seo_refreshed", 0) or 0)
+    errors = int(meta_summary.get("errors", 0) or 0)
+    elapsed_ms = round((time_mod.perf_counter() - t0) * 1000.0, 1)
+
+    return {
+        "checked": checked,
+        "updated": updated,
+        "created_from_bodies": created_from_bodies,
+        "unchanged": unchanged,
+        "skipped_missing": skipped_missing,
+        "seo_refreshed": seo_refreshed,
+        "errors": errors,
+        "globals_refreshed": globals_refreshed,
+        "local_cache_cleared": True,
+        "elapsed_ms": elapsed_ms,
+        "refreshed_at": datetime.now(_CST_TZ).isoformat(),
+        "message": (
+            f"静态元数据与首页快照已刷新：校验 {checked} 篇、更新 {updated} 篇"
+            + ("，全局快照已重建" if globals_refreshed else "（全局快照重建降级）")
+            + f"（耗时 {elapsed_ms} ms）"
+        ),
+    }
+
+
+def _build_research_os_snapshot(
+    *,
+    static_cache: Dict[str, Any],
+    sag2_ready: bool,
+) -> Dict[str, Any]:
+    """探测开放协议与 Research OS 核心模块加载状态与进程内字节缓存水位。"""
+    feeds_available = importlib.util.find_spec("app.api.v1.feeds") is not None
+    open_protocols = [
+        {
+            "key": key,
+            "label": label,
+            "path": path,
+            "healthy": feeds_available,
+        }
+        for key, label, path in _OPEN_PROTOCOL_SPECS
+    ]
+
+    modules: List[Dict[str, Any]] = []
+    for key, label, module_name, route in _RESEARCH_OS_MODULE_SPECS:
+        healthy = importlib.util.find_spec(module_name) is not None
+        modules.append(
+            {
+                "key": key,
+                "label": label,
+                "route": route,
+                "healthy": healthy,
+            }
+        )
+
+    modules.append(
+        {
+            "key": "sag2_readonly",
+            "label": "SAG2 零向量只读检索引擎",
+            "route": "/admin/ai-agent",
+            "healthy": sag2_ready,
+        }
+    )
+    modules.append(
+        {
+            "key": "scheme_a_prerender",
+            "label": "Scheme A 静态预渲染缓存",
+            "route": "/admin/ops",
+            "healthy": bool(
+                static_cache["home_bootstrap"]["exists"]
+                or static_cache["content_hotspots"]["count"] > 0
+                or static_cache["seo_hotspots"]["count"] > 0
+                or static_cache["seo_articles"]["count"] > 0
+            ),
+        }
+    )
+
+    with local_cache._lock:
+        cache_entries = len(local_cache._store)
+        cache_bytes = int(local_cache._current_bytes)
+
+    return {
+        "total_modules": len(modules),
+        "healthy_modules": sum(1 for m in modules if m["healthy"]),
+        "local_cache_entries": cache_entries,
+        "local_cache_bytes": cache_bytes,
+        "modules": modules,
+        "open_protocols": open_protocols,
+    }
+
+
+async def collect_ecosystem_status(
+    db: AsyncSession,
+    *,
+    materialize_dir: Optional[Path] = None,
+    sag2_data_dir: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """汇总静态预渲染缓存统计、主库 vs 只读 SAG2 四域实时对账差值与 Research OS 健康快照。"""
+    t0 = time_mod.perf_counter()
+    base_dir = materialize_dir or prerender_service.get_materialize_dir()
+
+    main_counts, static_cache, sag2_live = await asyncio.gather(
+        _query_main_db_domain_counts(db),
+        asyncio.to_thread(_collect_static_cache_fs_stats, base_dir),
+        asyncio.to_thread(_read_sag2_live_domain_counts, sag2_data_dir),
+    )
+
+    corpus_ready = bool(sag2_live.get("corpus_ready", False))
+    sag2_counts = dict(sag2_live.get("doc_counts") or {})
+
+    domains: List[Dict[str, Any]] = []
+    by_domain: Dict[str, Dict[str, Any]] = {}
+    total_main = 0
+    total_sag2 = 0
+    total_abs_diff = 0
+
+    for domain_key, label in _RECONCILE_DOMAINS:
+        m_cnt = int(main_counts.get(domain_key, 0))
+        s_cnt = int(sag2_counts.get(domain_key, 0))
+        diff = m_cnt - s_cnt
+        abs_diff = abs(diff)
+        synced = corpus_ready and diff == 0
+        if corpus_ready:
+            denom = max(m_cnt, s_cnt)
+            sync_rate_pct = 100.0 if denom == 0 else round((min(m_cnt, s_cnt) / denom) * 100.0, 1)
+            domain_status = "synced" if synced else "drift"
+        else:
+            sync_rate_pct = 0.0
+            domain_status = "not_built"
+
+        item = {
+            "domain": domain_key,
+            "label": label,
+            "main_count": m_cnt,
+            "sag2_count": s_cnt,
+            "diff": diff,
+            "abs_diff": abs_diff,
+            "synced": synced,
+            "sync_rate_pct": sync_rate_pct,
+            "status": domain_status,
+        }
+        domains.append(item)
+        by_domain[domain_key] = item
+        total_main += m_cnt
+        total_sag2 += s_cnt
+        total_abs_diff += abs_diff
+
+    all_synced = corpus_ready and total_abs_diff == 0
+    overall_status = "synced" if all_synced else ("not_built" if not corpus_ready else "drift")
+
+    sag2_reconciliation = {
+        "corpus_ready": corpus_ready,
+        "readonly_mode": True,
+        "journal_mode": sag2_live.get("journal_mode"),
+        "updated_at": sag2_live.get("updated_at"),
+        "total_passages": int(sag2_live.get("total_passages") or 0),
+        "vocab_size": int(sag2_live.get("vocab_size") or 0),
+        "total_main": total_main,
+        "total_sag2": total_sag2,
+        "total_abs_diff": total_abs_diff,
+        "all_synced": all_synced,
+        "overall_status": overall_status,
+        "domains": domains,
+        "by_domain": by_domain,
+    }
+
+    research_os = _build_research_os_snapshot(
+        static_cache=static_cache,
+        sag2_ready=corpus_ready,
+    )
+
+    return {
+        "static_cache": static_cache,
+        "sag2_reconciliation": sag2_reconciliation,
+        "research_os": research_os,
+        "generated_at": datetime.now(_CST_TZ).isoformat(),
+        "scan_ms": round((time_mod.perf_counter() - t0) * 1000.0, 1),
     }
