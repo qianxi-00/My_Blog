@@ -1,5 +1,18 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { Calendar, Search, X } from 'lucide-react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  Activity,
+  BookMarked,
+  Calendar,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Download,
+  FileCode2,
+  Flame,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { CitationModal } from '../components/CitationModal';
 import { useToast } from '../components/Toast';
 import { AiDailyDomainSection } from '../components/archives/AiDailyDomainSection';
@@ -17,19 +30,54 @@ import {
   ArchiveTab,
 } from '../components/archives/types';
 import { useArchivesData } from '../components/archives/useArchivesData';
+import {
+  ArchiveChronicleItem,
+  ArchiveWindowFilter,
+  ContributionHeatmapCell,
+  SVG_HEATMAP_LEVEL_CLASSES,
+  buildArchiveBibliographyMarkdown,
+  buildArchiveBibtexBundle,
+  buildArchiveScopeLabel,
+  buildBibliographyFilename,
+  buildContributionHeatmap,
+  downloadArchiveTextFile,
+  filterArchiveItemsByWindow,
+} from '../utils/archiveInsights';
 import { CitationInput } from '../utils/citations';
+import { copyToClipboard } from '../utils/helpers';
+
+const SVG_CELL_SIZE = 11;
+const SVG_CELL_GAP = 3;
+const SVG_CELL_STEP = SVG_CELL_SIZE + SVG_CELL_GAP;
+const SVG_LEFT_PAD = 24;
+const SVG_TOP_PAD = 18;
+const SVG_RIGHT_PAD = 6;
+const SVG_BOTTOM_PAD = 6;
+
+const WEEKDAY_AXIS_LABELS: ReadonlyArray<{ row: number; label: string }> = [
+  { row: 1, label: '一' },
+  { row: 3, label: '三' },
+  { row: 5, label: '五' },
+];
 
 const Archives: React.FC = () => {
   const { showToast } = useToast();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [citationTarget, setCitationTarget] = useState<CitationInput | null>(null);
+  const [cockpitOpen, setCockpitOpen] = useState(true);
+  const [hoveredCell, setHoveredCell] = useState<ContributionHeatmapCell | null>(null);
+  const [weekFilter, setWeekFilter] = useState<{
+    mode: 'week';
+    startDate: string;
+    endDate: string;
+  } | null>(null);
 
   const scrollToContent = useCallback(() => {
     window.requestAnimationFrame(() => {
       const reduced =
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-      contentRef.current?.scrollIntoView({
+      contentRef.current?.scrollIntoView?.({
         behavior: reduced ? 'auto' : 'smooth',
         block: 'start',
       });
@@ -37,6 +85,120 @@ const Archives: React.FC = () => {
   }, []);
 
   const data = useArchivesData({ showToast, scrollToContent });
+
+  // 0 额外请求：复用归档页已加载的原创文章与前沿热点序列
+  const loadedArticleChronicles = useMemo<ArchiveChronicleItem[]>(() => {
+    const items: ArchiveChronicleItem[] = [];
+    for (const yearBlock of data.articleTimeline) {
+      for (const monthBlock of yearBlock.months) {
+        for (const article of monthBlock.items) {
+          items.push({
+            id: article.id,
+            kind: 'article',
+            title: article.title,
+            publishedAt: article.published_at,
+            slug: article.slug,
+            url: `/articles/${article.id}`,
+            summary: article.summary,
+            category: article.category,
+            tags: (article.tags || []).map((t) => t.name),
+            author: article.author?.display_name || article.author?.username || null,
+          });
+        }
+      }
+    }
+    return items;
+  }, [data.articleTimeline]);
+
+  const loadedHotspotChronicles = useMemo<ArchiveChronicleItem[]>(() => {
+    const byId = new Map<number, ArchiveChronicleItem>();
+    const collect = (
+      list?: ReadonlyArray<{
+        id: number;
+        title: string;
+        slug?: string;
+        published_at?: string;
+        topic_date?: string;
+        summary?: string;
+        primary_category?: string;
+        topic_tag?: string | null;
+        tags?: string[];
+        review_score?: number | null;
+      }>,
+    ) => {
+      if (!list) return;
+      for (const item of list) {
+        if (!item || byId.has(item.id)) continue;
+        byId.set(item.id, {
+          id: item.id,
+          kind: 'hotspot',
+          title: item.title,
+          publishedAt: item.published_at || item.topic_date,
+          slug: item.slug,
+          url: `/hotspots/${item.id}`,
+          summary: item.summary,
+          category: item.topic_tag || item.primary_category || null,
+          tags: item.tags || [],
+          reviewScore: item.review_score ?? null,
+        });
+      }
+    };
+
+    collect(data.dayHotspots?.items);
+    collect(data.hotspotSearchItems);
+    Object.values(data.monthGroups).forEach((group) => collect(group.items));
+    Object.values(data.themeGroups).forEach((group) => collect(group.items));
+
+    return Array.from(byId.values());
+  }, [data.dayHotspots?.items, data.hotspotSearchItems, data.monthGroups, data.themeGroups]);
+
+  const activeWindowFilter = useMemo<ArchiveWindowFilter>(
+    () => weekFilter || data.dateFilter,
+    [weekFilter, data.dateFilter],
+  );
+
+  const heatmapModel = useMemo(
+    () =>
+      buildContributionHeatmap({
+        heatmapDays: data.overview?.heatmap || [],
+        items: [...loadedArticleChronicles, ...loadedHotspotChronicles],
+      }),
+    [data.overview?.heatmap, loadedArticleChronicles, loadedHotspotChronicles],
+  );
+
+  const recentActiveMonths = useMemo(
+    () => heatmapModel.monthBuckets.filter((m) => m.count > 0).slice(0, 12),
+    [heatmapModel.monthBuckets],
+  );
+
+  const exportableItems = useMemo<ArchiveChronicleItem[]>(() => {
+    const windowFilteredArticles = filterArchiveItemsByWindow(
+      loadedArticleChronicles,
+      activeWindowFilter,
+    );
+    const windowFilteredHotspots = filterArchiveItemsByWindow(
+      loadedHotspotChronicles,
+      activeWindowFilter,
+    ).filter((item) => {
+      if (!data.normalizedQuery) return true;
+      const q = data.normalizedQuery;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        (item.summary || '').toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q) ||
+        (item.tags || []).some((t) => t.toLowerCase().includes(q))
+      );
+    });
+    return [...windowFilteredArticles, ...windowFilteredHotspots];
+  }, [loadedArticleChronicles, loadedHotspotChronicles, activeWindowFilter, data.normalizedQuery]);
+
+  const exportScopeLabel = useMemo(
+    () => buildArchiveScopeLabel(activeWindowFilter, data.searchQuery),
+    [activeWindowFilter, data.searchQuery],
+  );
+
+  const svgWidth = SVG_LEFT_PAD + heatmapModel.weeks.length * SVG_CELL_STEP + SVG_RIGHT_PAD;
+  const svgHeight = SVG_TOP_PAD + 7 * SVG_CELL_STEP + SVG_BOTTOM_PAD;
 
   const handleOpenCurriculumFromPassport = useCallback(() => {
     data.setActiveTab('curriculum');
@@ -50,6 +212,143 @@ const Archives: React.FC = () => {
   const handleCloseCitation = useCallback(() => {
     setCitationTarget(null);
   }, []);
+
+  const handleSelectCockpitCell = useCallback(
+    (cell: ContributionHeatmapCell) => {
+      setWeekFilter(null);
+      data.handleHeatmapSelectDay({
+        date: cell.date,
+        count: cell.count,
+        articles: cell.articles,
+        hotspots: cell.hotspots,
+        level: cell.level,
+      });
+    },
+    [data.handleHeatmapSelectDay],
+  );
+
+  const handleSelectMonthPill = useCallback(
+    (month: string) => {
+      setWeekFilter(null);
+      if (data.dateFilter?.mode === 'month' && data.dateFilter.month === month) {
+        data.handleClearDateFilter();
+        return;
+      }
+      const year = Number(month.slice(0, 4));
+      data.setDateFilter({ mode: 'month', month, year });
+      if (data.activeTab === 'hotspots') {
+        data.setHotspotView('time');
+      } else if (data.activeTab === 'articles') {
+        data.setArticleView('timeline');
+      } else {
+        data.setActiveTab('articles');
+        data.setArticleView('timeline');
+      }
+    },
+    [
+      data.activeTab,
+      data.dateFilter,
+      data.handleClearDateFilter,
+      data.setActiveTab,
+      data.setArticleView,
+      data.setDateFilter,
+      data.setHotspotView,
+    ],
+  );
+
+  const handleSelectWeekFromCell = useCallback(
+    (cell: ContributionHeatmapCell) => {
+      const month = cell.date.slice(0, 7);
+      const year = Number(cell.date.slice(0, 4));
+      setWeekFilter({ mode: 'week', startDate: cell.weekStart, endDate: cell.weekEnd });
+      data.setDateFilter({ mode: 'month', month, year });
+      showToast(`已锁定周度文献窗：${cell.weekStart} 至 ${cell.weekEnd}`, 'info');
+    },
+    [data.setDateFilter, showToast],
+  );
+
+  const handleClearAllWindowFilters = useCallback(() => {
+    setWeekFilter(null);
+    data.handleClearDateFilter();
+  }, [data.handleClearDateFilter]);
+
+  const handleExportMarkdown = useCallback(() => {
+    if (exportableItems.length === 0) {
+      showToast('当前筛选范围内暂无已加载的文献条目，可清除筛选或展开热点月份后再导出', 'info');
+      return;
+    }
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+        ? window.location.origin
+        : undefined;
+    const md = buildArchiveBibliographyMarkdown(exportableItems, {
+      scopeLabel: exportScopeLabel,
+      query: data.searchQuery,
+      siteOrigin: origin,
+    });
+    const filename = buildBibliographyFilename(exportScopeLabel, 'md');
+    const ok = downloadArchiveTextFile(filename, md, 'text/markdown;charset=utf-8');
+    if (ok) {
+      showToast(`已导出《DevLog 学术文献编年总目》(.md)，共 ${exportableItems.length} 篇`, 'success');
+    } else {
+      showToast('浏览器阻止了文件下载，请重试', 'error');
+    }
+  }, [data.searchQuery, exportScopeLabel, exportableItems, showToast]);
+
+  const handleExportBibtex = useCallback(() => {
+    if (exportableItems.length === 0) {
+      showToast('当前筛选范围内暂无已加载的文献条目，可清除筛选或展开热点月份后再导出', 'info');
+      return;
+    }
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+        ? window.location.origin
+        : undefined;
+    const bib = buildArchiveBibtexBundle(exportableItems, {
+      scopeLabel: exportScopeLabel,
+      query: data.searchQuery,
+      siteOrigin: origin,
+    });
+    const filename = buildBibliographyFilename(exportScopeLabel, 'bib');
+    const ok = downloadArchiveTextFile(filename, bib, 'application/x-bibtex;charset=utf-8');
+    if (ok) {
+      showToast(`已导出 Overleaf BibTeX 文献包 (.bib)，共 ${exportableItems.length} 条`, 'success');
+    } else {
+      showToast('浏览器阻止了文件下载，请重试', 'error');
+    }
+  }, [data.searchQuery, exportScopeLabel, exportableItems, showToast]);
+
+  const handleCopyBibtex = useCallback(async () => {
+    if (exportableItems.length === 0) {
+      showToast('当前筛选范围内暂无可复制的 BibTeX 条目', 'info');
+      return;
+    }
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin?.startsWith('http')
+        ? window.location.origin
+        : undefined;
+    const bib = buildArchiveBibtexBundle(exportableItems, {
+      scopeLabel: exportScopeLabel,
+      query: data.searchQuery,
+      siteOrigin: origin,
+    });
+    const ok = await copyToClipboard(bib);
+    if (ok) {
+      showToast(`已复制 ${exportableItems.length} 条 BibTeX 文献到剪贴板`, 'success');
+    } else {
+      showToast('复制失败，请直接点击「导出 .bib」下载文献包', 'error');
+    }
+  }, [data.searchQuery, exportScopeLabel, exportableItems, showToast]);
+
+  const isSvgCellSelected = (cell: ContributionHeatmapCell): boolean => {
+    if (weekFilter) {
+      return cell.date >= weekFilter.startDate && cell.date <= weekFilter.endDate;
+    }
+    if (!data.dateFilter) return false;
+    if (data.dateFilter.mode === 'day') return cell.date === data.dateFilter.date;
+    if (data.dateFilter.mode === 'month') return cell.month === data.dateFilter.month;
+    return cell.date.startsWith(`${data.dateFilter.year}-`);
+  };
 
   const getTabCount = (key: ArchiveTab): number | null => {
     switch (key) {
@@ -99,8 +398,349 @@ const Archives: React.FC = () => {
         dateFilter={data.dateFilter}
         onSelectDay={data.handleHeatmapSelectDay}
         onSelectYear={data.handleSelectYear}
-        onClearFilter={data.handleClearDateFilter}
+        onClearFilter={handleClearAllWindowFilters}
       />
+
+      {/* ===== 全站 52 周科研演进热力图 & 文献总目导出舱（可折叠） ===== */}
+      <section
+        aria-label="全站 52 周科研演进热力图与文献总目导出舱"
+        data-testid="research-evolution-cockpit"
+        className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0 overflow-hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+              <Activity className="w-4 h-4" />
+            </span>
+            <h2 className="text-sm sm:text-[15px] font-semibold text-slate-900 dark:text-white tracking-tight">
+              全站 52 周科研演进热力图 &amp; 文献总目导出舱
+            </h2>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
+              <BookMarked className="w-3 h-3 text-sky-500 shrink-0" />
+              当前可编译 {exportableItems.length} 篇
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="export-chronicle-md"
+              onClick={handleExportMarkdown}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              导出编年目录 (.md)
+            </button>
+            <button
+              type="button"
+              data-testid="export-chronicle-bib"
+              onClick={handleExportBibtex}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              导出 BibTeX (.bib)
+            </button>
+            <button
+              type="button"
+              data-testid="copy-chronicle-bib"
+              onClick={() => void handleCopyBibtex()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-colors"
+            >
+              <Copy className="w-3.5 h-3.5 shrink-0" />
+              复制 .bib
+            </button>
+            <button
+              type="button"
+              data-testid="toggle-research-cockpit"
+              aria-expanded={cockpitOpen}
+              onClick={() => setCockpitOpen((prev) => !prev)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border border-slate-200/80 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+            >
+              <span>{cockpitOpen ? '收起' : '展开'}</span>
+              {cockpitOpen ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        </div>
+
+        {cockpitOpen && (
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 space-y-4">
+            {/* 统计胶囊 */}
+            <div
+              data-testid="research-cockpit-stats"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
+            >
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  52 周累计科研产出
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className="text-lg font-bold text-slate-900 dark:text-white">
+                    {heatmapModel.totalCount.toLocaleString('zh-CN')}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    篇 · 活跃 {heatmapModel.activeDays} 天
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  最长连续日更 Streak
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className="text-lg font-bold text-slate-900 dark:text-white">
+                    {heatmapModel.longestStreak}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    天 · 当前 {heatmapModel.currentStreak} 天
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                  最高产月份
+                </div>
+                <div className="mt-1 flex items-baseline gap-2 tabular-nums">
+                  <span className="text-lg font-bold text-slate-900 dark:text-white">
+                    {heatmapModel.peakMonth ? heatmapModel.peakMonth.month : '——'}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {heatmapModel.peakMonth ? `${heatmapModel.peakMonth.count} 篇` : '暂无记录'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
+                  <span>原创 vs 热点比例</span>
+                  <span className="tabular-nums font-medium text-slate-700 dark:text-slate-200">
+                    {heatmapModel.originalPercent}% / {heatmapModel.hotspotPercent}%
+                  </span>
+                </div>
+                <div
+                  className="mt-2 h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden flex"
+                  aria-hidden="true"
+                >
+                  <div
+                    className="h-full bg-sky-500 transition-all"
+                    style={{ width: `${heatmapModel.originalPercent}%` }}
+                  />
+                  <div
+                    className="h-full bg-emerald-500 transition-all"
+                    style={{ width: `${heatmapModel.hotspotPercent}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  <span>原创 {heatmapModel.totalArticles}</span>
+                  <span>热点 {heatmapModel.totalHotspots}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 原生高清 SVG 52 周热力矩阵 */}
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800/90 bg-slate-50/40 dark:bg-slate-950/40 p-3">
+              <div className="max-w-full overflow-x-auto pb-1 custom-scrollbar">
+                <svg
+                  role="img"
+                  aria-label={`全站 52 周科研活跃热力图（${heatmapModel.startDate} 至 ${heatmapModel.endDate}）`}
+                  data-testid="research-heatmap-svg"
+                  viewBox={`0 0 ${svgWidth} ${svgHeight}`}
+                  width={svgWidth}
+                  height={svgHeight}
+                  className="block min-w-max select-none"
+                  onMouseLeave={() => setHoveredCell(null)}
+                >
+                  {/* 月份刻度 */}
+                  {heatmapModel.monthLabels.map((m) => (
+                    <text
+                      key={`${m.colIndex}-${m.month}`}
+                      x={SVG_LEFT_PAD + m.colIndex * SVG_CELL_STEP}
+                      y={11}
+                      fontSize="10"
+                      className="fill-slate-400 dark:fill-slate-500"
+                    >
+                      {m.label}
+                    </text>
+                  ))}
+
+                  {/* 星期刻度 */}
+                  {WEEKDAY_AXIS_LABELS.map((item) => (
+                    <text
+                      key={item.row}
+                      x={4}
+                      y={SVG_TOP_PAD + item.row * SVG_CELL_STEP + 9}
+                      fontSize="10"
+                      className="fill-slate-400 dark:fill-slate-500"
+                    >
+                      {item.label}
+                    </text>
+                  ))}
+
+                  {/* 52 周 × 7 天 SVG 矩阵单元格 */}
+                  {heatmapModel.weeks.map((week, colIndex) => (
+                    <g key={colIndex}>
+                      {week.map((cell, rowIndex) => {
+                        if (!cell) return null;
+                        const selected = isSvgCellSelected(cell);
+                        const x = SVG_LEFT_PAD + colIndex * SVG_CELL_STEP;
+                        const y = SVG_TOP_PAD + rowIndex * SVG_CELL_STEP;
+                        return (
+                          <rect
+                            key={cell.date}
+                            x={x}
+                            y={y}
+                            width={SVG_CELL_SIZE}
+                            height={SVG_CELL_SIZE}
+                            rx={2.5}
+                            ry={2.5}
+                            role="button"
+                            tabIndex={0}
+                            data-heatmap-date={cell.date}
+                            data-heatmap-month={cell.month}
+                            data-heatmap-level={cell.level}
+                            aria-label={`${cell.date}：共 ${cell.count} 篇（原创 ${cell.articles}，热点 ${cell.hotspots}）`}
+                            onMouseEnter={() => setHoveredCell(cell)}
+                            onFocus={() => setHoveredCell(cell)}
+                            onClick={() => handleSelectCockpitCell(cell)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleSelectCockpitCell(cell);
+                              }
+                            }}
+                            className={`cursor-pointer transition-opacity hover:opacity-80 focus:outline-none ${SVG_HEATMAP_LEVEL_CLASSES[cell.level]} ${
+                              selected
+                                ? 'stroke-sky-500 dark:stroke-sky-400 stroke-[1.75]'
+                                : 'stroke-slate-300/40 dark:stroke-slate-700/40 stroke-[0.5]'
+                            }`}
+                          >
+                            <title>
+                              {cell.date} · 共 {cell.count} 篇（原创 {cell.articles} · 热点{' '}
+                              {cell.hotspots}）
+                            </title>
+                          </rect>
+                        );
+                      })}
+                    </g>
+                  ))}
+                </svg>
+              </div>
+
+              {/* 底部交互详情与图例 */}
+              <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-slate-500 dark:text-slate-400 tabular-nums">
+                  {hoveredCell ? (
+                    <>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {hoveredCell.date}
+                      </span>
+                      <span>
+                        共 {hoveredCell.count} 篇（原创 {hoveredCell.articles} · 热点{' '}
+                        {hoveredCell.hotspots}）
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectWeekFromCell(hoveredCell)}
+                        className="px-2 py-0.5 rounded-md border border-sky-200 dark:border-sky-500/30 bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-medium hover:bg-sky-100 dark:hover:bg-sky-500/20 transition-colors"
+                      >
+                        筛选该周 ({hoveredCell.weekStart.slice(5)}~{hoveredCell.weekEnd.slice(5)})
+                      </button>
+                    </>
+                  ) : (
+                    <span>
+                      导出范围：<strong className="text-slate-700 dark:text-slate-200">{exportScopeLabel}</strong>
+                      （点击任意 SVG 方格或下方月份胶囊即可下钻速筛）
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>低</span>
+                  {([0, 1, 2, 3, 4] as const).map((lvl) => (
+                    <svg key={lvl} width="10" height="10" aria-hidden="true">
+                      <rect
+                        width="10"
+                        height="10"
+                        rx="2"
+                        className={SVG_HEATMAP_LEVEL_CLASSES[lvl]}
+                      />
+                    </svg>
+                  ))}
+                  <span>高</span>
+                </div>
+              </div>
+            </div>
+
+            {/* 月度快速下钻胶囊 + 一键清除筛选 */}
+            <div
+              data-testid="cockpit-month-pills"
+              className="flex flex-wrap items-center justify-between gap-2"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-1">
+                  月份速筛：
+                </span>
+                {recentActiveMonths.length > 0 ? (
+                  recentActiveMonths.map((bucket) => {
+                    const active =
+                      !weekFilter &&
+                      data.dateFilter?.mode === 'month' &&
+                      data.dateFilter.month === bucket.month;
+                    return (
+                      <button
+                        key={bucket.month}
+                        type="button"
+                        data-month-pill={bucket.month}
+                        onClick={() => handleSelectMonthPill(bucket.month)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors tabular-nums ${
+                          active
+                            ? 'bg-emerald-600 text-white border-emerald-600 dark:bg-emerald-500 dark:text-slate-950 dark:border-emerald-500'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-emerald-300 dark:hover:border-emerald-500/40'
+                        }`}
+                      >
+                        <span>{bucket.month}</span>
+                        <span
+                          className={`text-[11px] ${
+                            active
+                              ? 'text-emerald-100 dark:text-slate-900/80'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {bucket.count}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <span className="text-xs text-slate-400 dark:text-slate-500">
+                    近 52 周暂无月度统计数据
+                  </span>
+                )}
+              </div>
+
+              {activeWindowFilter && (
+                <button
+                  type="button"
+                  data-testid="cockpit-clear-filter"
+                  onClick={handleClearAllWindowFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-sky-200 dark:border-sky-500/40 bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/25 transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                  清除筛选 · 回看全量
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
 
       {/* ===== 统一即时搜索 + 6 大知识域 Tab ===== */}
       <div ref={contentRef} className="scroll-mt-20 space-y-5 min-w-0">
@@ -231,7 +871,7 @@ const Archives: React.FC = () => {
               )}
               <button
                 type="button"
-                onClick={data.handleClearDateFilter}
+                onClick={handleClearAllWindowFilters}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white font-medium transition-colors"
               >
                 <X className="w-3 h-3" />
