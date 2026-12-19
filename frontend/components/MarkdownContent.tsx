@@ -2,7 +2,7 @@
  * 通用 Markdown 渲染组件
  * 支持 GFM 表格、LaTeX 数学公式、代码高亮、Mermaid 图表
  */
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
@@ -16,6 +16,13 @@ import { markdownComponents, flattenMarkdownText } from './MarkdownRenderer';
 import { remarkDisableIndentedCodeBlock } from '../utils/remark-plugins';
 import { buildCodeLabUrl, isLabRunnableLanguage } from '../utils/codeSandboxWorker';
 import { copyToClipboard } from '../utils/helpers';
+import {
+    CODE_FOLD_LINE_THRESHOLD,
+    CODE_FOLD_MAX_HEIGHT_CLASS,
+    countCodeLines,
+    enhanceTableSortOnly,
+    serializeTableToCsv,
+} from '../utils/tableEnhancer';
 
 // 声明全局 mermaid 对象
 declare global {
@@ -137,7 +144,9 @@ const MarkdownContent: React.FC<MarkdownContentProps> = ({
         : [rehypeKatex, rehypeHighlight];
 
     // chat variant 自带一整套组件，不受 useCustomComponents / compact 影响；
-    // 文章正文模式在 markdownComponents 基础上增强非 Mermaid 可运行代码块（加入「🧪 实验」入口）。
+    // 文章正文模式在 markdownComponents 基础上增强：
+    // - 所有非 Mermaid 围栏代码块支持超 36 行折叠；可运行语言（python/js/ts）附「🧪 实验」入口；
+    // - 所有 GFM 表格原生包裹在 React 管理的卡片容器中，支持点击列排序与「📊 复制 CSV」（零 DOM 重排，避免 React 卸载冲突）。
     const enhancedArticleComponents = useMemo(() => {
         return {
             ...markdownComponents,
@@ -150,17 +159,24 @@ const MarkdownContent: React.FC<MarkdownContentProps> = ({
 
                 const match = /language-([\w-]+)/.exec(codeClassName || '');
                 const language = match ? match[1].toLowerCase() : 'text';
-                if (language === 'mermaid' || !isLabRunnableLanguage(language)) {
+                if (language === 'mermaid') {
                     return markdownComponents.code({ className: codeClassName, children: codeChildren, node, ...props });
                 }
 
                 const codeText = flattenMarkdownText(codeChildren).replace(/\n$/, '');
                 return (
-                    <ArticleLabCodeBlock language={language} codeText={codeText}>
+                    <ArticleLabCodeBlock
+                        language={language}
+                        codeText={codeText}
+                        runnable={isLabRunnableLanguage(language)}
+                    >
                         {codeChildren}
                     </ArticleLabCodeBlock>
                 );
             },
+            table: ({ children: tableChildren }: any) => (
+                <EnhancedMarkdownTable>{tableChildren}</EnhancedMarkdownTable>
+            ),
         };
     }, []);
 
@@ -328,13 +344,81 @@ const SendToLabButton: React.FC<{ language: string; codeText: string; compact?: 
     );
 };
 
-/** 文章正文可运行代码块（python / js / ts）：在既有复制按钮旁提供「🧪 实验」一键入沙箱 */
-const ArticleLabCodeBlock: React.FC<{ language: string; codeText: string; children?: React.ReactNode }> = ({
+/** 文章正文增强表格（React 原生包裹，零 DOM 重排）：智能数值/单位列排序 + 一键复制 CSV */
+const EnhancedMarkdownTable: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+    const tableRef = useRef<HTMLTableElement>(null);
+    const [sortable, setSortable] = useState(false);
+    const [copied, setCopied] = useState(false);
+
+    useEffect(() => {
+        const table = tableRef.current;
+        if (!table) return;
+        setSortable(enhanceTableSortOnly(table));
+    }, [children]);
+
+    const handleCopyCsv = async (event: React.MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const table = tableRef.current;
+        if (!table) return;
+        const csv = serializeTableToCsv(table);
+        if (!csv) return;
+        if (await copyToClipboard(csv)) {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1800);
+        }
+    };
+
+    return (
+        <div className="table-ux-card my-6 rounded-xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/60 overflow-hidden">
+            <div
+                data-table-toolbar="1"
+                className="table-ux-toolbar flex items-center justify-between gap-2 px-3 py-1.5 bg-slate-50/85 dark:bg-slate-800/60 border-b border-slate-200/75 dark:border-slate-700/70 text-[11px] text-slate-400 dark:text-slate-500 print:hidden"
+            >
+                <span className="truncate select-none">
+                    {sortable ? '点击表头排序（数值 / % / 单位自动识别）' : '实验数据表格'}
+                </span>
+                <button
+                    type="button"
+                    data-csv-copy="1"
+                    aria-label="复制表格为 CSV"
+                    title="一键复制为标准 CSV，可直接粘贴到 Excel 或 Pandas"
+                    onClick={handleCopyCsv}
+                    className={`inline-flex items-center gap-1 shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                        copied
+                            ? 'text-emerald-600 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-500/10'
+                            : 'border-slate-200/90 dark:border-slate-600/80 bg-white dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
+                    }`}
+                >
+                    {copied ? '✓ 已复制 CSV' : '📊 复制 CSV'}
+                </button>
+            </div>
+            <div className="overflow-x-auto">
+                <table ref={tableRef} className="w-full border-collapse tabular-nums">
+                    {children}
+                </table>
+            </div>
+        </div>
+    );
+};
+
+/** 文章正文代码块：可运行语言（python / js / ts）附「🧪 实验」一键入沙箱，所有非 Mermaid 超 36 行自动折叠 */
+const ArticleLabCodeBlock: React.FC<{
+    language: string;
+    codeText: string;
+    runnable?: boolean;
+    children?: React.ReactNode;
+}> = ({
     language,
     codeText,
+    runnable = true,
     children,
 }) => {
     const [copied, setCopied] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const lineCount = useMemo(() => countCodeLines(codeText), [codeText]);
+    const isFoldable = lineCount > CODE_FOLD_LINE_THRESHOLD;
+    const isCollapsed = isFoldable && !expanded;
 
     const handleCopy = async () => {
         if (await copyToClipboard(codeText)) {
@@ -344,11 +428,14 @@ const ArticleLabCodeBlock: React.FC<{ language: string; codeText: string; childr
     };
 
     return (
-        <div className="my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 dark:bg-[#0a0e1a] code-block-wrapper">
+        <div
+            data-fold-managed="react"
+            className="my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 dark:bg-[#0a0e1a] code-block-wrapper"
+        >
             <div className="bg-slate-900/95 dark:bg-slate-950 border-b border-slate-800 text-slate-400 px-4 py-2.5 text-xs font-mono flex items-center justify-between gap-2">
                 <span className="font-medium uppercase tracking-wider text-slate-400">{language}</span>
                 <div className="flex items-center gap-1.5">
-                    <SendToLabButton language={language} codeText={codeText} />
+                    {runnable && <SendToLabButton language={language} codeText={codeText} />}
                     <button
                         type="button"
                         onClick={handleCopy}
@@ -362,11 +449,33 @@ const ArticleLabCodeBlock: React.FC<{ language: string; codeText: string; childr
                     </button>
                 </div>
             </div>
-            <pre className="bg-slate-900 dark:bg-[#0a0e1a] text-slate-100 p-4 overflow-x-auto">
-                <code className={`language-${language} text-sm leading-relaxed whitespace-pre`}>
-                    {children ?? codeText}
-                </code>
-            </pre>
+            <div className="code-fold-viewport relative">
+                <pre
+                    className={`bg-slate-900 dark:bg-[#0a0e1a] text-slate-100 p-4 overflow-x-auto ${
+                        isCollapsed ? `${CODE_FOLD_MAX_HEIGHT_CLASS} overflow-y-hidden print:!max-h-none print:!overflow-visible` : ''
+                    }`.trim()}
+                >
+                    <code className={`language-${language} text-sm leading-relaxed whitespace-pre`}>
+                        {children ?? codeText}
+                    </code>
+                </pre>
+                {isCollapsed && (
+                    <div className="code-fold-fade pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-slate-900 via-slate-900/90 to-transparent dark:from-[#0a0e1a] dark:via-[#0a0e1a]/90 print:hidden" />
+                )}
+            </div>
+            {isFoldable && (
+                <div className="code-fold-bar flex items-center justify-center bg-slate-900 dark:bg-[#0a0e1a] border-t border-slate-800/80 py-2 print:hidden">
+                    <button
+                        type="button"
+                        data-code-fold-toggle="1"
+                        aria-expanded={expanded}
+                        onClick={() => setExpanded((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-medium text-sky-300 bg-sky-500/10 border border-sky-500/30 hover:bg-sky-500/20 hover:text-white transition-colors cursor-pointer"
+                    >
+                        {expanded ? '收起代码 ▴' : `展开全部 ${lineCount} 行代码 ▾`}
+                    </button>
+                </div>
+            )}
         </div>
     );
 };

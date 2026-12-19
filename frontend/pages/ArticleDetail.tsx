@@ -803,7 +803,7 @@ const ArticleDetail: React.FC = () => {
           <ReadingOutline
             headings={headings}
             activeId={activeHeading}
-            asideClassName="hidden xl:block w-60 flex-shrink-0 pt-8 ml-6"
+            asideClassName="hidden xl:block w-56 2xl:w-60 flex-shrink-0 pt-8 ml-4 2xl:ml-6"
           />
         )}
 
@@ -1261,9 +1261,12 @@ const ArticleDetail: React.FC = () => {
           </div>
         </main>
 
-        {/* 右侧边栏（Zen 模式下隐藏） */}
+        {/* 右侧边栏（Zen 模式下隐藏；1280px~1679px 为右侧悬浮圆钮预留 64px 安全避让轨，确保 0 像素重叠） */}
         {!zenMode && (
-          <div className="pt-8">
+          <div
+            data-article-sidebar-rail="true"
+            className="pt-8 xl:pr-16 min-[1680px]:pr-0"
+          >
             <ArticleSidebar article={article} relatedArticles={relatedArticles} />
           </div>
         )}
