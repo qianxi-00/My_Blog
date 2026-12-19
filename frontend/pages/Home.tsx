@@ -7,6 +7,7 @@ import {
   Download,
   Flame,
   FlaskConical,
+  Gauge,
   GitCompareArrows,
   Hash,
   Layers,
@@ -14,11 +15,13 @@ import {
   Radar,
   Radio,
   RefreshCw,
+  Route as RouteIcon,
   Rss,
   ScanSearch,
   Search,
   Sparkles,
   Swords,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
@@ -185,6 +188,45 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
       'bg-lime-50 dark:bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-200/70 dark:border-lime-500/25',
     hoverBorder: 'hover:border-lime-300/90 dark:hover:border-lime-500/50',
     accentText: 'text-lime-700 dark:text-lime-400',
+  },
+  {
+    key: 'roadmaps',
+    to: '/roadmaps',
+    route: '/roadmaps',
+    tag: 'TREE · .ICS PLAN',
+    title: '六大通关路线图',
+    desc: '融合 57 篇原创深文与 56 讲教学专栏的跨语料技能树，支持 .ics 日历课表导出。',
+    icon: RouteIcon,
+    iconWrap:
+      'bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-200/70 dark:border-blue-500/25',
+    hoverBorder: 'hover:border-blue-300/90 dark:hover:border-blue-500/50',
+    accentText: 'text-blue-600 dark:text-blue-400',
+  },
+  {
+    key: 'benchmarks',
+    to: '/benchmarks',
+    route: '/benchmarks',
+    tag: 'PARETO · GPU MATCH',
+    title: '模型帕累托与显卡匹配',
+    desc: '2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。',
+    icon: Gauge,
+    iconWrap:
+      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
+    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
+    accentText: 'text-emerald-700 dark:text-emerald-400',
+  },
+  {
+    key: 'studio',
+    to: '/studio',
+    route: '/studio',
+    tag: 'MERMAID · KATEX',
+    title: '架构图与公式工坊',
+    desc: '10 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。',
+    icon: Workflow,
+    iconWrap:
+      'bg-purple-50 dark:bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-200/70 dark:border-purple-500/25',
+    hoverBorder: 'hover:border-purple-300/90 dark:hover:border-purple-500/50',
+    accentText: 'text-purple-600 dark:text-purple-400',
   },
   {
     key: 'offline-vault',
@@ -559,18 +601,18 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== DevLog 2026 十一大极客能力生态（Interactive Engineering Suite） ===== */}
-      <section aria-label="DevLog 2026 十一大极客能力生态" className="space-y-3.5 min-w-0">
+      {/* ===== DevLog 2026 十四大极客能力生态（Interactive Engineering Suite） ===== */}
+      <section aria-label="DevLog 2026 十四大极客能力生态" className="space-y-3.5 min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
               <Zap className="w-3.5 h-3.5" />
             </span>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog 2026 十一大极客能力生态
+              DevLog 2026 十四大极客能力生态
             </h2>
             <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              11-Module Suite + Vault
+              13-Module Suite + Vault
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">

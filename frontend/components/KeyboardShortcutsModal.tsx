@@ -7,10 +7,12 @@ import {
   Download,
   Flame,
   FlaskConical,
+  Gauge,
   GitCompareArrows,
   Home,
   Keyboard,
   Layers,
+  Map,
   MessageSquare,
   Network,
   Radar,
@@ -18,6 +20,7 @@ import {
   ScanSearch,
   Search,
   Terminal,
+  Workflow,
   X,
 } from 'lucide-react';
 import { withViewTransition } from '../utils/viewTransitions';
@@ -51,6 +54,9 @@ export const GEEK_NAV_SHORTCUTS: readonly GeekNavShortcut[] = [
   { key: 't', path: '/radar', label: '技术雷达', desc: 'AI 技术演进史与四象限雷达', icon: Radar },
   { key: 'x', path: '/deconstruct', label: '论文拆解台', desc: '反 Slop 体检与流式论文审稿', icon: ScanSearch },
   { key: 'w', path: '/glossary', label: '概念词典', desc: 'AI 核心术语与公式双向索引', icon: BookA },
+  { key: 'k', path: '/roadmaps', label: '通关路线图', desc: '六大 AI 工程跨语料进阶路径', icon: Map },
+  { key: 'b', path: '/benchmarks', label: '模型帕累托榜', desc: '性能成本帕累托前沿与显卡匹配', icon: Gauge },
+  { key: 'u', path: '/studio', label: '架构图与公式工坊', desc: 'Mermaid 与 KaTeX 实时渲染导出', icon: Workflow },
 ];
 
 export const G_SEQUENCE_ROUTE_MAP: Readonly<Record<string, string>> = Object.fromEntries(
@@ -293,7 +299,7 @@ const KeyboardShortcutsModal: React.FC = () => {
             g
           </kbd>
           <span className="text-slate-400">▸</span>
-          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w)</span>
+          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u)</span>
         </div>
       )}
 
