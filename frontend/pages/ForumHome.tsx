@@ -10,11 +10,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
+  Award,
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Code2,
   Eye,
@@ -31,6 +34,7 @@ import {
   Sparkles,
   Star,
   ThumbsUp,
+  Trophy,
   X,
   Zap,
 } from 'lucide-react';
@@ -88,6 +92,68 @@ interface ForumPulse {
   total_replies: number;
   kind_counts: Record<string, number>;
 }
+
+export interface ForumLeaderboardContributor {
+  username: string;
+  nickname: string;
+  avatar?: string | null;
+  role?: string | null;
+  thread_count: number;
+  reply_count: number;
+  solved_count: number;
+  likes_received: number;
+  impact_score: number;
+}
+
+export interface ForumLeaderboardPollOption {
+  index: number;
+  label: string;
+  votes: number;
+  percent: number;
+}
+
+export interface ForumLeaderboardPollItem {
+  thread_id: number;
+  title: string;
+  thread_url: string;
+  thread_kind?: string | null;
+  question: string;
+  total_votes: number;
+  reply_count: number;
+  is_solved: boolean;
+  leading_option?: string | null;
+  leading_percent: number;
+  runner_up_option?: string | null;
+  runner_up_percent: number;
+  options: ForumLeaderboardPollOption[];
+}
+
+export interface ForumLeaderboardSummary {
+  total_threads: number;
+  solved_threads: number;
+  solve_rate: number;
+  poll_threads: number;
+  total_poll_votes: number;
+  total_replies: number;
+  active_contributors: number;
+}
+
+export interface ForumLeaderboard {
+  contributors: ForumLeaderboardContributor[];
+  hot_polls: ForumLeaderboardPollItem[];
+  summary: ForumLeaderboardSummary;
+}
+
+const isValidLeaderboardPayload = (raw: unknown): raw is ForumLeaderboard => {
+  if (!raw || typeof raw !== 'object') return false;
+  const obj = raw as Partial<ForumLeaderboard>;
+  return (
+    Array.isArray(obj.contributors) &&
+    Array.isArray(obj.hot_polls) &&
+    Boolean(obj.summary) &&
+    typeof obj.summary === 'object'
+  );
+};
 
 const SORT_TABS: Array<{
   value: ForumV2Sort;
@@ -252,6 +318,8 @@ const ForumHome: React.FC = () => {
 
   const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [pulse, setPulse] = useState<ForumPulse | null>(null);
+  const [leaderboard, setLeaderboard] = useState<ForumLeaderboard | null>(null);
+  const [leaderboardExpanded, setLeaderboardExpanded] = useState(true);
   const [threads, setThreads] = useState<ForumThreadV2[]>([]);
   const [loading, setLoading] = useState(true);
   const [totalPages, setTotalPages] = useState(1);
@@ -321,6 +389,17 @@ const ForumHome: React.FC = () => {
         if (alive) setPulse(res.data);
       })
       .catch(() => {});
+
+    api
+      .get<ForumLeaderboard>('/forum/leaderboard')
+      .then((res) => {
+        if (alive) {
+          setLeaderboard(isValidLeaderboardPayload(res.data) ? res.data : null);
+        }
+      })
+      .catch(() => {
+        if (alive) setLeaderboard(null);
+      });
 
     return () => {
       alive = false;
@@ -727,10 +806,10 @@ const ForumHome: React.FC = () => {
 
       {/* Two-column workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left Sidebar (Desktop) */}
-        <aside className="hidden lg:block lg:col-span-3 space-y-4 sticky top-20">
-          {/* Categories Card */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
+        {/* Left Sidebar (Desktop categories/guidelines + Responsive Leaderboard Panel) */}
+        <aside className="lg:col-span-3 space-y-4 lg:sticky lg:top-20 min-w-0">
+          {/* Categories Card (Desktop only; mobile uses strip above) */}
+          <div className="hidden lg:block rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3">
             <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
               社区版块
             </div>
@@ -792,8 +871,259 @@ const ForumHome: React.FC = () => {
             </nav>
           </div>
 
-          {/* Community Guidelines Card */}
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+          {/* 🏆 Geek Debate Leaderboard & Stance Clash Collapsible Panel */}
+          {leaderboard && (
+            <div
+              data-testid="forum-leaderboard-panel"
+              className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+            >
+              <button
+                type="button"
+                data-testid="forum-leaderboard-toggle"
+                aria-expanded={leaderboardExpanded}
+                onClick={() => setLeaderboardExpanded((prev) => !prev)}
+                className="w-full flex items-center justify-between gap-2 px-3.5 py-3 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors motion-reduce:transition-none"
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  <Trophy className="h-4 w-4 text-amber-500 shrink-0" />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    🏆 极客思辨榜 &amp; 焦点立场交锋
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 dark:text-slate-500 shrink-0">
+                  <span>{leaderboardExpanded ? '收起' : '展开'}</span>
+                  {leaderboardExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  )}
+                </span>
+              </button>
+
+              {leaderboardExpanded && (
+                <div
+                  data-testid="forum-leaderboard-body"
+                  className="px-3.5 pb-3.5 pt-1 space-y-4 border-t border-slate-100 dark:border-slate-800/80"
+                >
+                  {/* Solve Rate & Poll Pulse Capsules */}
+                  <div
+                    data-testid="forum-leaderboard-summary"
+                    className="grid grid-cols-2 gap-2 pt-2"
+                  >
+                    <div className="rounded-lg border border-emerald-200/70 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-2.5 py-2 min-w-0">
+                      <div className="text-[10px] font-medium text-emerald-700/80 dark:text-emerald-300/80 truncate">
+                        社区解决率
+                      </div>
+                      <div className="mt-0.5 flex items-baseline gap-1 font-mono tabular-nums">
+                        <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                          {Number(leaderboard.summary.solve_rate || 0).toFixed(1)}%
+                        </span>
+                        <span className="text-[10px] text-emerald-600/80 dark:text-emerald-400/80 truncate">
+                          {leaderboard.summary.solved_threads}/{leaderboard.summary.total_threads}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-indigo-200/70 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/30 px-2.5 py-2 min-w-0">
+                      <div className="text-[10px] font-medium text-indigo-700/80 dark:text-indigo-300/80 truncate">
+                        立场投票脉冲
+                      </div>
+                      <div className="mt-0.5 flex items-baseline gap-1 font-mono tabular-nums">
+                        <span className="text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+                          {leaderboard.summary.total_poll_votes}
+                        </span>
+                        <span className="text-[10px] text-indigo-600/80 dark:text-indigo-400/80 truncate">
+                          票 · {leaderboard.summary.poll_threads} 场
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Top Contributors */}
+                  <div data-testid="forum-leaderboard-contributors">
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        <Award className="h-3.5 w-3.5 text-amber-500" />
+                        活跃思辨贡献者
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                        {leaderboard.summary.active_contributors} 位研究者
+                      </span>
+                    </div>
+
+                    {leaderboard.contributors.length > 0 ? (
+                      <ul className="space-y-2">
+                        {leaderboard.contributors.map((c, idx) => {
+                          const rankCls =
+                            idx === 0
+                              ? 'bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border-amber-300/80 dark:border-amber-700/70'
+                              : idx === 1
+                                ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-300/80 dark:border-slate-700'
+                                : idx === 2
+                                  ? 'bg-orange-100/80 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-300/80 dark:border-orange-800/70'
+                                  : 'bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200/80 dark:border-slate-800';
+                          const profileUrl = `/user/${encodeURIComponent(c.username)}`;
+
+                          return (
+                            <li
+                              key={c.username}
+                              data-testid="forum-leaderboard-contributor-item"
+                              className="rounded-lg border border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-950/50 px-2.5 py-2"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[10px] font-mono font-semibold ${rankCls}`}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <Link
+                                  to={profileUrl}
+                                  className="flex items-center gap-2 min-w-0 flex-1 group"
+                                  title={`查看 ${c.nickname} 的研究者名片`}
+                                >
+                                  <Avatar
+                                    name={c.nickname}
+                                    avatarUrl={c.avatar || undefined}
+                                    className="w-6 h-6 text-[10px] shrink-0"
+                                  />
+                                  <span className="text-xs font-medium text-slate-800 dark:text-slate-100 group-hover:text-primary-600 dark:group-hover:text-primary-400 truncate transition-colors motion-reduce:transition-none">
+                                    {c.nickname}
+                                  </span>
+                                </Link>
+                                <span
+                                  className="shrink-0 rounded-md bg-primary-50 dark:bg-primary-950/50 px-1.5 py-0.5 text-[10px] font-mono font-semibold tabular-nums text-primary-700 dark:text-primary-300"
+                                  title="思辨影响力分"
+                                >
+                                  {c.impact_score}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-7 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                <span>{c.thread_count} 帖</span>
+                                <span>{c.reply_count} 回复</span>
+                                <span className="text-emerald-600 dark:text-emerald-400">
+                                  {c.solved_count} 采纳
+                                </span>
+                                <span>{c.likes_received} 赞</span>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                        暂无活跃贡献者记录
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Hot Tech Stance Polls Top 5 */}
+                  <div
+                    data-testid="forum-leaderboard-polls"
+                    className="pt-2 border-t border-slate-100 dark:border-slate-800/80"
+                  >
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        <BarChart3 className="h-3.5 w-3.5 text-indigo-500" />
+                        焦点立场交锋 Top {leaderboard.hot_polls.length || 5}
+                      </span>
+                    </div>
+
+                    {leaderboard.hot_polls.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {leaderboard.hot_polls.map((poll) => {
+                          const rankedOpts = [...poll.options].sort(
+                            (a, b) => b.votes - a.votes || a.index - b.index,
+                          );
+                          const optA = rankedOpts[0];
+                          const optB = rankedOpts[1];
+                          const pctA = optA ? Math.max(0, Math.min(100, optA.percent)) : 0;
+                          const pctB = optB ? Math.max(0, Math.min(100 - pctA, optB.percent)) : 0;
+                          const targetHref =
+                            poll.thread_url || `/forum/threads/${poll.thread_id}`;
+
+                          return (
+                            <Link
+                              key={poll.thread_id}
+                              to={targetHref}
+                              data-testid="forum-leaderboard-poll-item"
+                              className="block rounded-lg border border-slate-100 dark:border-slate-800/80 bg-slate-50/60 dark:bg-slate-950/50 p-2.5 hover:border-indigo-300 dark:hover:border-indigo-700 transition-colors motion-reduce:transition-none group"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="text-xs font-medium leading-snug text-slate-800 dark:text-slate-100 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 line-clamp-2 break-words">
+                                  {poll.title}
+                                </span>
+                                <span className="shrink-0 rounded bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                                  {poll.total_votes} 票
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                                {poll.question}
+                              </p>
+
+                              {/* Dual-stance clash progress bar */}
+                              <div
+                                className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-slate-800"
+                                aria-label="立场投票占比条"
+                              >
+                                {poll.total_votes > 0 ? (
+                                  <>
+                                    <div
+                                      className="h-full bg-indigo-500 transition-all"
+                                      style={{ width: `${pctA}%` }}
+                                    />
+                                    <div
+                                      className="h-full bg-amber-500 transition-all"
+                                      style={{ width: `${pctB}%` }}
+                                    />
+                                  </>
+                                ) : (
+                                  <div className="h-full w-full bg-slate-200 dark:bg-slate-800" />
+                                )}
+                              </div>
+
+                              <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                                {optA && (
+                                  <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-1.5 w-1.5 rounded-full bg-indigo-500 shrink-0"
+                                    />
+                                    <span className="truncate">{optA.label}</span>
+                                    <span className="font-mono tabular-nums text-indigo-600 dark:text-indigo-400 shrink-0">
+                                      {optA.percent.toFixed(0)}%
+                                    </span>
+                                  </span>
+                                )}
+                                {optB && (
+                                  <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                                    <span
+                                      aria-hidden="true"
+                                      className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0"
+                                    />
+                                    <span className="truncate">{optB.label}</span>
+                                    <span className="font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
+                                      {optB.percent.toFixed(0)}%
+                                    </span>
+                                  </span>
+                                )}
+                              </div>
+                            </Link>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400 dark:text-slate-500">
+                        暂无立场投票交锋议题
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Community Guidelines Card (Desktop only) */}
+          <div className="hidden lg:block rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
             <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
               极客思辨公约
             </div>

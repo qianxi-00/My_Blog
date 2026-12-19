@@ -16,74 +16,43 @@ import secrets
 from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, noload, selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.database import get_db
 from ...core.deps import get_current_admin, get_current_user, get_optional_user
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...core.security import utc_now_naive
-from ...models.forum import (
-    ForumCategory,
-    ForumPost,
-    ForumPostLike,
-    ForumReport,
-    ForumThread,
-    ForumThreadLike,
-)
+from ...models.forum import ForumCategory, ForumPollVote, ForumPost, ForumPostLike, ForumReport, ForumThread, ForumThreadLike
 from ...models.user import User
 from ...schemas.common import PaginatedResponse
 from ...schemas.forum import (
-    FORUM_THREAD_KINDS,
-    ForumAcceptPostRequest,
-    ForumCategoryCreateRequest,
-    ForumCategoryResponse,
-    ForumCategoryUpdateRequest,
-    ForumHideRequest,
-    ForumPollResponse,
-    ForumPollVoteRequest,
-    ForumPostAdminUpdateRequest,
-    ForumPostCreateRequest,
-    ForumPostResponse,
-    ForumPulseResponse,
-    ForumRefType,
-    ForumRelatedThreadsResponse,
-    ForumReportConfirmRequest,
-    ForumReportItemResponse,
-    ForumReportRequest,
-    ForumReportedTargetResponse,
-    ForumThreadAdminUpdateRequest,
-    ForumThreadCreateRequest,
-    ForumThreadDetailResponse,
-    ForumThreadListItem,
+    FORUM_THREAD_KINDS, ForumAcceptPostRequest, ForumCategoryCreateRequest, ForumCategoryResponse,
+    ForumCategoryUpdateRequest, ForumHideRequest, ForumPollResponse, ForumPollVoteRequest,
+    ForumPostAdminUpdateRequest, ForumPostCreateRequest, ForumPostResponse, ForumPulseResponse,
+    ForumRefType, ForumRelatedThreadsResponse, ForumReportConfirmRequest, ForumReportItemResponse,
+    ForumReportRequest, ForumReportedTargetResponse, ForumThreadAdminUpdateRequest,
+    ForumThreadCreateRequest, ForumThreadDetailResponse, ForumThreadListItem,
 )
 from ...services.forum_service import (
-    batch_poll_vote_counts as _batch_poll_vote_counts,
-    build_poll_response as _build_poll_response,
-    cast_poll_vote,
-    compute_forum_pulse,
-    compute_poll_actor_hash as _compute_poll_actor_hash,
-    enforce_rate_limit as _rate_limit,
-    fetch_related_threads,
-    get_user_identifier as _get_user_identifier,
-    invalidate_forum_caches as _invalidate_forum_caches,
-    memory_rl_buckets as _memory_rl_buckets,
-    normalize_thread_kind as _normalize_thread_kind,
-    rank_hot_threads,
-    reject_if_honeypot_filled as _reject_if_honeypot_filled,
-    resolve_reference as _resolve_reference,
-    schedule_forum_sag2_sync as _schedule_forum_sag2_sync,
-    serialize_poll as _serialize_poll,
-    slugify_category_name as _slugify,
-    to_post_response as _to_post_response,
-    to_thread_detail as _to_thread_detail,
+    batch_poll_vote_counts as _batch_poll_vote_counts, build_poll_response as _build_poll_response,
+    cast_poll_vote, compute_forum_pulse, compute_poll_actor_hash as _compute_poll_actor_hash,
+    enforce_rate_limit as _rate_limit, fetch_related_threads, get_user_identifier as _get_user_identifier,
+    invalidate_forum_caches as _invalidate_forum_caches, memory_rl_buckets as _memory_rl_buckets,
+    normalize_thread_kind as _normalize_thread_kind, parse_poll_json as _parse_poll_json,
+    rank_hot_threads, reject_if_honeypot_filled as _reject_if_honeypot_filled,
+    resolve_reference as _resolve_reference, schedule_forum_sag2_sync as _schedule_forum_sag2_sync,
+    serialize_poll as _serialize_poll, slugify_category_name as _slugify,
+    to_post_response as _to_post_response, to_thread_detail as _to_thread_detail,
     to_thread_list_item as _to_thread_list_item,
 )
 from ...services.notification_service import create_notification
 
 router = APIRouter()
+_FORUM_PUB_CC = {"max_age": 20, "s_maxage": 120, "swr": 300}
+_FORUM_LEADERBOARD_TTL = 120
 
 
 # -------------------------
@@ -93,78 +62,56 @@ router = APIRouter()
 
 @router.get("/categories", response_model=list[ForumCategoryResponse])
 async def list_categories(
-    request: Request,
-    include_inactive: bool = Query(False),
-    current_user: Optional[User] = Depends(get_optional_user),
-    db: AsyncSession = Depends(get_db),
+    request: Request, response: Response, include_inactive: bool = Query(False),
+    current_user: Optional[User] = Depends(get_optional_user), db: AsyncSession = Depends(get_db),
 ):
     is_admin_all = bool(include_inactive and current_user and current_user.is_admin_role)
+    can_cache = current_user is None and not include_inactive
     cache_key: Optional[str] = None
-    if not is_admin_all:
+    if can_cache:
         cache_key = "forum:categories:active"
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+    else:
+        set_private_no_store(response)
 
-    query = select(ForumCategory).order_by(ForumCategory.sort_order.asc(), ForumCategory.id.asc())
+    query = select(ForumCategory).options(noload(ForumCategory.threads)).order_by(ForumCategory.sort_order.asc(), ForumCategory.id.asc())
     if not is_admin_all:
         query = query.where(ForumCategory.is_active == True)
-
     items = (await db.execute(query)).scalars().all()
-
-    counts_map = dict(
-        (
-            await db.execute(
-                select(ForumThread.category_id, func.count(ForumThread.id))
-                .where(ForumThread.status == "approved", ForumThread.is_hidden == False)
-                .group_by(ForumThread.category_id)
-            )
-        ).all()
-    )
+    counts_map = dict((await db.execute(
+        select(ForumThread.category_id, func.count(ForumThread.id))
+        .where(ForumThread.status == "approved", ForumThread.is_hidden == False)
+        .group_by(ForumThread.category_id)
+    )).all())
 
     resp: List[ForumCategoryResponse] = []
     for cat in items:
         c = ForumCategoryResponse.model_validate(cat)
         c.thread_count = int(counts_map.get(cat.id, 0) or 0)
         resp.append(c)
-
     if cache_key is not None:
-        raw_bytes, etag = await cache_set_bytes(
-            cache_key,
-            [c.model_dump(mode="json") for c in resp],
-            ttl=120,
-        )
+        raw_bytes, etag = await cache_set_bytes(cache_key, [c.model_dump(mode="json") for c in resp], ttl=120)
         return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
     return resp
 
 
 @router.post("/categories", response_model=ForumCategoryResponse, status_code=201)
-async def create_category(
-    payload: ForumCategoryCreateRequest,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_current_admin),
-):
+async def create_category(payload: ForumCategoryCreateRequest, db: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)):
     """创建论坛版块（管理员）"""
     name = payload.name.strip()
     if (await db.execute(select(ForumCategory.id).where(ForumCategory.name == name))).scalar_one_or_none():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="版块名称已存在")
-
     slug = (payload.slug or "").strip() or _slugify(name)
     if (await db.execute(select(ForumCategory.id).where(ForumCategory.slug == slug))).scalar_one_or_none():
         slug = f"{slug[:40]}-{int(utc_now_naive().timestamp()) % 10000}"
-
     if payload.is_default:
         await db.execute(update(ForumCategory).values(is_default=False))
-
     cat = ForumCategory(
-        name=name,
-        slug=slug,
-        description=payload.description.strip() if payload.description else None,
-        icon=payload.icon.strip() if payload.icon else None,
-        color=payload.color.strip() if payload.color else None,
-        is_default=payload.is_default,
-        sort_order=payload.sort_order,
-        is_active=True,
+        name=name, slug=slug, description=payload.description.strip() if payload.description else None,
+        icon=payload.icon.strip() if payload.icon else None, color=payload.color.strip() if payload.color else None,
+        is_default=payload.is_default, sort_order=payload.sort_order, is_active=True,
     )
     db.add(cat)
     await db.commit()
@@ -174,12 +121,7 @@ async def create_category(
 
 
 @router.put("/categories/{category_id}", response_model=ForumCategoryResponse)
-async def update_category(
-    category_id: int,
-    payload: ForumCategoryUpdateRequest,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_current_admin),
-):
+async def update_category(category_id: int, payload: ForumCategoryUpdateRequest, db: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)):
     """更新论坛版块（管理员）"""
     cat = (await db.execute(select(ForumCategory).where(ForumCategory.id == category_id))).scalar_one_or_none()
     if not cat:
@@ -188,27 +130,14 @@ async def update_category(
     data = payload.model_dump(exclude_unset=True)
     if "name" in data and data["name"] is not None:
         new_name = data["name"].strip()
-        dup = (
-            await db.execute(
-                select(ForumCategory.id).where(ForumCategory.name == new_name, ForumCategory.id != category_id)
-            )
-        ).scalar_one_or_none()
-        if dup:
+        if (await db.execute(select(ForumCategory.id).where(ForumCategory.name == new_name, ForumCategory.id != category_id))).scalar_one_or_none():
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="版块名称已存在")
         cat.name = new_name
-
     if "slug" in data:
         new_slug = (data["slug"] or "").strip() or None
-        if new_slug:
-            dup_s = (
-                await db.execute(
-                    select(ForumCategory.id).where(ForumCategory.slug == new_slug, ForumCategory.id != category_id)
-                )
-            ).scalar_one_or_none()
-            if dup_s:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="版块标识 slug 已存在")
+        if new_slug and (await db.execute(select(ForumCategory.id).where(ForumCategory.slug == new_slug, ForumCategory.id != category_id))).scalar_one_or_none():
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="版块标识 slug 已存在")
         cat.slug = new_slug
-
     if "description" in data:
         cat.description = data["description"].strip() if data["description"] else None
     if "icon" in data:
@@ -228,46 +157,25 @@ async def update_category(
     await db.commit()
     await db.refresh(cat)
     await _invalidate_forum_caches()
-
-    cnt = (
-        await db.execute(
-            select(func.count(ForumThread.id)).where(
-                ForumThread.category_id == category_id,
-                ForumThread.status == "approved",
-                ForumThread.is_hidden == False,
-            )
-        )
-    ).scalar() or 0
+    cnt = (await db.execute(select(func.count(ForumThread.id)).where(
+        ForumThread.category_id == category_id, ForumThread.status == "approved", ForumThread.is_hidden == False
+    ))).scalar() or 0
     resp = ForumCategoryResponse.model_validate(cat)
     resp.thread_count = int(cnt)
     return resp
 
 
 @router.delete("/categories/{category_id}")
-async def delete_category(
-    category_id: int,
-    db: AsyncSession = Depends(get_db),
-    admin: User = Depends(get_current_admin),
-):
+async def delete_category(category_id: int, db: AsyncSession = Depends(get_db), admin: User = Depends(get_current_admin)):
     """删除版块（须先清空该版块下的非删除主题）"""
     cat = (await db.execute(select(ForumCategory).where(ForumCategory.id == category_id))).scalar_one_or_none()
     if not cat:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="版块不存在")
-
-    existing_threads = (
-        await db.execute(
-            select(func.count(ForumThread.id)).where(
-                ForumThread.category_id == category_id,
-                ForumThread.status != "deleted",
-            )
-        )
-    ).scalar() or 0
+    existing_threads = (await db.execute(
+        select(func.count(ForumThread.id)).where(ForumThread.category_id == category_id, ForumThread.status != "deleted")
+    )).scalar() or 0
     if existing_threads > 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"该版块下仍有 {existing_threads} 个主题，请先迁移或删除后再删除版块",
-        )
-
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"该版块下仍有 {existing_threads} 个主题，请先迁移或删除后再删除版块")
     await db.delete(cat)
     await db.commit()
     await _invalidate_forum_caches()
@@ -522,19 +430,134 @@ async def confirm_forum_report(
 
 
 @router.get("/pulse", response_model=ForumPulseResponse)
-async def get_forum_pulse(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-):
-    """社区实时脉搏指标（公开缓存 60s）"""
+async def get_forum_pulse(request: Request, db: AsyncSession = Depends(get_db)):
+    """社区实时脉搏指标（公开缓存 60s + Weak ETag 304）"""
     cache_key = "forum:pulse:v1"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=60, swr=120)
-
+        return build_public_json_response(request, hit[0], hit[1], **_FORUM_PUB_CC)
     resp = await compute_forum_pulse(db)
     raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=60)
-    return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=60, swr=120)
+    return build_public_json_response(request, raw_bytes, etag, **_FORUM_PUB_CC)
+
+
+@router.get("/leaderboard")
+async def get_forum_leaderboard(
+    request: Request,
+    limit: int = Query(6, ge=1, le=20),
+    poll_limit: int = Query(5, ge=1, le=10),
+    db: AsyncSession = Depends(get_db),
+):
+    """极客思辨贡献榜 & 焦点立场投票交锋 Top 5（120s 字节缓存 + Weak ETag 304，严格零 PII）。"""
+    cache_key = f"forum:leaderboard:v1:{limit}:{poll_limit}"
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], **_FORUM_PUB_CC)
+
+    pub_cond = (ForumThread.status == "approved", ForumThread.is_hidden == False)
+    g_row = (await db.execute(select(
+        func.count(ForumThread.id),
+        func.coalesce(func.sum(case((ForumThread.is_solved == True, 1), else_=0)), 0),
+        func.coalesce(func.sum(ForumThread.reply_count), 0),
+    ).where(*pub_cond))).one()
+    total_threads, solved_threads, total_replies = int(g_row[0] or 0), int(g_row[1] or 0), int(g_row[2] or 0)
+    solve_rate = round((solved_threads * 100.0) / total_threads, 1) if total_threads > 0 else 0.0
+
+    stats_by_uid: Dict[int, Dict[str, int]] = {}
+    def _b(uid: int) -> Dict[str, int]:
+        return stats_by_uid.setdefault(uid, {"thread_count": 0, "reply_count": 0, "solved_count": 0, "likes_received": 0})
+
+    for uid, t_cnt, t_likes in (await db.execute(
+        select(ForumThread.user_id, func.count(ForumThread.id), func.coalesce(func.sum(ForumThread.like_count), 0))
+        .where(*pub_cond, ForumThread.user_id.is_not(None)).group_by(ForumThread.user_id)
+    )).all():
+        b = _b(int(uid)); b["thread_count"] += int(t_cnt or 0); b["likes_received"] += int(t_likes or 0)
+
+    for uid, r_cnt, p_likes in (await db.execute(
+        select(ForumPost.user_id, func.coalesce(func.sum(case((ForumPost.floor > 1, 1), else_=0)), 0), func.coalesce(func.sum(ForumPost.like_count), 0))
+        .join(ForumThread, ForumThread.id == ForumPost.thread_id)
+        .where(*pub_cond, ForumPost.status == "approved", ForumPost.is_hidden == False, ForumPost.user_id.is_not(None))
+        .group_by(ForumPost.user_id)
+    )).all():
+        b = _b(int(uid)); b["reply_count"] += int(r_cnt or 0); b["likes_received"] += int(p_likes or 0)
+
+    for uid, s_cnt in (await db.execute(
+        select(ForumPost.user_id, func.count(ForumThread.id))
+        .join(ForumThread, ForumThread.accepted_post_id == ForumPost.id)
+        .where(*pub_cond, ForumThread.is_solved == True, ForumPost.status == "approved", ForumPost.is_hidden == False, ForumPost.user_id.is_not(None))
+        .group_by(ForumPost.user_id)
+    )).all():
+        _b(int(uid))["solved_count"] += int(s_cnt or 0)
+
+    contributors: List[dict] = []
+    if stats_by_uid:
+        # 严格零 PII 标量白名单查询：仅选 id / username / display_name / avatar_url / role
+        u_rows = (await db.execute(
+            select(User.id, User.username, User.display_name, User.avatar_url, User.role)
+            .where(User.id.in_(list(stats_by_uid.keys())), User.status == "active")
+        )).all()
+        for uid, uname, dname, avatar, role in u_rows:
+            clean_u = (uname or "").strip()
+            b = stats_by_uid.get(int(uid))
+            if not clean_u or not b:
+                continue
+            impact = b["thread_count"] * 10 + b["reply_count"] * 4 + b["solved_count"] * 15 + b["likes_received"] * 3
+            if impact <= 0:
+                continue
+            contributors.append({
+                "username": clean_u, "nickname": (dname or clean_u).strip(), "avatar": avatar or None, "role": role or None,
+                "thread_count": b["thread_count"], "reply_count": b["reply_count"],
+                "solved_count": b["solved_count"], "likes_received": b["likes_received"], "impact_score": impact,
+            })
+    contributors.sort(key=lambda x: (x["impact_score"], x["solved_count"], x["likes_received"], x["thread_count"], x["reply_count"], x["username"]), reverse=True)
+
+    poll_rows = (await db.execute(
+        select(ForumThread.id, ForumThread.title, ForumThread.thread_kind, ForumThread.poll_json, ForumThread.reply_count, ForumThread.like_count, ForumThread.is_solved)
+        .where(*pub_cond, ForumThread.poll_json.is_not(None), ForumThread.poll_json != "")
+    )).all()
+    parsed_polls, poll_tids = [], []
+    for tid, title, t_kind, poll_raw, r_cnt, l_cnt, is_solved in poll_rows:
+        parsed = _parse_poll_json(poll_raw)
+        if parsed is not None:
+            parsed_polls.append((int(tid), str(title), t_kind, parsed[0], parsed[1], int(r_cnt or 0), int(l_cnt or 0), bool(is_solved)))
+            poll_tids.append(int(tid))
+
+    votes_map: Dict[int, Dict[int, int]] = {}
+    if poll_tids:
+        for tid, oidx, cnt in (await db.execute(
+            select(ForumPollVote.thread_id, ForumPollVote.option_index, func.count(ForumPollVote.id))
+            .where(ForumPollVote.thread_id.in_(poll_tids)).group_by(ForumPollVote.thread_id, ForumPollVote.option_index)
+        )).all():
+            votes_map.setdefault(int(tid), {})[int(oidx)] = int(cnt or 0)
+
+    ranked_polls, total_poll_votes = [], 0
+    for tid, title, t_kind, question, options, r_cnt, l_cnt, is_solved in parsed_polls:
+        oc = votes_map.get(tid, {})
+        t_votes = sum(oc.get(i, 0) for i in range(len(options)))
+        total_poll_votes += t_votes
+        opt_items = [{"index": i, "label": lbl, "votes": oc.get(i, 0), "percent": round((oc.get(i, 0) * 100.0) / t_votes, 1) if t_votes > 0 else 0.0} for i, lbl in enumerate(options)]
+        by_v = sorted(opt_items, key=lambda o: (o["votes"], -o["index"]), reverse=True)
+        lead, runner = (by_v[0] if len(by_v) >= 1 else None), (by_v[1] if len(by_v) >= 2 else None)
+        ranked_polls.append(((t_votes, r_cnt, l_cnt, tid), {
+            "thread_id": tid, "title": title, "thread_url": f"/forum/threads/{tid}", "thread_kind": t_kind,
+            "question": question, "total_votes": t_votes, "reply_count": r_cnt, "is_solved": is_solved,
+            "leading_option": lead["label"] if lead else None, "leading_percent": lead["percent"] if lead else 0.0,
+            "runner_up_option": runner["label"] if runner else None, "runner_up_percent": runner["percent"] if runner else 0.0,
+            "options": opt_items,
+        }))
+    ranked_polls.sort(key=lambda pair: pair[0], reverse=True)
+
+    payload = {
+        "contributors": contributors[:limit],
+        "hot_polls": [pair[1] for pair in ranked_polls[:poll_limit]],
+        "summary": {
+            "total_threads": total_threads, "solved_threads": solved_threads, "solve_rate": solve_rate,
+            "poll_threads": len(parsed_polls), "total_poll_votes": total_poll_votes,
+            "total_replies": total_replies, "active_contributors": len(contributors),
+        },
+    }
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=_FORUM_LEADERBOARD_TTL)
+    return build_public_json_response(request, raw_bytes, etag, **_FORUM_PUB_CC)
 
 
 @router.get("/related-threads", response_model=ForumRelatedThreadsResponse)
@@ -559,6 +582,7 @@ async def list_related_threads(
 @router.get("/threads", response_model=PaginatedResponse[ForumThreadListItem])
 async def list_threads(
     request: Request,
+    response: Response,
     page: int = Query(1, ge=1),
     page_size: int = Query(10, ge=1, le=100),
     category_id: Optional[int] = Query(None),
@@ -592,7 +616,9 @@ async def list_threads(
         cache_key = f"forum:threads:{hashlib.md5(key_raw.encode('utf-8')).hexdigest()[:12]}"
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
-            return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=60, swr=120)
+            return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=120, swr=300)
+    else:
+        set_private_no_store(response)
 
     filters = [ForumThread.status == "approved", ForumThread.is_hidden == False]
 
@@ -643,7 +669,14 @@ async def list_threads(
     else:
         query = (
             select(ForumThread)
-            .options(selectinload(ForumThread.category), selectinload(ForumThread.user))
+            .options(
+                selectinload(ForumThread.category).noload(ForumCategory.threads),
+                selectinload(ForumThread.user).load_only(
+                    User.id, User.username, User.display_name, User.avatar_url, User.role
+                ),
+                noload(ForumThread.posts),
+                noload(ForumThread.last_post),
+            )
             .where(*filters)
         )
         # 置顶帖永远优先
@@ -713,7 +746,7 @@ async def list_threads(
     )
     if cache_key is not None:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=30)
-        return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=60, swr=120)
+        return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=120, swr=300)
     return resp
 
 
