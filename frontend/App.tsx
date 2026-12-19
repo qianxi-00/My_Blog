@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from 'react';
-import { BrowserRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
 import { ToastProvider } from './components/Toast';
@@ -157,6 +157,13 @@ const App: React.FC = () => {
               {/* Public Routes */}
               <Route path="/" element={<PublicLayout />}>
                 <Route index element={<Home />} />
+                {/* Wave 22 语义路由别名静态重定向（置于 :id 动态路由之前，避免把 series 等误捕获为无效 ID） */}
+                <Route path="/hotspots/series" element={<Navigate to="/collections" replace />} />
+                <Route path="/articles/series" element={<Navigate to="/collections" replace />} />
+                <Route path="/series" element={<Navigate to="/collections" replace />} />
+                <Route path="/monographs" element={<Navigate to="/collections" replace />} />
+                <Route path="/exam" element={<Navigate to="/deck?mode=exam" replace />} />
+                <Route path="/quiz" element={<Navigate to="/deck?mode=quiz" replace />} />
                 <Route path="articles" element={<ArticleList />} />
                 <Route path="articles/:id" element={<ArticleDetail />} />
                 <Route path="article/:slug" element={<ArticleDetail />} />
