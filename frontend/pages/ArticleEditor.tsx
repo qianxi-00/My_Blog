@@ -1,24 +1,45 @@
 /**
- * 文章编辑器页面 - 创建/编辑文章
+ * 后台文章编辑器 — 创作者写作工作室 2.0
+ * 支持：纯编辑 / 左右分屏同步预览 / 纯预览、Excel/TSV/CSV 智能转对齐 Markdown 表格、
+ * 科研组件一键插入、实时反 Slop 含金量遥测、8 槽位本地时光机快照箱与行级 Diff 恢复。
  */
-import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, {
+  Suspense,
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  useMemo,
+  useDeferredValue,
+} from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import MDEditor from '@uiw/react-md-editor';
-import remarkGfm from 'remark-gfm';
-import remarkMath from 'remark-math';
-import rehypeKatex from 'rehype-katex';
-import 'katex/dist/katex.min.css';
 import {
+  AlertTriangle,
   ArrowLeft,
-  FileText,
+  Bold,
+  CheckCircle2,
+  Code2,
+  Columns2,
+  Eye,
+  FileCode2,
+  GitBranch,
+  History,
   Image as ImageIcon,
+  Italic,
+  Link2,
+  ListTree,
   Loader2,
+  PencilLine,
   Pin,
   Plus,
+  RotateCcw,
   Save,
   Send,
+  Sigma,
   Sparkles,
+  Table2,
   Tag as TagIcon,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -33,15 +54,40 @@ import {
   generateSummary,
 } from '../api/articles';
 import { uploadImage } from '../api/upload';
-import { remarkDisableIndentedCodeBlock } from '../utils/remark-plugins';
 import { getFileUrl } from '../api/config';
 import CoverCropper from '../components/CoverCropper';
 import { errorText } from '../utils/errors';
 import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
-import { useTheme } from '../contexts/ThemeContext';
 import { AdminBadge, AdminCard } from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { extractHeadingsFromMarkdown } from '../utils/headings';
+import {
+  DRAFT_SNAPSHOT_INTERVAL_MS,
+  DraftSnapshot,
+  EditorViewMode,
+  MAX_DRAFT_SNAPSHOTS,
+  RESEARCH_TEMPLATES,
+  ResearchTemplate,
+  analyzeWritingQuality,
+  applyMarkdownShortcut,
+  applyTabIndent,
+  buildTocMarkdown,
+  clearDraftSnapshots,
+  computeLineDiff,
+  deleteDraftSnapshot,
+  detectTabularData,
+  formatSnapshotTime,
+  formatWordDelta,
+  getDraftStorageKey,
+  insertSnippetAtSelection,
+  loadDraftSnapshots,
+  saveDraftSnapshot,
+  tabularToMarkdownTable,
+} from '../utils/editorHelpers';
+
+const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
 
 const ArticleEditor: React.FC = () => {
   const { id } = useParams();
@@ -49,7 +95,6 @@ const ArticleEditor: React.FC = () => {
   const isEdit = !!id;
   const { confirm, confirmDialog } = useConfirm();
   const { showToast } = useToast();
-  const { theme } = useTheme();
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,9 +103,11 @@ const ArticleEditor: React.FC = () => {
   const [existingTags, setExistingTags] = useState<Tag[]>([]);
   const [articleStatus, setArticleStatus] = useState<string>('draft');
 
-  // 文件上传引用
+  // 文件与编辑器 DOM 引用
   const mdFileRef = useRef<HTMLInputElement>(null);
   const coverFileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
 
   // Form state
   const [title, setTitle] = useState('');
@@ -73,6 +120,53 @@ const ArticleEditor: React.FC = () => {
   const [newTagInput, setNewTagInput] = useState('');
   const [isPinned, setIsPinned] = useState(false);
   const [cropperImageSrc, setCropperImageSrc] = useState<string>('');
+
+  // Studio 2.0 UI state
+  const [viewMode, setViewMode] = useState<EditorViewMode>('split');
+  const [autoConvertTsv, setAutoConvertTsv] = useState(true);
+  const [showTableConverter, setShowTableConverter] = useState(false);
+  const [rawTableInput, setRawTableInput] = useState('');
+  const [showOutline, setShowOutline] = useState(false);
+  const [showSlopDetails, setShowSlopDetails] = useState(false);
+
+  // 本地 8 槽位时光机状态
+  const draftStorageKey = useMemo(() => getDraftStorageKey('admin', id ?? null), [id]);
+  const [snapshots, setSnapshots] = useState<DraftSnapshot[]>(() => loadDraftSnapshots(draftStorageKey));
+  const [timeMachineOpen, setTimeMachineOpen] = useState(false);
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState<string | null>(null);
+  const [recoveryBannerDismissed, setRecoveryBannerDismissed] = useState(false);
+  const [hasHydrated, setHasHydrated] = useState(!isEdit);
+
+  const deferredContent = useDeferredValue(content);
+  const telemetry = useMemo(() => analyzeWritingQuality(content), [content]);
+  const headings = useMemo(() => extractHeadingsFromMarkdown(content), [content]);
+
+  const latestDraftRef = useRef({
+    title,
+    summary,
+    content,
+    category,
+    tags: selectedTagNames,
+  });
+  latestDraftRef.current = { title, summary, content, category, tags: selectedTagNames };
+
+  // 动态 document.title
+  useEffect(() => {
+    const prevTitle = document.title;
+    const prefix = title.trim() ? `${title.trim()} · ` : '';
+    document.title = `${prefix}${isEdit ? '编辑文章' : '新建文章'} - DevLog 管理后台`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [title, isEdit]);
+
+  // 切换文章 ID 时同步切换快照箱槽位
+  useEffect(() => {
+    const loaded = loadDraftSnapshots(draftStorageKey);
+    setSnapshots(loaded);
+    setSelectedSnapshotId(loaded[0]?.id ?? null);
+    setRecoveryBannerDismissed(false);
+  }, [draftStorageKey]);
 
   useEffect(() => {
     const fetchData = async () => {
@@ -98,74 +192,333 @@ const ArticleEditor: React.FC = () => {
         showToast(errorText(error, '加载文章数据失败'), 'error');
       } finally {
         setLoading(false);
+        setHasHydrated(true);
       }
     };
     void fetchData();
   }, [id, isEdit, showToast]);
 
-  const handleContentChange = useCallback((val?: string) => {
-    setContent(val || '');
-  }, []);
+  // 每 15 秒增量自动保存时光机快照
+  useEffect(() => {
+    if (!hasHydrated) return;
+    const timer = window.setInterval(() => {
+      const res = saveDraftSnapshot(draftStorageKey, {
+        ...latestDraftRef.current,
+        reason: 'auto',
+      });
+      if (res.saved) {
+        setSnapshots(res.snapshots);
+      }
+    }, DRAFT_SNAPSHOT_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [draftStorageKey, hasHydrated]);
 
-  const charCount = useMemo(() => content.replace(/\s+/g, '').length, [content]);
+  const applyEditorChange = useCallback(
+    (next: { value: string; selectionStart: number; selectionEnd: number }) => {
+      setContent(next.value);
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(next.selectionStart, next.selectionEnd);
+      });
+    },
+    [],
+  );
 
-  const handleSave = async (publish: boolean = false) => {
-    if (!title.trim() || !content.trim()) {
-      showToast('请填写文章标题和正文内容', 'error');
+  const handleInsertTemplate = useCallback(
+    (tpl: ResearchTemplate) => {
+      if (viewMode === 'preview') setViewMode('split');
+      const el = textareaRef.current;
+      const start = el?.selectionStart ?? content.length;
+      const end = el?.selectionEnd ?? content.length;
+      applyEditorChange(insertSnippetAtSelection(content, start, end, tpl.snippet, true));
+      showToast(`已插入「${tpl.label}」`, 'info');
+    },
+    [applyEditorChange, content, showToast, viewMode],
+  );
+
+  const handleFormatShortcut = useCallback(
+    (action: 'bold' | 'italic' | 'link' | 'code' | 'heading') => {
+      if (viewMode === 'preview') setViewMode('split');
+      const el = textareaRef.current;
+      const start = el?.selectionStart ?? content.length;
+      const end = el?.selectionEnd ?? content.length;
+      applyEditorChange(applyMarkdownShortcut(content, start, end, action));
+    },
+    [applyEditorChange, content, viewMode],
+  );
+
+  const handleSmartTableButton = useCallback(() => {
+    const el = textareaRef.current;
+    if (el && el.selectionStart !== el.selectionEnd) {
+      const selected = content.slice(el.selectionStart, el.selectionEnd);
+      const converted = tabularToMarkdownTable(selected);
+      if (converted) {
+        applyEditorChange(
+          insertSnippetAtSelection(content, el.selectionStart, el.selectionEnd, converted, true),
+        );
+        showToast('已将选中实验数据转换为对齐 Markdown 表格', 'success');
+        return;
+      }
+    }
+    setShowTableConverter((prev) => !prev);
+  }, [applyEditorChange, content, showToast]);
+
+  const handleConvertRawTable = useCallback(() => {
+    const converted = tabularToMarkdownTable(rawTableInput);
+    if (!converted) {
+      showToast('未识别到有效 TSV/CSV 表格（需至少 2 行 2 列）', 'error');
       return;
     }
+    if (viewMode === 'preview') setViewMode('split');
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? content.length;
+    const end = el?.selectionEnd ?? content.length;
+    applyEditorChange(insertSnippetAtSelection(content, start, end, converted, true));
+    setRawTableInput('');
+    setShowTableConverter(false);
+    showToast('已生成对齐 Markdown 实验对比表', 'success');
+  }, [applyEditorChange, content, rawTableInput, showToast, viewMode]);
 
-    setSaving(true);
-    try {
-      let finalSummary = summary;
-      if (publish && !summary.trim()) {
-        try {
-          setGeneratingSummary(true);
-          const result = await generateSummary(content);
-          finalSummary = result.summary;
-          setSummary(finalSummary);
-        } catch (error) {
-          console.warn('自动生成摘要失败，继续发布:', error);
-        } finally {
-          setGeneratingSummary(false);
+  const handleInsertToc = useCallback(() => {
+    const toc = buildTocMarkdown(content);
+    if (!toc) {
+      showToast('请先添加 Markdown 标题（如 ## 章节名）再生成目录', 'info');
+      return;
+    }
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? 0;
+    const end = el?.selectionEnd ?? 0;
+    applyEditorChange(insertSnippetAtSelection(content, start, end, toc, true));
+    showToast('已插入自动生成的大纲目录', 'success');
+  }, [applyEditorChange, content, showToast]);
+
+  const handleJumpToHeading = useCallback(
+    (headingText: string) => {
+      const idx = content.indexOf(headingText);
+      if (idx === -1) return;
+      if (viewMode === 'preview') setViewMode('split');
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(idx, idx + headingText.length);
+        const ratio = idx / Math.max(content.length, 1);
+        el.scrollTop = Math.max(0, ratio * el.scrollHeight - el.clientHeight * 0.25);
+      });
+    },
+    [content, viewMode],
+  );
+
+  const handleEditorKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      const el = e.currentTarget;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        applyEditorChange(applyTabIndent(content, start, end, e.shiftKey));
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'b') {
+          e.preventDefault();
+          applyEditorChange(applyMarkdownShortcut(content, start, end, 'bold'));
+        } else if (key === 'i') {
+          e.preventDefault();
+          applyEditorChange(applyMarkdownShortcut(content, start, end, 'italic'));
+        } else if (key === 'k') {
+          // 阻止冒泡到 AdminLayout 的全局 Cmd+K 命令面板，在编辑器内优先插入链接
+          e.preventDefault();
+          e.stopPropagation();
+          e.nativeEvent.stopPropagation();
+          applyEditorChange(applyMarkdownShortcut(content, start, end, 'link'));
         }
       }
+    },
+    [applyEditorChange, content],
+  );
 
-      const data = {
-        title,
-        slug: slug || undefined,
-        summary: finalSummary || undefined,
-        content_markdown: content,
-        category: category || undefined,
-        cover_image: coverImage || undefined,
-        tags: selectedTagNames,
-        is_pinned: isPinned,
-        // 发布状态不在这里传：后端 articles.py 用 is_first_publish = status != 'published'
-        // 判断首次发布并触发邮件通知；这里只负责"保存草稿 = 下架"。
-        status: publish ? undefined : 'draft',
-      };
+  const handleEditorPaste = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      if (!autoConvertTsv) return;
+      const pasted = e.clipboardData?.getData('text/plain');
+      if (!pasted) return;
+      if (detectTabularData(pasted) !== 'tsv') return;
+      const mdTable = tabularToMarkdownTable(pasted, { delimiter: '\t' });
+      if (!mdTable) return;
+      e.preventDefault();
+      const el = e.currentTarget;
+      const start = el.selectionStart ?? content.length;
+      const end = el.selectionEnd ?? content.length;
+      applyEditorChange(insertSnippetAtSelection(content, start, end, mdTable, true));
+      showToast('已自动将 Excel/TSV 实验数据转为 Markdown 表格', 'success');
+    },
+    [applyEditorChange, autoConvertTsv, content, showToast],
+  );
 
-      let article: Article;
-      if (isEdit && id) {
-        article = await updateArticle(parseInt(id, 10), data);
-      } else {
-        article = await createArticle(data);
-      }
-
-      if (publish) {
-        await publishArticle(article.id);
-        showToast('文章已保存并发布', 'success');
-      } else {
-        showToast(isEdit ? '文章已保存为草稿（已下架）' : '草稿已保存', 'success');
-      }
-
-      navigate('/admin/posts');
-    } catch (error) {
-      showToast(errorText(error, '保存失败'), 'error');
-    } finally {
-      setSaving(false);
+  // 左右分屏同步滚动
+  const handleEditorScroll = useCallback(() => {
+    if (viewMode !== 'split') return;
+    const editorEl = textareaRef.current;
+    const previewEl = previewRef.current;
+    if (!editorEl || !previewEl) return;
+    const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
+    if (maxEditorScroll <= 0) return;
+    const ratio = editorEl.scrollTop / maxEditorScroll;
+    const maxPreviewScroll = previewEl.scrollHeight - previewEl.clientHeight;
+    if (maxPreviewScroll > 0) {
+      previewEl.scrollTop = ratio * maxPreviewScroll;
     }
-  };
+  }, [viewMode]);
+
+  const handleManualSnapshot = useCallback(() => {
+    const res = saveDraftSnapshot(draftStorageKey, {
+      ...latestDraftRef.current,
+      reason: 'manual',
+    });
+    if (res.saved && res.snapshot) {
+      setSnapshots(res.snapshots);
+      setSelectedSnapshotId(res.snapshot.id);
+      showToast('已保存当前状态到时光机快照箱', 'success');
+    } else {
+      showToast('当前内容为空，无需保存快照', 'info');
+    }
+  }, [draftStorageKey, showToast]);
+
+  const handleRestoreSnapshot = useCallback(
+    (snap: DraftSnapshot) => {
+      const backup = saveDraftSnapshot(draftStorageKey, {
+        ...latestDraftRef.current,
+        reason: 'pre-restore',
+      });
+      setSnapshots(backup.snapshots);
+      setTitle(snap.title);
+      setSummary(snap.summary);
+      setContent(snap.content);
+      if (snap.category !== undefined) setCategory(snap.category);
+      if (snap.tags !== undefined) setSelectedTagNames(snap.tags);
+      setTimeMachineOpen(false);
+      setRecoveryBannerDismissed(true);
+      showToast(`已恢复快照（${formatSnapshotTime(snap.savedAt)}），恢复前状态已自动备份`, 'success');
+    },
+    [draftStorageKey, showToast],
+  );
+
+  const handleDeleteSnapshot = useCallback(
+    (snapId: string) => {
+      const next = deleteDraftSnapshot(draftStorageKey, snapId);
+      setSnapshots(next);
+      if (selectedSnapshotId === snapId) {
+        setSelectedSnapshotId(next[0]?.id ?? null);
+      }
+    },
+    [draftStorageKey, selectedSnapshotId],
+  );
+
+  const handleClearSnapshots = useCallback(() => {
+    clearDraftSnapshots(draftStorageKey);
+    setSnapshots([]);
+    setSelectedSnapshotId(null);
+    showToast('已清空本文章的本地时光机快照', 'info');
+  }, [draftStorageKey, showToast]);
+
+  const handleSave = useCallback(
+    async (publish: boolean = false) => {
+      if (!title.trim() || !content.trim()) {
+        showToast('请填写文章标题和正文内容', 'error');
+        return;
+      }
+
+      setSaving(true);
+      try {
+        let finalSummary = summary;
+        if (publish && !summary.trim()) {
+          try {
+            setGeneratingSummary(true);
+            const result = await generateSummary(content);
+            finalSummary = result.summary;
+            setSummary(finalSummary);
+          } catch (error) {
+            console.warn('自动生成摘要失败，继续发布:', error);
+          } finally {
+            setGeneratingSummary(false);
+          }
+        }
+
+        const data = {
+          title,
+          slug: slug || undefined,
+          summary: finalSummary || undefined,
+          content_markdown: content,
+          category: category || undefined,
+          cover_image: coverImage || undefined,
+          tags: selectedTagNames,
+          is_pinned: isPinned,
+          // 发布状态不在这里传：后端 articles.py 用 is_first_publish = status != 'published'
+          // 判断首次发布并触发邮件通知；这里只负责"保存草稿 = 下架"。
+          status: publish ? undefined : 'draft',
+        };
+
+        let article: Article;
+        if (isEdit && id) {
+          article = await updateArticle(parseInt(id, 10), data);
+        } else {
+          article = await createArticle(data);
+        }
+
+        if (publish) {
+          await publishArticle(article.id);
+          clearDraftSnapshots(draftStorageKey);
+          showToast('文章已保存并发布', 'success');
+        } else {
+          saveDraftSnapshot(draftStorageKey, { ...latestDraftRef.current, reason: 'manual' });
+          showToast(isEdit ? '文章已保存为草稿（已下架）' : '草稿已保存', 'success');
+        }
+
+        navigate('/admin/posts');
+      } catch (error) {
+        showToast(errorText(error, '保存失败'), 'error');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [
+      category,
+      content,
+      coverImage,
+      draftStorageKey,
+      id,
+      isEdit,
+      isPinned,
+      navigate,
+      selectedTagNames,
+      showToast,
+      slug,
+      summary,
+      title,
+    ],
+  );
+
+  // 全局 Ctrl/Cmd + S 保存草稿快捷键
+  const handleSaveRef = useRef(handleSave);
+  handleSaveRef.current = handleSave;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!saving) {
+          void handleSaveRef.current(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [saving]);
 
   const handleImageSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -279,6 +632,24 @@ const ArticleEditor: React.FC = () => {
     setNewTagInput('');
   };
 
+  const selectedSnapshot = useMemo(
+    () => snapshots.find((s) => s.id === selectedSnapshotId) ?? snapshots[0] ?? null,
+    [selectedSnapshotId, snapshots],
+  );
+
+  const diffResult = useMemo(() => {
+    if (!timeMachineOpen || !selectedSnapshot) return null;
+    return computeLineDiff(content, selectedSnapshot.content);
+  }, [content, selectedSnapshot, timeMachineOpen]);
+
+  const detectedPasteKind = useMemo(() => detectTabularData(rawTableInput), [rawTableInput]);
+  const latestSnapshot = snapshots[0] ?? null;
+  const showRecoveryHint =
+    hasHydrated &&
+    !recoveryBannerDismissed &&
+    latestSnapshot !== null &&
+    (latestSnapshot.content !== content || latestSnapshot.title !== title);
+
   if (loading) {
     return (
       <div className="max-w-7xl mx-auto space-y-5" aria-busy="true">
@@ -314,6 +685,13 @@ const ArticleEditor: React.FC = () => {
           ? '定时发布'
           : '草稿';
 
+  const densityToneClass =
+    telemetry.slopWarningLevel === 'high'
+      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+      : telemetry.densityScore >= 82
+        ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+        : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30';
+
   return (
     <>
       <div className="max-w-7xl mx-auto space-y-5">
@@ -338,13 +716,59 @@ const ArticleEditor: React.FC = () => {
                 </AdminBadge>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                正文字数 {charCount.toLocaleString()} 字
-                {isEdit && id ? ` · 文章 #${id}` : ''}
+                正文字数 {telemetry.nonWhitespaceChars.toLocaleString()} 字 · 约 {telemetry.readingMinutes} 分钟阅读
+                {isEdit && id ? ` · 文章 #${id}` : ''} · Ctrl/Cmd+S 保存草稿
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* 3-State View Switcher */}
+            <div
+              className="inline-flex items-center rounded-lg border border-slate-200/85 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 p-0.5 text-xs"
+              role="group"
+              aria-label="视图模式切换"
+            >
+              {(
+                [
+                  { id: 'edit', label: '纯编辑', icon: PencilLine },
+                  { id: 'split', label: '分屏预览', icon: Columns2 },
+                  { id: 'preview', label: '纯预览', icon: Eye },
+                ] as const
+              ).map(({ id: modeId, label, icon: IconComp }) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  onClick={() => setViewMode(modeId)}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                    viewMode === modeId
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <IconComp className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">{label}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Time-Machine Trigger */}
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSnapshotId(snapshots[0]?.id ?? null);
+                setTimeMachineOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-slate-200/85 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-sky-400 dark:hover:border-sky-500 transition-colors"
+              title="打开本地 8 槽位防丢稿时光机"
+            >
+              <History className="w-3.5 h-3.5 text-sky-500" />
+              <span className="hidden sm:inline">时光机</span>
+              <span className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] tabular-nums">
+                {snapshots.length}/{MAX_DRAFT_SNAPSHOTS}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => navigate('/admin/posts')}
@@ -377,6 +801,39 @@ const ArticleEditor: React.FC = () => {
           </div>
         </div>
 
+        {/* Local Time-Machine Recovery Hint */}
+        {showRecoveryHint && latestSnapshot && (
+          <div className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                发现本地时光机存有 <strong>{snapshots.length}</strong> 个历史快照（最新：
+                {formatSnapshotTime(latestSnapshot.savedAt)}，{latestSnapshot.wordCount} 字）。
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedSnapshotId(latestSnapshot.id);
+                  setTimeMachineOpen(true);
+                }}
+                className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 text-white font-medium transition-colors"
+              >
+                查看 Diff / 恢复
+              </button>
+              <button
+                type="button"
+                onClick={() => setRecoveryBannerDismissed(true)}
+                className="p-1 rounded hover:bg-amber-200/60 dark:hover:bg-amber-800/50"
+                aria-label="忽略提示"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Main Editor Area */}
           <div className="lg:col-span-9 space-y-5">
@@ -391,43 +848,329 @@ const ArticleEditor: React.FC = () => {
               />
             </AdminCard>
 
-            {/* Markdown Editor */}
+            {/* Markdown Studio Card */}
             <AdminCard padding="none" className="overflow-hidden">
-              <div className="flex items-center justify-between px-4 py-2.5 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
-                <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-                  <FileText className="w-3.5 h-3.5 text-sky-500" />
-                  <span>Markdown 编辑器（支持 GFM 表格与 KaTeX 公式）</span>
+              {/* Research Quick-Insert Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleFormatShortcut('bold')}
+                    title="加粗 (Ctrl/Cmd+B)"
+                    className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFormatShortcut('italic')}
+                    title="斜体 (Ctrl/Cmd+I)"
+                    className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Italic className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFormatShortcut('link')}
+                    title="插入链接 (Ctrl/Cmd+K)"
+                    className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleFormatShortcut('code')}
+                    title="行内代码"
+                    className="p-1.5 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                  </button>
+
+                  <span className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-1" />
+
+                  {RESEARCH_TEMPLATES.map((tpl) => {
+                    const IconMap = {
+                      latex: Sigma,
+                      mermaid: GitBranch,
+                      'compare-table': Table2,
+                      'callout-important': AlertTriangle,
+                      'callout-tip': Sparkles,
+                      'code-block': FileCode2,
+                    };
+                    const TplIcon = IconMap[tpl.id];
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleInsertTemplate(tpl)}
+                        title={tpl.description}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 hover:text-sky-600 dark:hover:text-sky-400 border border-transparent hover:border-slate-200 dark:hover:border-slate-700 transition-colors"
+                      >
+                        <TplIcon className="w-3 h-3" />
+                        <span>{tpl.shortLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
-                <label className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-slate-200/85 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-sky-300 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors">
-                  <Upload className="w-3.5 h-3.5" />
-                  导入 .md
-                  <input
-                    ref={mdFileRef}
-                    type="file"
-                    accept=".md"
-                    onChange={handleMarkdownUpload}
-                    className="hidden"
-                    disabled={uploading}
-                  />
-                </label>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSmartTableButton}
+                    className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border transition-colors ${
+                      showTableConverter
+                        ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-300 dark:border-sky-500/40'
+                        : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-slate-200/85 dark:border-slate-700 hover:border-sky-400'
+                    }`}
+                    title="选中或粘贴 Excel / TSV / CSV 实验数据，一键转为对齐 Markdown 表格"
+                  >
+                    <Table2 className="w-3 h-3 text-sky-500" />
+                    <span>TSV/CSV→表</span>
+                  </button>
+                  <label
+                    className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none"
+                    title="开启后直接粘贴 Excel/TSV 数据自动转 Markdown 表格"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoConvertTsv}
+                      onChange={(e) => setAutoConvertTsv(e.target.checked)}
+                      className="w-3 h-3 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                    />
+                    <span>自动粘表</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowOutline((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border transition-colors ${
+                      showOutline
+                        ? 'bg-slate-900 dark:bg-sky-500 text-white border-transparent'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/85 dark:border-slate-700 hover:border-sky-400'
+                    }`}
+                  >
+                    <ListTree className="w-3 h-3" />
+                    <span>大纲 ({headings.length})</span>
+                  </button>
+                  <label className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border border-slate-200/85 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-sky-300 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer transition-colors">
+                    <Upload className="w-3 h-3" />
+                    导入 .md
+                    <input
+                      ref={mdFileRef}
+                      type="file"
+                      accept=".md"
+                      onChange={handleMarkdownUpload}
+                      className="hidden"
+                      disabled={uploading}
+                    />
+                  </label>
+                </div>
               </div>
+
+              {/* TSV / CSV Converter Drawer */}
+              {showTableConverter && (
+                <div className="px-4 py-3 bg-sky-50/60 dark:bg-sky-950/20 border-b border-sky-200/70 dark:border-sky-800/40 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      粘贴 Excel / TSV / CSV 实验数据，自动对齐数值列生成 GFM Markdown 表格
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowTableConverter(false)}
+                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <textarea
+                    value={rawTableInput}
+                    onChange={(e) => setRawTableInput(e.target.value)}
+                    rows={4}
+                    placeholder={'Model\tLatency(ms)\tMMLU(%)\nBaseline\t128.4\t84.2%\nOurs\t46.2\t91.6%'}
+                    className="w-full px-3 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-800 dark:text-slate-100 focus:outline-none focus:border-sky-500"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {detectedPasteKind
+                        ? `已识别为 ${detectedPasteKind.toUpperCase()} 表格数据`
+                        : '支持 Tab 分隔（Excel/Sheets 直接复制）或标准逗号 CSV'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleConvertRawTable}
+                      disabled={!rawTableInput.trim()}
+                      className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white font-medium transition-colors"
+                    >
+                      转换并插入光标处
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Outline Preview Drawer */}
+              {showOutline && (
+                <div className="px-4 py-3 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                      文章大纲目录预览（点击跳转）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleInsertToc}
+                      className="text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline"
+                    >
+                      + 一键插入 Markdown 目录
+                    </button>
+                  </div>
+                  {headings.length === 0 ? (
+                    <p className="text-xs text-slate-400 dark:text-slate-500">
+                      尚未检测到 Markdown 标题，使用 <code className="px-1 rounded bg-slate-200/70 dark:bg-slate-800">## 章节名</code> 自动构建大纲。
+                    </p>
+                  ) : (
+                    <div className="max-h-36 overflow-y-auto flex flex-wrap gap-1.5">
+                      {headings.map((h) => (
+                        <button
+                          key={h.id}
+                          type="button"
+                          onClick={() => handleJumpToHeading(h.text)}
+                          style={{ marginLeft: `${Math.min(h.level - 1, 3) * 8}px` }}
+                          className="text-left px-2 py-1 rounded-md text-xs bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+                        >
+                          <span className="text-[10px] font-mono text-slate-400 mr-1">
+                            H{h.level}
+                          </span>
+                          {h.text}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {uploading && (
                 <div className="px-4 py-2 bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 text-xs flex items-center gap-2 border-b border-sky-200/60 dark:border-sky-500/20">
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   正在导入文件，请稍候…
                 </div>
               )}
-              <div data-color-mode={theme}>
-                <MDEditor
-                  value={content}
-                  onChange={handleContentChange}
-                  height={560}
-                  preview="live"
-                  previewOptions={{
-                    remarkPlugins: [remarkGfm, remarkMath, remarkDisableIndentedCodeBlock],
-                    rehypePlugins: [rehypeKatex],
-                  }}
-                />
+
+              {/* Split-Screen Editor & Live Preview Canvas */}
+              <div
+                className={`grid ${
+                  viewMode === 'split'
+                    ? 'grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200/80 dark:divide-slate-800'
+                    : 'grid-cols-1'
+                }`}
+              >
+                {viewMode !== 'preview' && (
+                  <textarea
+                    ref={textareaRef}
+                    value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                    onKeyDown={handleEditorKeyDown}
+                    onPaste={handleEditorPaste}
+                    onScroll={handleEditorScroll}
+                    placeholder="输入 Markdown 正文… 支持直接粘贴 Excel/TSV 数据自动转表格，Ctrl+B 加粗，Ctrl+K 插链接，Tab 缩进，Ctrl+S 保存草稿。"
+                    className="w-full h-[580px] p-4 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-600 font-mono text-sm leading-relaxed resize-y focus:outline-none"
+                  />
+                )}
+
+                {viewMode !== 'edit' && (
+                  <div
+                    ref={previewRef}
+                    className="h-[580px] overflow-y-auto p-5 bg-slate-50/40 dark:bg-slate-950/40"
+                  >
+                    {deferredContent.trim() ? (
+                      <Suspense
+                        fallback={
+                          <div className="text-xs text-slate-400 animate-pulse">
+                            正在渲染实时预览…
+                          </div>
+                        }
+                      >
+                        <LazyMarkdownContent allowHtml className="prose-sm max-w-none">
+                          {deferredContent}
+                        </LazyMarkdownContent>
+                      </Suspense>
+                    ) : (
+                      <div className="h-full flex items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+                        左侧编辑正文，此处实时同步预览 GFM 表格、KaTeX 公式与 Mermaid 架构图
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Real-Time Writing Quality & Anti-Slop Telemetry Bar */}
+              <div className="border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/65 px-4 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      中文 <strong className="text-slate-900 dark:text-slate-100">{telemetry.cjkChars}</strong>
+                    </span>
+                    <span>
+                      英文 <strong className="text-slate-900 dark:text-slate-100">{telemetry.englishWords}</strong> 词
+                    </span>
+                    <span>
+                      预计阅读 <strong className="text-slate-900 dark:text-slate-100">{telemetry.readingMinutes}</strong> 分钟
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <span>公式 {telemetry.formulaCount}</span>
+                    <span>代码 {telemetry.codeBlockCount}</span>
+                    <span>流程图 {telemetry.mermaidCount}</span>
+                    <span>表格 {telemetry.tableCount}</span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium ${densityToneClass}`}
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      含金量 {telemetry.densityScore} · {telemetry.densityLabel}
+                    </span>
+
+                    {telemetry.slopTotalCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSlopDetails((prev) => !prev)}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium transition-colors ${
+                          telemetry.slopWarningLevel === 'high'
+                            ? 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30'
+                            : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+                        }`}
+                      >
+                        <AlertTriangle className="w-3 h-3" />
+                        套话提醒 ({telemetry.slopTotalCount})
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showSlopDetails && telemetry.slopHits.length > 0 && (
+                  <div className="rounded-lg border border-amber-200/80 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between text-amber-900 dark:text-amber-200 font-medium">
+                      <span>反 Slop 温和提醒：减少 AI 套话口头禅，改用量化结论或具体取舍边界</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowSlopDetails(false)}
+                        className="text-amber-600 dark:text-amber-400 hover:underline text-[11px]"
+                      >
+                        收起
+                      </button>
+                    </div>
+                    <ul className="space-y-1 text-[11px] text-amber-800 dark:text-amber-300">
+                      {telemetry.slopHits.map((hit) => (
+                        <li key={hit.phrase} className="flex flex-wrap items-baseline gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-amber-200/70 dark:bg-amber-500/20 font-mono">
+                            「{hit.phrase}」×{hit.count}
+                          </span>
+                          <span className="text-slate-600 dark:text-slate-300">
+                            建议：{hit.suggestion}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             </AdminCard>
           </div>
@@ -653,6 +1396,199 @@ const ArticleEditor: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Draft Time-Machine Modal */}
+      {timeMachineOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setTimeMachineOpen(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[84vh] bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                  <History className="w-4 h-4 text-sky-500" />
+                  本地时光机草稿箱（最多保留 {MAX_DRAFT_SNAPSHOTS} 个版本 · 每 15 秒自动备份）
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  按文章 ID 独立分槽存于本地 localStorage，恢复前自动备份当前版本以防误覆盖。
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleManualSnapshot}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium transition-colors"
+                >
+                  + 立即存快照
+                </button>
+                {snapshots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearSnapshots}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                  >
+                    清空
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setTimeMachineOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800 overflow-hidden">
+              {/* Snapshot List */}
+              <div className="md:col-span-4 overflow-y-auto p-3 space-y-2 bg-slate-50/60 dark:bg-slate-950/40">
+                {snapshots.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-400 dark:text-slate-500">
+                    暂无本地快照。编辑正文 15 秒后将自动保存，或点击「立即存快照」。
+                  </div>
+                ) : (
+                  snapshots.map((snap) => {
+                    const active = selectedSnapshot?.id === snap.id;
+                    const reasonText =
+                      snap.reason === 'manual'
+                        ? '手动'
+                        : snap.reason === 'pre-restore'
+                          ? '恢复前'
+                          : '自动';
+                    return (
+                      <div
+                        key={snap.id}
+                        onClick={() => setSelectedSnapshotId(snap.id)}
+                        className={`p-3 rounded-xl border cursor-pointer transition-all ${
+                          active
+                            ? 'bg-white dark:bg-slate-900 border-sky-500 shadow-sm'
+                            : 'bg-white/70 dark:bg-slate-900/50 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                            {snap.title.trim() || '（无标题草稿）'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteSnapshot(snap.id);
+                            }}
+                            className="p-1 text-slate-400 hover:text-rose-500 rounded"
+                            aria-label="删除此快照"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                          <span>{formatSnapshotTime(snap.savedAt)}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px]">
+                            {reasonText}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-center gap-2 text-[11px] tabular-nums">
+                          <span className="text-slate-600 dark:text-slate-300">
+                            {snap.wordCount} 字
+                          </span>
+                          <span
+                            className={
+                              snap.wordDelta > 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : snap.wordDelta < 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-slate-400'
+                            }
+                          >
+                            {formatWordDelta(snap.wordDelta)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Diff Preview */}
+              <div className="md:col-span-8 flex flex-col min-h-0">
+                {selectedSnapshot && diffResult ? (
+                  <>
+                    <div className="px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
+                      <div className="flex items-center gap-2 text-xs tabular-nums">
+                        <span className="font-medium text-slate-700 dark:text-slate-200">
+                          对比当前内容 → 恢复此快照：
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                          +{diffResult.addedCount} 行
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300">
+                          -{diffResult.removedCount} 行
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreSnapshot(selectedSnapshot)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        一键恢复此版本
+                      </button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-3 font-mono text-xs leading-relaxed bg-slate-50 dark:bg-slate-950">
+                      {selectedSnapshot.title !== title && (
+                        <div className="mb-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] space-y-0.5">
+                          <div className="text-rose-600 dark:text-rose-400">
+                            - 当前标题：{title || '（空）'}
+                          </div>
+                          <div className="text-emerald-600 dark:text-emerald-400">
+                            + 快照标题：{selectedSnapshot.title || '（空）'}
+                          </div>
+                        </div>
+                      )}
+
+                      {diffResult.addedCount === 0 && diffResult.removedCount === 0 ? (
+                        <div className="py-10 text-center text-slate-400 dark:text-slate-500">
+                          此快照正文与当前编辑器内容完全一致。
+                        </div>
+                      ) : (
+                        <div className="space-y-0.5">
+                          {diffResult.lines.map((line, idx) => (
+                            <div
+                              key={idx}
+                              className={`px-2 py-0.5 rounded whitespace-pre-wrap break-all ${
+                                line.type === 'add'
+                                  ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300'
+                                  : line.type === 'remove'
+                                    ? 'bg-rose-500/15 text-rose-800 dark:text-rose-300'
+                                    : 'text-slate-500 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="inline-block w-4 select-none opacity-70">
+                                {line.type === 'add' ? '+' : line.type === 'remove' ? '-' : ' '}
+                              </span>
+                              {line.text || ' '}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex-1 flex items-center justify-center text-xs text-slate-400 dark:text-slate-500">
+                    选择左侧任意历史快照预览行级 Diff
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {cropperImageSrc && (
         <CoverCropper
