@@ -593,6 +593,9 @@ async def list_hot_topics(
     sort_by: Optional[str] = None,
     sort_order: Optional[str] = None,
     admin_mode: bool = False,
+    *,
+    include_total: bool = True,
+    load_relations: bool = False,
 ):
     normalized_page = max(1, page)
     normalized_page_size = max(1, min(page_size or HOTSPOT_PAGE_SIZE_DEFAULT, HOTSPOT_PAGE_SIZE_MAX))
@@ -703,29 +706,29 @@ async def list_hot_topics(
 
     if normalized_sort_by == "published_at":
         pub_expr = func.coalesce(HotTopic.published_at, HotTopic.created_at)
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             pub_expr.asc() if is_asc else pub_expr.desc(),
             HotTopic.id.asc() if is_asc else HotTopic.id.desc(),
         )
     elif normalized_sort_by == "heat_score":
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             HotTopic.heat_score.asc() if is_asc else HotTopic.heat_score.desc(),
             HotTopic.published_at.desc(),
             HotTopic.id.desc(),
         )
     elif normalized_sort_by == "review_score":
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             HotTopic.review_score.is_(None).asc(),
             HotTopic.review_score.asc() if is_asc else HotTopic.review_score.desc(),
             HotTopic.id.desc(),
         )
     elif normalized_sort_by == "created_at":
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             HotTopic.created_at.asc() if is_asc else HotTopic.created_at.desc(),
             HotTopic.id.asc() if is_asc else HotTopic.id.desc(),
         )
     elif normalized_sort_by == "lesson_order":
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             func.coalesce(HotTopic.lesson_order, 999999).asc()
             if is_asc
             else func.coalesce(HotTopic.lesson_order, -1).desc(),
@@ -733,14 +736,14 @@ async def list_hot_topics(
         )
     elif normalized_sort == "hottest":
         # 严格对齐复合覆盖索引 ix_hot_topics_status_heat_pub_id，消除 TEMP B-TREE
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             HotTopic.heat_score.desc(),
             HotTopic.published_at.desc(),
             HotTopic.id.desc(),
         )
     elif normalized_sort == "lesson" or (normalized_series_key and normalized_sort == "latest"):
         # 专栏学习模式严格按讲次升序排列（第 1 讲 → 末讲）
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             func.coalesce(HotTopic.lesson_order, 999999).asc(),
             HotTopic.id.asc(),
         )
@@ -752,53 +755,72 @@ async def list_hot_topics(
         # created_at 不受 redate 影响，才是"最近写了什么"的正确依据
         # （未 redate 的文章 published_at 与 created_at 相差固定 8 小时时区差，
         #  排序结果一致，所以换成 created_at 对正常文章无副作用）。
-        ordered_ids_query = base_query.order_by(
+        order_clauses = (
             HotTopic.created_at.desc(),
             HotTopic.id.desc(),
         )
 
-    if requires_dedup:
+    # 显式列投影 + 全量 noload：严禁在列表查询读取 analysis_md / key_points_json 及隐式 selectin 级联
+    list_options = (
+        load_only(
+            HotTopic.id,
+            HotTopic.topic_date,
+            HotTopic.title,
+            HotTopic.slug,
+            HotTopic.summary,
+            HotTopic.heat_score,
+            HotTopic.status,
+            HotTopic.primary_category,
+            HotTopic.topic_tag,
+            HotTopic.series_key,
+            HotTopic.series_title,
+            HotTopic.lesson_order,
+            HotTopic.difficulty_level,
+            HotTopic.review_score,
+            HotTopic.published_at,
+            HotTopic.article_id,
+            HotTopic.created_at,
+        ),
+        selectinload(HotTopic.sources) if load_relations else noload(HotTopic.sources),
+        selectinload(HotTopic.tags) if load_relations else noload(HotTopic.tags),
+        noload(HotTopic.article),
+        noload(HotTopic.creator),
+    )
+
+    offset = (normalized_page - 1) * normalized_page_size
+
+    if offset == 0 and not requires_dedup:
+        # 首页无多表去重：沿覆盖索引直接读取轻列行，消除 id->IN 二次往返
+        direct_query = (
+            base_query.with_only_columns(HotTopic)
+            .options(*list_options)
+            .order_by(*order_clauses)
+            .limit(normalized_page_size)
+        )
+        ordered_items = list((await db.execute(direct_query)).scalars().all())
+        if not include_total or len(ordered_items) < normalized_page_size:
+            total = len(ordered_items)
+        else:
+            total = await db.scalar(base_query.with_only_columns(func.count(HotTopic.id))) or 0
+        return ordered_items, int(total)
+
+    ordered_ids_query = base_query.order_by(*order_clauses)
+    page_ids_result = await db.execute(ordered_ids_query.offset(offset).limit(normalized_page_size))
+    page_ids = [row[0] for row in page_ids_result.all()]
+
+    if not include_total:
+        total = len(page_ids)
+    elif offset == 0 and len(page_ids) < normalized_page_size:
+        total = len(page_ids)
+    elif requires_dedup:
         total = await db.scalar(select(func.count()).select_from(base_query.subquery())) or 0
     else:
         total = await db.scalar(base_query.with_only_columns(func.count(HotTopic.id))) or 0
 
-    offset = (normalized_page - 1) * normalized_page_size
-    page_ids_result = await db.execute(ordered_ids_query.offset(offset).limit(normalized_page_size))
-    page_ids = [row[0] for row in page_ids_result.all()]
-
     if not page_ids:
         return [], int(total)
 
-    # 显式列投影：严禁在列表查询读取 analysis_md / key_points_json 及无用关联
-    query = (
-        select(HotTopic)
-        .options(
-            load_only(
-                HotTopic.id,
-                HotTopic.topic_date,
-                HotTopic.title,
-                HotTopic.slug,
-                HotTopic.summary,
-                HotTopic.heat_score,
-                HotTopic.status,
-                HotTopic.primary_category,
-                HotTopic.topic_tag,
-                HotTopic.series_key,
-                HotTopic.series_title,
-                HotTopic.lesson_order,
-                HotTopic.difficulty_level,
-                HotTopic.review_score,
-                HotTopic.published_at,
-                HotTopic.article_id,
-                HotTopic.created_at,
-            ),
-            selectinload(HotTopic.sources),
-            selectinload(HotTopic.tags),
-            noload(HotTopic.article),
-            noload(HotTopic.creator),
-        )
-        .where(HotTopic.id.in_(page_ids))
-    )
+    query = select(HotTopic).options(*list_options).where(HotTopic.id.in_(page_ids))
     result = await db.execute(query)
     items_by_id = {item.id: item for item in result.scalars().all()}
     ordered_items = [items_by_id[item_id] for item_id in page_ids if item_id in items_by_id]
@@ -1236,6 +1258,34 @@ async def load_topic_tag_names_map(
     return tag_map
 
 
+async def load_topic_source_summary_map(
+    db: AsyncSession,
+    topic_ids: Iterable[int],
+) -> Dict[int, List[Any]]:
+    """批量轻量标量读取热点来源摘要列（仅 4 列，避免 selectinload 整行加载 content_snippet 等大字段）。"""
+    ids = list(dict.fromkeys(int(tid) for tid in topic_ids if tid is not None))
+    if not ids:
+        return {}
+
+    rows = (
+        await db.execute(
+            select(
+                HotTopicSource.topic_id,
+                HotTopicSource.source_type,
+                HotTopicSource.source_domain,
+                HotTopicSource.source_url,
+            )
+            .where(HotTopicSource.topic_id.in_(ids))
+            .order_by(HotTopicSource.topic_id.asc(), HotTopicSource.id.asc())
+        )
+    ).all()
+
+    source_map: Dict[int, List[Any]] = {tid: [] for tid in ids}
+    for row in rows:
+        source_map[int(row.topic_id)].append(row)
+    return source_map
+
+
 async def get_adjacent_hot_topics(
     db: AsyncSession,
     topic: HotTopic,
@@ -1272,12 +1322,18 @@ async def get_adjacent_hot_topics(
     return prev_item, next_item
 
 
-async def get_hot_topic_detail(db: AsyncSession, topic_id: int, admin_mode: bool = False) -> Optional[HotTopic]:
+async def get_hot_topic_detail(
+    db: AsyncSession,
+    topic_id: int,
+    admin_mode: bool = False,
+    *,
+    load_tags: bool = True,
+) -> Optional[HotTopic]:
     result = await db.execute(
         select(HotTopic)
         .options(
             selectinload(HotTopic.sources),
-            selectinload(HotTopic.tags),
+            selectinload(HotTopic.tags) if load_tags else noload(HotTopic.tags),
             noload(HotTopic.article),
             noload(HotTopic.creator),
         )
@@ -1301,6 +1357,36 @@ async def get_hot_topic_detail(db: AsyncSession, topic_id: int, admin_mode: bool
     return topic
 
 
+async def _resolve_tags_batch(db: AsyncSession, tag_names: Iterable[str]) -> List[Tag]:
+    cleaned_names: List[str] = []
+    seen: set[str] = set()
+    for raw in tag_names or []:
+        cleaned = (raw or "").strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        cleaned_names.append(cleaned)
+    if not cleaned_names:
+        return []
+
+    existing_rows = (
+        await db.execute(select(Tag).where(Tag.name.in_(cleaned_names)))
+    ).scalars().all()
+    by_name: Dict[str, Tag] = {t.name: t for t in existing_rows}
+
+    created: List[Tag] = []
+    for name in cleaned_names:
+        if name not in by_name:
+            tag = Tag(name=name, slug=slugify(name, lowercase=True))
+            db.add(tag)
+            by_name[name] = tag
+            created.append(tag)
+    if created:
+        await db.flush()
+
+    return [by_name[name] for name in cleaned_names]
+
+
 async def create_hot_topic(
     db: AsyncSession,
     payload,
@@ -1312,24 +1398,19 @@ async def create_hot_topic(
 
     existing = await db.scalar(
         select(HotTopic)
-        .options(selectinload(HotTopic.sources), selectinload(HotTopic.tags))
+        .options(
+            selectinload(HotTopic.sources),
+            selectinload(HotTopic.tags),
+            noload(HotTopic.article),
+            noload(HotTopic.creator),
+        )
         .where(HotTopic.slug == slug)
     )
     if existing and payload.upsert_strategy != "update":
         raise ValueError("slug 已存在，请更换 slug 或使用 update 策略")
 
-    # Resolve tags first (needs DB IO) before mutating relationship collections.
-    new_tags: List[Tag] = []
-    for name in payload.tag_names or []:
-        cleaned = name.strip()
-        if not cleaned:
-            continue
-        tag = await db.scalar(select(Tag).where(Tag.name == cleaned))
-        if not tag:
-            tag = Tag(name=cleaned, slug=slugify(cleaned, lowercase=True))
-            db.add(tag)
-            await db.flush()
-        new_tags.append(tag)
+    # Resolve tags in a single batch query before mutating relationship collections.
+    new_tags = await _resolve_tags_batch(db, payload.tag_names or [])
 
     source_items = payload.sources or []
     new_sources: List[HotTopicSource] = []
@@ -1401,7 +1482,7 @@ async def create_hot_topic(
         topic.key_points_json.setdefault("publish_pending", final_status != "published")
 
     await db.commit()
-    await db.refresh(topic)
+    await db.refresh(topic, attribute_names=["id", "status", "published_at", "created_at", "updated_at"])
     return topic
 
 
@@ -1440,18 +1521,7 @@ async def update_hot_topic(
         topic.published_at = published_at
 
     if tag_names is not None:
-        new_tags: List[Tag] = []
-        for name in tag_names:
-            cleaned = name.strip()
-            if not cleaned:
-                continue
-            tag = await db.scalar(select(Tag).where(Tag.name == cleaned))
-            if not tag:
-                tag = Tag(name=cleaned, slug=slugify(cleaned, lowercase=True))
-                db.add(tag)
-                await db.flush()
-            new_tags.append(tag)
-        topic.tags = new_tags
+        topic.tags = await _resolve_tags_batch(db, tag_names)
 
     # 热点不得同步到普通文章，确保 article_id 保持为空
     topic.article_id = None
@@ -1463,7 +1533,7 @@ async def update_hot_topic(
         topic.key_points_json["archive_markdown_path"] = archive_path
 
     await db.commit()
-    await db.refresh(topic)
+    await db.refresh(topic, attribute_names=["id", "status", "published_at", "created_at", "updated_at"])
     return topic
 
 
@@ -1480,24 +1550,23 @@ async def publish_hot_topic(db: AsyncSession, topic: HotTopic, published_at: Opt
         topic.key_points_json["archive_markdown_path"] = archive_path
 
     await db.commit()
-    await db.refresh(topic)
+    await db.refresh(topic, attribute_names=["id", "status", "published_at", "created_at", "updated_at"])
     return topic
 
 
 async def hide_hot_topic(db: AsyncSession, topic: HotTopic):
     topic.status = "hidden"
     await db.commit()
-    await db.refresh(topic)
+    await db.refresh(topic, attribute_names=["id", "status", "published_at", "created_at", "updated_at"])
     return topic
 
 
 async def list_hot_jobs(db: AsyncSession, page: int, page_size: int):
     query = select(HotFetchJob).order_by(HotFetchJob.id.desc())
 
-    total_result = await db.execute(select(HotFetchJob.id).from_statement(query.with_only_columns(HotFetchJob.id).order_by(None)))
-    total = len(total_result.scalars().all())
+    total = await db.scalar(select(func.count(HotFetchJob.id))) or 0
 
     offset = (page - 1) * page_size
     result = await db.execute(query.offset(offset).limit(page_size))
     items = result.scalars().all()
-    return items, total
+    return items, int(total)
