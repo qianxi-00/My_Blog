@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Icons } from '../components/Icons';
 import AiHotRankCard from '../components/AiHotRankCard';
 import { EmptyState } from '../components/Shared';
 import { CardSkeleton } from '../components/Skeleton';
+import { useToast } from '../components/Toast';
 import {
   getFeaturedHotspots,
   getHotspots,
@@ -22,6 +23,34 @@ import JsonLdSchema, {
   getSiteOrigin,
 } from '../components/JsonLdSchema';
 import { DEFAULT_SITE_TITLE } from '../utils/pageMeta';
+import {
+  DiscoveryProgressSnapshot,
+  LEARNING_PROGRESS_EVENT,
+  READ_STATE_OPTIONS,
+  READING_DEPTH_OPTIONS,
+  ROADMAP_PROGRESS_EVENT,
+  ReadStateFilter,
+  ReadingDepthFilter,
+  applyDiscoveryFiltersToSearchParams,
+  buildQuickCitationText,
+  buildShareableFilterUrl,
+  copyTextToClipboard,
+  estimateDiscoveryReadMinutes,
+  filterDiscoveryItems,
+  getDiscoveryItemReadStatus,
+  readDiscoveryFiltersFromSearchParams,
+  readDiscoveryProgressSnapshot,
+} from '../utils/discoveryFilters';
+
+const noopShowToast = (_message: string, _type?: 'success' | 'error' | 'info') => {};
+
+function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') => void {
+  try {
+    return useToast().showToast;
+  } catch {
+    return noopShowToast;
+  }
+}
 
 type TimeRange = 'all' | 'today' | 'week' | 'month';
 
@@ -729,6 +758,7 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
 };
 
 const HotspotsList: React.FC = () => {
+  const showToast = useSafeToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<HotTopicListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -739,7 +769,14 @@ const HotspotsList: React.FC = () => {
   const [pathsLoading, setPathsLoading] = useState(true);
   const [loading, setLoading] = useState(true);
   const [searchInput, setSearchInput] = useState(searchParams.get('search') || '');
+  const [progressSnapshot, setProgressSnapshot] = useState<DiscoveryProgressSnapshot>(() =>
+    readDiscoveryProgressSnapshot(),
+  );
+  const [copiedCitationId, setCopiedCitationId] = useState<number | null>(null);
+  const [copiedViewLink, setCopiedViewLink] = useState(false);
   const debounceTimerRef = useRef<number | null>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const viewLinkTimerRef = useRef<number | null>(null);
 
   const page = parsePositiveInt(searchParams.get('page'), 1);
   const search = searchParams.get('search') || '';
@@ -756,10 +793,27 @@ const HotspotsList: React.FC = () => {
   const qualityFilter = searchParams.get('quality') || '';
   const highScoreOnly = qualityFilter === '90plus';
   const curriculumOnly = searchParams.get('curriculum') === '1' || Boolean(selectedSeriesKey);
+  const { depth: depthFilter, readState: readStateFilter } = useMemo(
+    () => readDiscoveryFiltersFromSearchParams(searchParams),
+    [searchParams],
+  );
 
   useEffect(() => {
     setSearchInput(search);
   }, [search]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const syncProgress = () => setProgressSnapshot(readDiscoveryProgressSnapshot());
+    window.addEventListener(LEARNING_PROGRESS_EVENT, syncProgress);
+    window.addEventListener(ROADMAP_PROGRESS_EVENT, syncProgress);
+    window.addEventListener('storage', syncProgress);
+    return () => {
+      window.removeEventListener(LEARNING_PROGRESS_EVENT, syncProgress);
+      window.removeEventListener(ROADMAP_PROGRESS_EVENT, syncProgress);
+      window.removeEventListener('storage', syncProgress);
+    };
+  }, []);
 
   const updateQuery = (updates: Record<string, string | null>) => {
     const next = new URLSearchParams(searchParams);
@@ -795,8 +849,57 @@ const HotspotsList: React.FC = () => {
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current);
       }
+      if (copyFeedbackTimerRef.current) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+      if (viewLinkTimerRef.current) {
+        window.clearTimeout(viewLinkTimerRef.current);
+      }
     };
   }, []);
+
+  const handleDepthChange = useCallback(
+    (nextDepth: ReadingDepthFilter) => {
+      setSearchParams(applyDiscoveryFiltersToSearchParams(searchParams, { depth: nextDepth }));
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const handleReadStateChange = useCallback(
+    (nextState: ReadStateFilter) => {
+      setSearchParams(applyDiscoveryFiltersToSearchParams(searchParams, { readState: nextState }));
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const handleCopyFilterLink = useCallback(async () => {
+    const shareUrl = buildShareableFilterUrl('/hotspots', searchParams);
+    const ok = await copyTextToClipboard(shareUrl);
+    if (ok) {
+      setCopiedViewLink(true);
+      if (viewLinkTimerRef.current) window.clearTimeout(viewLinkTimerRef.current);
+      viewLinkTimerRef.current = window.setTimeout(() => setCopiedViewLink(false), 1800);
+      showToast('已复制当前筛选视图链接', 'success');
+    } else {
+      showToast('复制链接失败，请手动复制浏览器地址栏', 'error');
+    }
+  }, [searchParams, showToast]);
+
+  const handleCopyQuickCitation = useCallback(
+    async (item: HotTopicListItem) => {
+      const citationText = buildQuickCitationText(item, 'hotspot');
+      const ok = await copyTextToClipboard(citationText);
+      if (ok) {
+        setCopiedCitationId(item.id);
+        if (copyFeedbackTimerRef.current) window.clearTimeout(copyFeedbackTimerRef.current);
+        copyFeedbackTimerRef.current = window.setTimeout(() => setCopiedCitationId(null), 1800);
+        showToast('已复制 GB/T 7714 学术引用', 'success');
+      } else {
+        showToast('复制引用失败，请稍后重试', 'error');
+      }
+    },
+    [showToast],
+  );
 
   useEffect(() => {
     if (selectedSource.toLowerCase() === 'manual') {
@@ -895,11 +998,18 @@ const HotspotsList: React.FC = () => {
     [learningPaths, selectedSeriesKey],
   );
 
-  // 高分殿堂快筛：服务端按 review_score 降序返回后，前端进一步精准锁定 >= 90 分条目
+  // 高分殿堂 + 多维阅读深度/已读状态客户端精筛（零额外后端请求）
   const visibleItems = useMemo(() => {
-    if (!highScoreOnly) return items;
-    return items.filter((item) => Number(item.review_score ?? 0) >= 90);
-  }, [items, highScoreOnly]);
+    const base = highScoreOnly
+      ? items.filter((item) => Number(item.review_score ?? 0) >= 90)
+      : items;
+    return filterDiscoveryItems(base, {
+      kind: 'hotspot',
+      depth: depthFilter,
+      readState: readStateFilter,
+      snapshot: progressSnapshot,
+    });
+  }, [items, highScoreOnly, depthFilter, readStateFilter, progressSnapshot]);
 
   useEffect(() => {
     const prevTitle = document.title;
@@ -1068,7 +1178,9 @@ const HotspotsList: React.FC = () => {
       selectedSource !== 'all' ||
       selectedArchive !== 'all' ||
       timeRange !== 'all' ||
-      sort !== 'latest',
+      sort !== 'latest' ||
+      depthFilter !== 'all' ||
+      readStateFilter !== 'all',
   );
 
   return (
@@ -1267,6 +1379,96 @@ const HotspotsList: React.FC = () => {
         </button>
       </div>
 
+      {/* Wave 14: 阅读深度分段胶囊 + 阅读状态筛选 + 分享筛选视图链接 */}
+      <div
+        data-discovery-toolbar="hotspots"
+        className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+      >
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0 max-w-full">
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+              深度
+            </span>
+            <div
+              role="group"
+              aria-label="阅读深度筛选"
+              className="inline-flex max-w-full overflow-x-auto p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800"
+            >
+              {READING_DEPTH_OPTIONS.map((opt) => {
+                const active = depthFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-depth-option={opt.value}
+                    aria-pressed={active}
+                    title={opt.description}
+                    onClick={() => handleDepthChange(opt.value)}
+                    className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+              状态
+            </span>
+            <div
+              role="group"
+              aria-label="阅读状态筛选"
+              className="inline-flex max-w-full overflow-x-auto p-0.5 rounded-lg bg-slate-100/90 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800"
+            >
+              {READ_STATE_OPTIONS.map((opt) => {
+                const active = readStateFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    data-read-state-option={opt.value}
+                    aria-pressed={active}
+                    onClick={() => handleReadStateChange(opt.value)}
+                    className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                      active
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {opt.value === 'all' ? opt.shortLabel : opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-action="copy-filter-link"
+          onClick={handleCopyFilterLink}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors shrink-0"
+        >
+          {copiedViewLink ? (
+            <>
+              <Icons.Check className="w-3.5 h-3.5 text-emerald-500" />
+              已复制链接
+            </>
+          ) : (
+            <>
+              <Icons.Link className="w-3.5 h-3.5 text-slate-400" />
+              复制视图链接
+            </>
+          )}
+        </button>
+      </div>
+
       <HotspotFilters
         search={searchInput}
         onSearchChange={handleSearchInputChange}
@@ -1298,18 +1500,33 @@ const HotspotsList: React.FC = () => {
             <EmptyState
               icon={<Icons.TrendingUp className="w-5 h-5" />}
               title={
-                highScoreOnly
-                  ? '本页暂未命中 90+ 殿堂高分论文'
-                  : selectedSeriesKey
-                    ? '该教学专栏首讲正在排期生成中'
-                    : '当前筛选条件下暂无热点'
+                depthFilter !== 'all' || readStateFilter !== 'all'
+                  ? '本页暂无符合当前深度/阅读状态的热点'
+                  : highScoreOnly
+                    ? '本页暂未命中 90+ 殿堂高分论文'
+                    : selectedSeriesKey
+                      ? '该教学专栏首讲正在排期生成中'
+                      : '当前筛选条件下暂无热点'
               }
               description={
-                highScoreOnly
-                  ? '已按审稿分降序检索；可点击重置筛选查看全部已发布高质精读'
-                  : selectedSeriesKey
-                    ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
-                    : '尝试放宽时间范围或清除部分筛选条件'
+                depthFilter !== 'all' || readStateFilter !== 'all'
+                  ? '阅读深度与已读状态仅基于当前页与本地阅读进度筛选，可切换其他档位或重置筛选'
+                  : highScoreOnly
+                    ? '已按审稿分降序检索；可点击重置筛选查看全部已发布高质精读'
+                    : selectedSeriesKey
+                      ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
+                      : '尝试放宽时间范围或清除部分筛选条件'
+              }
+              action={
+                hasActiveFilters ? (
+                  <button
+                    type="button"
+                    onClick={handleReset}
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    重置全部筛选
+                  </button>
+                ) : undefined
               }
             />
           ) : (
@@ -1357,6 +1574,16 @@ const HotspotsList: React.FC = () => {
                         搜索：{search.trim()}
                       </span>
                     )}
+                    {depthFilter !== 'all' && (
+                      <span className="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/25">
+                        {READING_DEPTH_OPTIONS.find((opt) => opt.value === depthFilter)?.label}
+                      </span>
+                    )}
+                    {readStateFilter !== 'all' && (
+                      <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/25">
+                        {READ_STATE_OPTIONS.find((opt) => opt.value === readStateFilter)?.label}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
@@ -1366,6 +1593,9 @@ const HotspotsList: React.FC = () => {
                   const sourceBadges = getCardSourceBadges(item);
                   const globalRank = (page - 1) * PAGE_SIZE + index + 1;
                   const diffBadge = formatDifficultyLabel(item.difficulty_level);
+                  const readMinutes = estimateDiscoveryReadMinutes(item, 'hotspot');
+                  const readStatus = getDiscoveryItemReadStatus(item, 'hotspot', progressSnapshot);
+                  const isCited = copiedCitationId === item.id;
                   return (
                     <article
                       key={item.id}
@@ -1443,8 +1673,23 @@ const HotspotsList: React.FC = () => {
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500">
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                            <span
+                              data-testid="card-read-minutes"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums"
+                            >
+                              <Icons.Clock className="w-3 h-3 text-slate-400" />
+                              约 {readMinutes} 分钟
+                            </span>
+                            {readStatus.isRead && (
+                              <span
+                                data-testid="card-read-badge"
+                                className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-500/25 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums"
+                              >
+                                ✅ 已读{!readStatus.isMastered && readStatus.readingPercent ? ` · ${readStatus.readingPercent}%` : ''}
+                              </span>
+                            )}
                             {sourceBadges.length > 0 ? (
                               sourceBadges.map((source) => (
                                 <span
@@ -1462,13 +1707,32 @@ const HotspotsList: React.FC = () => {
                             )}
                           </div>
 
-                          <Link
-                            to={`/hotspots/${item.id}`}
-                            className="shrink-0 font-semibold text-primary-600 dark:text-primary-400 inline-flex items-center gap-1 no-underline hover:no-underline"
-                          >
-                            详情
-                            <Icons.ArrowRight className="w-3.5 h-3.5" />
-                          </Link>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              data-action="quick-cite"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                void handleCopyQuickCitation(item);
+                              }}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-medium transition-colors ${
+                                isCited
+                                  ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400'
+                              }`}
+                              aria-label={`复制《${item.title}》的学术引用`}
+                            >
+                              {isCited ? '✓ 已复制' : '📑 复制引用'}
+                            </button>
+                            <Link
+                              to={`/hotspots/${item.id}`}
+                              className="shrink-0 font-semibold text-primary-600 dark:text-primary-400 inline-flex items-center gap-1 no-underline hover:no-underline"
+                            >
+                              详情
+                              <Icons.ArrowRight className="w-3.5 h-3.5" />
+                            </Link>
+                          </div>
                         </div>
                       </div>
                     </article>
