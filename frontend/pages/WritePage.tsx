@@ -17,6 +17,8 @@ import {
     AlertTriangle,
     Bold,
     CheckCircle2,
+    ChevronDown,
+    ChevronUp,
     Code2,
     Columns2,
     Eye,
@@ -30,10 +32,12 @@ import {
     RotateCcw,
     Save,
     Send,
+    ShieldCheck,
     Sigma,
     Sparkles,
     Table2,
     Trash2,
+    Wand2,
     X,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
@@ -75,6 +79,361 @@ import {
     saveDraftSnapshot,
     tabularToMarkdownTable,
 } from '../utils/editorHelpers';
+import { lintTechDraft } from '../utils/slopLinter';
+import { evaluateRefereeScorecard } from '../utils/refereeScorecard';
+
+export interface MarkdownHealStats {
+    totalFixes: number;
+    spacingFixed: number;
+    blankLinesFixed: number;
+    unclosedMathFixed: number;
+    tableSeparatorFixed: number;
+}
+
+export interface MarkdownHealResult {
+    healed: string;
+    changed: boolean;
+    stats: MarkdownHealStats;
+}
+
+export interface MarkdownFormatDiagnostics {
+    unclosedMathCount: number;
+    misalignedTableCount: number;
+    spacingGapCount: number;
+    excessBlankLineCount: number;
+    totalFixableCount: number;
+}
+
+const PROTECTED_INLINE_TOKEN_RE =
+    /(`[^`\n]+`|\$\$[^$\n]+\$\$|(?<!\\)\$(?!\s|\d+(?:[.,]\d+)?(?:\s|$|[元万亿]))[^$\n]+?(?<!\\|\s)\$|\]\([^)\n]*\)|https?:\/\/[^\s)>\]]+|<\/?[A-Za-z][^>\n]*>)/g;
+
+function splitPipeRow(line: string): string[] {
+    let trimmed = line.trim();
+    if (trimmed.startsWith('|')) trimmed = trimmed.slice(1);
+    if (trimmed.endsWith('|') && !trimmed.endsWith('\\|')) {
+        trimmed = trimmed.slice(0, -1);
+    }
+    const cells: string[] = [];
+    let cur = '';
+    for (let i = 0; i < trimmed.length; i += 1) {
+        if (trimmed[i] === '\\' && trimmed[i + 1] === '|') {
+            cur += '\\|';
+            i += 1;
+            continue;
+        }
+        if (trimmed[i] === '|') {
+            cells.push(cur.trim());
+            cur = '';
+            continue;
+        }
+        cur += trimmed[i];
+    }
+    cells.push(cur.trim());
+    return cells;
+}
+
+function parsePipeTableSeparator(line: string): string[] | null {
+    const trimmed = line.trim();
+    if (!trimmed.includes('|') || !trimmed.includes('-')) return null;
+    const cells = splitPipeRow(trimmed);
+    if (cells.length === 0) return null;
+    if (!cells.every((c) => /^:?-{1,}:?$/.test(c))) return null;
+    return cells;
+}
+
+function normalizeSeparatorCell(cell: string): string {
+    const trimmed = cell.trim();
+    const left = trimmed.startsWith(':');
+    const right = trimmed.endsWith(':');
+    if (left && right) return ':---:';
+    if (left) return ':---';
+    if (right) return '---:';
+    return '---';
+}
+
+function countLineDoubleDollars(line: string): number {
+    const withoutInlineCode = line.replace(/`[^`]*`/g, ' ');
+    let count = 0;
+    for (let i = 0; i < withoutInlineCode.length - 1; i += 1) {
+        if (withoutInlineCode[i] === '\\') {
+            i += 1;
+            continue;
+        }
+        if (withoutInlineCode[i] === '$' && withoutInlineCode[i + 1] === '$') {
+            count += 1;
+            i += 1;
+        }
+    }
+    return count;
+}
+
+function healCjkSpacingInLine(line: string): { line: string; fixes: number } {
+    if (!line || !/[\u4e00-\u9fff]/.test(line)) {
+        return { line, fixes: 0 };
+    }
+    let fixes = 0;
+    const segments = line.split(PROTECTED_INLINE_TOKEN_RE);
+    const healed = segments
+        .map((seg, idx) => {
+            if (idx % 2 === 1 || !seg) return seg;
+            let next = seg.replace(/([\u4e00-\u9fff])([A-Za-z0-9])/g, (_m, a: string, b: string) => {
+                fixes += 1;
+                return `${a} ${b}`;
+            });
+            next = next.replace(/([A-Za-z0-9])([\u4e00-\u9fff])/g, (_m, a: string, b: string) => {
+                fixes += 1;
+                return `${a} ${b}`;
+            });
+            next = next.replace(/(\d%)([\u4e00-\u9fff])/g, (_m, a: string, b: string) => {
+                fixes += 1;
+                return `${a} ${b}`;
+            });
+            return next;
+        })
+        .join('');
+    return { line: healed, fixes };
+}
+
+/**
+ * 一键 Markdown 排版与公式/表格自愈引擎（纯函数，自动跳过 fenced code blocks）：
+ * 1) 修复中英文/数字紧贴缺失空格并收敛连续 3+ 空行为标准双换行
+ * 2) 安全补齐未闭合的独立块级 $$ 公式
+ * 3) 对齐 GFM 管道表格分隔行与表头列数偏差
+ */
+export function healMarkdownDraft(markdown: string): MarkdownHealResult {
+    const emptyStats: MarkdownHealStats = {
+        totalFixes: 0,
+        spacingFixed: 0,
+        blankLinesFixed: 0,
+        unclosedMathFixed: 0,
+        tableSeparatorFixed: 0,
+    };
+    if (!markdown) {
+        return { healed: markdown || '', changed: false, stats: emptyStats };
+    }
+
+    const normalized = markdown.replace(/\r\n/g, '\n');
+    const rawLines = normalized.split('\n');
+
+    let spacingFixed = 0;
+    let blankLinesFixed = 0;
+    let unclosedMathFixed = 0;
+    let tableSeparatorFixed = 0;
+
+    // Stage 1: Repair unclosed block $$ formulas outside fenced code blocks
+    const stage1: string[] = [];
+    let fenceChar = '';
+    let fenceLen = 0;
+    let mathOpen = false;
+    let mathOpenIdx = -1;
+    let lastMathNonEmptyIdx = -1;
+
+    const closeOpenMath = () => {
+        if (!mathOpen || mathOpenIdx < 0) return;
+        const opener = stage1[mathOpenIdx] || '';
+        if (lastMathNonEmptyIdx === mathOpenIdx && opener.trim() !== '$$') {
+            stage1[mathOpenIdx] = `${opener.replace(/\s+$/, '')} $$`;
+        } else {
+            const insertPos = Math.max(mathOpenIdx, lastMathNonEmptyIdx) + 1;
+            stage1.splice(insertPos, 0, '$$');
+        }
+        unclosedMathFixed += 1;
+        mathOpen = false;
+        mathOpenIdx = -1;
+        lastMathNonEmptyIdx = -1;
+    };
+
+    for (let i = 0; i < rawLines.length; i += 1) {
+        const line = rawLines[i];
+        if (!fenceChar) {
+            const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+            if (openFence) {
+                if (mathOpen) closeOpenMath();
+                fenceChar = openFence[1][0];
+                fenceLen = openFence[1].length;
+                stage1.push(line);
+                continue;
+            }
+        } else {
+            stage1.push(line);
+            const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+            if (closeRe.test(line)) {
+                fenceChar = '';
+                fenceLen = 0;
+            }
+            continue;
+        }
+
+        if (mathOpen && /^\s*#{1,6}\s+/.test(line)) {
+            closeOpenMath();
+        }
+
+        const dd = countLineDoubleDollars(line);
+        stage1.push(line);
+        if (dd % 2 === 1) {
+            if (!mathOpen) {
+                mathOpen = true;
+                mathOpenIdx = stage1.length - 1;
+                lastMathNonEmptyIdx = stage1.length - 1;
+            } else {
+                mathOpen = false;
+                mathOpenIdx = -1;
+                lastMathNonEmptyIdx = -1;
+            }
+        } else if (mathOpen && line.trim().length > 0) {
+            lastMathNonEmptyIdx = stage1.length - 1;
+        }
+    }
+    if (mathOpen) {
+        closeOpenMath();
+    }
+
+    // Stage 2: Align GFM table separator columns + CJK/ASCII spacing outside fences & math blocks
+    const stage2: string[] = [];
+    fenceChar = '';
+    fenceLen = 0;
+    let inMathBlock = false;
+
+    for (let i = 0; i < stage1.length; i += 1) {
+        const line = stage1[i];
+        if (!fenceChar) {
+            const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+            if (openFence) {
+                fenceChar = openFence[1][0];
+                fenceLen = openFence[1].length;
+                stage2.push(line);
+                continue;
+            }
+        } else {
+            stage2.push(line);
+            const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+            if (closeRe.test(line)) {
+                fenceChar = '';
+                fenceLen = 0;
+            }
+            continue;
+        }
+
+        const dd = countLineDoubleDollars(line);
+        if (inMathBlock) {
+            stage2.push(line);
+            if (dd % 2 === 1) inMathBlock = false;
+            continue;
+        }
+        if (dd % 2 === 1) {
+            stage2.push(line);
+            inMathBlock = true;
+            continue;
+        }
+
+        const isHeadingOrQuote = /^\s*(?:#{1,6}\s+|>)/.test(line);
+        if (!isHeadingOrQuote && line.includes('|') && i + 1 < stage1.length) {
+            const headerCells = splitPipeRow(line);
+            const sepCells = headerCells.length >= 2 ? parsePipeTableSeparator(stage1[i + 1]) : null;
+            if (sepCells) {
+                const spacedHeader = healCjkSpacingInLine(line);
+                spacingFixed += spacedHeader.fixes;
+                stage2.push(spacedHeader.line);
+
+                const hasShortDashes = sepCells.some((c) => (c.match(/-/g) || []).length < 3);
+                if (sepCells.length !== headerCells.length || hasShortDashes) {
+                    const aligned = Array.from({ length: headerCells.length }, (_, idx) =>
+                        idx < sepCells.length ? normalizeSeparatorCell(sepCells[idx]) : '---',
+                    );
+                    stage2.push(`| ${aligned.join(' | ')} |`);
+                    tableSeparatorFixed += 1;
+                } else {
+                    stage2.push(stage1[i + 1]);
+                }
+                i += 1;
+                continue;
+            }
+        }
+
+        const spaced = healCjkSpacingInLine(line);
+        spacingFixed += spaced.fixes;
+        stage2.push(spaced.line);
+    }
+
+    // Stage 3: Collapse 3+ consecutive newlines (2+ consecutive blank lines) outside fenced code blocks
+    const stage3: string[] = [];
+    fenceChar = '';
+    fenceLen = 0;
+    let blankRun = 0;
+
+    for (let i = 0; i < stage2.length; i += 1) {
+        const line = stage2[i];
+        if (!fenceChar) {
+            const openFence = line.match(/^\s*(`{3,}|~{3,})/);
+            if (openFence) {
+                fenceChar = openFence[1][0];
+                fenceLen = openFence[1].length;
+                blankRun = 0;
+                stage3.push(line);
+                continue;
+            }
+        } else {
+            blankRun = 0;
+            stage3.push(line);
+            const closeRe = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+            if (closeRe.test(line)) {
+                fenceChar = '';
+                fenceLen = 0;
+            }
+            continue;
+        }
+
+        if (line.trim() === '') {
+            blankRun += 1;
+            if (blankRun === 1) {
+                stage3.push('');
+            } else if (blankRun === 2) {
+                blankLinesFixed += 1;
+            }
+        } else {
+            blankRun = 0;
+            stage3.push(line);
+        }
+    }
+
+    const totalFixes = spacingFixed + blankLinesFixed + unclosedMathFixed + tableSeparatorFixed;
+    if (totalFixes === 0) {
+        return { healed: markdown, changed: false, stats: emptyStats };
+    }
+
+    const healed = stage3.join('\n');
+    return {
+        healed,
+        changed: healed !== normalized,
+        stats: {
+            totalFixes,
+            spacingFixed,
+            blankLinesFixed,
+            unclosedMathFixed,
+            tableSeparatorFixed,
+        },
+    };
+}
+
+export function inspectMarkdownFormatIssues(markdown: string): MarkdownFormatDiagnostics {
+    const { stats } = healMarkdownDraft(markdown);
+    return {
+        unclosedMathCount: stats.unclosedMathFixed,
+        misalignedTableCount: stats.tableSeparatorFixed,
+        spacingGapCount: stats.spacingFixed,
+        excessBlankLineCount: stats.blankLinesFixed,
+        totalFixableCount: stats.totalFixes,
+    };
+}
+
+function formatHealSummaryToast(stats: MarkdownHealStats): string {
+    const parts: string[] = [];
+    if (stats.unclosedMathFixed > 0) parts.push(`公式闭合 ${stats.unclosedMathFixed} 处`);
+    if (stats.tableSeparatorFixed > 0) parts.push(`表格对齐 ${stats.tableSeparatorFixed} 处`);
+    if (stats.spacingFixed > 0) parts.push(`中英数空格 ${stats.spacingFixed} 处`);
+    if (stats.blankLinesFixed > 0) parts.push(`冗余空行 ${stats.blankLinesFixed} 处`);
+    return `已自愈 ${stats.totalFixes} 处排版瑕疵（${parts.join(' · ')}），可随时撤销`;
+}
 
 const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownContent'));
 
@@ -126,6 +485,8 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
     const [rawTableInput, setRawTableInput] = useState('');
     const [showOutline, setShowOutline] = useState(false);
     const [showSlopDetails, setShowSlopDetails] = useState(false);
+    const [showQualityDrawer, setShowQualityDrawer] = useState(false);
+    const [lastPreHealContent, setLastPreHealContent] = useState<string | null>(null);
 
     // Time-Machine state (8 slots in localStorage)
     const draftStorageKey = useMemo(() => getDraftStorageKey('write', articleId), [articleId]);
@@ -141,10 +502,16 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const previewRef = useRef<HTMLDivElement>(null);
 
-    // 延迟内容用于右侧实时预览，保证长文打字不掉帧
+    // 延迟内容用于右侧实时预览与 0ms 反 Slop / NeurIPS 五维质量 HUD，保证长文打字不掉帧
     const deferredContent = useDeferredValue(content);
     const telemetry = useMemo(() => analyzeWritingQuality(content), [content]);
     const headings = useMemo(() => extractHeadingsFromMarkdown(content), [content]);
+    const qualityGuard = useMemo(() => {
+        const lintReport = lintTechDraft(deferredContent);
+        const referee = evaluateRefereeScorecard(deferredContent, { lintReport });
+        const formatDiag = inspectMarkdownFormatIssues(deferredContent);
+        return { lintReport, referee, formatDiag };
+    }, [deferredContent]);
 
     // 实时保存所需最新值引用（避免定时器与全局快捷键闭包陈旧）
     const latestDraftRef = useRef({
@@ -456,6 +823,33 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
         showToast('已清空本稿件的本地时光机快照', 'info');
     }, [draftStorageKey, showToast]);
 
+    const handleSelfHealMarkdown = useCallback(() => {
+        if (!content.trim()) {
+            showToast('请先输入正文内容再执行排版自愈', 'info');
+            return;
+        }
+        const result = healMarkdownDraft(content);
+        if (!result.changed || result.stats.totalFixes === 0) {
+            showToast('当前正文排版、公式与表格已规范，无需自愈', 'info');
+            return;
+        }
+        const backup = saveDraftSnapshot(draftStorageKey, {
+            ...latestDraftRef.current,
+            reason: 'pre-restore',
+        });
+        setSnapshots(backup.snapshots);
+        setLastPreHealContent(content);
+        setContent(result.healed);
+        showToast(formatHealSummaryToast(result.stats), 'success');
+    }, [content, draftStorageKey, showToast]);
+
+    const handleUndoSelfHeal = useCallback(() => {
+        if (lastPreHealContent === null) return;
+        setContent(lastPreHealContent);
+        setLastPreHealContent(null);
+        showToast('已撤销最近一次排版自愈', 'info');
+    }, [lastPreHealContent, showToast]);
+
     const buildPayload = useCallback(
         () => ({
             title,
@@ -607,6 +1001,23 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
             : telemetry.densityScore >= 82
               ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
               : 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-500/30';
+
+    const { lintReport, referee, formatDiag } = qualityGuard;
+    const unclosedMathAlertCount = Math.max(formatDiag.unclosedMathCount, referee.evidence.unclosedFormulas);
+    const slopToneClass = lintReport.isEmpty
+        ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+        : lintReport.score >= 80
+          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+          : lintReport.score >= 60
+            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30'
+            : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30';
+    const refereeToneClass = referee.isEmpty
+        ? 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+        : referee.overallScore >= 8
+          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-500/30'
+          : referee.overallScore >= 6
+            ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-500/30'
+            : 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30';
 
     return (
         <>
@@ -1050,6 +1461,211 @@ const WriteForm: React.FC<{ navigate: (to: string) => void; articleId: number | 
                                         </ul>
                                     </div>
                                 )}
+
+                                {/* Wave 17: 0ms Real-Time Anti-Slop & NeurIPS 5-Dim Quality HUD + Self-Heal */}
+                                <div
+                                    data-testid="editor-quality-hud"
+                                    className="pt-2 border-t border-slate-200/70 dark:border-slate-800/80 space-y-2"
+                                >
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <span
+                                                data-testid="hud-slop-score"
+                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium tabular-nums ${slopToneClass}`}
+                                            >
+                                                <ShieldCheck className="w-3 h-3" />
+                                                反 Slop {lintReport.isEmpty ? '--' : `${lintReport.score}/100 (${lintReport.grade})`}
+                                            </span>
+                                            <button
+                                                type="button"
+                                                data-testid="hud-referee-verdict"
+                                                onClick={() => setShowQualityDrawer((prev) => !prev)}
+                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium tabular-nums transition-colors ${refereeToneClass}`}
+                                                title="点击展开/收起 NeurIPS 五维审稿评分与反八股诊断详情"
+                                            >
+                                                <span>
+                                                    NeurIPS {referee.isEmpty ? '--' : `${referee.overallScore}/10 · ${referee.decision}`}
+                                                </span>
+                                                {showQualityDrawer ? (
+                                                    <ChevronUp className="w-3 h-3" />
+                                                ) : (
+                                                    <ChevronDown className="w-3 h-3" />
+                                                )}
+                                            </button>
+                                            {unclosedMathAlertCount > 0 && (
+                                                <span
+                                                    data-testid="hud-unclosed-math-alert"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30 tabular-nums"
+                                                >
+                                                    <AlertTriangle className="w-3 h-3" />
+                                                    未闭合 $$ ({unclosedMathAlertCount})
+                                                </span>
+                                            )}
+                                            {formatDiag.misalignedTableCount > 0 && (
+                                                <span
+                                                    data-testid="hud-table-mismatch-alert"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-500/30 tabular-nums"
+                                                >
+                                                    <AlertTriangle className="w-3 h-3" />
+                                                    表格列错位 ({formatDiag.misalignedTableCount})
+                                                </span>
+                                            )}
+                                            {lintReport.stats.slopHitTotal > 0 && (
+                                                <span
+                                                    data-testid="hud-slop-hits-badge"
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-500/30 tabular-nums"
+                                                >
+                                                    八股命中 ({lintReport.stats.slopHitTotal})
+                                                </span>
+                                            )}
+                                        </div>
+
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                data-testid="hud-self-heal-btn"
+                                                onClick={handleSelfHealMarkdown}
+                                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium bg-cyan-600 hover:bg-cyan-700 text-white transition-colors"
+                                                title="跳过代码块，一键修复中英数空格、连续空行、未闭合 $$ 块级公式与 GFM 表格分隔行列数偏差"
+                                            >
+                                                <Wand2 className="w-3 h-3" />
+                                                <span>排版与公式/表格自愈</span>
+                                                {formatDiag.totalFixableCount > 0 && (
+                                                    <span className="px-1 rounded bg-white/20 text-[10px] tabular-nums">
+                                                        {formatDiag.totalFixableCount}
+                                                    </span>
+                                                )}
+                                            </button>
+                                            {lastPreHealContent !== null && (
+                                                <button
+                                                    type="button"
+                                                    data-testid="hud-undo-heal-btn"
+                                                    onClick={handleUndoSelfHeal}
+                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-amber-400 transition-colors"
+                                                >
+                                                    <RotateCcw className="w-3 h-3" />
+                                                    撤销自愈
+                                                </button>
+                                            )}
+                                            <button
+                                                type="button"
+                                                data-testid="hud-details-toggle"
+                                                onClick={() => setShowQualityDrawer((prev) => !prev)}
+                                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-cyan-400 transition-colors"
+                                            >
+                                                {showQualityDrawer ? '收起五维体检' : '展开五维体检'}
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    {showQualityDrawer && (
+                                        <div
+                                            data-testid="hud-details-drawer"
+                                            className="rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-3 space-y-3 text-xs"
+                                        >
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                                                {referee.dimensions.map((dim) => (
+                                                    <div
+                                                        key={dim.id}
+                                                        className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-2 space-y-1"
+                                                    >
+                                                        <div className="flex items-center justify-between gap-1 text-[11px]">
+                                                            <span className="font-semibold text-slate-700 dark:text-slate-200 truncate">
+                                                                {dim.shortLabel}
+                                                            </span>
+                                                            <span
+                                                                className={`font-bold tabular-nums ${
+                                                                    dim.status === 'strong'
+                                                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                                                        : dim.status === 'acceptable'
+                                                                          ? 'text-sky-600 dark:text-sky-400'
+                                                                          : 'text-amber-600 dark:text-amber-400'
+                                                                }`}
+                                                            >
+                                                                {dim.score}/10
+                                                            </span>
+                                                        </div>
+                                                        <div className="h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                                            <div
+                                                                className={`h-full rounded-full ${
+                                                                    dim.status === 'strong'
+                                                                        ? 'bg-emerald-500'
+                                                                        : dim.status === 'acceptable'
+                                                                          ? 'bg-sky-500'
+                                                                          : 'bg-amber-500'
+                                                                }`}
+                                                                style={{ width: `${dim.score * 10}%` }}
+                                                            />
+                                                        </div>
+                                                        <p className="text-[10px] leading-snug text-slate-500 dark:text-slate-400">
+                                                            {dim.labelZh}：{dim.summary}
+                                                        </p>
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                                                <span>
+                                                    可自愈排版：未闭合公式 <strong className="tabular-nums">{formatDiag.unclosedMathCount}</strong>
+                                                </span>
+                                                <span>·</span>
+                                                <span>
+                                                    表格列错位 <strong className="tabular-nums">{formatDiag.misalignedTableCount}</strong>
+                                                </span>
+                                                <span>·</span>
+                                                <span>
+                                                    中英数空格 <strong className="tabular-nums">{formatDiag.spacingGapCount}</strong>
+                                                </span>
+                                                <span>·</span>
+                                                <span>
+                                                    连续空行 <strong className="tabular-nums">{formatDiag.excessBlankLineCount}</strong>
+                                                </span>
+                                            </div>
+
+                                            {lintReport.termHits.length > 0 && (
+                                                <div className="space-y-1">
+                                                    <div className="text-[11px] font-medium text-amber-800 dark:text-amber-300">
+                                                        八股口头禅 / 虚构警报命中（共 {lintReport.stats.slopHitTotal} 处）：
+                                                    </div>
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {lintReport.termHits.slice(0, 8).map((hit) => (
+                                                            <span
+                                                                key={`${hit.category}-${hit.term}`}
+                                                                title={hit.replacementHint}
+                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/30 text-[11px] text-amber-800 dark:text-amber-200"
+                                                            >
+                                                                「{hit.term}」×{hit.count}
+                                                            </span>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            )}
+
+                                            {referee.rebuttalChecklist.length > 0 && (
+                                                <div className="space-y-1">
+                                                    <div className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                                                        顶会审稿优先提分清单：
+                                                    </div>
+                                                    <ul className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                                                        {referee.rebuttalChecklist.slice(0, 3).map((item) => (
+                                                            <li key={item.id} className="flex flex-wrap items-baseline gap-1.5">
+                                                                <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-semibold">
+                                                                    {item.priority}
+                                                                </span>
+                                                                <span className="font-medium text-slate-800 dark:text-slate-100">
+                                                                    {item.title}
+                                                                </span>
+                                                                <span className="text-slate-400 dark:text-slate-500">
+                                                                    ({item.evidenceGap})
+                                                                </span>
+                                                            </li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     </div>
