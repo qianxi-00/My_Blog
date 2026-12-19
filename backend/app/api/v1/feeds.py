@@ -22,10 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlencode
 from xml.sax.saxutils import escape as xml_escape
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ...core.cache import etag_matches
 from ...core.config import settings
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
@@ -37,11 +38,14 @@ from ...models.settings import SiteSetting
 
 router = APIRouter(tags=["Open Feeds"])
 
-FEED_CACHE_CONTROL = "public, max-age=300, s-maxage=600"
+FEED_CACHE_TTL = 300
+FEED_CACHE_CONTROL = f"public, max-age={FEED_CACHE_TTL}, s-maxage=600"
 CUSTOM_FEED_CACHE_TTL = 120
 CUSTOM_FEED_CACHE_CONTROL = f"public, max-age={CUSTOM_FEED_CACHE_TTL}, s-maxage={CUSTOM_FEED_CACHE_TTL}"
 DEFAULT_SITE_ORIGIN = "https://blog.qianxi7988.me"
-_XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# XML 1.0 第五版非法字符集：C0 控制字符（保留 \t \n \r）、DEL、UTF-16 孤立代理项与非字符 \ufffe/\uffff
+_XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+_XML_ATTR_WS_RE = re.compile(r"[\r\n\t]+")
 _CUSTOM_FEED_MAX_CSV_ITEMS = 12
 _CUSTOM_FEED_MAX_TOKEN_LEN = 48
 _CUSTOM_FEED_MAX_QUERY_LEN = 80
@@ -70,7 +74,50 @@ def _clean_text(value: Optional[str], max_len: int = 0) -> str:
 
 
 def _xml_text(value: Optional[str], max_len: int = 0) -> str:
+    """XML 1.0 文本节点安全转义：剔除非法控制字符并转义 & / < / >（确保 ]]> 转为 ]]&gt;）。"""
     return xml_escape(_clean_text(value, max_len=max_len))
+
+
+def _xml_attr(value: Optional[str], max_len: int = 0) -> str:
+    """XML 1.0 属性值安全转义：折叠换行并转义 & / < / > / \" / '，阻断属性注入与解析破坏。"""
+    cleaned = _XML_ATTR_WS_RE.sub(" ", _clean_text(value, max_len=max_len)).strip()
+    return xml_escape(cleaned, {'"': "&quot;", "'": "&apos;"})
+
+
+def _xml_cdata(value: Optional[str], max_len: int = 0) -> str:
+    """XML 1.0 CDATA 安全封装：剔除非法控制字符并按标准将 ]]> 拆分为 ]]]]><![CDATA[>。"""
+    cleaned = _clean_text(value, max_len=max_len).replace("]]>", "]]]]><![CDATA[>")
+    return f"<![CDATA[{cleaned}]]>"
+
+
+def _feed_scope_digest(db: AsyncSession, origin: str) -> str:
+    """纯内存生成（零 SQL）站点源与数据库绑定指纹，防止跨源或测试隔离库污染。"""
+    bind = getattr(db, "bind", None)
+    bind_url = str(getattr(bind, "url", "")) if bind is not None else ""
+    raw = f"{origin}|{bind_url}".encode("utf-8")
+    return hashlib.blake2b(raw, digest_size=6).hexdigest()
+
+
+def _build_feed_response(
+    request: Optional[Request],
+    payload_bytes: bytes,
+    etag: str,
+    *,
+    media_type: str,
+    cache_control: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Response:
+    """统一构造带 Weak ETag + Vary + Cache-Control 的公开订阅响应（支持 304 Not Modified）。"""
+    headers: Dict[str, str] = {
+        "Cache-Control": cache_control,
+        "ETag": etag,
+        "Vary": "Accept-Encoding",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    if etag_matches(request, etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=payload_bytes, media_type=media_type, headers=headers)
 
 
 def _ensure_utc(dt_val: Optional[datetime]) -> datetime:
@@ -175,8 +222,24 @@ async def _load_feed_entries(db: AsyncSession, origin: str) -> List[Dict[str, An
     return entries
 
 
-async def _render_rss_feed(db: AsyncSession, self_path: str = "/feed.xml") -> Response:
+async def _render_rss_feed(
+    request: Request,
+    db: AsyncSession,
+    self_path: str = "/feed.xml",
+) -> Response:
     origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:rss:{self_path}:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="application/rss+xml; charset=utf-8",
+            cache_control=FEED_CACHE_CONTROL,
+        )
+
     site_title, site_desc = await _load_site_meta(db)
     entries = await _load_feed_entries(db, origin)
     last_build = _rfc2822(entries[0]["pub_dt"] if entries else datetime.now(timezone.utc))
@@ -190,7 +253,7 @@ async def _render_rss_feed(db: AsyncSession, self_path: str = "/feed.xml") -> Re
         f"    <description>{_xml_text(site_desc)}</description>",
         "    <language>zh-CN</language>",
         f"    <lastBuildDate>{last_build}</lastBuildDate>",
-        f'    <atom:link href="{_xml_text(origin)}{self_path}" rel="self" type="application/rss+xml" />',
+        f'    <atom:link href="{_xml_attr(f"{origin}{self_path}")}" rel="self" type="application/rss+xml" />',
     ]
 
     for item in entries:
@@ -206,31 +269,46 @@ async def _render_rss_feed(db: AsyncSession, self_path: str = "/feed.xml") -> Re
 
     lines.append("  </channel>")
     lines.append("</rss>")
-    xml_body = "\n".join(lines) + "\n"
+    xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, xml_bytes, ttl=FEED_CACHE_TTL)
 
-    return Response(
-        content=xml_body.encode("utf-8"),
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/rss+xml; charset=utf-8",
-        headers={"Cache-Control": FEED_CACHE_CONTROL},
+        cache_control=FEED_CACHE_CONTROL,
     )
 
 
 @router.get("/feed.xml")
-async def get_rss_feed(db: AsyncSession = Depends(get_db)) -> Response:
-    """RSS 2.0 订阅源（合并最新 30 篇已发布文章 + 30 篇已发布热点）。"""
-    return await _render_rss_feed(db, self_path="/feed.xml")
+async def get_rss_feed(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """RSS 2.0 订阅源（合并最新 30 篇已发布文章 + 30 篇已发布热点，带字节缓存 + Weak ETag/304）。"""
+    return await _render_rss_feed(request, db, self_path="/feed.xml")
 
 
 @router.get("/rss.xml")
-async def get_rss_feed_alias(db: AsyncSession = Depends(get_db)) -> Response:
-    """RSS 2.0 标准路径直出（消除软 404）。"""
-    return await _render_rss_feed(db, self_path="/rss.xml")
+async def get_rss_feed_alias(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """RSS 2.0 标准路径直出（消除软 404，带字节缓存 + Weak ETag/304）。"""
+    return await _render_rss_feed(request, db, self_path="/rss.xml")
 
 
 @router.get("/atom.xml")
-async def get_atom_feed(db: AsyncSession = Depends(get_db)) -> Response:
-    """Atom 1.0 订阅源（RFC 4287，合并最新 30 篇已发布文章 + 30 篇已发布热点）。"""
+async def get_atom_feed(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """Atom 1.0 订阅源（RFC 4287，合并最新 30 篇已发布文章 + 30 篇已发布热点，带字节缓存 + Weak ETag/304）。"""
     origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:atom:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="application/atom+xml; charset=utf-8",
+            cache_control=FEED_CACHE_CONTROL,
+        )
+
     site_title, site_desc = await _load_site_meta(db)
     entries = await _load_feed_entries(db, origin)
     updated_iso = _rfc3339(entries[0]["pub_dt"] if entries else datetime.now(timezone.utc))
@@ -242,8 +320,8 @@ async def get_atom_feed(db: AsyncSession = Depends(get_db)) -> Response:
         f"  <title>{_xml_text(site_title)}</title>",
         f"  <subtitle>{_xml_text(site_desc)}</subtitle>",
         f"  <updated>{updated_iso}</updated>",
-        f'  <link href="{_xml_text(origin)}/" rel="alternate" type="text/html" />',
-        f'  <link href="{_xml_text(origin)}/atom.xml" rel="self" type="application/atom+xml" />',
+        f'  <link href="{_xml_attr(f"{origin}/")}" rel="alternate" type="text/html" />',
+        f'  <link href="{_xml_attr(f"{origin}/atom.xml")}" rel="self" type="application/atom+xml" />',
         "  <author><name>千禧</name></author>",
     ]
 
@@ -252,28 +330,43 @@ async def get_atom_feed(db: AsyncSession = Depends(get_db)) -> Response:
         lines.append("  <entry>")
         lines.append(f"    <id>{_xml_text(item['guid'])}</id>")
         lines.append(f"    <title>{_xml_text(item['title'], max_len=240)}</title>")
-        lines.append(f'    <link href="{_xml_text(item["link"])}" rel="alternate" type="text/html" />')
+        lines.append(f'    <link href="{_xml_attr(item["link"])}" rel="alternate" type="text/html" />')
         lines.append(f"    <published>{pub_iso}</published>")
         lines.append(f"    <updated>{pub_iso}</updated>")
         if item.get("category"):
-            lines.append(f'    <category term="{_xml_text(item["category"], max_len=64)}" />')
+            lines.append(f'    <category term="{_xml_attr(item["category"], max_len=64)}" />')
         lines.append(f"    <summary>{_xml_text(item['description'], max_len=600)}</summary>")
         lines.append("  </entry>")
 
     lines.append("</feed>")
-    xml_body = "\n".join(lines) + "\n"
+    xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, xml_bytes, ttl=FEED_CACHE_TTL)
 
-    return Response(
-        content=xml_body.encode("utf-8"),
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/atom+xml; charset=utf-8",
-        headers={"Cache-Control": FEED_CACHE_CONTROL},
+        cache_control=FEED_CACHE_CONTROL,
     )
 
 
 @router.get("/feed.json")
-async def get_json_feed(db: AsyncSession = Depends(get_db)) -> Response:
-    """JSON Feed 1.1 订阅源（https://jsonfeed.org/version/1.1）。"""
+async def get_json_feed(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """JSON Feed 1.1 订阅源（https://jsonfeed.org/version/1.1，带字节缓存 + Weak ETag/304）。"""
     origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:json:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="application/feed+json; charset=utf-8",
+            cache_control=FEED_CACHE_CONTROL,
+        )
+
     site_title, site_desc = await _load_site_meta(db)
     entries = await _load_feed_entries(db, origin)
 
@@ -304,15 +397,18 @@ async def get_json_feed(db: AsyncSession = Depends(get_db)) -> Response:
         "items": items,
     }
     body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    return Response(
-        content=body,
+    raw_bytes, etag = await cache_set_bytes(cache_key, body, ttl=FEED_CACHE_TTL)
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/feed+json; charset=utf-8",
-        headers={"Cache-Control": FEED_CACHE_CONTROL},
+        cache_control=FEED_CACHE_CONTROL,
     )
 
 
 def _sanitize_csv_tokens(raw: Optional[str], *, max_items: int = _CUSTOM_FEED_MAX_CSV_ITEMS) -> List[str]:
-    """清洗逗号分隔查询参数：去控制字符、空白、重复项并限长限个数。"""
+    """清洗并规范排序逗号分隔查询参数：去控制字符、空白、重复项、限长限个数，确保等价参数命中同一缓存桶。"""
     if not raw:
         return []
     tokens: List[str] = []
@@ -325,6 +421,7 @@ def _sanitize_csv_tokens(raw: Optional[str], *, max_items: int = _CUSTOM_FEED_MA
         tokens.append(cleaned)
         if len(tokens) >= max_items:
             break
+    tokens.sort()
     return tokens
 
 
@@ -420,8 +517,19 @@ def _describe_custom_filters(params: Dict[str, Any]) -> str:
     return " · ".join(parts) if parts else "全站定制流"
 
 
-def _custom_feed_cache_key(fmt: str, self_path: str, params: Dict[str, Any]) -> str:
-    canonical = json.dumps({"p": params, "path": self_path}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+def _custom_feed_cache_key(
+    fmt: str,
+    self_path: str,
+    params: Dict[str, Any],
+    *,
+    scope: str = "",
+) -> str:
+    canonical = json.dumps(
+        {"p": params, "path": self_path, "s": scope},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
     return f"feeds:custom:{fmt}:{digest}"
 
@@ -572,25 +680,27 @@ async def _load_custom_feed_entries(
 
 
 async def _render_custom_rss_feed(
+    request: Request,
     db: AsyncSession,
     *,
     self_path: str,
     params: Dict[str, Any],
 ) -> Response:
-    cache_key = _custom_feed_cache_key("rss", self_path, params)
+    origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = _custom_feed_cache_key("rss", self_path, params, scope=scope)
     cached = await cache_get_bytes(cache_key)
     if cached is not None:
-        raw_bytes, _etag = cached
-        return Response(
-            content=raw_bytes,
+        raw_bytes, etag = cached
+        return _build_feed_response(
+            request,
+            raw_bytes,
+            etag,
             media_type="application/rss+xml; charset=utf-8",
-            headers={
-                "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
-                "X-Feed-Cache": "HIT",
-            },
+            cache_control=CUSTOM_FEED_CACHE_CONTROL,
+            extra_headers={"X-Feed-Cache": "HIT"},
         )
 
-    origin = _resolve_site_origin()
     site_title, _site_desc = await _load_site_meta(db)
     entries = await _load_custom_feed_entries(db, origin, params)
     filter_summary = _describe_custom_filters(params)
@@ -607,7 +717,7 @@ async def _render_custom_rss_feed(
         f"    <description>{_xml_text(f'高信噪比个性化技术订阅流：{filter_summary}', max_len=400)}</description>",
         "    <language>zh-CN</language>",
         f"    <lastBuildDate>{last_build}</lastBuildDate>",
-        f'    <atom:link href="{_xml_text(self_url)}" rel="self" type="application/rss+xml" />',
+        f'    <atom:link href="{_xml_attr(self_url)}" rel="self" type="application/rss+xml" />',
     ]
 
     for item in entries:
@@ -635,38 +745,40 @@ async def _render_custom_rss_feed(
     lines.append("  </channel>")
     lines.append("</rss>")
     xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
-    await cache_set_bytes(cache_key, xml_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
+    raw_bytes, etag = await cache_set_bytes(cache_key, xml_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
 
-    return Response(
-        content=xml_bytes,
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/rss+xml; charset=utf-8",
-        headers={
-            "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
-            "X-Feed-Cache": "MISS",
-        },
+        cache_control=CUSTOM_FEED_CACHE_CONTROL,
+        extra_headers={"X-Feed-Cache": "MISS"},
     )
 
 
 async def _render_custom_json_feed(
+    request: Request,
     db: AsyncSession,
     *,
     self_path: str,
     params: Dict[str, Any],
 ) -> Response:
-    cache_key = _custom_feed_cache_key("json", self_path, params)
+    origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = _custom_feed_cache_key("json", self_path, params, scope=scope)
     cached = await cache_get_bytes(cache_key)
     if cached is not None:
-        raw_bytes, _etag = cached
-        return Response(
-            content=raw_bytes,
+        raw_bytes, etag = cached
+        return _build_feed_response(
+            request,
+            raw_bytes,
+            etag,
             media_type="application/feed+json; charset=utf-8",
-            headers={
-                "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
-                "X-Feed-Cache": "HIT",
-            },
+            cache_control=CUSTOM_FEED_CACHE_CONTROL,
+            extra_headers={"X-Feed-Cache": "HIT"},
         )
 
-    origin = _resolve_site_origin()
     site_title, _site_desc = await _load_site_meta(db)
     entries = await _load_custom_feed_entries(db, origin, params)
     filter_summary = _describe_custom_filters(params)
@@ -719,20 +831,21 @@ async def _render_custom_json_feed(
         },
     }
     body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    await cache_set_bytes(cache_key, body_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
+    raw_bytes, etag = await cache_set_bytes(cache_key, body_bytes, ttl=CUSTOM_FEED_CACHE_TTL)
 
-    return Response(
-        content=body_bytes,
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/feed+json; charset=utf-8",
-        headers={
-            "Cache-Control": CUSTOM_FEED_CACHE_CONTROL,
-            "X-Feed-Cache": "MISS",
-        },
+        cache_control=CUSTOM_FEED_CACHE_CONTROL,
+        extra_headers={"X-Feed-Cache": "MISS"},
     )
 
 
 @router.get("/feed/custom.xml")
 async def get_custom_rss_feed(
+    request: Request,
     include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
     include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
     curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
@@ -744,7 +857,7 @@ async def get_custom_rss_feed(
     limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """个性化高信噪比定制 RSS 2.0 订阅源（120s 参数化缓存）。"""
+    """个性化高信噪比定制 RSS 2.0 订阅源（120s 参数化缓存 + Weak ETag/304）。"""
     params = _build_custom_feed_params(
         include_originals=include_originals,
         include_hotspots=include_hotspots,
@@ -756,11 +869,12 @@ async def get_custom_rss_feed(
         q=q,
         limit=limit,
     )
-    return await _render_custom_rss_feed(db, self_path="/feed/custom.xml", params=params)
+    return await _render_custom_rss_feed(request, db, self_path="/feed/custom.xml", params=params)
 
 
 @router.get("/api/v1/feeds/custom.xml")
 async def get_custom_rss_feed_api_alias(
+    request: Request,
     include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
     include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
     curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
@@ -772,7 +886,7 @@ async def get_custom_rss_feed_api_alias(
     limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """个性化定制 RSS 2.0 订阅源（/api/v1 代理友好别名，120s 参数化缓存）。"""
+    """个性化定制 RSS 2.0 订阅源（/api/v1 代理友好别名，120s 参数化缓存 + Weak ETag/304）。"""
     params = _build_custom_feed_params(
         include_originals=include_originals,
         include_hotspots=include_hotspots,
@@ -784,11 +898,12 @@ async def get_custom_rss_feed_api_alias(
         q=q,
         limit=limit,
     )
-    return await _render_custom_rss_feed(db, self_path="/api/v1/feeds/custom.xml", params=params)
+    return await _render_custom_rss_feed(request, db, self_path="/api/v1/feeds/custom.xml", params=params)
 
 
 @router.get("/feed/custom.json")
 async def get_custom_json_feed(
+    request: Request,
     include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
     include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
     curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
@@ -800,7 +915,7 @@ async def get_custom_json_feed(
     limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """个性化高信噪比定制 JSON Feed 1.1 订阅源（120s 参数化缓存）。"""
+    """个性化高信噪比定制 JSON Feed 1.1 订阅源（120s 参数化缓存 + Weak ETag/304）。"""
     params = _build_custom_feed_params(
         include_originals=include_originals,
         include_hotspots=include_hotspots,
@@ -812,11 +927,12 @@ async def get_custom_json_feed(
         q=q,
         limit=limit,
     )
-    return await _render_custom_json_feed(db, self_path="/feed/custom.json", params=params)
+    return await _render_custom_json_feed(request, db, self_path="/feed/custom.json", params=params)
 
 
 @router.get("/api/v1/feeds/custom.json")
 async def get_custom_json_feed_api_alias(
+    request: Request,
     include_originals: bool = Query(default=True, description="是否包含站长原创文章"),
     include_hotspots: bool = Query(default=True, description="是否包含 AI 论文与热点精读"),
     curriculum_only: bool = Query(default=False, description="热点部分是否仅限系统教学专栏"),
@@ -828,7 +944,7 @@ async def get_custom_json_feed_api_alias(
     limit: int = Query(default=30, ge=1, le=100, description="返回条数上限（1-100）"),
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """个性化定制 JSON Feed 1.1 订阅源（/api/v1 代理友好别名，120s 参数化缓存）。"""
+    """个性化定制 JSON Feed 1.1 订阅源（/api/v1 代理友好别名，120s 参数化缓存 + Weak ETag/304）。"""
     params = _build_custom_feed_params(
         include_originals=include_originals,
         include_hotspots=include_hotspots,
@@ -840,13 +956,25 @@ async def get_custom_json_feed_api_alias(
         q=q,
         limit=limit,
     )
-    return await _render_custom_json_feed(db, self_path="/api/v1/feeds/custom.json", params=params)
+    return await _render_custom_json_feed(request, db, self_path="/api/v1/feeds/custom.json", params=params)
 
 
 @router.get("/sitemap.xml")
-async def get_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
-    """全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）。"""
+async def get_sitemap(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题，带字节缓存 + Weak ETag/304）。"""
     origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:sitemap:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="application/xml; charset=utf-8",
+            cache_control=FEED_CACHE_CONTROL,
+        )
+
     today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     core_pages = [
@@ -972,19 +1100,34 @@ async def get_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
         lines.append("  </url>")
 
     lines.append("</urlset>")
-    xml_body = "\n".join(lines) + "\n"
+    xml_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, xml_bytes, ttl=FEED_CACHE_TTL)
 
-    return Response(
-        content=xml_body.encode("utf-8"),
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="application/xml; charset=utf-8",
-        headers={"Cache-Control": FEED_CACHE_CONTROL},
+        cache_control=FEED_CACHE_CONTROL,
     )
 
 
 @router.get("/llms.txt")
-async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
-    """面向 LLM / AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 精选提示词库 + 最新热点）。"""
+async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """面向 LLM / AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 精选提示词库 + 最新热点，带字节缓存 + Weak ETag/304）。"""
     origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:llms:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="text/markdown; charset=utf-8",
+            cache_control=FEED_CACHE_CONTROL,
+        )
+
     site_title, site_desc = await _load_site_meta(db)
 
     articles = (
@@ -1209,9 +1352,12 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
     else:
         lines.append("- (暂无公开论坛讨论)")
 
-    body = "\n".join(lines) + "\n"
-    return Response(
-        content=body.encode("utf-8"),
+    body_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, body_bytes, ttl=FEED_CACHE_TTL)
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
         media_type="text/markdown; charset=utf-8",
-        headers={"Cache-Control": FEED_CACHE_CONTROL},
+        cache_control=FEED_CACHE_CONTROL,
     )

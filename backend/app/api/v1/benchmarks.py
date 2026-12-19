@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.cache import build_public_json_response
+from ...core.cache import build_public_json_response, loads_bytes
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article, ArticleTag, Tag
@@ -1134,18 +1134,82 @@ async def _load_benchmarks_matrix_payload(
     }
 
 
+_BENCHMARKS_CACHE_TTL = 120
+_BENCHMARKS_BASE_KEY = "benchmarks:v1:matrix:all"
+
+
+def _filter_benchmarks_payload(
+    full_payload: Dict[str, Any],
+    license_filter: LicenseFilter,
+) -> Dict[str, Any]:
+    """从全量 matrix 快照纯内存派生意图过滤分桶（零 SQL、保持 schema 100% 一致）。"""
+    if license_filter == "all":
+        return full_payload
+
+    models_out = [m for m in full_payload["models"] if m["license_type"] == license_filter]
+    open_count = sum(1 for m in models_out if m["license_type"] == "open")
+    closed_count = sum(1 for m in models_out if m["license_type"] == "closed")
+    families_covered = sorted({m["family"] for m in models_out})
+    families_set = set(families_covered)
+
+    top_overall = max(models_out, key=lambda m: m["scores"]["overall"], default=None)
+    top_open = max(
+        (m for m in models_out if m["license_type"] == "open"),
+        key=lambda m: m["scores"]["overall"],
+        default=None,
+    )
+    base_summary = full_payload["summary"]
+    return {
+        "summary": {
+            "total_models": len(models_out),
+            "open_models": open_count,
+            "closed_models": closed_count,
+            "families_count": len(families_covered),
+            "site_total_articles": base_summary["site_total_articles"],
+            "site_total_hotspots": base_summary["site_total_hotspots"],
+            "linked_articles_count": base_summary["linked_articles_count"],
+            "linked_hotspots_count": base_summary["linked_hotspots_count"],
+            "top_overall_model": top_overall["name"] if top_overall else None,
+            "top_open_model": top_open["name"] if top_open else None,
+        },
+        "models": models_out,
+        "family_coverage": [
+            fc for fc in full_payload["family_coverage"] if fc["family"] in families_set
+        ],
+        "generated_at": full_payload["generated_at"],
+    }
+
+
 @router.get("/matrix")
 async def get_benchmarks_matrix(
     request: Request,
     license: LicenseFilter = Query("all", description="按开闭源过滤：all / open / closed"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 2026 大模型帕累托工程规格矩阵与站内深度文章/高分精读关联数据（120s 缓存 + ETag/304）。"""
+    """获取 2026 大模型帕累托工程规格矩阵与站内深度文章/高分精读关联数据（120s 字节缓存 + Weak ETag/304）。"""
     cache_key = f"benchmarks:v1:matrix:{license}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=120, s_maxage=300, swr=600)
+        return build_public_json_response(
+            request, hit[0], hit[1], max_age=_BENCHMARKS_CACHE_TTL, s_maxage=300, swr=600
+        )
 
-    payload = await _load_benchmarks_matrix_payload(db, license_filter=license)
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=120)
-    return build_public_json_response(request, raw_bytes, etag, max_age=120, s_maxage=300, swr=600)
+    if license == "all":
+        payload = await _load_benchmarks_matrix_payload(db, license_filter="all")
+        raw_bytes, etag = await cache_set_bytes(_BENCHMARKS_BASE_KEY, payload, ttl=_BENCHMARKS_CACHE_TTL)
+        return build_public_json_response(
+            request, raw_bytes, etag, max_age=_BENCHMARKS_CACHE_TTL, s_maxage=300, swr=600
+        )
+
+    base_hit = await cache_get_bytes(_BENCHMARKS_BASE_KEY)
+    if base_hit is not None:
+        full_payload = loads_bytes(base_hit[0])
+    else:
+        full_payload = await _load_benchmarks_matrix_payload(db, license_filter="all")
+        await cache_set_bytes(_BENCHMARKS_BASE_KEY, full_payload, ttl=_BENCHMARKS_CACHE_TTL)
+
+    filtered_payload = _filter_benchmarks_payload(full_payload, license)
+    raw_bytes, etag = await cache_set_bytes(cache_key, filtered_payload, ttl=_BENCHMARKS_CACHE_TTL)
+    return build_public_json_response(
+        request, raw_bytes, etag, max_age=_BENCHMARKS_CACHE_TTL, s_maxage=300, swr=600
+    )
