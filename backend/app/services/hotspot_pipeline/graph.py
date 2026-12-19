@@ -31,7 +31,7 @@ import yaml
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 
 from ...core.config import settings
 from ...core.database import async_session_maker
@@ -1223,6 +1223,64 @@ async def _sync_hot_topic_tags(db: Any, topic_id: int, tag_names: list[str], *, 
     return linked
 
 
+def _collect_publish_sources(
+    fm: dict,
+    state: dict,
+    plan: dict,
+    draft_md: str,
+    *,
+    sanitize_fn: Any,
+    validate_fn: Any,
+    limit: int = 8,
+) -> list[dict[str, str]]:
+    """合并 frontmatter / state / plan 调研来源与正文参考资料段里的合法 HTTP(S) 信源，去重保序。"""
+    candidates: list[dict[str, str]] = []
+    for bucket in (
+        fm.get("sources"),
+        state.get("sources"),
+        plan.get("_research_sources"),
+    ):
+        if not isinstance(bucket, list):
+            continue
+        for item in bucket:
+            if isinstance(item, dict) and item.get("url"):
+                candidates.append({
+                    "name": str(item.get("name") or item.get("title") or "").strip(),
+                    "url": str(item.get("url") or "").strip(),
+                })
+
+    # 兜底：仅当结构化来源（fm/state/plan）均为空时，提取正文 `## 参考资料` 中的合法 Markdown HTTP(S) 链接
+    if not candidates and draft_md:
+        ref_match = re.search(r"(?m)^##\s+参考资料[^\n]*\n([\s\S]*?)(?=^##\s+|\Z)", str(draft_md))
+        if ref_match:
+            for link_m in re.finditer(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", ref_match.group(1)):
+                candidates.append({
+                    "name": link_m.group(1).strip(),
+                    "url": link_m.group(2).strip(),
+                })
+
+    deduped: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    for item in candidates:
+        raw_url = str(item.get("url") or "").strip()
+        if not raw_url or not validate_fn(raw_url):
+            continue
+        clean_url = sanitize_fn(raw_url)
+        if not clean_url or not validate_fn(clean_url):
+            continue
+        url_key = clean_url.lower()
+        if url_key in seen_urls:
+            continue
+        seen_urls.add(url_key)
+        deduped.append({
+            "name": str(item.get("name") or clean_url).strip()[:100],
+            "url": clean_url[:1000],
+        })
+        if len(deduped) >= limit:
+            break
+    return deduped
+
+
 async def publish(state: PipelineState) -> dict:
     from .writer import (
         extract_key_points,
@@ -1276,10 +1334,18 @@ async def publish(state: PipelineState) -> dict:
     review_score_val = int(state.get("review_score") or 0) or None
     related_ids = _collect_related_ids(plan, bulk_topic, state["draft_md"], exclude_id=target_id)
     related_ids_json = json.dumps(related_ids, ensure_ascii=False) if related_ids else None
-    new_sources = [s for s in (fm.get("sources") or state.get("sources") or []) if isinstance(s, dict) and s.get("url")][:8]
+    valid_sources = _collect_publish_sources(
+        fm,
+        state,
+        plan,
+        state["draft_md"],
+        sanitize_fn=sanitize_reference_url,
+        validate_fn=is_valid_reference_url,
+        limit=8,
+    )
     computed_heat = _compute_heat_score(
         review_score=int(state.get("review_score") or 0),
-        source_count=len(new_sources),
+        source_count=len(valid_sources),
         bank_score=float(bulk_topic.get("score") or 0.0),
     )
 
@@ -1328,11 +1394,6 @@ async def publish(state: PipelineState) -> dict:
                     body_row.content_hash = None
                     body_row.updated_at = dt.datetime.now()
 
-                valid_sources = [
-                    {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
-                    for s in new_sources
-                    if isinstance(s, dict) and is_valid_reference_url(str(s.get("url") or ""))
-                ]
                 if valid_sources:
                     await db.execute(delete(HotTopicSource).where(HotTopicSource.topic_id == topic.id))
                     for s in valid_sources:
@@ -1347,8 +1408,22 @@ async def publish(state: PipelineState) -> dict:
                                 quality_score=1.0,
                             )
                         )
+                    actual_source_count = len(valid_sources)
+                else:
+                    actual_source_count = int(
+                        await db.scalar(
+                            select(func.count(HotTopicSource.id)).where(HotTopicSource.topic_id == topic.id)
+                        )
+                        or 0
+                    )
+                if hasattr(topic, "source_count"):
+                    topic.source_count = actual_source_count
                 await db.commit()
-                _log(f"已原地更新 hot_topic id={topic.id}: {topic.title} (score={review_score_val}, tags={tag_names})")
+                db.expire(topic, ["sources"])
+                _log(
+                    f"已原地更新 hot_topic id={topic.id}: {topic.title} "
+                    f"(score={review_score_val}, sources={actual_source_count}, tags={tag_names})"
+                )
             else:
                 topic = HotTopic(
                     topic_date=dt.date.fromisoformat(str(fm.get("topic_date") or _now_bj().date())),
@@ -1384,11 +1459,6 @@ async def publish(state: PipelineState) -> dict:
                 db.add(topic)
                 await db.flush()
                 await _sync_hot_topic_tags(db, topic.id, tag_names, replace=False)
-                valid_sources = [
-                    {**s, "url": sanitize_reference_url(str(s.get("url") or ""))}
-                    for s in new_sources
-                    if isinstance(s, dict) and is_valid_reference_url(str(s.get("url") or ""))
-                ]
                 for s in valid_sources:
                     url = str(s.get("url") or "")
                     db.add(
@@ -1401,8 +1471,14 @@ async def publish(state: PipelineState) -> dict:
                             quality_score=1.0,
                         )
                     )
+                if hasattr(topic, "source_count"):
+                    topic.source_count = len(valid_sources)
                 await db.commit()
-                _log(f"已发布 hot_topic id={topic.id}: {topic.title} (score={review_score_val}, cat={norm_category}, tags={tag_names})")
+                db.expire(topic, ["sources"])
+                _log(
+                    f"已发布 hot_topic id={topic.id}: {topic.title} "
+                    f"(score={review_score_val}, sources={len(valid_sources)}, cat={norm_category}, tags={tag_names})"
+                )
 
             # 发布/更新即预渲染与静态物化（含同专栏全部前后章节 series_info 同步刷新 + 全局快照）
             sibling_ids: list[int] = []
