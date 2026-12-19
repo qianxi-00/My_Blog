@@ -13,6 +13,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
   FlaskConical,
@@ -23,6 +24,7 @@ import {
   Link2,
   Loader2,
   Network,
+  Package,
   Play,
   Plus,
   RotateCcw,
@@ -80,6 +82,12 @@ import {
   PromptCodeGenLanguage,
   generatePromptSdkCode,
 } from '../utils/promptCodeGen';
+import {
+  AGENT_SKILL_FORMATS,
+  AgentSkillFormat,
+  compileAgentSkill,
+  triggerTextFileDownload,
+} from '../utils/agentSkillCompiler';
 import {
   BatchEvalCaseInput,
   BatchEvalCaseResult,
@@ -162,6 +170,7 @@ type CopiedMode =
   | 'lab'
   | 'opt'
   | 'sdk'
+  | 'agentSkill'
   | 'arenaA'
   | 'arenaB'
   | 'chainJson'
@@ -281,6 +290,12 @@ const PromptDetail: React.FC = () => {
   const [showCodeGenModal, setShowCodeGenModal] = useState(false);
   const [codeGenLang, setCodeGenLang] = useState<PromptCodeGenLanguage>('python');
   const [codeGenTarget, setCodeGenTarget] = useState<'base' | 'variantB'>('base');
+
+  // 🤖 2026 Agent 技能包一键编译器（SKILL.md / Cursor .mdc / AGENTS.md / MCP JSON）Modal 状态
+  const [showSkillCompilerModal, setShowSkillCompilerModal] = useState(false);
+  const [skillFormat, setSkillFormat] = useState<AgentSkillFormat>('skill_md');
+  const [skillSourceTarget, setSkillSourceTarget] = useState<'base' | 'variantB'>('base');
+  const [skillUseFilledBody, setSkillUseFilledBody] = useState(false);
 
   // ⚔️ 双路流式 A/B 竞技场状态
   const [variantA, setVariantA] = useState('');
@@ -676,6 +691,43 @@ const PromptDetail: React.FC = () => {
     labInput,
   ]);
 
+  const activeCompiledSkill = useMemo(() => {
+    const useVariantB = skillSourceTarget === 'variantB' && Boolean(variantB.trim());
+    const rawTemplate = useVariantB ? variantB : normalizedContent;
+    const filled = useVariantB ? filledVariantB : activeLabPrompt;
+    return compileAgentSkill(skillFormat, {
+      id: prompt?.id,
+      title: prompt?.title
+        ? useVariantB
+          ? `${prompt.title} (Variant B)`
+          : prompt.title
+        : 'Agent Prompt Skill',
+      description: prompt?.description,
+      category: prompt?.category,
+      rawTemplate,
+      filledPrompt: filled,
+      variables: varValues,
+      inputText: labInput,
+      source: prompt?.source,
+      useFilledBody: skillUseFilledBody,
+    });
+  }, [
+    skillFormat,
+    skillSourceTarget,
+    skillUseFilledBody,
+    variantB,
+    normalizedContent,
+    filledVariantB,
+    activeLabPrompt,
+    prompt?.id,
+    prompt?.title,
+    prompt?.description,
+    prompt?.category,
+    prompt?.source,
+    varValues,
+    labInput,
+  ]);
+
   const composedForAI = useMemo(() => {
     const base = activeLabPrompt.trim();
     const extra = labInput.trim();
@@ -705,6 +757,20 @@ const PromptDetail: React.FC = () => {
     triggerCopyFeedback(mode);
     showToast(`${label}已复制`, 'success');
     if (shouldTrackUsage && prompt) {
+      setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
+      recordPromptUsage(prompt.id).catch(() => {});
+    }
+  };
+
+  const handleDownloadCompiledSkill = () => {
+    if (!activeCompiledSkill.content.trim()) return;
+    triggerTextFileDownload(
+      activeCompiledSkill.content,
+      activeCompiledSkill.filename,
+      activeCompiledSkill.mimeType,
+    );
+    showToast(`已下载 ${activeCompiledSkill.filename}（${activeCompiledSkill.shortLabel}）`, 'success');
+    if (prompt) {
       setPrompt((prev) => (prev ? { ...prev, use_count: (prev.use_count || 0) + 1 } : prev));
       recordPromptUsage(prompt.id).catch(() => {});
     }
@@ -1897,8 +1963,8 @@ const PromptDetail: React.FC = () => {
             </div>
           </div>
 
-          {/* 快捷操作按钮组 */}
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* 快捷操作按钮组（flex-wrap + 宽度上限防止挤压标题） */}
+          <div className="flex flex-wrap items-center gap-2 lg:max-w-[560px] lg:justify-end">
             <button
               type="button"
               onClick={() =>
@@ -1935,6 +2001,19 @@ const PromptDetail: React.FC = () => {
             >
               <Terminal className="w-3.5 h-3.5" />
               <span>SDK 代码生成</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="open-agent-skill-compiler"
+              onClick={() => {
+                setSkillSourceTarget(workspaceMode === 'arena' && arenaDiff.hasChanges ? 'variantB' : 'base');
+                setShowSkillCompilerModal(true);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl border border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 text-xs font-semibold transition-colors"
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>编译 Agent 技能包</span>
             </button>
 
             <button
@@ -4449,6 +4528,145 @@ const PromptDetail: React.FC = () => {
           {/* 代码预览区 */}
           <pre className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-950 text-slate-100 p-4 text-xs leading-relaxed font-mono overflow-x-auto max-h-[52vh] overflow-y-auto">
             <code>{activeSdkCodeResult.code}</code>
+          </pre>
+        </div>
+      </Modal>
+
+      {/* ===== 🤖 编译为 2026 Agent 技能包（SKILL.md / Cursor MDC / AGENTS.md / MCP JSON）Modal ===== */}
+      <Modal
+        open={showSkillCompilerModal}
+        onClose={() => setShowSkillCompilerModal(false)}
+        maxWidthClassName="max-w-3xl"
+        title="编译为 Agent 技能包"
+        description="0ms 将当前 Prompt 与已填变量默认值编译为 SKILL.md、Cursor .mdc、AGENTS.md 片段及 MCP Prompt JSON。"
+        footer={
+          <>
+            <Button variant="outline" size="sm" onClick={() => setShowSkillCompilerModal(false)}>
+              关闭
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="download-agent-skill"
+              onClick={handleDownloadCompiledSkill}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>下载 {activeCompiledSkill.filename}</span>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-testid="copy-agent-skill"
+              onClick={() =>
+                void handleCopyText(
+                  activeCompiledSkill.content,
+                  'agentSkill',
+                  activeCompiledSkill.shortLabel,
+                  true,
+                )
+              }
+            >
+              {copiedMode === 'agentSkill' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {copiedMode === 'agentSkill'
+                  ? `已复制 ${activeCompiledSkill.shortLabel}`
+                  : `复制 ${activeCompiledSkill.shortLabel}`}
+              </span>
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3.5">
+          {/* 4 大现代 Agent 规范切换 + 模板源/变量模式切换 */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950">
+              {AGENT_SKILL_FORMATS.map((fmt) => (
+                <button
+                  key={fmt.key}
+                  type="button"
+                  data-testid={`skill-format-tab-${fmt.key}`}
+                  onClick={() => setSkillFormat(fmt.key)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    skillFormat === fmt.key
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  {fmt.shortLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {filledVarCount > 0 && skillFormat !== 'mcp_prompt' && (
+                <button
+                  type="button"
+                  onClick={() => setSkillUseFilledBody((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    skillUseFilledBody
+                      ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {skillUseFilledBody
+                    ? `正文已嵌入 ${filledVarCount} 个默认值`
+                    : '正文保留变量占位符'}
+                </button>
+              )}
+
+              {arenaDiff.hasChanges && (
+                <div className="inline-flex items-center gap-1 p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSkillSourceTarget('base')}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                      skillSourceTarget === 'base'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    基线版 A
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSkillSourceTarget('variantB')}
+                    className={`px-2 py-1 rounded-md font-medium transition-colors ${
+                      skillSourceTarget === 'variantB'
+                        ? 'bg-violet-600 text-white shadow-sm'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    改写版 B
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 落盘路径提示与契约摘要 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-[11px] text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-2 min-w-0">
+              <Package className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span className="truncate">{activeCompiledSkill.installHint}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0 font-mono text-[10.5px]">
+              <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                {activeCompiledSkill.variableCount} 变量
+              </span>
+              <span className="text-slate-400">{activeCompiledSkill.targetPath}</span>
+            </div>
+          </div>
+
+          {/* 编译结果预览 */}
+          <pre
+            data-testid="agent-skill-preview"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-950 text-slate-100 p-4 text-xs leading-relaxed font-mono overflow-x-auto max-h-[52vh] overflow-y-auto"
+          >
+            <code>{activeCompiledSkill.content}</code>
           </pre>
         </div>
       </Modal>
