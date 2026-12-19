@@ -17,6 +17,8 @@ const Home = lazyWithRetry(() => import('./pages/Home'));
 const ArticleList = lazyWithRetry(() => import('./pages/ArticleList'));
 const ArticleDetail = lazyWithRetry(() => import('./pages/ArticleDetail'));
 const Archives = lazyWithRetry(() => import('./pages/Archives'));
+const KnowledgeConstellation = lazyWithRetry(() => import('./pages/KnowledgeConstellation'));
+const Observatory = lazyWithRetry(() => import('./pages/Observatory'));
 const PromptLibrary = lazyWithRetry(() => import('./pages/PromptLibrary'));
 const PromptDetail = lazyWithRetry(() => import('./pages/PromptDetail'));
 const Unsubscribe = lazyWithRetry(() => import('./pages/Unsubscribe'));
@@ -127,6 +129,8 @@ const App: React.FC = () => {
                 <Route path="articles/:id" element={<ArticleDetail />} />
                 <Route path="article/:slug" element={<ArticleDetail />} />
                 <Route path="archives" element={<Archives />} />
+                <Route path="constellation" element={<KnowledgeConstellation />} />
+                <Route path="observatory" element={<Observatory />} />
                 <Route path="prompts" element={<PromptLibrary />} />
                 <Route path="prompts/:id" element={<PromptDetail />} />
                 <Route path="forum" element={<ForumHome />} />

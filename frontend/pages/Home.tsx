@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  Activity,
   BarChart3,
   Flame,
   Hash,
+  Network,
   Radio,
   RefreshCw,
   Rss,
@@ -224,7 +226,7 @@ const Home: React.FC = () => {
             </Link>
 
             <Link
-              to="/hotspots?sort=lesson"
+              to="/constellation?view=curriculum"
               className="min-w-0 px-3.5 sm:px-4 py-3 border-r border-slate-200/70 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
             >
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
@@ -741,6 +743,8 @@ const Home: React.FC = () => {
               {[
                 { to: '/articles', icon: Icons.FileText, label: '全部文章' },
                 { to: '/hotspots', icon: Icons.TrendingUp, label: 'AI 热点' },
+                { to: '/constellation', icon: Network, label: '神经星图' },
+                { to: '/observatory', icon: Activity, label: '工程观测台' },
                 { to: '/aihot', icon: Radio, label: 'AI 情报中心' },
                 { to: '/prompts', icon: Icons.Bot, label: '提示词库' },
                 { to: '/forum', icon: Icons.MessageSquare, label: '技术论坛' },

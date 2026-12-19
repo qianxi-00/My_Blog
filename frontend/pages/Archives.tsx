@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Activity,
   Archive,
   BookOpen,
   Calendar,
@@ -19,6 +20,7 @@ import {
   Layers,
   Lock,
   MessageSquare,
+  Network,
   Pin,
   Search,
   Shuffle,
@@ -1628,15 +1630,31 @@ const Archives: React.FC = () => {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={handleRandomPick}
-            disabled={randomLoading}
-            className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors disabled:opacity-60 shadow-sm"
-          >
-            <Shuffle className={`w-4 h-4 ${randomLoading ? 'animate-spin' : ''}`} />
-            <span>{randomLoading ? '正在抽取…' : '手气不错 · 随机漫游'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
+            <Link
+              to="/constellation"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors"
+            >
+              <Network className="w-4 h-4 text-sky-500 shrink-0" />
+              <span>神经星图</span>
+            </Link>
+            <Link
+              to="/observatory"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-400 no-underline hover:no-underline transition-colors"
+            >
+              <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
+              <span>观测台</span>
+            </Link>
+            <button
+              type="button"
+              onClick={handleRandomPick}
+              disabled={randomLoading}
+              className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 transition-colors disabled:opacity-60 shadow-sm"
+            >
+              <Shuffle className={`w-4 h-4 ${randomLoading ? 'animate-spin' : ''}`} />
+              <span>{randomLoading ? '正在抽取…' : '手气不错 · 随机漫游'}</span>
+            </button>
+          </div>
         </div>
 
         {/* 4 张清晰 KPI 统计卡 */}

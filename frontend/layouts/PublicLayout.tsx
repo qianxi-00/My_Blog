@@ -396,6 +396,18 @@ const PublicLayoutInner: React.FC = () => {
               >
                 归档
               </Link>
+              <Link
+                to="/constellation"
+                className={navItemClass(isRouteActive('/constellation'))}
+              >
+                星图
+              </Link>
+              <Link
+                to="/observatory"
+                className={navItemClass(isRouteActive('/observatory'))}
+              >
+                观测台
+              </Link>
             </nav>
 
             {/* Right Actions */}
@@ -618,6 +630,8 @@ const PublicLayoutInner: React.FC = () => {
               { label: '提示词', path: '/prompts' },
               { label: '论坛', path: '/forum' },
               { label: '归档', path: '/archives' },
+              { label: '神经星图 · 56讲', path: '/constellation' },
+              { label: '工程观测台', path: '/observatory' },
             ].map((link) => (
               <Link
                 key={link.path}
@@ -740,6 +754,18 @@ const PublicLayoutInner: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <Link
+                to="/constellation"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                神经星图
+              </Link>
+              <Link
+                to="/observatory"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                工程观测台
+              </Link>
               <a
                 href="/feed.xml"
                 target="_blank"

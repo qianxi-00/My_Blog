@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  Activity,
   Archive,
   BarChart3,
   BookOpen,
@@ -19,6 +20,7 @@ import {
   Loader2,
   MessageSquare,
   Moon,
+  Network,
   Newspaper,
   PenLine,
   Radio,
@@ -396,14 +398,34 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         },
       },
       {
+        id: 'action-constellation',
+        group: '极客快捷指令',
+        title: '打开神经知识星图',
+        subtitle: '2D 星系交互图谱 + 五维 56 讲 AI 课程本地打卡矩阵',
+        keywords: 'constellation graph neural map 星图 知识图谱 关系 56讲 打卡 学习路径',
+        badge: '/constellation',
+        icon: <Network className="w-4 h-4" />,
+        onSelect: () => go('/constellation'),
+      },
+      {
+        id: 'action-observatory',
+        group: '极客快捷指令',
+        title: '打开 AI 工程透明观测台',
+        subtitle: 'Agentic-SAG2 只读语料指标、Anti-Slop v3 质量分布与开放协议',
+        keywords: 'observatory telemetry sag2 anti-slop metrics 观测台 遥测 指标 透明 质量',
+        badge: '/observatory',
+        icon: <Activity className="w-4 h-4" />,
+        onSelect: () => go('/observatory'),
+      },
+      {
         id: 'action-curriculum',
         group: '极客快捷指令',
-        title: '直达 AI 教学专栏',
+        title: '直达 AI 教学专栏（56 讲打卡）',
         subtitle: '5 大系统路径 56 讲：具身 VLA / Agent / 推理 / RL / 多模态',
         keywords: 'curriculum series track learning path 教学 专栏 课程 体系 路径',
         badge: '56 讲',
         icon: <GraduationCap className="w-4 h-4" />,
-        onSelect: () => go('/hotspots?sort=lesson'),
+        onSelect: () => go('/constellation?view=curriculum'),
       },
       {
         id: 'action-prompt-workbench',

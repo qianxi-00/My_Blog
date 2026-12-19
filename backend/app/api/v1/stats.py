@@ -17,7 +17,7 @@ import threading
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from sqlalchemy import and_, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ...core.cache import build_public_json_response, loads_bytes, set_private_no_store
@@ -35,7 +35,7 @@ from ...models.admin import Admin
 from ...models.article import Article, ArticleTag, Tag
 from ...models.comment import Comment
 from ...models.forum import ForumThread
-from ...models.hot_topic import HotTopic
+from ...models.hot_topic import HotTopic, HotTopicTag
 from ...models.prompt import Prompt
 from ...models.stats import PageView, DailyStat
 from ...schemas.article import ArticleListResponse, TagResponse
@@ -44,6 +44,8 @@ from ...schemas.stats import (
     PublicOverviewStats,
 )
 from ...services.hot_topic_service import list_hot_topics
+from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
+from ...services.sag2.sag2_retriever import _open_readonly_db, get_sag2_db_path
 from .articles import _article_list_options
 from .hotspots import _get_hotspot_comment_counts, _to_list_item
 from .settings import build_public_site_settings
@@ -885,3 +887,970 @@ async def record_ai_call(db: AsyncSession, count: int = 1):
         db.add(daily_stat)
 
     await db.commit()
+
+
+# ====================================
+# Wave 3: 神经知识星图 + AI 工程透明观测台（纯标量只读 + 高缓存）
+# ====================================
+
+_KNOWLEDGE_GRAPH_CACHE_KEY = "stats:knowledge_graph"
+_OBSERVATORY_CACHE_KEY = "stats:observatory"
+
+_STANDARD_DOMAINS: Tuple[Dict[str, str], ...] = (
+    {"key": "AI模型", "label": "AI模型", "color": "#0ea5e9", "description": "大模型架构、多模态、世界模型与后训练"},
+    {"key": "AI应用", "label": "AI应用", "color": "#8b5cf6", "description": "Agent 工程、RAG、编码智能体与生产落地"},
+    {"key": "AI基础设施", "label": "AI基础设施", "color": "#10b981", "description": "高效推理、GPU 内核、分布式训练与系统工程"},
+    {"key": "AI行业", "label": "AI行业", "color": "#f59e0b", "description": "开源生态、前沿论文动向与产业演进"},
+    {"key": "AI政策与安全", "label": "AI政策与安全", "color": "#f43f5e", "description": "安全护栏、对齐评测、治理与可信 AI"},
+)
+_STANDARD_DOMAIN_KEYS: Set[str] = {d["key"] for d in _STANDARD_DOMAINS}
+
+
+def _normalize_domain(
+    primary_category: Optional[str],
+    topic_tag: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+) -> str:
+    """将文章/热点的自由分类与标签规范归类到 5 大标准技术星系。"""
+    raw_primary = (primary_category or "").strip()
+    if raw_primary in _STANDARD_DOMAIN_KEYS:
+        return raw_primary
+
+    blob = " ".join(
+        part.strip().lower()
+        for part in [raw_primary, topic_tag or "", *(tags or [])]
+        if part and str(part).strip()
+    )
+    if any(k in blob for k in ("安全", "政策", "对齐", "伦理", "governance", "safety", "alignment", "policy", "guardrail", "沙盒")):
+        return "AI政策与安全"
+    if any(k in blob for k in ("基础", "infra", "推理", "部署", "内核", "kernel", "gpu", "cuda", "quant", "量化", "并行", "kv", "vllm", "sglang", "系统", "架构", "数据库", "docker", "nginx", "性能", "运维", "网络")):
+        return "AI基础设施"
+    if any(k in blob for k in ("模型", "model", "llm", "transformer", "attention", "moe", "rl", "强化学习", "微调", "训练", "多模态", "vla", "具身", "世界模型", "diffusion", "视觉", "语音", "论文")):
+        return "AI模型"
+    if any(k in blob for k in ("行业", "商业", "产业", "融资", "market", "industry", "开源生态", "芯片", "硬件", "榜单")):
+        return "AI行业"
+    return "AI应用"
+
+
+def _extract_key_points(raw: Any, limit: int = 5) -> List[str]:
+    """安全提取 HotTopic.key_points_json 为简洁字符串列表。"""
+    if raw is None:
+        return []
+    obj = raw
+    if isinstance(raw, str):
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            text = raw.strip()
+            return [text[:180]] if text else []
+    candidates: List[Any] = []
+    if isinstance(obj, list):
+        candidates = obj
+    elif isinstance(obj, dict):
+        for key in ("points", "key_points", "items", "highlights", "takeaways"):
+            val = obj.get(key)
+            if isinstance(val, list):
+                candidates = val
+                break
+        if not candidates:
+            candidates = list(obj.values())
+    result: List[str] = []
+    seen: Set[str] = set()
+    for item in candidates:
+        if isinstance(item, dict):
+            text = str(item.get("text") or item.get("title") or item.get("point") or "").strip()
+        elif isinstance(item, (str, int, float)):
+            text = str(item).strip()
+        else:
+            continue
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text[:180])
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _iso_or_none(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return str(value)
+
+
+async def build_knowledge_graph_payload(db: AsyncSession) -> Dict[str, Any]:
+    """纯标量 SQL 构建高信噪比神经知识星图（~180-240 核心节点 + 56 讲课程矩阵）。"""
+    # 1. 全部已发布原创文章（纯标量列，绝不读正文、绝不触发 selectin）
+    art_rows = (
+        await db.execute(
+            select(
+                Article.id,
+                Article.slug,
+                Article.title,
+                Article.summary,
+                Article.category,
+                Article.view_count,
+                Article.like_count,
+                Article.read_time_minutes,
+                Article.published_at,
+                Article.created_at,
+            )
+            .where(Article.status == "published")
+            .order_by(Article.published_at.desc(), Article.id.desc())
+        )
+    ).all()
+
+    art_ids = [int(r.id) for r in art_rows]
+    art_tags_map: Dict[int, List[str]] = {}
+    if art_ids:
+        at_rows = (
+            await db.execute(
+                select(ArticleTag.article_id, Tag.name)
+                .join(Tag, Tag.id == ArticleTag.tag_id)
+                .where(ArticleTag.article_id.in_(art_ids))
+            )
+        ).all()
+        for aid, tname in at_rows:
+            cleaned = (tname or "").strip()
+            if cleaned:
+                art_tags_map.setdefault(int(aid), []).append(cleaned)
+
+    # 2. 全部已发布五维课程讲次（series_key 非空）
+    curr_rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.slug,
+                HotTopic.title,
+                HotTopic.summary,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.series_key,
+                HotTopic.series_title,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+                HotTopic.review_score,
+                HotTopic.heat_score,
+                HotTopic.key_points_json,
+                HotTopic.published_at,
+                HotTopic.topic_date,
+            )
+            .where(
+                HotTopic.status == "published",
+                HotTopic.series_key.is_not(None),
+                HotTopic.series_key != "",
+            )
+            .order_by(HotTopic.series_key.asc(), func.coalesce(HotTopic.lesson_order, 999).asc(), HotTopic.id.asc())
+        )
+    ).all()
+
+    # 3. 精选 Top 80 非专栏前沿热点（review_score DESC, heat_score DESC）
+    hot_rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.slug,
+                HotTopic.title,
+                HotTopic.summary,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.review_score,
+                HotTopic.heat_score,
+                HotTopic.key_points_json,
+                HotTopic.published_at,
+                HotTopic.topic_date,
+            )
+            .where(
+                HotTopic.status == "published",
+                or_(HotTopic.series_key.is_(None), HotTopic.series_key == ""),
+            )
+            .order_by(
+                func.coalesce(HotTopic.review_score, 0).desc(),
+                HotTopic.heat_score.desc(),
+                HotTopic.id.desc(),
+            )
+            .limit(80)
+        )
+    ).all()
+
+    selected_hot_ids = [int(r.id) for r in curr_rows] + [int(r.id) for r in hot_rows]
+    hot_tags_map: Dict[int, List[str]] = {}
+    if selected_hot_ids:
+        ht_rows = (
+            await db.execute(
+                select(HotTopicTag.topic_id, Tag.name)
+                .join(Tag, Tag.id == HotTopicTag.tag_id)
+                .where(HotTopicTag.topic_id.in_(selected_hot_ids))
+            )
+        ).all()
+        for tid, tname in ht_rows:
+            cleaned = (tname or "").strip()
+            if cleaned:
+                hot_tags_map.setdefault(int(tid), []).append(cleaned)
+
+    nodes: List[Dict[str, Any]] = []
+    content_nodes: List[Dict[str, Any]] = []
+    domain_counts: Counter[str] = Counter()
+    tag_counter: Counter[str] = Counter()
+
+    def _clean_tags(raw_tags: List[str], topic_tag: Optional[str] = None) -> List[str]:
+        out: List[str] = []
+        seen: Set[str] = set()
+        for item in [*(raw_tags or []), topic_tag or ""]:
+            s = str(item or "").strip()
+            if not s or len(s) > 28 or s in _STANDARD_DOMAIN_KEYS or s == "未分类":
+                continue
+            key = s.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(s)
+        return out[:6]
+
+    # 原创恒星节点
+    for r in art_rows:
+        aid = int(r.id)
+        tags = _clean_tags(art_tags_map.get(aid, []))
+        domain = _normalize_domain(r.category, None, tags)
+        domain_counts[domain] += 1
+        for t in tags:
+            tag_counter[t] += 1
+        node = {
+            "id": f"article:{aid}",
+            "kind": "article",
+            "entity_id": aid,
+            "title": r.title,
+            "summary": (r.summary or "")[:220],
+            "url": f"/articles/{aid}",
+            "domain": domain,
+            "category": r.category or domain,
+            "tags": tags,
+            "key_points": [],
+            "view_count": int(r.view_count or 0),
+            "like_count": int(r.like_count or 0),
+            "read_time_minutes": int(r.read_time_minutes or 0) or None,
+            "published_at": _iso_or_none(r.published_at or r.created_at),
+            "weight": round(min(3.2, 1.55 + (int(r.view_count or 0) / 1200.0)), 2),
+        }
+        nodes.append(node)
+        content_nodes.append(node)
+
+    # 五维课程星轨节点 + 建立 (series_key, lesson_order) -> 已发布记录映射
+    published_lessons_map: Dict[Tuple[str, int], Dict[str, Any]] = {}
+    curr_nodes_by_series: Dict[str, List[Dict[str, Any]]] = {}
+    for r in curr_rows:
+        hid = int(r.id)
+        tags = _clean_tags(hot_tags_map.get(hid, []), r.topic_tag)
+        domain = _normalize_domain(r.primary_category, r.topic_tag, tags)
+        domain_counts[domain] += 1
+        for t in tags:
+            tag_counter[t] += 1
+        lesson_idx = int(r.lesson_order) if r.lesson_order is not None else 0
+        s_key = (r.series_key or "").strip()
+        kps = _extract_key_points(r.key_points_json)
+        node = {
+            "id": f"curriculum:{hid}",
+            "kind": "curriculum",
+            "entity_id": hid,
+            "title": r.title,
+            "summary": (r.summary or "")[:220],
+            "url": f"/hotspots/{hid}",
+            "domain": domain,
+            "category": r.primary_category or domain,
+            "tags": tags,
+            "key_points": kps,
+            "series_key": s_key,
+            "series_title": r.series_title,
+            "lesson_order": lesson_idx or None,
+            "lesson_index": lesson_idx or None,
+            "difficulty_level": r.difficulty_level,
+            "review_score": int(r.review_score) if r.review_score is not None else None,
+            "heat_score": float(r.heat_score or 0),
+            "published_at": _iso_or_none(r.published_at or r.topic_date),
+            "weight": round(min(2.8, 1.35 + (float(r.review_score or 85) - 70.0) / 40.0), 2),
+        }
+        nodes.append(node)
+        content_nodes.append(node)
+        if s_key:
+            curr_nodes_by_series.setdefault(s_key, []).append(node)
+            if lesson_idx > 0 and (s_key, lesson_idx) not in published_lessons_map:
+                published_lessons_map[(s_key, lesson_idx)] = {
+                    "hotspot_id": hid,
+                    "node_id": node["id"],
+                    "title": r.title,
+                    "summary": (r.summary or "")[:220],
+                    "url": f"/hotspots/{hid}",
+                    "review_score": node["review_score"],
+                    "published_at": node["published_at"],
+                }
+
+    # 前沿卫星节点（Top 80 非专栏热点）
+    for r in hot_rows:
+        hid = int(r.id)
+        tags = _clean_tags(hot_tags_map.get(hid, []), r.topic_tag)
+        domain = _normalize_domain(r.primary_category, r.topic_tag, tags)
+        domain_counts[domain] += 1
+        for t in tags:
+            tag_counter[t] += 1
+        kps = _extract_key_points(r.key_points_json)
+        score = int(r.review_score) if r.review_score is not None else None
+        node = {
+            "id": f"hotspot:{hid}",
+            "kind": "hotspot",
+            "entity_id": hid,
+            "title": r.title,
+            "summary": (r.summary or "")[:220],
+            "url": f"/hotspots/{hid}",
+            "domain": domain,
+            "category": r.primary_category or domain,
+            "tags": tags,
+            "key_points": kps,
+            "review_score": score,
+            "heat_score": float(r.heat_score or 0),
+            "published_at": _iso_or_none(r.published_at or r.topic_date),
+            "weight": round(min(2.4, 0.95 + (float(score or 80) - 65.0) / 50.0), 2),
+        }
+        nodes.append(node)
+        content_nodes.append(node)
+
+    # 领域枢纽节点（5 大标准分类）
+    domain_nodes: List[Dict[str, Any]] = []
+    for d_spec in _STANDARD_DOMAINS:
+        d_key = d_spec["key"]
+        domain_nodes.append({
+            "id": f"domain:{d_key}",
+            "kind": "domain",
+            "entity_id": None,
+            "title": d_spec["label"],
+            "summary": d_spec["description"],
+            "url": f"/hotspots?category={d_key}",
+            "domain": d_key,
+            "category": d_key,
+            "color": d_spec["color"],
+            "tags": [],
+            "key_points": [],
+            "count": int(domain_counts.get(d_key, 0)),
+            "weight": 3.6,
+        })
+
+    # 高频核心技术标签枢纽（频次 >= 2 的 Top 16，防止图谱膨胀）
+    top_tags = [(name, cnt) for name, cnt in tag_counter.most_common(16) if cnt >= 2]
+    top_tag_set: Set[str] = {name for name, _ in top_tags}
+    tag_nodes: List[Dict[str, Any]] = []
+    tag_to_domain_votes: Dict[str, Counter[str]] = {}
+    for cn in content_nodes:
+        for t in cn["tags"]:
+            if t in top_tag_set:
+                tag_to_domain_votes.setdefault(t, Counter())[cn["domain"]] += 1
+
+    for name, cnt in top_tags:
+        dominant_domain = (
+            tag_to_domain_votes.get(name, Counter()).most_common(1)[0][0]
+            if tag_to_domain_votes.get(name)
+            else "AI应用"
+        )
+        tag_nodes.append({
+            "id": f"tag:{name}",
+            "kind": "tag",
+            "entity_id": None,
+            "title": f"#{name}",
+            "raw_tag": name,
+            "summary": f"高频核心技术标签，覆盖站内 {cnt} 篇关联内容",
+            "url": f"/articles?tag={name}",
+            "domain": dominant_domain,
+            "category": dominant_domain,
+            "tags": [name],
+            "key_points": [],
+            "count": int(cnt),
+            "weight": round(min(2.6, 1.3 + cnt * 0.08), 2),
+        })
+
+    all_nodes = domain_nodes + tag_nodes + nodes
+
+    # 4. 构建清爽高信噪比边集（拒绝毛线球：每内容节点除课程序边外仅保留 Top 3 最高权边）
+    edges: List[Dict[str, Any]] = []
+    seen_edges: Set[Tuple[str, str, str]] = set()
+    node_edge_count: Counter[str] = Counter()
+
+    def _add_edge(src: str, dst: str, kind: str, weight: float, label: Optional[str] = None) -> bool:
+        if src == dst:
+            return False
+        key = (src, dst, kind) if kind == "curriculum_seq" else (min(src, dst), max(src, dst), kind)
+        if key in seen_edges:
+            return False
+        seen_edges.add(key)
+        edge: Dict[str, Any] = {
+            "source": src,
+            "target": dst,
+            "kind": kind,
+            "weight": round(weight, 3),
+        }
+        if label:
+            edge["label"] = label
+        edges.append(edge)
+        return True
+
+    # 4a. 教学专栏先后讲序边（必保）
+    for s_key, s_nodes in curr_nodes_by_series.items():
+        ordered = sorted(s_nodes, key=lambda n: (n.get("lesson_order") or 999, n["entity_id"] or 0))
+        for prev_node, next_node in zip(ordered, ordered[1:]):
+            if _add_edge(prev_node["id"], next_node["id"], "curriculum_seq", 1.0, s_key):
+                node_edge_count[prev_node["id"]] += 1
+                node_edge_count[next_node["id"]] += 1
+
+    # 4b. 标签枢纽挂接所属主领域（每标签 1 条）
+    for tnode in tag_nodes:
+        _add_edge(tnode["id"], f"domain:{tnode['domain']}", "domain_tag", 0.78)
+
+    # 4c. 倒排索引：按标签快速找最相关的跨文档邻居（避免 O(N^2) 全扫描）
+    tag_to_nodes: Dict[str, List[Dict[str, Any]]] = {}
+    for cn in content_nodes:
+        for t in cn["tags"]:
+            tag_to_nodes.setdefault(t.lower(), []).append(cn)
+
+    # 每个内容节点精选 Top 3~4 条最高权边（domain 枢纽 + 最多 1~2 个高频 tag 枢纽 + 最多 1 条最强跨文边）
+    for cn in content_nodes:
+        nid = cn["id"]
+        candidates: List[Tuple[float, str, str, Optional[str]]] = [
+            (0.72, f"domain:{cn['domain']}", "belongs_domain", cn["domain"]),
+        ]
+        matched_hub_tags = [t for t in cn["tags"] if t in top_tag_set]
+        matched_hub_tags.sort(key=lambda t: tag_counter[t], reverse=True)
+        for t in matched_hub_tags[:2]:
+            candidates.append((0.66, f"tag:{t}", "shared_tag", t))
+
+        peer_scores: Dict[str, Tuple[float, str]] = {}
+        cn_tag_set = {t.lower() for t in cn["tags"]}
+        for tl in cn_tag_set:
+            for peer in tag_to_nodes.get(tl, [])[:24]:
+                pid = peer["id"]
+                if pid == nid:
+                    continue
+                if cn["kind"] == "curriculum" and peer["kind"] == "curriculum" and cn.get("series_key") == peer.get("series_key"):
+                    continue
+                overlap = len(cn_tag_set & {pt.lower() for pt in peer["tags"]})
+                if overlap <= 0:
+                    continue
+                score = 0.45 + 0.12 * min(overlap, 3)
+                if peer["domain"] == cn["domain"]:
+                    score += 0.08
+                if peer["kind"] != cn["kind"]:
+                    score += 0.06
+                prev = peer_scores.get(pid)
+                if prev is None or score > prev[0]:
+                    peer_scores[pid] = (score, tl)
+
+        if peer_scores:
+            best_pid, (best_score, shared_label) = max(peer_scores.items(), key=lambda kv: kv[1][0])
+            candidates.append((best_score, best_pid, "semantic_link", shared_label))
+
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        max_non_seq = 2 if cn["kind"] == "curriculum" else 3
+        added = 0
+        for weight, target_id, kind, label in candidates:
+            if added >= max_non_seq:
+                break
+            if node_edge_count[nid] >= 4:
+                break
+            if _add_edge(nid, target_id, kind, weight, label):
+                node_edge_count[nid] += 1
+                added += 1
+
+    # 5. 五维教学专栏完整目录矩阵（5 条路径 56 讲，与已发布记录精准合流）
+    curriculum_tracks: List[Dict[str, Any]] = []
+    total_planned_lessons = 0
+    total_published_lessons = 0
+    for track in CURRICULUM_TRACKS:
+        s_key = track["series_key"]
+        lessons_out: List[Dict[str, Any]] = []
+        pub_cnt = 0
+        for lesson in track["lessons"]:
+            l_order = int(lesson["lesson_order"])
+            pub_info = published_lessons_map.get((s_key, l_order))
+            is_pub = pub_info is not None
+            if is_pub:
+                pub_cnt += 1
+            lessons_out.append({
+                "external_id": lesson["external_id"],
+                "series_key": s_key,
+                "lesson_order": l_order,
+                "lesson_index": l_order,
+                "difficulty_level": lesson["difficulty_level"],
+                "title": pub_info["title"] if pub_info else lesson["title"],
+                "catalog_title": lesson["title"],
+                "learning_goal": lesson["learning_goal"],
+                "published": is_pub,
+                "hotspot_id": pub_info["hotspot_id"] if pub_info else None,
+                "node_id": pub_info["node_id"] if pub_info else None,
+                "url": pub_info["url"] if pub_info else None,
+                "summary": pub_info["summary"] if pub_info else lesson["learning_goal"],
+                "review_score": pub_info["review_score"] if pub_info else None,
+                "published_at": pub_info["published_at"] if pub_info else None,
+            })
+        total_planned_lessons += len(lessons_out)
+        total_published_lessons += pub_cnt
+        curriculum_tracks.append({
+            "series_key": s_key,
+            "series_title": track["series_title"],
+            "subtitle": track["subtitle"],
+            "description": track["description"],
+            "difficulty_range": track["difficulty_range"],
+            "beginner_friendly": bool(track["beginner_friendly"]),
+            "primary_category": track["primary_category"],
+            "topic_tag": track["topic_tag"],
+            "icon": track["icon"],
+            "total_lessons": len(lessons_out),
+            "published_count": pub_cnt,
+            "completion_pct": round((pub_cnt / len(lessons_out)) * 100, 1) if lessons_out else 0.0,
+            "lessons": lessons_out,
+        })
+
+    return {
+        "nodes": all_nodes,
+        "edges": edges,
+        "domains": list(_STANDARD_DOMAINS),
+        "curriculum_tracks": curriculum_tracks,
+        "meta": {
+            "total_nodes": len(all_nodes),
+            "total_edges": len(edges),
+            "counts": {
+                "domain": len(domain_nodes),
+                "tag": len(tag_nodes),
+                "article": len(art_rows),
+                "curriculum": len(curr_rows),
+                "hotspot": len(hot_rows),
+            },
+            "curriculum_total_planned": total_planned_lessons,
+            "curriculum_total_published": total_published_lessons,
+            "generated_at": datetime.now(_CST).isoformat(),
+        },
+    }
+
+
+@router.get("/knowledge-graph")
+async def get_knowledge_graph(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """全站神经知识星图 + 五维 56 讲课程矩阵（120s 缓存 + ETag，纯标量 SQL）。"""
+    hit = await cache_get_bytes(_KNOWLEDGE_GRAPH_CACHE_KEY)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], max_age=120)
+
+    payload = await build_knowledge_graph_payload(db)
+    raw_bytes, etag = await cache_set_bytes(_KNOWLEDGE_GRAPH_CACHE_KEY, payload, ttl=120)
+    return build_public_json_response(request, raw_bytes, etag, max_age=120)
+
+
+def _read_sag2_telemetry_readonly(expected_counts: Dict[str, int]) -> Dict[str, Any]:
+    """严格以 ?mode=ro + PRAGMA query_only=ON 读取 sag2_corpus.db 的公开脱敏指标（零路径/密钥泄露）。"""
+    base: Dict[str, Any] = {
+        "available": False,
+        "engine": {
+            "paper": "arXiv:2610.22588v2",
+            "architecture": "Agentic-SAG2 Zero-Vector Multi-Hop Hypergraph",
+            "index_backend": "SQLite FTS5 + BM25 IDF",
+            "isolation": "Physical Read-Only Sandbox (?mode=ro)",
+        },
+        "journal_mode": None,
+        "documents_count": 0,
+        "passages_count": 0,
+        "vocabulary_size": 0,
+        "fts_indexed": False,
+        "overall_coverage_pct": 0.0,
+        "domains": [],
+        "last_indexed_at": None,
+    }
+
+    db_path = get_sag2_db_path()
+    if not db_path.is_file():
+        return base
+
+    conn = None
+    try:
+        conn = _open_readonly_db(db_path)
+        jm_row = conn.execute("PRAGMA journal_mode").fetchone()
+        journal_mode = str(jm_row[0]).upper() if jm_row and jm_row[0] else None
+
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        docs_count = 0
+        passages_count = 0
+        vocab_size = 0
+        fts_indexed = "sag2_passages_fts" in tables
+        last_indexed_at: Optional[str] = None
+        doc_by_type: Dict[str, int] = {}
+        passage_by_type: Dict[str, int] = {}
+
+        if "sag2_documents" in tables:
+            docs_count = int(conn.execute("SELECT COUNT(*) FROM sag2_documents").fetchone()[0] or 0)
+            for row in conn.execute(
+                "SELECT doc_type, COUNT(*) AS cnt FROM sag2_documents GROUP BY doc_type"
+            ).fetchall():
+                doc_by_type[str(row["doc_type"])] = int(row["cnt"] or 0)
+
+        if "sag2_passages" in tables:
+            passages_count = int(conn.execute("SELECT COUNT(*) FROM sag2_passages").fetchone()[0] or 0)
+            for row in conn.execute(
+                "SELECT doc_type, COUNT(*) AS cnt FROM sag2_passages GROUP BY doc_type"
+            ).fetchall():
+                passage_by_type[str(row["doc_type"])] = int(row["cnt"] or 0)
+
+        if "sag2_term_stats" in tables:
+            vocab_size = int(conn.execute("SELECT COUNT(*) FROM sag2_term_stats").fetchone()[0] or 0)
+
+        if "sag2_meta" in tables:
+            for meta_key in ("built_at", "updated_at", "last_sync_at", "last_reconcile_at"):
+                row = conn.execute(
+                    "SELECT value FROM sag2_meta WHERE key = ?",
+                    (meta_key,),
+                ).fetchone()
+                if row and row["value"]:
+                    last_indexed_at = str(row["value"])
+                    break
+
+        domain_specs = [
+            ("article", "原创文章"),
+            ("hotspot", "AI 热点精读"),
+            ("prompt", "精选提示词"),
+            ("forum", "硬核讨论"),
+        ]
+        domains_out: List[Dict[str, Any]] = []
+        total_expected = 0
+        total_indexed = 0
+        for dtype, label in domain_specs:
+            exp = max(0, int(expected_counts.get(dtype, 0)))
+            idx_docs = max(0, int(doc_by_type.get(dtype, 0)))
+            idx_passages = max(0, int(passage_by_type.get(dtype, 0)))
+            total_expected += exp
+            total_indexed += min(idx_docs, exp) if exp > 0 else idx_docs
+            cov = round(min(100.0, (idx_docs / exp) * 100.0), 1) if exp > 0 else (100.0 if idx_docs > 0 else 0.0)
+            domains_out.append({
+                "doc_type": dtype,
+                "label": label,
+                "indexed_documents": idx_docs,
+                "expected_documents": exp,
+                "passages": idx_passages,
+                "coverage_pct": cov,
+            })
+
+        overall_cov = (
+            round(min(100.0, (total_indexed / total_expected) * 100.0), 1)
+            if total_expected > 0
+            else (100.0 if docs_count > 0 else 0.0)
+        )
+
+        base.update({
+            "available": True,
+            "journal_mode": journal_mode,
+            "documents_count": docs_count,
+            "passages_count": passages_count,
+            "vocabulary_size": vocab_size,
+            "fts_indexed": fts_indexed,
+            "overall_coverage_pct": overall_cov,
+            "domains": domains_out,
+            "last_indexed_at": last_indexed_at,
+        })
+        return base
+    except Exception as exc:
+        logger.warning("observatory SAG2 readonly probe degraded: %s", exc)
+        return base
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+async def build_observatory_payload(db: AsyncSession) -> Dict[str, Any]:
+    """构建公开透明的 AI 工程遥测观测台数据（零敏感运维信息，纯只读标量聚合）。"""
+    # 1. 生态资产公开计数
+    articles_count = int(
+        (await db.execute(select(func.count(Article.id)).where(Article.status == "published"))).scalar() or 0
+    )
+    hotspots_count = int(
+        (await db.execute(select(func.count(HotTopic.id)).where(HotTopic.status == "published"))).scalar() or 0
+    )
+    prompts_count = int(
+        (await db.execute(select(func.count(Prompt.id)).where(Prompt.status == "approved"))).scalar() or 0
+    )
+    threads_count = int(
+        (
+            await db.execute(
+                select(func.count(ForumThread.id)).where(
+                    ForumThread.status == "approved",
+                    ForumThread.is_hidden == False,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    comments_count = int(
+        (await db.execute(select(func.count(Comment.id)).where(Comment.status == "approved"))).scalar() or 0
+    )
+
+    # 2. Anti-Slop v3 审稿质量直方图（单条聚合 SQL）
+    bucket_expr = case(
+        (HotTopic.review_score >= 95, "95-100"),
+        (HotTopic.review_score >= 90, "90-94"),
+        (HotTopic.review_score >= 85, "85-89"),
+        (HotTopic.review_score >= 80, "80-84"),
+        else_="<80",
+    )
+    hist_rows = (
+        await db.execute(
+            select(bucket_expr.label("bucket"), func.count(HotTopic.id))
+            .where(HotTopic.status == "published", HotTopic.review_score.is_not(None))
+            .group_by(bucket_expr)
+        )
+    ).all()
+    hist_map = {str(bucket): int(cnt or 0) for bucket, cnt in hist_rows}
+    bucket_order = ("95-100", "90-94", "85-89", "80-84", "<80")
+    scored_total = sum(hist_map.values())
+    score_histogram = [
+        {
+            "bucket": b,
+            "count": hist_map.get(b, 0),
+            "pct": round((hist_map.get(b, 0) / scored_total) * 100.0, 1) if scored_total > 0 else 0.0,
+        }
+        for b in bucket_order
+    ]
+
+    score_agg = (
+        await db.execute(
+            select(
+                func.avg(HotTopic.review_score),
+                func.sum(case((HotTopic.review_score >= 85, 1), else_=0)),
+            ).where(HotTopic.status == "published", HotTopic.review_score.is_not(None))
+        )
+    ).one()
+    avg_review_score = round(float(score_agg[0]), 1) if score_agg[0] is not None else 0.0
+    pass_85_count = int(score_agg[1] or 0)
+    pass_rate_85_pct = round((pass_85_count / scored_total) * 100.0, 1) if scored_total > 0 else 0.0
+
+    # 3. 近 7 日（CST）日产出与平均审稿分
+    today = _today_cst()
+    start_7d = today - timedelta(days=6)
+    daily_rows = (
+        await db.execute(
+            select(
+                HotTopic.topic_date,
+                func.count(HotTopic.id),
+                func.avg(HotTopic.review_score),
+            )
+            .where(HotTopic.status == "published", HotTopic.topic_date >= start_7d)
+            .group_by(HotTopic.topic_date)
+        )
+    ).all()
+    daily_map: Dict[str, Tuple[int, Optional[float]]] = {}
+    for raw_d, cnt, avg_s in daily_rows:
+        d = _to_cst_date(raw_d)
+        if d is not None:
+            daily_map[d.isoformat()] = (int(cnt or 0), round(float(avg_s), 1) if avg_s is not None else None)
+
+    daily_7d: List[Dict[str, Any]] = []
+    total_7d_count = 0
+    weighted_score_sum = 0.0
+    scored_days_weight = 0
+    for offset in range(7):
+        day = start_7d + timedelta(days=offset)
+        ds = day.isoformat()
+        cnt, avg_s = daily_map.get(ds, (0, None))
+        total_7d_count += cnt
+        if avg_s is not None and cnt > 0:
+            weighted_score_sum += avg_s * cnt
+            scored_days_weight += cnt
+        daily_7d.append({
+            "date": ds,
+            "label": ds[5:],
+            "count": cnt,
+            "avg_score": avg_s,
+        })
+
+    avg_daily_output_7d = round(total_7d_count / 7.0, 1)
+    avg_score_7d = round(weighted_score_sum / scored_days_weight, 1) if scored_days_weight > 0 else avg_review_score
+
+    # 4. 5 大标准分类分布 + topic_tag Top 10 分布
+    cat_rows = (
+        await db.execute(
+            select(HotTopic.primary_category, HotTopic.topic_tag, func.count(HotTopic.id))
+            .where(HotTopic.status == "published")
+            .group_by(HotTopic.primary_category, HotTopic.topic_tag)
+        )
+    ).all()
+    std_cat_counter: Counter[str] = Counter()
+    topic_tag_counter: Counter[str] = Counter()
+    for p_cat, t_tag, cnt in cat_rows:
+        n = int(cnt or 0)
+        std_domain = _normalize_domain(p_cat, t_tag)
+        std_cat_counter[std_domain] += n
+        cleaned_tag = (t_tag or "").strip()
+        if cleaned_tag and cleaned_tag != "未分类":
+            topic_tag_counter[cleaned_tag] += n
+
+    cat_total = sum(std_cat_counter.values())
+    category_distribution = [
+        {
+            "key": d["key"],
+            "label": d["label"],
+            "color": d["color"],
+            "count": int(std_cat_counter.get(d["key"], 0)),
+            "pct": round((std_cat_counter.get(d["key"], 0) / cat_total) * 100.0, 1) if cat_total > 0 else 0.0,
+        }
+        for d in _STANDARD_DOMAINS
+    ]
+
+    tag_total = sum(topic_tag_counter.values())
+    topic_tag_distribution = [
+        {
+            "tag": tag,
+            "count": int(cnt),
+            "pct": round((cnt / tag_total) * 100.0, 1) if tag_total > 0 else 0.0,
+        }
+        for tag, cnt in topic_tag_counter.most_common(10)
+    ]
+
+    # 5. 五维教学专栏 56 讲建设进度（单条分组查询）
+    curr_rows = (
+        await db.execute(
+            select(HotTopic.series_key, func.count(func.distinct(HotTopic.lesson_order)))
+            .where(
+                HotTopic.status == "published",
+                HotTopic.series_key.is_not(None),
+                HotTopic.series_key != "",
+            )
+            .group_by(HotTopic.series_key)
+        )
+    ).all()
+    curr_pub_map = {str(sk): int(cnt or 0) for sk, cnt in curr_rows if sk}
+
+    curriculum_tracks_progress: List[Dict[str, Any]] = []
+    total_planned = 0
+    total_published = 0
+    for track in CURRICULUM_TRACKS:
+        s_key = track["series_key"]
+        planned = int(track["total_lessons"])
+        published = min(planned, curr_pub_map.get(s_key, 0))
+        total_planned += planned
+        total_published += published
+        curriculum_tracks_progress.append({
+            "series_key": s_key,
+            "series_title": track["series_title"],
+            "primary_category": track["primary_category"],
+            "beginner_friendly": bool(track["beginner_friendly"]),
+            "published_lessons": published,
+            "total_lessons": planned,
+            "completion_pct": round((published / planned) * 100.0, 1) if planned > 0 else 0.0,
+        })
+
+    # 6. Agentic-SAG2 只读语料库遥测
+    sag2_telemetry = _read_sag2_telemetry_readonly({
+        "article": articles_count,
+        "hotspot": hotspots_count,
+        "prompt": prompts_count,
+        "forum": threads_count,
+    })
+
+    # 7. 开放协议与生态矩阵
+    protocols = [
+        {
+            "id": "rss",
+            "name": "RSS 2.0 Feed",
+            "path": "/feed.xml",
+            "format": "application/rss+xml",
+            "description": "标准全站 RSS 订阅流，含原创长文与前沿热点精读",
+            "status": "active",
+        },
+        {
+            "id": "rss-alias",
+            "name": "RSS 兼容入口",
+            "path": "/rss.xml",
+            "format": "application/rss+xml",
+            "description": "兼容主流阅读器自动发现的 RSS 别名路径",
+            "status": "active",
+        },
+        {
+            "id": "atom",
+            "name": "Atom 1.0 Feed",
+            "path": "/atom.xml",
+            "format": "application/atom+xml",
+            "description": "符合 RFC 4287 的 Atom 订阅源，支持精确更新时间",
+            "status": "active",
+        },
+        {
+            "id": "json-feed",
+            "name": "JSON Feed 1.1",
+            "path": "/feed.json",
+            "format": "application/feed+json",
+            "description": "面向开发者与自动化流水线的结构化 JSON 订阅协议",
+            "status": "active",
+        },
+        {
+            "id": "sitemap",
+            "name": "XML Sitemap",
+            "path": "/sitemap.xml",
+            "format": "application/xml",
+            "description": "全站规范 BrowserRouter 路由索引，助力搜索引擎实时收录",
+            "status": "active",
+        },
+        {
+            "id": "llms-txt",
+            "name": "llms.txt Agent 发现协议",
+            "path": "/llms.txt",
+            "format": "text/markdown",
+            "description": "面向 AI Coding / Research Agent 的结构化站点地图与知识目录",
+            "status": "active",
+        },
+    ]
+
+    return {
+        "sag2": sag2_telemetry,
+        "content_engine": {
+            "version": "Anti-Slop v3",
+            "scored_total": scored_total,
+            "avg_review_score": avg_review_score,
+            "pass_rate_85_pct": pass_rate_85_pct,
+            "score_histogram": score_histogram,
+            "daily_7d": daily_7d,
+            "avg_daily_output_7d": avg_daily_output_7d,
+            "avg_score_7d": avg_score_7d,
+            "category_distribution": category_distribution,
+            "topic_tag_distribution": topic_tag_distribution,
+            "curriculum_progress": {
+                "total_published": total_published,
+                "total_planned": total_planned,
+                "overall_pct": round((total_published / total_planned) * 100.0, 1) if total_planned > 0 else 0.0,
+                "tracks": curriculum_tracks_progress,
+            },
+        },
+        "ecosystem": {
+            "counts": {
+                "articles": articles_count,
+                "hotspots": hotspots_count,
+                "prompts": prompts_count,
+                "forum_threads": threads_count,
+                "comments": comments_count,
+                "total_assets": articles_count + hotspots_count + prompts_count + threads_count,
+            },
+            "protocols": protocols,
+        },
+        "generated_at": datetime.now(_CST).isoformat(),
+    }
+
+
+@router.get("/observatory")
+async def get_observatory_stats(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """2026 AI 工程透明观测台（60s 缓存 + ETag，零敏感运维信息，纯只读标量聚合）。"""
+    hit = await cache_get_bytes(_OBSERVATORY_CACHE_KEY)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], max_age=60)
+
+    payload = await build_observatory_payload(db)
+    raw_bytes, etag = await cache_set_bytes(_OBSERVATORY_CACHE_KEY, payload, ttl=60)
+    return build_public_json_response(request, raw_bytes, etag, max_age=60)

@@ -1,0 +1,2040 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import {
+  Activity,
+  ArrowRight,
+  BookOpen,
+  Bot,
+  Check,
+  CheckCircle2,
+  Circle,
+  Compass,
+  Cpu,
+  ExternalLink,
+  GraduationCap,
+  Layers,
+  LocateFixed,
+  Maximize2,
+  Network,
+  RotateCcw,
+  Search,
+  Sparkles,
+  Tag as TagIcon,
+  TrendingUp,
+  Workflow,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import api from '../api/config';
+import { useTheme } from '../contexts/ThemeContext';
+import { useToast } from '../components/Toast';
+import { Skeleton } from '../components/Skeleton';
+import { formatCompactNumber } from '../utils/helpers';
+import {
+  LEARNING_PROGRESS_EVENT,
+  clearLearningProgress,
+  computeOverallLearningProgress,
+  computeTrackProgress,
+  isLessonCompleted,
+  readCompletedLessonKeys,
+  toggleLessonCompleted,
+} from '../utils/learningProgress';
+
+export type ConstellationNodeKind = 'domain' | 'tag' | 'article' | 'curriculum' | 'hotspot';
+
+export interface ConstellationNode {
+  id: string;
+  kind: ConstellationNodeKind;
+  entity_id: number | null;
+  title: string;
+  summary: string;
+  url: string;
+  domain: string;
+  category: string;
+  color?: string;
+  raw_tag?: string;
+  tags: string[];
+  key_points: string[];
+  series_key?: string | null;
+  series_title?: string | null;
+  lesson_order?: number | null;
+  lesson_index?: number | null;
+  difficulty_level?: string | null;
+  view_count?: number;
+  like_count?: number;
+  read_time_minutes?: number | null;
+  review_score?: number | null;
+  heat_score?: number;
+  count?: number;
+  published_at?: string | null;
+  weight: number;
+}
+
+export interface ConstellationEdge {
+  source: string;
+  target: string;
+  kind: 'curriculum_seq' | 'belongs_domain' | 'shared_tag' | 'domain_tag' | 'semantic_link' | string;
+  weight: number;
+  label?: string;
+}
+
+export interface DomainSpec {
+  key: string;
+  label: string;
+  color: string;
+  description: string;
+}
+
+export interface CurriculumLessonItem {
+  external_id: string;
+  series_key: string;
+  lesson_order: number;
+  lesson_index: number;
+  difficulty_level: string;
+  title: string;
+  catalog_title: string;
+  learning_goal: string;
+  published: boolean;
+  hotspot_id: number | null;
+  node_id: string | null;
+  url: string | null;
+  summary: string;
+  review_score: number | null;
+  published_at: string | null;
+}
+
+export interface CurriculumTrackItem {
+  series_key: string;
+  series_title: string;
+  subtitle: string;
+  description: string;
+  difficulty_range: string;
+  beginner_friendly: boolean;
+  primary_category: string;
+  topic_tag: string;
+  icon: string;
+  total_lessons: number;
+  published_count: number;
+  completion_pct: number;
+  lessons: CurriculumLessonItem[];
+}
+
+export interface KnowledgeGraphPayload {
+  nodes: ConstellationNode[];
+  edges: ConstellationEdge[];
+  domains: DomainSpec[];
+  curriculum_tracks: CurriculumTrackItem[];
+  meta: {
+    total_nodes: number;
+    total_edges: number;
+    counts: Record<string, number>;
+    curriculum_total_planned: number;
+    curriculum_total_published: number;
+    generated_at: string;
+  };
+}
+
+export interface PositionedNode extends ConstellationNode {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  colorHex: string;
+}
+
+export type KindFilter = 'all' | 'article' | 'curriculum' | 'hotspot';
+type ActiveView = 'constellation' | 'curriculum';
+
+const DEFAULT_DOMAIN_COLORS: Record<string, string> = {
+  AI模型: '#0ea5e9',
+  AI应用: '#8b5cf6',
+  AI基础设施: '#10b981',
+  AI行业: '#f59e0b',
+  AI政策与安全: '#f43f5e',
+};
+
+function hashSeed(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0) / 4294967295;
+}
+
+export function getNodeRadius(node: ConstellationNode): number {
+  switch (node.kind) {
+    case 'domain':
+      return 20;
+    case 'tag':
+      return 10.5;
+    case 'article':
+      return Math.min(12.5, Math.max(8.5, 6.5 + (node.weight || 1.5) * 2.1));
+    case 'curriculum':
+      return 8.5;
+    case 'hotspot':
+    default:
+      return Math.min(8.5, Math.max(5.5, 4.8 + (node.weight || 1.0) * 1.5));
+  }
+}
+
+/**
+ * 确定性径向星系初始坐标计算（可单测、无 NaN/Infinity、按 5 大领域自然分簇）
+ */
+export function computeConstellationLayout(
+  nodes: ReadonlyArray<ConstellationNode>,
+  domains: ReadonlyArray<DomainSpec>,
+): PositionedNode[] {
+  const colorMap: Record<string, string> = { ...DEFAULT_DOMAIN_COLORS };
+  domains.forEach((d) => {
+    if (d.key && d.color) colorMap[d.key] = d.color;
+  });
+
+  const domainKeys =
+    domains.length > 0 ? domains.map((d) => d.key) : Object.keys(DEFAULT_DOMAIN_COLORS);
+  const clusterRadius = 290;
+  const domainCenters = new Map<string, { x: number; y: number; angle: number }>();
+
+  domainKeys.forEach((key, idx) => {
+    const angle = -Math.PI / 2 + (idx * Math.PI * 2) / Math.max(1, domainKeys.length);
+    domainCenters.set(key, {
+      x: Math.cos(angle) * clusterRadius,
+      y: Math.sin(angle) * clusterRadius,
+      angle,
+    });
+  });
+
+  const bucketCounts = new Map<string, number>();
+
+  return nodes.map((node) => {
+    const center = domainCenters.get(node.domain) || { x: 0, y: 0, angle: 0 };
+    const colorHex = node.color || colorMap[node.domain] || '#0ea5e9';
+    const radius = getNodeRadius(node);
+
+    if (node.kind === 'domain') {
+      return { ...node, x: center.x, y: center.y, vx: 0, vy: 0, radius, colorHex };
+    }
+
+    const bucketKey = `${node.domain}:${node.kind}`;
+    const idx = bucketCounts.get(bucketKey) || 0;
+    bucketCounts.set(bucketKey, idx + 1);
+
+    const jitter = (hashSeed(node.id) - 0.5) * 0.45;
+
+    if (node.kind === 'tag') {
+      const a = center.angle + Math.PI + (idx - 1.5) * 0.65 + jitter * 0.4;
+      const r = 92 + (idx % 2) * 28;
+      return {
+        ...node,
+        x: center.x * 0.62 + Math.cos(a) * r,
+        y: center.y * 0.62 + Math.sin(a) * r,
+        vx: 0,
+        vy: 0,
+        radius,
+        colorHex,
+      };
+    }
+
+    if (node.kind === 'curriculum') {
+      // 课程节点沿清晰弧形星轨排列，讲序一目了然
+      const order = Math.max(1, node.lesson_order || node.lesson_index || idx + 1);
+      const trackOffset = (hashSeed(node.series_key || node.id) - 0.5) * 0.8;
+      const baseAngle = center.angle - 0.95 + trackOffset + order * 0.16;
+      const orbitR = 110 + (order % 3) * 16 + Math.floor(order / 6) * 18;
+      return {
+        ...node,
+        x: center.x + Math.cos(baseAngle) * orbitR,
+        y: center.y + Math.sin(baseAngle) * orbitR,
+        vx: 0,
+        vy: 0,
+        radius,
+        colorHex,
+      };
+    }
+
+    if (node.kind === 'article') {
+      // 原创恒星处于领域内环黄金位置
+      const goldenAngle = idx * 2.399963 + center.angle + jitter * 0.25;
+      const ringR = 72 + Math.sqrt(idx + 1) * 26;
+      return {
+        ...node,
+        x: center.x + Math.cos(goldenAngle) * ringR,
+        y: center.y + Math.sin(goldenAngle) * ringR,
+        vx: 0,
+        vy: 0,
+        radius,
+        colorHex,
+      };
+    }
+
+    // 前沿卫星位于星系外环
+    const satAngle = idx * 2.399963 + center.angle + 0.5 + jitter;
+    const satR = 128 + Math.sqrt(idx + 1) * 24;
+    return {
+      ...node,
+      x: center.x + Math.cos(satAngle) * satR,
+      y: center.y + Math.sin(satAngle) * satR,
+      vx: 0,
+      vy: 0,
+      radius,
+      colorHex,
+    };
+  });
+}
+
+/**
+ * 纯函数过滤器：支持按 5 大领域、内容类型与关键词过滤节点与关联边
+ */
+export function filterConstellationGraph(
+  nodes: ReadonlyArray<ConstellationNode>,
+  edges: ReadonlyArray<ConstellationEdge>,
+  options: {
+    domain: string;
+    kind: KindFilter;
+    query: string;
+  },
+): {
+  visibleNodeIds: Set<string>;
+  matchedNodeIds: Set<string>;
+  visibleEdges: ConstellationEdge[];
+} {
+  const { domain, kind, query } = options;
+  const q = query.trim().toLowerCase();
+
+  const visibleNodeIds = new Set<string>();
+  const matchedNodeIds = new Set<string>();
+
+  for (const node of nodes) {
+    const domainPass = domain === 'all' || node.domain === domain;
+    const kindPass =
+      kind === 'all' ||
+      node.kind === kind ||
+      node.kind === 'domain' ||
+      (kind !== 'curriculum' && node.kind === 'tag');
+
+    if (domainPass && kindPass) {
+      visibleNodeIds.add(node.id);
+    }
+
+    if (q) {
+      const haystack = `${node.title} ${node.summary || ''} ${node.domain} ${node.series_title || ''} ${(node.tags || []).join(' ')}`.toLowerCase();
+      if (haystack.includes(q) && visibleNodeIds.has(node.id)) {
+        matchedNodeIds.add(node.id);
+      }
+    }
+  }
+
+  const visibleEdges = edges.filter(
+    (e) => visibleNodeIds.has(e.source) && visibleNodeIds.has(e.target),
+  );
+
+  return { visibleNodeIds, matchedNodeIds, visibleEdges };
+}
+
+function getKindMeta(kind: ConstellationNodeKind): { label: string; badgeClass: string } {
+  switch (kind) {
+    case 'article':
+      return {
+        label: '原创恒星',
+        badgeClass:
+          'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+      };
+    case 'curriculum':
+      return {
+        label: '课程星轨',
+        badgeClass:
+          'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
+      };
+    case 'hotspot':
+      return {
+        label: '前沿卫星',
+        badgeClass:
+          'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+      };
+    case 'domain':
+      return {
+        label: '领域枢纽',
+        badgeClass:
+          'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white',
+      };
+    case 'tag':
+    default:
+      return {
+        label: '技术标签',
+        badgeClass:
+          'bg-amber-50 text-amber-700 border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+      };
+  }
+}
+
+function getDifficultyBadge(level?: string | null): { text: string; cls: string } {
+  const key = (level || '').toLowerCase();
+  if (key === 'beginner') {
+    return {
+      text: '零基础',
+      cls: 'bg-emerald-50 text-emerald-700 border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25',
+    };
+  }
+  if (key === 'advanced') {
+    return {
+      text: '进阶深入',
+      cls: 'bg-rose-50 text-rose-700 border-rose-200/80 dark:bg-rose-500/10 dark:text-rose-300 dark:border-rose-500/25',
+    };
+  }
+  return {
+    text: '中阶实战',
+    cls: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/10 dark:text-sky-300 dark:border-sky-500/25',
+  };
+}
+
+function renderTrackIcon(iconName: string, className = 'w-4 h-4') {
+  switch (iconName) {
+    case 'Bot':
+      return <Bot className={className} />;
+    case 'Workflow':
+      return <Workflow className={className} />;
+    case 'Cpu':
+      return <Cpu className={className} />;
+    case 'TrendingUp':
+      return <TrendingUp className={className} />;
+    default:
+      return <Sparkles className={className} />;
+  }
+}
+
+const KnowledgeConstellation: React.FC = () => {
+  const { theme } = useTheme();
+  const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const initialView: ActiveView =
+    searchParams.get('view') === 'curriculum' ? 'curriculum' : 'constellation';
+  const initialTrack = searchParams.get('track') || '';
+
+  const [activeView, setActiveView] = useState<ActiveView>(initialView);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [payload, setPayload] = useState<KnowledgeGraphPayload | null>(null);
+
+  // 星图交互筛选状态
+  const [domainFilter, setDomainFilter] = useState<string>('all');
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+
+  // 课程打卡状态（localStorage 实时同步）
+  const [completedKeys, setCompletedKeys] = useState<string[]>(() => readCompletedLessonKeys());
+  const [activeTrackKey, setActiveTrackKey] = useState<string>(initialTrack);
+  const [confirmReset, setConfirmReset] = useState<boolean>(false);
+
+  // Canvas & 仿真 refs
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const simNodesRef = useRef<PositionedNode[]>([]);
+  const nodeMapRef = useRef<Map<string, PositionedNode>>(new Map());
+  const camRef = useRef({ x: 0, y: 0, scale: 0.72 });
+  const dragRef = useRef<{
+    mode: 'none' | 'pan' | 'node';
+    nodeId: string | null;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  }>({ mode: 'none', nodeId: null, startX: 0, startY: 0, lastX: 0, lastY: 0, moved: false });
+  const rafRef = useRef<number | null>(null);
+  const simTicksRef = useRef<number>(0);
+  const needsDrawRef = useRef<boolean>(true);
+
+  const isDark = theme === 'dark';
+
+  // 加载知识星图数据
+  const loadGraph = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.get<KnowledgeGraphPayload>('/stats/knowledge-graph');
+      const data = res.data;
+      setPayload(data);
+      if (data.curriculum_tracks?.length) {
+        setActiveTrackKey((prev) =>
+          prev && data.curriculum_tracks.some((t) => t.series_key === prev)
+            ? prev
+            : data.curriculum_tracks[0].series_key,
+        );
+      }
+    } catch {
+      setError('星图数据加载失败，请稍后重试');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadGraph();
+  }, [loadGraph]);
+
+  // 跨标签/组件同步学习进度
+  useEffect(() => {
+    const sync = () => setCompletedKeys(readCompletedLessonKeys());
+    window.addEventListener(LEARNING_PROGRESS_EVENT, sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener(LEARNING_PROGRESS_EVENT, sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, []);
+
+  // 同步 URL query
+  useEffect(() => {
+    const viewParam = searchParams.get('view');
+    if (viewParam === 'curriculum' || viewParam === 'constellation') {
+      setActiveView(viewParam);
+    }
+    const trackParam = searchParams.get('track');
+    if (trackParam) {
+      setActiveTrackKey(trackParam);
+    }
+  }, [searchParams]);
+
+  const switchView = (next: ActiveView) => {
+    setActiveView(next);
+    const params = new URLSearchParams(searchParams);
+    params.set('view', next);
+    setSearchParams(params, { replace: true });
+  };
+
+  // 初始化确定性布局
+  useEffect(() => {
+    if (!payload) return;
+    const positioned = computeConstellationLayout(payload.nodes, payload.domains);
+    simNodesRef.current = positioned;
+    const map = new Map<string, PositionedNode>();
+    positioned.forEach((n) => map.set(n.id, n));
+    nodeMapRef.current = map;
+    simTicksRef.current = 120;
+    needsDrawRef.current = true;
+  }, [payload]);
+
+  // 计算过滤集合
+  const filtered = useMemo(() => {
+    if (!payload) {
+      return {
+        visibleNodeIds: new Set<string>(),
+        matchedNodeIds: new Set<string>(),
+        visibleEdges: [] as ConstellationEdge[],
+      };
+    }
+    return filterConstellationGraph(payload.nodes, payload.edges, {
+      domain: domainFilter,
+      kind: kindFilter,
+      query: searchQuery,
+    });
+  }, [payload, domainFilter, kindFilter, searchQuery]);
+
+  // 邻接索引（悬停/选中高亮 + 抽屉关联推荐）
+  const adjacencyMap = useMemo(() => {
+    const map = new Map<string, Array<{ peerId: string; edge: ConstellationEdge; direction: 'prev' | 'next' | 'peer' }>>();
+    if (!payload) return map;
+    for (const edge of payload.edges) {
+      if (!map.has(edge.source)) map.set(edge.source, []);
+      if (!map.has(edge.target)) map.set(edge.target, []);
+      if (edge.kind === 'curriculum_seq') {
+        map.get(edge.source)!.push({ peerId: edge.target, edge, direction: 'next' });
+        map.get(edge.target)!.push({ peerId: edge.source, edge, direction: 'prev' });
+      } else {
+        map.get(edge.source)!.push({ peerId: edge.target, edge, direction: 'peer' });
+        map.get(edge.target)!.push({ peerId: edge.source, edge, direction: 'peer' });
+      }
+    }
+    return map;
+  }, [payload]);
+
+  const searchMatches = useMemo(() => {
+    if (!payload || !searchQuery.trim()) return [];
+    return payload.nodes
+      .filter((n) => filtered.matchedNodeIds.has(n.id))
+      .slice(0, 8);
+  }, [payload, searchQuery, filtered.matchedNodeIds]);
+
+  const selectedNode = useMemo(() => {
+    if (!payload || !selectedNodeId) return null;
+    return payload.nodes.find((n) => n.id === selectedNodeId) || null;
+  }, [payload, selectedNodeId]);
+
+  const selectedNeighbors = useMemo(() => {
+    if (!selectedNode || !payload) {
+      return { prev: [] as ConstellationNode[], next: [] as ConstellationNode[], related: [] as ConstellationNode[] };
+    }
+    const lookup = new Map(payload.nodes.map((n) => [n.id, n]));
+    const links = adjacencyMap.get(selectedNode.id) || [];
+    const prev: ConstellationNode[] = [];
+    const next: ConstellationNode[] = [];
+    const related: ConstellationNode[] = [];
+    const seen = new Set<string>();
+
+    for (const item of links) {
+      const peer = lookup.get(item.peerId);
+      if (!peer || seen.has(peer.id)) continue;
+      seen.add(peer.id);
+      if (item.direction === 'prev') prev.push(peer);
+      else if (item.direction === 'next') next.push(peer);
+      else related.push(peer);
+    }
+
+    related.sort((a, b) => (b.weight || 0) - (a.weight || 0));
+    return { prev, next, related: related.slice(0, 6) };
+  }, [selectedNode, payload, adjacencyMap]);
+
+  // 标记需要重绘
+  useEffect(() => {
+    needsDrawRef.current = true;
+  }, [isDark, domainFilter, kindFilter, searchQuery, selectedNodeId, hoveredNodeId, activeView, completedKeys]);
+
+  // 居中聚焦指定节点
+  const focusNode = useCallback((nodeId: string, openDrawer = true) => {
+    const target = nodeMapRef.current.get(nodeId);
+    if (target) {
+      const nextScale = Math.max(camRef.current.scale, 1.18);
+      camRef.current = { x: -target.x, y: -target.y, scale: nextScale };
+      setZoomPercent(Math.round(nextScale * 100));
+      needsDrawRef.current = true;
+    }
+    if (openDrawer) {
+      setSelectedNodeId(nodeId);
+    }
+  }, []);
+
+  const resetCamera = useCallback(() => {
+    camRef.current = { x: 0, y: 0, scale: 0.72 };
+    setZoomPercent(72);
+    needsDrawRef.current = true;
+  }, []);
+
+  const stepZoom = useCallback((factor: number) => {
+    const next = Math.min(3.2, Math.max(0.35, camRef.current.scale * factor));
+    camRef.current.scale = next;
+    setZoomPercent(Math.round(next * 100));
+    needsDrawRef.current = true;
+  }, []);
+
+  // 坐标转换（屏幕 <-> 星图世界）
+  const screenToWorld = useCallback((sx: number, sy: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 0, y: 0 };
+    const rect = canvas.getBoundingClientRect();
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    const { x, y, scale } = camRef.current;
+    return {
+      x: (sx - cx) / scale - x,
+      y: (sy - cy) / scale - y,
+    };
+  }, []);
+
+  const hitTestNode = useCallback(
+    (sx: number, sy: number): PositionedNode | null => {
+      const world = screenToWorld(sx, sy);
+      const nodes = simNodesRef.current;
+      const hitPadding = 7 / Math.max(0.5, camRef.current.scale);
+      for (let i = nodes.length - 1; i >= 0; i -= 1) {
+        const n = nodes[i];
+        if (!filtered.visibleNodeIds.has(n.id)) continue;
+        const dx = world.x - n.x;
+        const dy = world.y - n.y;
+        const r = n.radius + hitPadding;
+        if (dx * dx + dy * dy <= r * r) {
+          return n;
+        }
+      }
+      return null;
+    },
+    [filtered.visibleNodeIds, screenToWorld],
+  );
+
+  // Canvas 60fps 渲染 + 有限帧力导引收敛循环
+  useEffect(() => {
+    if (activeView !== 'constellation' || !payload) return;
+    const canvas = canvasRef.current;
+    const wrap = canvasWrapRef.current;
+    if (!canvas || !wrap) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const completedSet = new Set(completedKeys);
+
+    const resize = () => {
+      const rect = wrap.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+      canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+      needsDrawRef.current = true;
+    };
+
+    resize();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(wrap);
+
+    const stepSimulation = () => {
+      const nodes = simNodesRef.current;
+      const edges = payload.edges;
+      const map = nodeMapRef.current;
+      const nLen = nodes.length;
+      if (nLen === 0) return;
+
+      // 1. 节点间轻排斥力（避免星点重叠）
+      for (let i = 0; i < nLen; i += 1) {
+        const a = nodes[i];
+        if (a.kind === 'domain') continue;
+        for (let j = i + 1; j < nLen; j += 1) {
+          const b = nodes[j];
+          const dx = a.x - b.x;
+          const dy = a.y - b.y;
+          const distSq = dx * dx + dy * dy + 1;
+          if (distSq > 7200) continue;
+          const dist = Math.sqrt(distSq);
+          const minDist = a.radius + b.radius + 16;
+          if (dist < minDist) {
+            const push = ((minDist - dist) / dist) * 0.28;
+            const fx = dx * push;
+            const fy = dy * push;
+            a.vx += fx;
+            a.vy += fy;
+            if (b.kind !== 'domain') {
+              b.vx -= fx;
+              b.vy -= fy;
+            }
+          }
+        }
+      }
+
+      // 2. 弹簧引力（维持星系凝聚与课程轨道连贯）
+      for (let i = 0; i < edges.length; i += 1) {
+        const e = edges[i];
+        const a = map.get(e.source);
+        const b = map.get(e.target);
+        if (!a || !b) continue;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const ideal =
+          e.kind === 'curriculum_seq'
+            ? 56
+            : e.kind === 'belongs_domain'
+              ? 135
+              : e.kind === 'domain_tag'
+                ? 110
+                : 95;
+        const strength = e.kind === 'curriculum_seq' ? 0.045 : 0.014;
+        const force = (dist - ideal) * strength;
+        const fx = (dx / dist) * force;
+        const fy = (dy / dist) * force;
+        if (a.kind !== 'domain' && dragRef.current.nodeId !== a.id) {
+          a.vx += fx;
+          a.vy += fy;
+        }
+        if (b.kind !== 'domain' && dragRef.current.nodeId !== b.id) {
+          b.vx -= fx;
+          b.vy -= fy;
+        }
+      }
+
+      // 3. 积分与阻尼收敛
+      for (let i = 0; i < nLen; i += 1) {
+        const n = nodes[i];
+        if (n.kind === 'domain' || dragRef.current.nodeId === n.id) {
+          n.vx = 0;
+          n.vy = 0;
+          continue;
+        }
+        n.vx *= 0.82;
+        n.vy *= 0.82;
+        n.x += Math.max(-10, Math.min(10, n.vx));
+        n.y += Math.max(-10, Math.min(10, n.vy));
+      }
+    };
+
+    const draw = () => {
+      const rect = canvas.getBoundingClientRect();
+      const dpr = canvas.width / Math.max(1, rect.width);
+      const width = rect.width;
+      const height = rect.height;
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // 背景底色 + 细腻工程点阵网格
+      ctx.fillStyle = isDark ? '#070B14' : '#F8FAFC';
+      ctx.fillRect(0, 0, width, height);
+
+      const { x: camX, y: camY, scale } = camRef.current;
+      const gridGap = 40 * scale;
+      if (gridGap >= 16) {
+        const ox = ((width / 2 + camX * scale) % gridGap + gridGap) % gridGap;
+        const oy = ((height / 2 + camY * scale) % gridGap + gridGap) % gridGap;
+        ctx.fillStyle = isDark ? 'rgba(148, 163, 184, 0.11)' : 'rgba(15, 23, 42, 0.07)';
+        for (let gx = ox; gx < width; gx += gridGap) {
+          for (let gy = oy; gy < height; gy += gridGap) {
+            ctx.fillRect(gx, gy, 1.2, 1.2);
+          }
+        }
+      }
+
+      ctx.translate(width / 2, height / 2);
+      ctx.scale(scale, scale);
+      ctx.translate(camX, camY);
+
+      const activeFocusId = hoveredNodeId || selectedNodeId;
+      const focusNeighborSet = new Set<string>();
+      if (activeFocusId) {
+        focusNeighborSet.add(activeFocusId);
+        (adjacencyMap.get(activeFocusId) || []).forEach((item) => focusNeighborSet.add(item.peerId));
+      }
+
+      const hasSearch = searchQuery.trim().length > 0;
+      const map = nodeMapRef.current;
+
+      // 领域星系背景柔光晕
+      for (const n of simNodesRef.current) {
+        if (n.kind !== 'domain' || !filtered.visibleNodeIds.has(n.id)) continue;
+        const grad = ctx.createRadialGradient(n.x, n.y, 12, n.x, n.y, 185);
+        grad.addColorStop(0, `${n.colorHex}${isDark ? '24' : '16'}`);
+        grad.addColorStop(1, `${n.colorHex}00`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, 185, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // 绘制边
+      for (const edge of filtered.visibleEdges) {
+        const a = map.get(edge.source);
+        const b = map.get(edge.target);
+        if (!a || !b) continue;
+
+        const isFocusedEdge =
+          activeFocusId !== null && (edge.source === activeFocusId || edge.target === activeFocusId);
+
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+
+        if (edge.kind === 'curriculum_seq') {
+          ctx.strokeStyle = isFocusedEdge
+            ? '#8b5cf6'
+            : activeFocusId
+              ? isDark
+                ? 'rgba(139, 92, 246, 0.14)'
+                : 'rgba(139, 92, 246, 0.16)'
+              : isDark
+                ? 'rgba(167, 139, 250, 0.62)'
+                : 'rgba(124, 58, 237, 0.45)';
+          ctx.lineWidth = isFocusedEdge ? 2.4 / scale : 1.5 / scale;
+        } else if (isFocusedEdge) {
+          ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.85)' : 'rgba(2, 132, 199, 0.78)';
+          ctx.lineWidth = 1.9 / scale;
+        } else {
+          const dimmed = activeFocusId !== null || hasSearch;
+          ctx.strokeStyle = isDark
+            ? dimmed
+              ? 'rgba(148, 163, 184, 0.06)'
+              : 'rgba(148, 163, 184, 0.17)'
+            : dimmed
+              ? 'rgba(100, 116, 139, 0.08)'
+              : 'rgba(100, 116, 139, 0.22)';
+          ctx.lineWidth = 0.9 / scale;
+        }
+        ctx.stroke();
+      }
+
+      // 绘制节点
+      for (const n of simNodesRef.current) {
+        if (!filtered.visibleNodeIds.has(n.id)) continue;
+
+        const isSelected = n.id === selectedNodeId;
+        const isHovered = n.id === hoveredNodeId;
+        const isNeighbor = activeFocusId ? focusNeighborSet.has(n.id) : true;
+        const isSearchHit = hasSearch && filtered.matchedNodeIds.has(n.id);
+
+        let alpha = 1;
+        if (activeFocusId && !isNeighbor) alpha = 0.2;
+        else if (hasSearch && !isSearchHit && n.kind !== 'domain') alpha = 0.22;
+
+        ctx.save();
+        ctx.globalAlpha = alpha;
+
+        // 光晕（原创恒星 / 领域枢纽 / 选中 / 搜索命中）
+        if (n.kind === 'domain' || n.kind === 'article' || isSelected || isHovered || isSearchHit) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, n.radius + (isSelected || isSearchHit ? 7 : 4.5), 0, Math.PI * 2);
+          ctx.fillStyle = `${n.colorHex}${isSelected || isSearchHit ? '44' : '26'}`;
+          ctx.fill();
+        }
+
+        // 节点本体形状
+        ctx.beginPath();
+        if (n.kind === 'tag') {
+          // 菱形技术标签枢纽
+          const r = n.radius;
+          ctx.moveTo(n.x, n.y - r);
+          ctx.lineTo(n.x + r, n.y);
+          ctx.lineTo(n.x, n.y + r);
+          ctx.lineTo(n.x - r, n.y);
+          ctx.closePath();
+          ctx.fillStyle = isDark ? '#1e293b' : '#ffffff';
+          ctx.fill();
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = n.colorHex;
+          ctx.stroke();
+        } else {
+          ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
+          ctx.fillStyle = n.colorHex;
+          ctx.fill();
+
+          if (n.kind === 'domain') {
+            ctx.lineWidth = 2.4;
+            ctx.strokeStyle = isDark ? '#0f172a' : '#ffffff';
+            ctx.stroke();
+          } else if (n.kind === 'curriculum') {
+            const done =
+              Boolean(n.series_key && (n.lesson_index || n.lesson_order)) &&
+              isLessonCompleted(n.series_key!, (n.lesson_index || n.lesson_order)!, completedSet);
+            ctx.lineWidth = done ? 2.4 : 1.5;
+            ctx.strokeStyle = done ? '#22c55e' : isDark ? '#e2e8f0' : '#ffffff';
+            ctx.stroke();
+          } else if (isSelected || isHovered || isSearchHit) {
+            ctx.lineWidth = 2.2;
+            ctx.strokeStyle = isDark ? '#ffffff' : '#0f172a';
+            ctx.stroke();
+          }
+        }
+
+        // 课程讲次数字徽标
+        if (n.kind === 'curriculum' && (n.lesson_index || n.lesson_order) && scale >= 0.65) {
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '700 8px ui-monospace, SFMono-Regular, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(n.lesson_index || n.lesson_order), n.x, n.y + 0.5);
+        }
+
+        // 节点文字标签（控密度：领域/标签常驻，缩放放大或悬停/选中/搜索命中时显示文章标题）
+        const showLabel =
+          n.kind === 'domain' ||
+          isSelected ||
+          isHovered ||
+          isSearchHit ||
+          (activeFocusId !== null && isNeighbor && scale >= 0.72) ||
+          (n.kind === 'tag' && scale >= 0.68) ||
+          (n.kind === 'article' && scale >= 1.05) ||
+          scale >= 1.55;
+
+        if (showLabel) {
+          const maxChars = n.kind === 'domain' ? 12 : isHovered || isSelected ? 26 : 15;
+          const label = n.title.length > maxChars ? `${n.title.slice(0, maxChars)}…` : n.title;
+          const fontSize = n.kind === 'domain' ? 12.5 : isHovered || isSelected ? 11.5 : 10;
+          ctx.font = `${n.kind === 'domain' || isSelected || isHovered ? '600' : '500'} ${fontSize}px system-ui, -apple-system, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'top';
+          const textY = n.y + n.radius + 5;
+
+          // 文字微底衬提升对比度
+          const textW = ctx.measureText(label).width;
+          ctx.fillStyle = isDark ? 'rgba(7, 11, 20, 0.78)' : 'rgba(248, 250, 252, 0.86)';
+          ctx.fillRect(n.x - textW / 2 - 4, textY - 1.5, textW + 8, fontSize + 4);
+
+          ctx.fillStyle =
+            isSelected || isHovered
+              ? isDark
+                ? '#ffffff'
+                : '#0f172a'
+              : n.kind === 'domain'
+                ? isDark
+                  ? '#f8fafc'
+                  : '#0f172a'
+                : isDark
+                  ? '#cbd5e1'
+                  : '#334155';
+          ctx.fillText(label, n.x, textY);
+        }
+
+        ctx.restore();
+      }
+
+      ctx.restore();
+    };
+
+    const tick = () => {
+      if (simTicksRef.current > 0) {
+        stepSimulation();
+        simTicksRef.current -= 1;
+        needsDrawRef.current = true;
+      }
+      if (needsDrawRef.current) {
+        needsDrawRef.current = false;
+        draw();
+      }
+      rafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    rafRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
+      ro?.disconnect();
+    };
+  }, [activeView, payload, filtered, adjacencyMap, isDark, hoveredNodeId, selectedNodeId, searchQuery, completedKeys]);
+
+  // 滚轮缩放（以指针为中心）
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const before = screenToWorld(sx, sy);
+
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.min(3.2, Math.max(0.35, camRef.current.scale * factor));
+    camRef.current.scale = nextScale;
+
+    const cx = rect.width / 2;
+    const cy = rect.height / 2;
+    camRef.current.x = (sx - cx) / nextScale - before.x;
+    camRef.current.y = (sy - cy) / nextScale - before.y;
+
+    setZoomPercent(Math.round(nextScale * 100));
+    needsDrawRef.current = true;
+  };
+
+  // Pointer 拖拽 / 点击选中
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    canvas.setPointerCapture(e.pointerId);
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    const hit = hitTestNode(sx, sy);
+
+    if (hit && hit.kind !== 'domain') {
+      dragRef.current = {
+        mode: 'node',
+        nodeId: hit.id,
+        startX: sx,
+        startY: sy,
+        lastX: sx,
+        lastY: sy,
+        moved: false,
+      };
+    } else {
+      dragRef.current = {
+        mode: 'pan',
+        nodeId: hit ? hit.id : null,
+        startX: sx,
+        startY: sy,
+        lastX: sx,
+        lastY: sy,
+        moved: false,
+      };
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+
+    const drag = dragRef.current;
+    if (drag.mode === 'pan') {
+      const dx = sx - drag.lastX;
+      const dy = sy - drag.lastY;
+      if (Math.hypot(sx - drag.startX, sy - drag.startY) > 4) {
+        drag.moved = true;
+      }
+      camRef.current.x += dx / camRef.current.scale;
+      camRef.current.y += dy / camRef.current.scale;
+      drag.lastX = sx;
+      drag.lastY = sy;
+      needsDrawRef.current = true;
+      return;
+    }
+
+    if (drag.mode === 'node' && drag.nodeId) {
+      if (Math.hypot(sx - drag.startX, sy - drag.startY) > 4) {
+        drag.moved = true;
+      }
+      const target = nodeMapRef.current.get(drag.nodeId);
+      if (target) {
+        const world = screenToWorld(sx, sy);
+        target.x = world.x;
+        target.y = world.y;
+        simTicksRef.current = Math.max(simTicksRef.current, 18);
+        needsDrawRef.current = true;
+      }
+      drag.lastX = sx;
+      drag.lastY = sy;
+      return;
+    }
+
+    const hit = hitTestNode(sx, sy);
+    const nextHover = hit ? hit.id : null;
+    if (nextHover !== hoveredNodeId) {
+      setHoveredNodeId(nextHover);
+      canvas.style.cursor = nextHover ? 'pointer' : 'grab';
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (canvas && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
+    }
+    const rect = canvas?.getBoundingClientRect();
+    const sx = rect ? e.clientX - rect.left : 0;
+    const sy = rect ? e.clientY - rect.top : 0;
+
+    if (!dragRef.current.moved) {
+      const hit = hitTestNode(sx, sy);
+      setSelectedNodeId(hit ? hit.id : null);
+    }
+    dragRef.current.mode = 'none';
+    dragRef.current.nodeId = null;
+  };
+
+  // Esc 关闭抽屉
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && selectedNodeId) {
+        setSelectedNodeId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedNodeId]);
+
+  const handleAskPoro = (title: string, extra?: string) => {
+    const question = extra
+      ? `请帮我深度解读《${title}》（${extra}）的核心原理、关键取舍与实战要点。`
+      : `请帮我深度解读站内主题《${title}》的核心原理与关联技术脉络。`;
+    window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+  };
+
+  const handleToggleLesson = (seriesKey: string, lessonIndex: number, title: string) => {
+    const wasDone = isLessonCompleted(seriesKey, lessonIndex, completedKeys);
+    const updated = toggleLessonCompleted(seriesKey, lessonIndex);
+    setCompletedKeys(updated);
+    showToast(
+      wasDone ? `已取消第 ${lessonIndex} 讲打卡` : `已完成打卡：第 ${lessonIndex} 讲 · ${title.slice(0, 18)}`,
+      wasDone ? 'info' : 'success',
+    );
+  };
+
+  const handleResetProgress = () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      window.setTimeout(() => setConfirmReset(false), 3500);
+      return;
+    }
+    setCompletedKeys(clearLearningProgress());
+    setConfirmReset(false);
+    showToast('已清空本地 56 讲学习打卡进度', 'info');
+  };
+
+  const tracks = payload?.curriculum_tracks || [];
+  const overallProgress = useMemo(
+    () => computeOverallLearningProgress(tracks, completedKeys),
+    [tracks, completedKeys],
+  );
+  const selectedTrack = useMemo(
+    () => tracks.find((t) => t.series_key === activeTrackKey) || tracks[0] || null,
+    [tracks, activeTrackKey],
+  );
+  const completedKeySet = useMemo(() => new Set(completedKeys), [completedKeys]);
+
+  const visibleContentCount = useMemo(() => {
+    if (!payload) return 0;
+    return payload.nodes.filter(
+      (n) => filtered.visibleNodeIds.has(n.id) && n.kind !== 'domain' && n.kind !== 'tag',
+    ).length;
+  }, [payload, filtered.visibleNodeIds]);
+
+  return (
+    <div className="w-full max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-5 sm:space-y-6 overflow-x-clip">
+      {/* ===== 刊头与双视图切换 ===== */}
+      <header className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg p-4 sm:p-6 min-w-0">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 min-w-0">
+          <div className="space-y-2 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 text-[11px] font-mono font-semibold tracking-wider uppercase">
+                <Network className="w-3.5 h-3.5 text-sky-400 dark:text-sky-600" />
+                NEURAL CONSTELLATION
+              </span>
+              <Link
+                to="/observatory"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-[11px] font-mono text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+              >
+                <Activity className="w-3 h-3 text-emerald-500" />
+                <span>工程观测台</span>
+              </Link>
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words">
+              神经知识星图 <span className="text-slate-300 dark:text-slate-700 font-normal">/</span>{' '}
+              <span className="text-primary-600 dark:text-primary-400">56 讲 AI 学习矩阵</span>
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
+              以 5 大 AI 技术星系串联原创深度长文、系统教学专栏与高分前沿论文，支持 60fps 星图漫游、邻接链路洞察与本地学习进度打卡。
+            </p>
+          </div>
+
+          {/* 双视图切换器 */}
+          <div
+            role="tablist"
+            aria-label="知识视图切换"
+            className="inline-grid grid-cols-2 sm:inline-flex items-center p-1 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-100/90 dark:bg-slate-900/90 shrink-0 w-full sm:w-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'constellation'}
+              onClick={() => switchView('constellation')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                activeView === 'constellation'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Compass className="w-4 h-4 text-sky-500 shrink-0" />
+              <span className="truncate">神经知识星图</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeView === 'curriculum'}
+              onClick={() => switchView('curriculum')}
+              className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                activeView === 'curriculum'
+                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <GraduationCap className="w-4 h-4 text-violet-500 shrink-0" />
+              <span className="truncate">五维课程矩阵</span>
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-violet-500/10 text-violet-600 dark:text-violet-300 tabular-nums">
+                {overallProgress.percent}%
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* 顶栏实时 KPI 胶囊 */}
+        <div className="mt-4 pt-4 border-t border-slate-200/70 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">高信噪比节点</div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {loading ? '—' : payload?.meta.total_nodes ?? 0}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">语义与课程序边</div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {loading ? '—' : payload?.meta.total_edges ?? 0}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">专栏已发布讲次</div>
+            <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+              {loading
+                ? '—'
+                : `${payload?.meta.curriculum_total_published ?? 0} / ${payload?.meta.curriculum_total_planned ?? 56}`}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">我的打卡进度</div>
+            <div className="mt-0.5 flex items-baseline gap-1.5">
+              <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                {overallProgress.completed}/{overallProgress.total || 56}
+              </span>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                ({overallProgress.percent}%)
+              </span>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {error && (
+        <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-4 flex items-center justify-between gap-3">
+          <span className="text-sm text-rose-700 dark:text-rose-300">{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadGraph()}
+            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-500 transition-colors"
+          >
+            重试加载
+          </button>
+        </div>
+      )}
+
+      {/* ==================== 视图 1：神经知识星图 ==================== */}
+      {activeView === 'constellation' && (
+        <section className="space-y-4 min-w-0">
+          {/* 控制栏：领域筛选 + 类型过滤 + 关键词定位 */}
+          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-3 min-w-0">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
+              {/* 领域筛选 */}
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setDomainFilter('all')}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                    domainFilter === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                      : 'bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                  }`}
+                >
+                  全部星系
+                </button>
+                {(payload?.domains || []).map((d) => {
+                  const active = domainFilter === d.key;
+                  return (
+                    <button
+                      key={d.key}
+                      type="button"
+                      onClick={() => setDomainFilter(active ? 'all' : d.key)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                        active
+                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                          : 'bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: d.color }}
+                      />
+                      <span>{d.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 关键词定位输入框 */}
+              <div className="relative w-full md:w-64 shrink-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchMatches.length > 0) {
+                      focusNode(searchMatches[0].id, true);
+                    }
+                  }}
+                  placeholder="定位节点（如 MLA / VLA / Agent）..."
+                  className="w-full pl-8 pr-8 py-1.5 text-xs rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="清空搜索"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {searchMatches.length > 0 && (
+                  <div className="absolute right-0 left-0 top-full mt-1.5 z-30 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1 max-h-60 overflow-y-auto">
+                    {searchMatches.map((node) => (
+                      <button
+                        key={node.id}
+                        type="button"
+                        onClick={() => focusNode(node.id, true)}
+                        className="w-full px-3 py-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors"
+                      >
+                        <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                          {node.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {getKindMeta(node.kind).label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 第二行：内容类型过滤 + 图例 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { key: 'all', label: '全类型' },
+                    { key: 'article', label: '原创恒星' },
+                    { key: 'curriculum', label: '课程星轨' },
+                    { key: 'hotspot', label: '前沿卫星' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => setKindFilter(item.key)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
+                      kindFilter === item.key
+                        ? 'bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/80 dark:border-primary-500/30'
+                        : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-transparent'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-sky-500 ring-2 ring-sky-500/25" />
+                  原创恒星
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rounded-full bg-violet-500 ring-1 ring-white dark:ring-slate-300" />
+                  课程星轨
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                  前沿卫星
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 rotate-45 border border-amber-500 inline-block" />
+                  技术标签
+                </span>
+                <span className="font-mono tabular-nums text-slate-400">
+                  当前显示 {visibleContentCount} 篇
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Canvas 画布容器 + 悬浮缩放控件 + 右侧详情抽屉 */}
+          <div className="relative rounded-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden bg-slate-50 dark:bg-[#070B14] shadow-sm">
+            {loading ? (
+              <div className="h-[460px] sm:h-[580px] lg:h-[640px] flex flex-col items-center justify-center gap-3 p-6">
+                <Skeleton className="w-16 h-16 rounded-full" />
+                <Skeleton className="w-48 h-4" />
+                <Skeleton className="w-64 h-3" />
+              </div>
+            ) : (
+              <div
+                ref={canvasWrapRef}
+                className="relative w-full h-[460px] sm:h-[580px] lg:h-[640px] select-none touch-none"
+              >
+                <canvas
+                  ref={canvasRef}
+                  onWheel={handleWheel}
+                  onPointerDown={handlePointerDown}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onPointerCancel={handlePointerUp}
+                  className="block w-full h-full cursor-grab active:cursor-grabbing"
+                  aria-label="神经知识星图交互画布"
+                />
+
+                {/* 左下角交互提示 */}
+                <div className="pointer-events-none absolute left-3 bottom-3 hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/85 dark:bg-slate-900/85 backdrop-blur border border-slate-200/80 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>滚轮缩放 · 拖拽平移/微调节点 · 点击节点打开洞察抽屉</span>
+                </div>
+
+                {/* 左上角缩放控件 */}
+                <div className="absolute left-3 top-3 flex items-center gap-1 p-1 rounded-xl bg-white/90 dark:bg-slate-900/90 backdrop-blur border border-slate-200/80 dark:border-slate-800 shadow-sm">
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(1.2)}
+                    aria-label="放大星图"
+                    className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <ZoomIn className="w-4 h-4" />
+                  </button>
+                  <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 min-w-[42px] text-center">
+                    {zoomPercent}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => stepZoom(0.83)}
+                    aria-label="缩小星图"
+                    className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <ZoomOut className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={resetCamera}
+                    aria-label="重置星图视角"
+                    title="重置视角"
+                    className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* 右侧（移动端底部）滑出详情抽屉 */}
+                {selectedNode && (
+                  <aside
+                    aria-label="节点详情抽屉"
+                    className="absolute inset-x-2 bottom-2 sm:inset-x-auto sm:top-3 sm:right-3 sm:bottom-3 sm:w-[360px] max-h-[78%] sm:max-h-none z-20 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/[0.97] dark:bg-slate-900/[0.97] backdrop-blur shadow-2xl flex flex-col overflow-hidden"
+                  >
+                    <div className="p-4 border-b border-slate-200/80 dark:border-slate-800 flex items-start justify-between gap-3">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-semibold border ${
+                              getKindMeta(selectedNode.kind).badgeClass
+                            }`}
+                          >
+                            {getKindMeta(selectedNode.kind).label}
+                          </span>
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            <span
+                              className="w-1.5 h-1.5 rounded-full"
+                              style={{
+                                backgroundColor:
+                                  selectedNode.color ||
+                                  DEFAULT_DOMAIN_COLORS[selectedNode.domain] ||
+                                  '#0ea5e9',
+                              }}
+                            />
+                            {selectedNode.domain}
+                          </span>
+                          {selectedNode.review_score ? (
+                            <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              {selectedNode.review_score}分
+                            </span>
+                          ) : null}
+                        </div>
+                        <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-snug break-words">
+                          {selectedNode.title}
+                        </h2>
+                        {selectedNode.series_title && (
+                          <div className="text-[11px] text-violet-600 dark:text-violet-400 font-medium">
+                            {selectedNode.series_title} · 第 {selectedNode.lesson_index || selectedNode.lesson_order} 讲
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNodeId(null)}
+                        aria-label="关闭节点抽屉"
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                      {/* 摘要 */}
+                      {selectedNode.summary && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {selectedNode.summary}
+                        </p>
+                      )}
+
+                      {/* 课程节点快捷打卡 */}
+                      {selectedNode.kind === 'curriculum' &&
+                        selectedNode.series_key &&
+                        (selectedNode.lesson_index || selectedNode.lesson_order) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleToggleLesson(
+                                selectedNode.series_key!,
+                                (selectedNode.lesson_index || selectedNode.lesson_order)!,
+                                selectedNode.title,
+                              )
+                            }
+                            className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                              isLessonCompleted(
+                                selectedNode.series_key,
+                                (selectedNode.lesson_index || selectedNode.lesson_order)!,
+                                completedKeySet,
+                              )
+                                ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-500/40'
+                                : 'bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                            }`}
+                          >
+                            {isLessonCompleted(
+                              selectedNode.series_key,
+                              (selectedNode.lesson_index || selectedNode.lesson_order)!,
+                              completedKeySet,
+                            ) ? (
+                              <>
+                                <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                                <span>已打卡学完（点击可取消）</span>
+                              </>
+                            ) : (
+                              <>
+                                <Circle className="w-4 h-4 text-slate-400" />
+                                <span>标记本讲为「已学完」</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                      {/* 核心要点 */}
+                      {selectedNode.key_points && selectedNode.key_points.length > 0 && (
+                        <div className="space-y-2">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            核心要点
+                          </h3>
+                          <ul className="space-y-1.5">
+                            {selectedNode.key_points.map((pt, i) => (
+                              <li
+                                key={i}
+                                className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 leading-relaxed"
+                              >
+                                <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
+                                <span>{pt}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {/* 标签与元信息 */}
+                      {selectedNode.tags && selectedNode.tags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {selectedNode.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              <TagIcon className="w-2.5 h-2.5 text-slate-400" />
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 前置/后继课程节点 */}
+                      {(selectedNeighbors.prev.length > 0 || selectedNeighbors.next.length > 0) && (
+                        <div className="space-y-2">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            课程星轨前后衔接
+                          </h3>
+                          <div className="space-y-1.5">
+                            {selectedNeighbors.prev.map((peer) => (
+                              <button
+                                key={peer.id}
+                                type="button"
+                                onClick={() => focusNode(peer.id, true)}
+                                className="w-full text-left px-2.5 py-2 rounded-lg border border-slate-200/70 dark:border-slate-800 hover:border-violet-400 bg-slate-50/70 dark:bg-slate-950/60 transition-colors"
+                              >
+                                <div className="text-[10px] font-mono text-violet-600 dark:text-violet-400">
+                                  ← 前置 · 第 {peer.lesson_index || peer.lesson_order} 讲
+                                </div>
+                                <div className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-1 mt-0.5">
+                                  {peer.title}
+                                </div>
+                              </button>
+                            ))}
+                            {selectedNeighbors.next.map((peer) => (
+                              <button
+                                key={peer.id}
+                                type="button"
+                                onClick={() => focusNode(peer.id, true)}
+                                className="w-full text-left px-2.5 py-2 rounded-lg border border-slate-200/70 dark:border-slate-800 hover:border-violet-400 bg-slate-50/70 dark:bg-slate-950/60 transition-colors"
+                              >
+                                <div className="text-[10px] font-mono text-violet-600 dark:text-violet-400">
+                                  → 后继 · 第 {peer.lesson_index || peer.lesson_order} 讲
+                                </div>
+                                <div className="text-xs font-medium text-slate-800 dark:text-slate-100 line-clamp-1 mt-0.5">
+                                  {peer.title}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* 强关联推荐节点 */}
+                      {selectedNeighbors.related.length > 0 && (
+                        <div className="space-y-2">
+                          <h3 className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            邻接关联星点
+                          </h3>
+                          <div className="space-y-1">
+                            {selectedNeighbors.related.map((peer) => (
+                              <button
+                                key={peer.id}
+                                type="button"
+                                onClick={() => focusNode(peer.id, true)}
+                                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors"
+                              >
+                                <span className="text-xs text-slate-700 dark:text-slate-200 truncate">
+                                  {peer.title}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                                  {getKindMeta(peer.kind).label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 底部双行动按钮 */}
+                    <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-col gap-2">
+                      <Link
+                        to={selectedNode.url}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 no-underline hover:no-underline transition-colors"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>立即阅读</span>
+                        <ExternalLink className="w-3 h-3 opacity-70" />
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => handleAskPoro(selectedNode.title, selectedNode.domain)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-primary-200 dark:border-primary-500/30 bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-500/20 transition-colors"
+                      >
+                        <Bot className="w-3.5 h-3.5" />
+                        <span>让小魄罗解读此主题</span>
+                      </button>
+                    </div>
+                  </aside>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* ==================== 视图 2：五维 AI 课程学习矩阵 ==================== */}
+      {activeView === 'curriculum' && (
+        <section className="space-y-5 min-w-0">
+          {/* 总学习进度仪表条 */}
+          <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2">
+                  <GraduationCap className="w-4 h-4 text-violet-500 shrink-0" />
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                    五维 AI 工程课程学习打卡台
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  学习记录自动保存在本机浏览器中（零登录门槛），已完成{' '}
+                  <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    {overallProgress.completed} / {overallProgress.total || 56}
+                  </span>{' '}
+                  讲，通关{' '}
+                  <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                    {overallProgress.completedTracks} / {overallProgress.totalTracks || 5}
+                  </span>{' '}
+                  条完整路线。
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xl font-bold font-mono tabular-nums text-violet-600 dark:text-violet-400">
+                  {overallProgress.percent}%
+                </span>
+                {overallProgress.completed > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetProgress}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      confirmReset
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-rose-600 dark:hover:text-rose-400'
+                    }`}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{confirmReset ? '再点一次确认清空' : '重置打卡'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="h-2.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-sky-500 via-violet-500 to-emerald-500 transition-all duration-300"
+                style={{ width: `${overallProgress.percent}%` }}
+              />
+            </div>
+          </div>
+
+          {/* 5 条专栏路径卡片选择器 */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 min-w-0">
+            {loading
+              ? Array.from({ length: 5 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5"
+                  >
+                    <Skeleton className="h-4 w-24" />
+                    <Skeleton className="h-5 w-full" />
+                    <Skeleton className="h-2 w-full" />
+                  </div>
+                ))
+              : tracks.map((track) => {
+                  const prog = computeTrackProgress(
+                    track.series_key,
+                    track.total_lessons,
+                    completedKeySet,
+                  );
+                  const isActive = selectedTrack?.series_key === track.series_key;
+                  const domainColor = DEFAULT_DOMAIN_COLORS[track.primary_category] || '#0ea5e9';
+                  return (
+                    <button
+                      key={track.series_key}
+                      type="button"
+                      onClick={() => setActiveTrackKey(track.series_key)}
+                      className={`text-left rounded-xl border p-3.5 flex flex-col justify-between gap-3 transition-all min-w-0 ${
+                        isActive
+                          ? 'border-primary-500 bg-primary-50/40 dark:bg-primary-500/10 ring-1 ring-primary-500/30'
+                          : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0"
+                            style={{ backgroundColor: domainColor }}
+                          >
+                            {renderTrackIcon(track.icon, 'w-3.5 h-3.5')}
+                          </span>
+                          {track.beginner_friendly && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-500/25">
+                              零基础友好
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
+                          {track.series_title}
+                        </h3>
+                      </div>
+
+                      <div className="space-y-1.5 w-full">
+                        <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            打卡 {prog.completed}/{prog.total}
+                          </span>
+                          <span className="font-semibold text-primary-600 dark:text-primary-400">
+                            {prog.percent}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${prog.percent}%`,
+                              backgroundColor: domainColor,
+                            }}
+                          />
+                        </div>
+                        <div className="text-[10px] text-slate-400 dark:text-slate-500 tabular-nums">
+                          已上线 {track.published_count} / {track.total_lessons} 讲
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+          </div>
+
+          {/* 当前选中专栏的完整讲次路线图 */}
+          {selectedTrack && (
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div className="p-4 sm:p-6 border-b border-slate-200/80 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                      {selectedTrack.primary_category}
+                    </span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {selectedTrack.difficulty_range}
+                    </span>
+                    <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      已发布 {selectedTrack.published_count}/{selectedTrack.total_lessons} 讲
+                    </span>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white">
+                    {selectedTrack.series_title}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-3xl">
+                    {selectedTrack.description}
+                  </p>
+                </div>
+
+                {(() => {
+                  const tp = computeTrackProgress(
+                    selectedTrack.series_key,
+                    selectedTrack.total_lessons,
+                    completedKeySet,
+                  );
+                  return (
+                    <div className="shrink-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-4 py-3 min-w-[150px] text-left md:text-right">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">本路径打卡</div>
+                      <div className="mt-0.5 text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                        {tp.completed} / {tp.total}{' '}
+                        <span className="text-xs text-primary-600 dark:text-primary-400">
+                          ({tp.percent}%)
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {selectedTrack.lessons.map((lesson) => {
+                  const done = isLessonCompleted(
+                    lesson.series_key,
+                    lesson.lesson_index,
+                    completedKeySet,
+                  );
+                  const diff = getDifficultyBadge(lesson.difficulty_level);
+                  return (
+                    <div
+                      key={lesson.external_id}
+                      className={`p-4 sm:px-6 flex flex-col sm:flex-row sm:items-start justify-between gap-3 transition-colors ${
+                        done ? 'bg-emerald-50/35 dark:bg-emerald-500/[0.04]' : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/30'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0 flex-1">
+                        {/* 打卡复选按钮 */}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleLesson(lesson.series_key, lesson.lesson_index, lesson.title)
+                          }
+                          aria-label={done ? `取消第 ${lesson.lesson_index} 讲打卡` : `标记第 ${lesson.lesson_index} 讲为已学完`}
+                          aria-pressed={done}
+                          className={`mt-0.5 w-6 h-6 rounded-lg border flex items-center justify-center shrink-0 transition-colors ${
+                            done
+                              ? 'bg-emerald-500 border-emerald-500 text-white'
+                              : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-transparent hover:border-emerald-400'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-[11px] font-semibold text-primary-600 dark:text-primary-400 tabular-nums">
+                              第 {String(lesson.lesson_index).padStart(2, '0')} 讲
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${diff.cls}`}>
+                              {diff.text}
+                            </span>
+                            {lesson.published ? (
+                              lesson.review_score ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 tabular-nums">
+                                  评审 {lesson.review_score}
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300">
+                                  已发布
+                                </span>
+                              )
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                排期撰写中
+                              </span>
+                            )}
+                          </div>
+
+                          <h4
+                            className={`text-sm font-semibold leading-snug break-words ${
+                              done
+                                ? 'text-slate-500 dark:text-slate-400 line-through decoration-emerald-500/50'
+                                : 'text-slate-900 dark:text-white'
+                            }`}
+                          >
+                            {lesson.title}
+                          </h4>
+
+                          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                            {lesson.summary || lesson.learning_goal}
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* 右侧快捷操作 */}
+                      <div className="flex flex-wrap items-center gap-1.5 pl-9 sm:pl-0 shrink-0">
+                        {lesson.node_id && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              switchView('constellation');
+                              window.setTimeout(() => focusNode(lesson.node_id!, true), 60);
+                            }}
+                            title="在星图中定位"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                          >
+                            <LocateFixed className="w-3.5 h-3.5" />
+                            <span>星图定位</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleAskPoro(lesson.title, selectedTrack.series_title)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200/80 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-violet-400 hover:text-violet-600 dark:hover:text-violet-300 transition-colors"
+                        >
+                          <Bot className="w-3.5 h-3.5" />
+                          <span>问小魄罗</span>
+                        </button>
+                        {lesson.published && lesson.url ? (
+                          <Link
+                            to={lesson.url}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 no-underline hover:no-underline transition-colors"
+                          >
+                            <span>开始学习</span>
+                            <ArrowRight className="w-3 h-3" />
+                          </Link>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-400 cursor-not-allowed">
+                            敬请期待
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 底部跨域探索引导条 */}
+      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+          <Layers className="w-4 h-4 text-primary-500 shrink-0" />
+          <span>
+            想查看全站 SAG2 零向量检索引擎、Anti-Slop v3 质量分布与开放订阅协议状态？
+          </span>
+        </div>
+        <Link
+          to="/observatory"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary-600 dark:text-primary-400 hover:underline shrink-0"
+        >
+          <span>进入 AI 工程透明观测台</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      </div>
+    </div>
+  );
+};
+
+export default KnowledgeConstellation;
