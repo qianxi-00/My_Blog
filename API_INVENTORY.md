@@ -1,5 +1,10 @@
 # My_Blog 接口总表（自动扫描）
 
+> [!IMPORTANT]
+> **历史归档声明（已过时，仅保留供历史溯源）**
+> 本文档为 2026-03-19 的早期路由自动扫描快照，**已大幅滞后于现行实现**（如新增统一 BM25 搜索 `/api/v1/search`、SSE 提示词实验室/优化器、独立只读沙箱代理与多模态接口等均未收录，且前端路由已迁移至 React Router `BrowserRouter`）。
+> 现行生产已演进至 **DevLog v6 Research OS** 自建三容器 + `magpie` + 四层物理只读沙箱架构，请以实时 OpenAPI 及最新权威文档为准：[README.md](README.md)、[docs/deploy.md](docs/deploy.md)、[docs/ai-architecture.md](docs/ai-architecture.md) 与 [AGENTS.md](AGENTS.md)。
+
 > 生成时间：2026-03-19 23:56:32 +0800
 
 ## 一、后端 FastAPI 路由（backend/app/api/v1）

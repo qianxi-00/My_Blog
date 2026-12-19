@@ -42,3 +42,7 @@ __pycache__/
 .DS_Store
 .vscode/
 .idea/
+
+# backup files
+*.bak
+*.bak-*

@@ -1,5 +1,11 @@
 # 部署权威源说明
 
+> [!IMPORTANT]
+> **历史归档声明（已过时，仅保留供历史溯源）**
+> 本文档记录的是早期 Cloudflare Worker + Hugging Face Space 过渡拓扑，**不再适用于现行生产环境**（切勿向旧 HF Space 推送代码）。
+> 现行生产已演进至 **DevLog v6 Research OS** 自建三容器（`qianxi-blog` / `qianxi-agent-sandbox` / `qianxi-hotspot-worker`）+ `magpie` 统一模型网关 + 四层物理只读沙箱架构（Cloudflare 橙云直抵源站 Nginx）。
+> 请查阅最新权威文档：[README.md](README.md)、[docs/deploy.md](docs/deploy.md)、[docs/ai-architecture.md](docs/ai-architecture.md) 与 [AGENTS.md](AGENTS.md)。
+
 本仓库是博客服务唯一维护源。
 
 ## 当前生产拓扑
