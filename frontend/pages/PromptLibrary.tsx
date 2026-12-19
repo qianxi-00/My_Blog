@@ -14,6 +14,7 @@ import {
   GitFork,
   Heart,
   Layers,
+  Package,
   Plus,
   Search,
   Send,
@@ -60,6 +61,11 @@ import {
   PromptQualityReport,
   evaluatePromptQuality,
 } from '../utils/promptChainEngine';
+import {
+  PlaybookPromptItem,
+  compilePromptPlaybookBundle,
+  triggerTextFileDownload,
+} from '../utils/agentSkillCompiler';
 
 const CATEGORIES: Array<PromptCategory | 'All'> = [
   'All',
@@ -592,6 +598,56 @@ const PromptLibrary: React.FC = () => {
     [quickPrompt],
   );
 
+  const exportablePlaybookItems = useMemo<PlaybookPromptItem[]>(() => {
+    if (forksOnly) {
+      return visibleForks.map((fork) => ({
+        id: fork.id,
+        title: fork.title,
+        description: fork.description || `基于「${fork.sourceTitle}」定制派生`,
+        category: fork.sourceCategory,
+        content: fork.content,
+        variables: fork.variables,
+        source: 'my-forks',
+        isFork: true,
+        forkNote: fork.note,
+      }));
+    }
+    return visiblePrompts.map((item) => ({
+      id: item.id,
+      title: item.title,
+      description: item.description,
+      category: item.category,
+      content: item.content,
+      source: item.source,
+      useCount: item.use_count,
+      likeCount: item.like_count,
+    }));
+  }, [forksOnly, visibleForks, visiblePrompts]);
+
+  const playbookScopeLabel = useMemo(() => {
+    if (forksOnly) return '我的派生仓';
+    if (favoritesOnly) return '我的收藏';
+    return filter === 'All' ? '全库筛选' : CATEGORY_LABELS[filter];
+  }, [forksOnly, favoritesOnly, filter]);
+
+  const handleExportAgentPlaybook = (format: 'md' | 'json' = 'md') => {
+    if (exportablePlaybookItems.length === 0) {
+      showToast('当前筛选结果为空，暂无可导出的 Agent 技能', 'info');
+      return;
+    }
+    const bundle = compilePromptPlaybookBundle(exportablePlaybookItems, {
+      scopeLabel: playbookScopeLabel,
+      searchTerm,
+    });
+    if (format === 'json') {
+      triggerTextFileDownload(bundle.json, bundle.filenameJson, 'application/json;charset=utf-8');
+      showToast(`已导出 ${bundle.count} 条 Agent 技能 JSON 资产包`, 'success');
+      return;
+    }
+    triggerTextFileDownload(bundle.markdown, bundle.filenameMd, 'text/markdown;charset=utf-8');
+    showToast(`已导出《${bundle.title}》（${bundle.count} 条技能）`, 'success');
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-6">
       {/* ===== 顶部 Hero & 4 张真实全库 KPI ===== */}
@@ -701,7 +757,7 @@ const PromptLibrary: React.FC = () => {
             )}
           </div>
 
-          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {/* 排序切换 */}
             <div className="inline-flex rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-0.5 shrink-0">
               {SORT_OPTIONS.map((opt) => (
@@ -837,30 +893,55 @@ const PromptLibrary: React.FC = () => {
                   : `${favoritesOnly ? visiblePrompts.length : totalResultCount} 条模板`}
               </span>
             </div>
-            {forksOnly ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleExportForksJson}
-                  disabled={forks.length === 0}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>导出 JSON 备份</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setForksOnly(false)}
-                  className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
-                >
-                  返回模板库
-                </button>
-              </div>
-            ) : (
-              <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                点击卡片进入详情页体验多步链式管道、批量测试集矩阵、A/B 竞技场与 SDK 生成
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="export-agent-playbook-md"
+                onClick={() => handleExportAgentPlaybook('md')}
+                disabled={exportablePlaybookItems.length === 0}
+                title="将当前筛选或收藏的提示词一键打包导出为《2026 团队 AI Agent 提示词与技能手册 (.md)》"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/20 disabled:opacity-40 transition-colors whitespace-nowrap"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>导出当前筛选集 Agent 手册 (.md)</span>
+                {exportablePlaybookItems.length > 0 && (
+                  <span className="tabular-nums text-[11px] opacity-80">
+                    ({exportablePlaybookItems.length})
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="export-agent-playbook-json"
+                onClick={() => handleExportAgentPlaybook('json')}
+                disabled={exportablePlaybookItems.length === 0}
+                title="导出包含 SKILL.md、Cursor .mdc 与 MCP Prompt JSON 的结构化资产包"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>JSON 资产包</span>
+              </button>
+              {forksOnly && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleExportForksJson}
+                    disabled={forks.length === 0}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700 disabled:opacity-40 transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>导出 Fork 备份</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setForksOnly(false)}
+                    className="text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                  >
+                    返回模板库
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {forksOnly ? (
