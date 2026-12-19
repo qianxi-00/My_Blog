@@ -780,6 +780,108 @@ const CAPABILITY_TABS: ReadonlyArray<{ id: CapabilityCategoryId; label: string }
   { id: 'knowledge', label: '专著与知识 7' },
 ];
 
+const BLUEPRINT_MODULE_NODES = [
+  { id: 'M01', label: '/workspace 科研工作台' },
+  { id: 'M02', label: '/inspector 8透镜显微镜' },
+  { id: 'M03', label: '/calculators 6维算力矩阵' },
+  { id: 'M04', label: '/lab 算法显存沙盒' },
+  { id: 'M05', label: '/studio 架构与公式工坊' },
+  { id: 'M06', label: '/prompts Prompt A/B 竞技场' },
+  { id: 'M07', label: '/papers 论文代码探索器' },
+  { id: 'M08', label: '/benchmarks 模型帕累托榜' },
+  { id: 'M09', label: '/compare 架构对决矩阵' },
+  { id: 'M10', label: '/radar AI 技术雷达' },
+  { id: 'M11', label: '/deconstruct 论文拆解体检' },
+  { id: 'M12', label: '/collections 技术专著书架' },
+  { id: 'M13', label: '/roadmaps 六大通关路线图' },
+  { id: 'M14', label: '/constellation 神经知识星图' },
+  { id: 'M15', label: '/deck SM-2 记忆闪卡' },
+  { id: 'M16', label: '/glossary 80词条概念词典' },
+] as const;
+
+export function formatArchitectureBlueprintMarkdown(): string {
+  const layerSummaryRows = ARCHITECTURE_LAYERS.map(
+    (layer) => `| ${layer.index} · ${layer.shortLabel} | ${layer.badge} | ${layer.tradeoffTitle} |`,
+  ).join('\n');
+
+  const moduleLines = BLUEPRINT_MODULE_NODES.map(
+    (mod) => `    ${mod.id}["${mod.label}"]`,
+  ).join('\n');
+
+  return [
+    '# DevLog v6 · 全栈架构与安全拓扑蓝图',
+    '',
+    '> 仅展示公开软件工程原理、协议与设计取舍（Zero IP / Zero Secrets / Zero Private Paths）。',
+    '',
+    '```mermaid',
+    'flowchart TB',
+    '  subgraph L1["Layer 04 · 读者终端与零服务器科研套件 (Local-First)"]',
+    '    C1["React 19 BrowserRouter + 按需分包"]',
+    '    C2["WebWorker / 按需 WASM 计算沙箱"]',
+    '    C3["SM-2 主动回忆 + Network-First PWA 离线仓"]',
+    '  end',
+    '',
+    '  subgraph L2["Layer 01 · 边缘分发与 HTTP Weak ETag 304 零拷贝缓存层"]',
+    '    E1["Cloudflare Edge (TLS / 静态产物边缘缓存)"]',
+    '    E2["Nginx /dev/shm 微缓存 + Scheme A SEO 壳"]',
+    '    E3["FastAPI 核心服务 + SQLite WAL"]',
+    '    E4["Weak ETag 304 字节缓存 (PRAGMA data_version / mtime_ns)"]',
+    '  end',
+    '',
+    '  subgraph L3["Layer 02 · 物理只读双端 AI 安全沙箱 (Zero-Write)"]',
+    '    S1["独立沙箱容器 (--read-only --cap-drop=ALL)"]',
+    '    S2["脱敏只读语料快照单向挂载 (零业务凭据可见)"]',
+    '    S3["Agentic-SAG2 FTS5 BM25 零向量多跳超图"]',
+    '    S4["跨进程文件锁增量对账同步"]',
+    '  end',
+    '',
+    '  subgraph L4["Layer 03 · Anti-Slop v3 循证质检流水线"]',
+    '    A1["arXiv 一手正文 / 公式 / 实验表提取"]',
+    '    A2["结构化事实账本 (防盲审与指标幻觉)"]',
+    '    A3["词频硬熔断 + 参考资料多层消毒"]',
+    '    A4["评分闸门与待精修池分级发布"]',
+    '  end',
+    '',
+    '  subgraph L5["Layer 05 · 开放网络与 AI 原生协议"]',
+    '    P1["RSS 2.0 / Atom 1.0 / JSON Feed 1.1"]',
+    '    P2["/llms.txt + Sitemap XML"]',
+    '    P3["Overleaf LaTeX booktabs / Zotero .ris / BibTeX / .ics"]',
+    '  end',
+    '',
+    '  subgraph M16["DevLog Research OS · 16 核心科研模块拓扑"]',
+    moduleLines,
+    '  end',
+    '',
+    '  C1 --> E1 --> E2 --> E3',
+    '  E3 --> E4',
+    '  E4 -. "未变更直返 304 Not Modified" .-> E1',
+    '  C1 --> C2 --> C3',
+    '  C1 --> M16',
+    '  E3 --> S1 --> S2 --> S3',
+    '  E3 --> A1 --> A2 --> A3 --> A4',
+    '  A4 --> S4 --> S3',
+    '  E3 --> P1',
+    '  E3 --> P2',
+    '  M12 --> P3',
+    '  M16 --> P3',
+    '```',
+    '',
+    '## 架构规格与工程取舍摘要',
+    '',
+    '| 层级 | 核心机制 | 关键设计取舍 |',
+    '|---|---|---|',
+    layerSummaryRows,
+    '',
+    '## 静态工程与安全防线',
+    '',
+    '- **双 AST 静态工程防线**：全站 61 页 React Rules-of-Hooks #310 零早返回违规 + 全仓 0 原生阻塞弹窗。',
+    '- **5 层纵深只读安全边界**：只读根文件系统、丢弃全部 Linux Capabilities、脱敏快照单向挂载、零向量可溯源检索、零明文凭据暴露。',
+    '- **HTTP Weak ETag 304 覆盖**：Prompts、Hotspots、Articles、Forum、Search、Collections、Stats、Radar、Briefings 全站公开只读链路亚毫秒条件协商。',
+    '- **开放地址**：`https://blog.qianxi7988.me/about`',
+    '',
+  ].join('\n');
+}
+
 function sanitizePublicUrl(raw?: string): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -1170,6 +1272,7 @@ const AboutPlatform: React.FC = () => {
   const [activeLayerId, setActiveLayerId] = useState<ArchitectureLayerId>('cache');
   const [capabilityTab, setCapabilityTab] = useState<CapabilityCategoryId>('all');
   const [copiedProtocolId, setCopiedProtocolId] = useState<string | null>(null);
+  const [blueprintCopied, setBlueprintCopied] = useState(false);
 
   usePageMeta({
     title: '关于站长与系统架构 · DevLog',
@@ -1252,6 +1355,20 @@ const AboutPlatform: React.FC = () => {
     }
   };
 
+  const handleCopyBlueprint = async () => {
+    const markdown = formatArchitectureBlueprintMarkdown();
+    const ok = await copyToClipboard(markdown);
+    if (ok) {
+      setBlueprintCopied(true);
+      showToast('已复制 DevLog v6 全栈架构 Mermaid 蓝图 (.md)', 'success');
+      window.setTimeout(() => {
+        setBlueprintCopied(false);
+      }, 2000);
+    } else {
+      showToast('复制失败，请检查浏览器剪贴板权限', 'error');
+    }
+  };
+
   return (
     <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-9 space-y-10 sm:space-y-14 overflow-x-clip">
       {/* ==================== 第一幕 · 研究者与工程师定位 ==================== */}
@@ -1278,10 +1395,11 @@ const AboutPlatform: React.FC = () => {
                 </span>
               </div>
 
-              <h1 className="text-2xl sm:text-4xl lg:text-[42px] font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.18]">
+              <h1 className="text-2xl sm:text-4xl lg:text-[36px] font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.22] text-balance">
                 把大模型论文、系统工程与
-                <span className="block bg-gradient-to-r from-sky-600 via-violet-600 to-emerald-600 dark:from-sky-400 dark:via-violet-400 dark:to-emerald-400 bg-clip-text text-transparent">
-                  单机极致可靠性拧成一座研究操作系统
+                <span className="block mt-1 bg-gradient-to-r from-sky-600 via-violet-600 to-emerald-600 dark:from-sky-400 dark:via-violet-400 dark:to-emerald-400 bg-clip-text text-transparent">
+                  单机极致可靠性拧成一座{' '}
+                  <span className="whitespace-nowrap">AI 研究操作系统</span>
                 </span>
               </h1>
 
@@ -1488,6 +1606,21 @@ const AboutPlatform: React.FC = () => {
               仅展示公开软件工程原理与设计取舍，点击拓扑图节点或下方底座卡片即可切换详解。
             </p>
           </div>
+          <button
+            type="button"
+            data-testid="copy-architecture-mermaid"
+            onClick={() => void handleCopyBlueprint()}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-sky-400 dark:hover:border-sky-500 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors shrink-0 leading-snug"
+          >
+            {blueprintCopied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>已复制 Mermaid 蓝图 (.md)</span>
+              </>
+            ) : (
+              <span>📋 复制 DevLog v6 全栈架构 Mermaid 蓝图 (.md)</span>
+            )}
+          </button>
         </div>
 
         {/* DevLog v6 三大核心里程碑总览 */}
