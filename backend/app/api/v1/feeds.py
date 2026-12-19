@@ -8,6 +8,8 @@
 - GET /feed/custom.json         —— 个性化定制 JSON Feed 1.1（别名 /api/v1/feeds/custom.json）
 - GET /sitemap.xml              —— 全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）
 - GET /llms.txt                 —— 面向 AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 提示词库 + 最新热点）
+- GET /llms-full.txt            —— 2026 AI-Native 全量结构化知识语料（别名 /api/v1/feeds/llms-full.txt，纯标量投影 + Weak ETag/304）
+- GET /api/v1/feeds/ai-manifest.json —— 面向科研 Agent / MCP 客户端的只读平台能力清单 JSON（Weak ETag/304）
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article
 from ...models.forum import ForumThread
-from ...models.hot_topic import HotTopic
+from ...models.hot_topic import HotTopic, HotTopicSource
 from ...models.prompt import Prompt
 from ...models.settings import SiteSetting
 
@@ -40,15 +42,139 @@ router = APIRouter(tags=["Open Feeds"])
 
 FEED_CACHE_TTL = 300
 FEED_CACHE_CONTROL = f"public, max-age={FEED_CACHE_TTL}, s-maxage=600"
+LLMS_FULL_CACHE_TTL = 300
+LLMS_FULL_CACHE_CONTROL = f"public, max-age={LLMS_FULL_CACHE_TTL}, s-maxage=600, stale-while-revalidate=1800"
 CUSTOM_FEED_CACHE_TTL = 120
 CUSTOM_FEED_CACHE_CONTROL = f"public, max-age={CUSTOM_FEED_CACHE_TTL}, s-maxage={CUSTOM_FEED_CACHE_TTL}"
 DEFAULT_SITE_ORIGIN = "https://blog.qianxi7988.me"
+LLMS_FULL_TOP_HOTSPOTS_LIMIT = 120
+LLMS_FULL_TOP_PROMPTS_LIMIT = 40
 # XML 1.0 第五版非法字符集：C0 控制字符（保留 \t \n \r）、DEL、UTF-16 孤立代理项与非字符 \ufffe/\uffff
 _XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
 _XML_ATTR_WS_RE = re.compile(r"[\r\n\t]+")
 _CUSTOM_FEED_MAX_CSV_ITEMS = 12
 _CUSTOM_FEED_MAX_TOKEN_LEN = 48
 _CUSTOM_FEED_MAX_QUERY_LEN = 80
+
+# 16 大 Research OS 交互实验舱（严格对齐首页 4 分类 × 4 旗舰板块）
+RESEARCH_OS_LABS: Tuple[Dict[str, str], ...] = (
+    # ① 交互沙盒与计算 (4)
+    {
+        "key": "lab",
+        "category": "交互沙盒与计算",
+        "path": "/lab",
+        "title": "算法与显存实验室",
+        "description": "Muon / GRPO / FlashAttention / KV-Cache 浏览器端零负载实时仿真。",
+    },
+    {
+        "key": "calculators",
+        "category": "交互沙盒与计算",
+        "path": "/calculators",
+        "title": "系统与显存计算器",
+        "description": "参数/激活显存、KV-Cache、训练算力与多卡吞吐带宽一站式估算。",
+    },
+    {
+        "key": "inspector",
+        "category": "交互沙盒与计算",
+        "path": "/inspector",
+        "title": "LLM 内部机制显微镜",
+        "description": "Token 分词、注意力权重、RoPE 位置编码与采样参数实时可视化。",
+    },
+    {
+        "key": "studio",
+        "category": "交互沙盒与计算",
+        "path": "/studio",
+        "title": "架构图与公式工坊",
+        "description": "10 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。",
+    },
+    # ② 论文评测与拆解 (4)
+    {
+        "key": "papers",
+        "category": "论文评测与拆解",
+        "path": "/papers",
+        "title": "论文与代码探索器",
+        "description": "聚合 arXiv 前沿论文脉冲与开源代码链接，按方向快速筛选并直达精读。",
+    },
+    {
+        "key": "benchmarks",
+        "category": "论文评测与拆解",
+        "path": "/benchmarks",
+        "title": "模型帕累托与显卡匹配",
+        "description": "2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。",
+    },
+    {
+        "key": "compare",
+        "category": "论文评测与拆解",
+        "path": "/compare",
+        "title": "架构对决矩阵",
+        "description": "主流大模型、注意力机制与推理框架多维横向 PK 对比。",
+    },
+    {
+        "key": "deconstruct",
+        "category": "论文评测与拆解",
+        "path": "/deconstruct",
+        "title": "论文拆解与反 Slop 体检",
+        "description": "SSE 流式审稿诊断、核心公式与证据链结构化拆解体检台。",
+    },
+    # ③ 图谱雷达与专著 (4)
+    {
+        "key": "constellation",
+        "category": "图谱雷达与专著",
+        "path": "/constellation",
+        "title": "神经知识星图",
+        "description": "全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。",
+    },
+    {
+        "key": "radar",
+        "category": "图谱雷达与专著",
+        "path": "/radar",
+        "title": "AI 技术雷达与演进史",
+        "description": "采纳/试验/评估/暂缓四象限雷达图与大模型关键演进时间线。",
+    },
+    {
+        "key": "roadmaps",
+        "category": "图谱雷达与专著",
+        "path": "/roadmaps",
+        "title": "六大通关路线图",
+        "description": "融合原创深文与 56 讲教学专栏的跨语料技能树，支持 .ics 日历课表导出。",
+    },
+    {
+        "key": "collections",
+        "category": "图谱雷达与专著",
+        "path": "/collections",
+        "title": "技术专著书架",
+        "description": "将全站原创长文与系统专栏编排成可沉浸连读的技术专著与主题书架。",
+    },
+    # ④ 工作台与助记订阅 (4)
+    {
+        "key": "workspace",
+        "category": "工作台与助记订阅",
+        "path": "/workspace",
+        "title": "个人科研工作台",
+        "description": "统一管理书签收藏、论文批注、阅读历史与学习进度个人看板。",
+    },
+    {
+        "key": "prompts",
+        "category": "工作台与助记订阅",
+        "path": "/prompts",
+        "title": "Prompt A/B 竞技场",
+        "description": "双路流式盲测、实时词级 Diff、本地 Fork 派生仓与多语言 SDK 代码生成。",
+    },
+    {
+        "key": "deck",
+        "category": "工作台与助记订阅",
+        "path": "/deck",
+        "title": "间隔重复闪卡",
+        "description": "基于 SM-2 记忆曲线的 AI 核心概念主动回忆与本地复习卡组。",
+    },
+    {
+        "key": "digest",
+        "category": "工作台与助记订阅",
+        "path": "/digest",
+        "title": "定制 RSS 订阅",
+        "description": "按主题、评分阈值与更新频率定制高信噪比专属 RSS / JSON 订阅源。",
+    },
+)
 
 
 def _resolve_site_origin() -> str:
@@ -1223,6 +1349,7 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"# {site_title}",
         "",
         f"> {site_desc}",
+        f"> Full AI-Native Corpus & Machine Manifest: [llms-full.txt]({origin}/llms-full.txt) · [ai-manifest.json]({origin}/api/v1/feeds/ai-manifest.json)",
         "",
         "## Core Pages",
         f"- [Home]({origin}/): 站点首页与精选内容入口",
@@ -1259,6 +1386,8 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"- [Custom RSS 2.0 Feed]({origin}/feed/custom.xml): 个性化过滤 RSS 2.0（同源 API 别名 `{origin}/api/v1/feeds/custom.xml`，支持 `include_originals`、`include_hotspots`、`curriculum_only`、`series_key`、`categories`、`topic_tag`、`min_score`、`q`、`limit`，120s 参数化缓存）",
         f"- [Custom JSON Feed 1.1]({origin}/feed/custom.json): 个性化过滤 JSON Feed 1.1（同源 API 别名 `{origin}/api/v1/feeds/custom.json`，支持同上筛选参数并返回 `_devlog` 质量分/专栏扩展元数据）",
         f"- [XML Sitemap]({origin}/sitemap.xml): 全量站点地图（含全部原创文章、热点精读、提示词、公开论坛主题与交互实验页）",
+        f"- [LLMs Full Corpus]({origin}/llms-full.txt): 2026 AI-Native 全量结构化语料文本（同源 API 别名 `{origin}/api/v1/feeds/llms-full.txt`，含 16 大实验舱、全量原创、56 讲课纲、Top 120 高分论文精读与 Top 40 工程 Prompt 索引）",
+        f"- [AI Agent Manifest JSON]({origin}/api/v1/feeds/ai-manifest.json): 面向科研 Agent 与 MCP 客户端的只读平台能力清单 JSON（语料实时计数、全公开只读接口 Schema 与零 PII 声明）",
         f"- [Unified Search API]({origin}/api/v1/search?q=RAG): 全站只读 FTS5 BM25 统一检索 API",
         f"- [Knowledge Graph API]({origin}/api/v1/stats/knowledge-graph): 全站知识图谱与教学专栏拓扑 JSON",
         f"- [Observatory Telemetry API]({origin}/api/v1/stats/observatory): Agentic-SAG2 与反 Slop 内容质量遥测 JSON",
@@ -1360,4 +1489,891 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         etag,
         media_type="text/markdown; charset=utf-8",
         cache_control=FEED_CACHE_CONTROL,
+    )
+
+
+def _clean_inline(value: Optional[str], max_len: int = 0) -> str:
+    """清洗文本并将换行折叠为空格，用于单行 Markdown / 协议输出。"""
+    text = _clean_text(value, max_len=max_len)
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _sanitize_http_url(url: Optional[str]) -> Optional[str]:
+    """仅放行安全公开的 http/https 链接，拦截 curriculum:// 等内部合成协议。"""
+    cleaned = _clean_inline(url, max_len=500)
+    if not cleaned:
+        return None
+    low = cleaned.lower()
+    if low.startswith("https://") or low.startswith("http://"):
+        return cleaned
+    return None
+
+
+def _extract_key_points(raw: Any, limit: int = 3) -> List[str]:
+    """安全提取 HotTopic.key_points_json.points 前 N 条简洁结论要点。"""
+    if raw is None or limit <= 0:
+        return []
+    obj = raw
+    if isinstance(raw, str):
+        try:
+            obj = json.loads(raw)
+        except Exception:
+            text = _clean_inline(raw, max_len=200)
+            return [text] if text else []
+
+    candidates: List[Any] = []
+    if isinstance(obj, list):
+        candidates = obj
+    elif isinstance(obj, dict):
+        for key in ("points", "key_points", "items", "highlights", "takeaways"):
+            val = obj.get(key)
+            if isinstance(val, list):
+                candidates = val
+                break
+
+    result: List[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if isinstance(item, dict):
+            text = _clean_inline(
+                str(item.get("text") or item.get("title") or item.get("point") or ""),
+                max_len=200,
+            )
+        elif isinstance(item, (str, int, float)):
+            text = _clean_inline(str(item), max_len=200)
+        else:
+            continue
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text)
+            if len(result) >= limit:
+                break
+    return result
+
+
+def _pick_primary_source_url(sources: List[Tuple[str, str]]) -> Optional[str]:
+    """从候选来源列表中择优返回论文源链接（优先 arXiv / GitHub，其次最高分合法 HTTP 链接）。"""
+    valid: List[str] = []
+    for raw_url, _name in sources:
+        safe_url = _sanitize_http_url(raw_url)
+        if safe_url and safe_url not in valid:
+            valid.append(safe_url)
+    if not valid:
+        return None
+    for url in valid:
+        if "arxiv.org/" in url.lower():
+            return url
+    for url in valid:
+        if "github.com/" in url.lower():
+            return url
+    return valid[0]
+
+
+def _load_curriculum_tracks() -> List[Dict[str, Any]]:
+    try:
+        from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
+        return list(CURRICULUM_TRACKS)
+    except Exception:
+        return []
+
+
+async def _render_llms_full_txt(request: Request, db: AsyncSession) -> Response:
+    """构建 2026 AI-Native 全量结构化知识语料（llmstxt.org llms-full.txt 规范，纯标量投影 + Weak ETag/304）。"""
+    origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:llms-full:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="text/plain; charset=utf-8",
+            cache_control=LLMS_FULL_CACHE_CONTROL,
+        )
+
+    site_title, site_desc = await _load_site_meta(db)
+    curriculum_tracks = _load_curriculum_tracks()
+
+    # 1. 全部已发布原创深文（纯标量投影，严禁读取 content_md / content_html 大字段）
+    article_rows = (
+        await db.execute(
+            select(
+                Article.id,
+                Article.title,
+                Article.summary,
+                Article.category,
+                Article.is_pinned,
+                Article.read_time_minutes,
+                Article.published_at,
+                Article.created_at,
+            )
+            .where(Article.status == "published")
+            .order_by(
+                desc(Article.is_pinned),
+                desc(Article.published_at),
+                desc(Article.created_at),
+                desc(Article.id),
+            )
+        )
+    ).all()
+
+    # 2. 五大教学专栏全部已发布讲次（纯标量投影，严禁读取 analysis_md）
+    curriculum_rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.summary,
+                HotTopic.key_points_json,
+                HotTopic.series_key,
+                HotTopic.series_title,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+                HotTopic.review_score,
+                HotTopic.published_at,
+                HotTopic.created_at,
+            )
+            .where(
+                HotTopic.status == "published",
+                HotTopic.series_key.is_not(None),
+                HotTopic.series_key != "",
+            )
+            .order_by(
+                HotTopic.series_key.asc(),
+                HotTopic.lesson_order.asc(),
+                HotTopic.id.asc(),
+            )
+        )
+    ).all()
+
+    published_curriculum_map: Dict[Tuple[str, int], Any] = {}
+    extra_curriculum_by_series: Dict[str, List[Any]] = {}
+    known_track_keys = {str(t.get("series_key") or "").strip() for t in curriculum_tracks}
+    for row in curriculum_rows:
+        skey = _clean_inline(row.series_key)
+        if not skey:
+            continue
+        if skey in known_track_keys and row.lesson_order is not None:
+            published_curriculum_map[(skey, int(row.lesson_order))] = row
+        else:
+            extra_curriculum_by_series.setdefault(skey, []).append(row)
+
+    # 3. 殿堂级高分 AI 前沿论文精读精选（Top 120 按 review_score DESC, id DESC，纯标量投影）
+    top_hotspot_rows = (
+        await db.execute(
+            select(
+                HotTopic.id,
+                HotTopic.title,
+                HotTopic.summary,
+                HotTopic.key_points_json,
+                HotTopic.review_score,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.published_at,
+                HotTopic.created_at,
+            )
+            .where(HotTopic.status == "published")
+            .order_by(
+                desc(func.coalesce(HotTopic.review_score, 0)),
+                desc(HotTopic.id),
+            )
+            .limit(LLMS_FULL_TOP_HOTSPOTS_LIMIT)
+        )
+    ).all()
+
+    # 批量获取 Top 120 论文精读的源链接（≤ 120 个 ID，安全远低于 SQLite 999 绑定上限）
+    sources_by_topic: Dict[int, List[Tuple[str, str]]] = {}
+    top_hotspot_ids = [int(r.id) for r in top_hotspot_rows]
+    if top_hotspot_ids:
+        src_rows = (
+            await db.execute(
+                select(
+                    HotTopicSource.topic_id,
+                    HotTopicSource.source_url,
+                    HotTopicSource.source_name,
+                )
+                .where(HotTopicSource.topic_id.in_(top_hotspot_ids))
+                .order_by(
+                    HotTopicSource.topic_id.asc(),
+                    desc(HotTopicSource.quality_score),
+                    HotTopicSource.id.asc(),
+                )
+            )
+        ).all()
+        for sr in src_rows:
+            sources_by_topic.setdefault(int(sr.topic_id), []).append(
+                (str(sr.source_url or ""), str(sr.source_name or ""))
+            )
+
+    # 4. 精选工程 Prompt 模板索引（Top 40，严禁读取 content 大字段与 submitted_by）
+    prompt_rows = (
+        await db.execute(
+            select(
+                Prompt.id,
+                Prompt.title,
+                Prompt.description,
+                Prompt.category,
+                Prompt.use_count,
+                Prompt.like_count,
+            )
+            .where(Prompt.status == "approved")
+            .order_by(desc(Prompt.use_count), desc(Prompt.like_count), desc(Prompt.id))
+            .limit(LLMS_FULL_TOP_PROMPTS_LIMIT)
+        )
+    ).all()
+
+    # 5. 全库公开规模计数（轻量聚合）
+    total_hotspots = int(
+        (
+            await db.execute(
+                select(func.count(HotTopic.id)).where(HotTopic.status == "published")
+            )
+        ).scalar()
+        or 0
+    )
+    total_prompts = int(
+        (
+            await db.execute(
+                select(func.count(Prompt.id)).where(Prompt.status == "approved")
+            )
+        ).scalar()
+        or 0
+    )
+    total_planned_lectures = sum(
+        int(t.get("total_lessons") or len(t.get("lessons") or []))
+        for t in curriculum_tracks
+    )
+
+    generated_iso = _rfc3339(datetime.now(timezone.utc))
+    lines: List[str] = [
+        f"# {site_title} — Full AI-Native Knowledge Corpus (llms-full.txt)",
+        "",
+        f"> {site_desc}",
+        f"> Platform: DevLog v6 | Spec: llmstxt.org/llms-full.txt | Origin: {origin} | Generated: {generated_iso}",
+        "> Privacy & Safety: 100% public read-only knowledge projection. Zero drafts, zero hidden content, zero PII.",
+        f"> Companion Index & Machine Manifest: {origin}/llms.txt | {origin}/api/v1/feeds/ai-manifest.json",
+        f"> Corpus Snapshot: {len(article_rows)} published original articles · {total_hotspots} published AI paper/hotspot deep dives · {len(curriculum_tracks)} curriculum tracks ({len(curriculum_rows)}/{total_planned_lectures} lectures published) · {total_prompts} approved prompt templates · {len(RESEARCH_OS_LABS)} interactive Research OS labs.",
+        "",
+        "## 1. Research OS Interactive Labs (16 Flagship Modules)",
+        "",
+        "| # | Category | Lab Module | URL | Description |",
+        "|---|---|---|---|---|",
+    ]
+
+    for idx, lab in enumerate(RESEARCH_OS_LABS, start=1):
+        lines.append(
+            f"| {idx} | {lab['category']} | {lab['title']} | {origin}{lab['path']} | {lab['description']} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "Companion Research Portals:",
+            f"- AI Engineering Weekly Briefings: {origin}/briefings",
+            f"- AI Engineering Observatory: {origin}/observatory",
+            f"- Core AI Tech Glossary: {origin}/glossary",
+            f"- About & System Architecture: {origin}/about",
+            f"- AI Intelligence Hub (AIHOT): {origin}/aihot",
+            f"- Public Tech Forum: {origin}/forum",
+            f"- Full Archives Timeline: {origin}/archives",
+            "",
+            "## 2. Open Syndication & AI Discovery Protocols",
+            "",
+            f"- Concise LLM Index (`llms.txt`): {origin}/llms.txt",
+            f"- Full AI-Native Corpus (`llms-full.txt`): {origin}/llms-full.txt (API alias: {origin}/api/v1/feeds/llms-full.txt)",
+            f"- Machine-Readable Agent Manifest (`ai-manifest.json`): {origin}/api/v1/feeds/ai-manifest.json",
+            f"- RSS 2.0 Feed: {origin}/feed.xml (alias: {origin}/rss.xml)",
+            f"- Atom 1.0 Feed: {origin}/atom.xml",
+            f"- JSON Feed 1.1: {origin}/feed.json",
+            f"- Custom Filtered Feeds: {origin}/feed/custom.xml | {origin}/feed/custom.json (API aliases: /api/v1/feeds/custom.xml, /api/v1/feeds/custom.json)",
+            f"- XML Sitemap: {origin}/sitemap.xml",
+            f"- Unified Read-Only BM25 Search API: {origin}/api/v1/search?q=<keyword>",
+            f"- Model Benchmarks & GPU Pareto API: {origin}/api/v1/benchmarks/matrix",
+            f"- Research Roadmaps API: {origin}/api/v1/roadmaps/tracks",
+            f"- Paper Explorer & Code Hub API: {origin}/api/v1/papers/explorer",
+            f"- Series Collections Bookshelf API: {origin}/api/v1/collections/bookshelf",
+            f"- Weekly Briefings API: {origin}/api/v1/briefings/issues",
+            f"- Knowledge Graph Topology API: {origin}/api/v1/stats/knowledge-graph",
+            f"- Engineering Observatory Telemetry API: {origin}/api/v1/stats/observatory",
+            "",
+            f"## 3. All Published Original Technical Articles ({len(article_rows)})",
+            "",
+        ]
+    )
+
+    if article_rows:
+        for row in article_rows:
+            title = _clean_inline(row.title, max_len=240)
+            cat = _clean_inline(row.category, max_len=64) or "原创技术"
+            date_str = _iso_date(row.published_at or row.created_at)
+            pin_tag = "[置顶] " if row.is_pinned else ""
+            read_tag = f" · {int(row.read_time_minutes)} min" if row.read_time_minutes else ""
+            summary = _clean_inline(row.summary, max_len=360)
+            lines.append(
+                f"- {pin_tag}[{cat}] [{title}]({origin}/articles/{row.id}) ({date_str}{read_tag})"
+            )
+            if summary:
+                lines.append(f"  Summary: {summary}")
+    else:
+        lines.append("- (No published original articles yet)")
+
+    lines.extend(
+        [
+            "",
+            f"## 4. Five AI Systems Curriculum Tracks ({total_planned_lectures} Structured Lectures)",
+            "",
+        ]
+    )
+
+    if curriculum_tracks:
+        for track in curriculum_tracks:
+            skey = _clean_inline(track.get("series_key"))
+            stitle = _clean_inline(track.get("series_title") or track.get("title") or skey)
+            subtitle = _clean_inline(track.get("subtitle") or track.get("description"), max_len=220)
+            diff_range = _clean_inline(track.get("difficulty_range"))
+            lessons = list(track.get("lessons") or [])
+            pub_count = sum(
+                1 for les in lessons if (skey, int(les.get("lesson_order") or 0)) in published_curriculum_map
+            )
+            lines.append(
+                f"### {stitle} (`{skey}` · {pub_count}/{len(lessons)} published"
+                + (f" · {diff_range}" if diff_range else "")
+                + ")"
+            )
+            lines.append(f"Track URL: {origin}/hotspots?series_key={skey}")
+            if subtitle:
+                lines.append(f"Overview: {subtitle}")
+            for les in lessons:
+                order_num = int(les.get("lesson_order") or 0)
+                pub_row = published_curriculum_map.get((skey, order_num))
+                if pub_row is not None:
+                    l_title = _clean_inline(pub_row.title, max_len=240)
+                    l_url = f"{origin}/hotspots/{pub_row.id}"
+                    l_diff = _clean_inline(pub_row.difficulty_level or les.get("difficulty_level"))
+                    l_score = f" · Score {int(pub_row.review_score)}" if pub_row.review_score is not None else ""
+                    meta_bits = " · ".join(b for b in (l_diff,) if b)
+                    meta_str = f" ({meta_bits}{l_score})" if (meta_bits or l_score) else ""
+                    lines.append(f"- Lesson {order_num:02d}: [{l_title}]({l_url}){meta_str}")
+                    kps = _extract_key_points(pub_row.key_points_json, limit=3)
+                    l_summary = _clean_inline(pub_row.summary, max_len=280)
+                    if l_summary:
+                        lines.append(f"  Summary: {l_summary}")
+                    if kps:
+                        lines.append(f"  Key Takeaways: {' ; '.join(kps)}")
+                    elif les.get("learning_goal"):
+                        lines.append(f"  Learning Goal: {_clean_inline(les.get('learning_goal'), max_len=240)}")
+                else:
+                    l_title = _clean_inline(les.get("title"), max_len=240)
+                    l_diff = _clean_inline(les.get("difficulty_level"))
+                    l_goal = _clean_inline(les.get("learning_goal"), max_len=240)
+                    diff_tag = f" ({l_diff})" if l_diff else ""
+                    lines.append(f"- Lesson {order_num:02d} [Planned]: {l_title}{diff_tag}")
+                    if l_goal:
+                        lines.append(f"  Learning Goal: {l_goal}")
+            lines.append("")
+    else:
+        lines.append("- (Curriculum catalog unavailable)")
+        lines.append("")
+
+    for extra_key, extra_rows in sorted(extra_curriculum_by_series.items()):
+        extra_title = _clean_inline(extra_rows[0].series_title) or extra_key
+        lines.append(f"### {extra_title} (`{extra_key}` · {len(extra_rows)} published)")
+        lines.append(f"Track URL: {origin}/hotspots?series_key={extra_key}")
+        for pub_row in extra_rows:
+            l_title = _clean_inline(pub_row.title, max_len=240)
+            order_prefix = f"Lesson {int(pub_row.lesson_order):02d}: " if pub_row.lesson_order is not None else ""
+            lines.append(f"- {order_prefix}[{l_title}]({origin}/hotspots/{pub_row.id})")
+            l_summary = _clean_inline(pub_row.summary, max_len=260)
+            if l_summary:
+                lines.append(f"  Summary: {l_summary}")
+        lines.append("")
+
+    lines.append(
+        f"## 5. Hall of Fame: Top Scored AI Papers & Deep Dives (Top {len(top_hotspot_rows)})"
+    )
+    lines.append("")
+
+    if top_hotspot_rows:
+        for rank, row in enumerate(top_hotspot_rows, start=1):
+            title = _clean_inline(row.title, max_len=240)
+            cat = _clean_inline(row.primary_category, max_len=64) or "AI 热点"
+            ttag = _clean_inline(row.topic_tag, max_len=40)
+            date_str = _iso_date(row.published_at or row.created_at)
+            score_str = f"Score {int(row.review_score)}/100" if row.review_score is not None else "Unscored"
+            tag_part = f" · #{ttag}" if ttag else ""
+            lines.append(
+                f"{rank}. [{cat}{tag_part}] [{title}]({origin}/hotspots/{row.id}) | {score_str} | {date_str}"
+            )
+            summary = _clean_inline(row.summary, max_len=300)
+            if summary:
+                lines.append(f"   Summary: {summary}")
+            kps = _extract_key_points(row.key_points_json, limit=3)
+            if kps:
+                lines.append(f"   30s Key Points: {' | '.join(kps)}")
+            primary_src = _pick_primary_source_url(sources_by_topic.get(int(row.id), []))
+            if primary_src:
+                lines.append(f"   Source: {primary_src}")
+    else:
+        lines.append("- (No published AI hotspots yet)")
+
+    lines.extend(
+        [
+            "",
+            f"## 6. Curated Engineering Prompt Templates Index (Top {len(prompt_rows)})",
+            "",
+        ]
+    )
+
+    if prompt_rows:
+        for row in prompt_rows:
+            title = _clean_inline(row.title, max_len=160)
+            cat = _clean_inline(row.category, max_len=40) or "Other"
+            desc_str = _clean_inline(row.description, max_len=240)
+            uses = int(row.use_count or 0)
+            likes = int(row.like_count or 0)
+            suffix = f": {desc_str}" if desc_str else ""
+            lines.append(
+                f"- [{cat}] [{title}]({origin}/prompts/{row.id}) (uses={uses}, likes={likes}){suffix}"
+            )
+    else:
+        lines.append("- (No approved prompt templates yet)")
+
+    body_bytes = ("\n".join(lines) + "\n").encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, body_bytes, ttl=LLMS_FULL_CACHE_TTL)
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
+        media_type="text/plain; charset=utf-8",
+        cache_control=LLMS_FULL_CACHE_CONTROL,
+    )
+
+
+@router.get("/llms-full.txt")
+async def get_llms_full_txt(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """2026 AI-Native 全量结构化语料协议端点（llmstxt.org 标准，纯标量投影 + Weak ETag/304）。"""
+    return await _render_llms_full_txt(request, db)
+
+
+@router.get("/api/v1/feeds/llms-full.txt")
+async def get_llms_full_txt_api_alias(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """2026 AI-Native 全量结构化语料协议端点（/api/v1 代理友好别名，与 /llms-full.txt 共享版本化字节缓存）。"""
+    return await _render_llms_full_txt(request, db)
+
+
+@router.get("/api/v1/feeds/ai-manifest.json")
+async def get_ai_manifest_json(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
+    """面向外部科研 Agent / MCP 客户端的只读机器可读平台能力清单 JSON（Weak ETag/304 + 零 PII）。"""
+    origin = _resolve_site_origin()
+    scope = _feed_scope_digest(db, origin)
+    cache_key = f"feeds:v1:ai-manifest:{scope}"
+    cached = await cache_get_bytes(cache_key)
+    if cached is not None:
+        return _build_feed_response(
+            request,
+            cached[0],
+            cached[1],
+            media_type="application/json; charset=utf-8",
+            cache_control=LLMS_FULL_CACHE_CONTROL,
+        )
+
+    site_title, site_desc = await _load_site_meta(db)
+    curriculum_tracks = _load_curriculum_tracks()
+
+    # 仅执行轻量标量 COUNT 聚合，严禁扫描大正文与任何用户敏感列
+    published_articles = int(
+        (await db.execute(select(func.count(Article.id)).where(Article.status == "published"))).scalar() or 0
+    )
+    published_hotspots = int(
+        (await db.execute(select(func.count(HotTopic.id)).where(HotTopic.status == "published"))).scalar() or 0
+    )
+    high_score_hotspots = int(
+        (
+            await db.execute(
+                select(func.count(HotTopic.id)).where(
+                    HotTopic.status == "published",
+                    HotTopic.review_score.is_not(None),
+                    HotTopic.review_score >= 85,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    approved_prompts = int(
+        (await db.execute(select(func.count(Prompt.id)).where(Prompt.status == "approved"))).scalar() or 0
+    )
+    public_forum_threads = int(
+        (
+            await db.execute(
+                select(func.count(ForumThread.id)).where(
+                    ForumThread.status == "approved",
+                    ForumThread.is_hidden == False,
+                )
+            )
+        ).scalar()
+        or 0
+    )
+    series_count_rows = (
+        await db.execute(
+            select(HotTopic.series_key, func.count(HotTopic.id))
+            .where(
+                HotTopic.status == "published",
+                HotTopic.series_key.is_not(None),
+                HotTopic.series_key != "",
+            )
+            .group_by(HotTopic.series_key)
+        )
+    ).all()
+    series_published_map = {str(k): int(c or 0) for k, c in series_count_rows if k}
+    published_curriculum_lectures = sum(series_published_map.values())
+    planned_curriculum_lectures = sum(
+        int(t.get("total_lessons") or len(t.get("lessons") or []))
+        for t in curriculum_tracks
+    )
+
+    tracks_manifest: List[Dict[str, Any]] = []
+    for track in curriculum_tracks:
+        skey = _clean_inline(track.get("series_key"))
+        total_les = int(track.get("total_lessons") or len(track.get("lessons") or []))
+        tracks_manifest.append(
+            {
+                "series_key": skey,
+                "series_title": _clean_inline(track.get("series_title") or track.get("title") or skey),
+                "subtitle": _clean_inline(track.get("subtitle"), max_len=180),
+                "difficulty_range": _clean_inline(track.get("difficulty_range")),
+                "total_lessons": total_les,
+                "published_lessons": series_published_map.get(skey, 0),
+                "url": f"{origin}/hotspots?series_key={skey}",
+            }
+        )
+
+    endpoints_schema: List[Dict[str, Any]] = [
+        {
+            "id": "llms_txt",
+            "method": "GET",
+            "path": "/llms.txt",
+            "url": f"{origin}/llms.txt",
+            "category": "ai_discovery",
+            "response_format": "text/markdown; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Concise llmstxt.org Markdown site index for AI agents.",
+            "query_params": [],
+        },
+        {
+            "id": "llms_full_txt",
+            "method": "GET",
+            "path": "/llms-full.txt",
+            "url": f"{origin}/llms-full.txt",
+            "alias_path": "/api/v1/feeds/llms-full.txt",
+            "category": "ai_discovery",
+            "response_format": "text/plain; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Full structured AI-native knowledge corpus (16 labs, all published originals, 56-lecture curriculum syllabus, top 120 scored paper deep dives with 30s key points & source links, top 40 prompt templates).",
+            "query_params": [],
+        },
+        {
+            "id": "ai_manifest",
+            "method": "GET",
+            "path": "/api/v1/feeds/ai-manifest.json",
+            "url": f"{origin}/api/v1/feeds/ai-manifest.json",
+            "category": "ai_discovery",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Machine-readable platform capability manifest for research agents and MCP clients.",
+            "query_params": [],
+        },
+        {
+            "id": "unified_search",
+            "method": "GET",
+            "path": "/api/v1/search",
+            "url": f"{origin}/api/v1/search",
+            "category": "retrieval",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": False,
+            "description": "Unified read-only SQLite FTS5 BM25 search across articles, hotspots, prompts, and public forum threads.",
+            "query_params": [
+                {"name": "q", "type": "string", "required": True, "description": "Search query keywords"},
+                {"name": "types", "type": "string", "required": False, "description": "Comma-separated entity types: article,hotspot,prompt,forum"},
+                {"name": "limit", "type": "integer", "required": False, "description": "Max results per type"},
+            ],
+        },
+        {
+            "id": "rss_feed",
+            "method": "GET",
+            "path": "/feed.xml",
+            "url": f"{origin}/feed.xml",
+            "alias_path": "/rss.xml",
+            "category": "syndication",
+            "response_format": "application/rss+xml; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "RSS 2.0 feed of latest published articles and AI hotspots.",
+            "query_params": [],
+        },
+        {
+            "id": "atom_feed",
+            "method": "GET",
+            "path": "/atom.xml",
+            "url": f"{origin}/atom.xml",
+            "category": "syndication",
+            "response_format": "application/atom+xml; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "RFC 4287 Atom 1.0 feed of latest published content.",
+            "query_params": [],
+        },
+        {
+            "id": "json_feed",
+            "method": "GET",
+            "path": "/feed.json",
+            "url": f"{origin}/feed.json",
+            "category": "syndication",
+            "response_format": "application/feed+json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "JSON Feed 1.1 structured feed.",
+            "query_params": [],
+        },
+        {
+            "id": "custom_json_feed",
+            "method": "GET",
+            "path": "/api/v1/feeds/custom.json",
+            "url": f"{origin}/api/v1/feeds/custom.json",
+            "alias_path": "/feed/custom.json",
+            "category": "syndication",
+            "response_format": "application/feed+json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Parameterized high-signal custom JSON Feed 1.1 (also available as custom.xml).",
+            "query_params": [
+                {"name": "include_originals", "type": "boolean", "required": False, "description": "Include original articles"},
+                {"name": "include_hotspots", "type": "boolean", "required": False, "description": "Include AI hotspots"},
+                {"name": "curriculum_only", "type": "boolean", "required": False, "description": "Restrict hotspots to curriculum lectures"},
+                {"name": "categories", "type": "string", "required": False, "description": "Comma-separated category filter"},
+                {"name": "topic_tag", "type": "string", "required": False, "description": "Comma-separated topic tag filter"},
+                {"name": "series_key", "type": "string", "required": False, "description": "Comma-separated curriculum track keys"},
+                {"name": "min_score", "type": "integer", "required": False, "description": "Minimum anti-slop review score (0-100)"},
+                {"name": "q", "type": "string", "required": False, "description": "Keyword filter"},
+                {"name": "limit", "type": "integer", "required": False, "description": "Item limit (1-100)"},
+            ],
+        },
+        {
+            "id": "sitemap_xml",
+            "method": "GET",
+            "path": "/sitemap.xml",
+            "url": f"{origin}/sitemap.xml",
+            "category": "syndication",
+            "response_format": "application/xml; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Complete XML Sitemap covering all core pages, published articles, hotspots, prompts, and public forum threads.",
+            "query_params": [],
+        },
+        {
+            "id": "benchmarks_matrix",
+            "method": "GET",
+            "path": "/api/v1/benchmarks/matrix",
+            "url": f"{origin}/api/v1/benchmarks/matrix",
+            "category": "rankings",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "2026 LLM Pareto frontier benchmark matrix and GPU VRAM compatibility data.",
+            "query_params": [
+                {"name": "license", "type": "string", "required": False, "description": "Filter by license: all | open | closed"},
+            ],
+        },
+        {
+            "id": "roadmaps_tracks",
+            "method": "GET",
+            "path": "/api/v1/roadmaps/tracks",
+            "url": f"{origin}/api/v1/roadmaps/tracks",
+            "category": "curriculum",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Six cross-corpus AI research roadmaps combining original essays and curriculum lectures.",
+            "query_params": [],
+        },
+        {
+            "id": "papers_explorer",
+            "method": "GET",
+            "path": "/api/v1/papers/explorer",
+            "url": f"{origin}/api/v1/papers/explorer",
+            "category": "research",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Aggregated arXiv paper pulse, GitHub/HF code links, and scored deep dives.",
+            "query_params": [
+                {"name": "category", "type": "string", "required": False, "description": "Category filter"},
+                {"name": "q", "type": "string", "required": False, "description": "Keyword search"},
+            ],
+        },
+        {
+            "id": "collections_bookshelf",
+            "method": "GET",
+            "path": "/api/v1/collections/bookshelf",
+            "url": f"{origin}/api/v1/collections/bookshelf",
+            "category": "research",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Curated technical monograph series and multi-part reading collections.",
+            "query_params": [],
+        },
+        {
+            "id": "briefings_issues",
+            "method": "GET",
+            "path": "/api/v1/briefings/issues",
+            "url": f"{origin}/api/v1/briefings/issues",
+            "category": "research",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Weekly AI engineering briefings archive and curated highlights.",
+            "query_params": [],
+        },
+        {
+            "id": "articles_list",
+            "method": "GET",
+            "path": "/api/v1/articles",
+            "url": f"{origin}/api/v1/articles",
+            "category": "corpus",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": False,
+            "description": "Paginated list of published original technical articles.",
+            "query_params": [
+                {"name": "search", "type": "string", "required": False, "description": "Search keyword"},
+                {"name": "category", "type": "string", "required": False, "description": "Category filter"},
+                {"name": "page", "type": "integer", "required": False, "description": "Page number"},
+                {"name": "page_size", "type": "integer", "required": False, "description": "Items per page"},
+            ],
+        },
+        {
+            "id": "hotspots_list",
+            "method": "GET",
+            "path": "/api/v1/hotspots",
+            "url": f"{origin}/api/v1/hotspots",
+            "category": "corpus",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": False,
+            "description": "Paginated list of published AI paper analyses, hotspots, and curriculum lectures.",
+            "query_params": [
+                {"name": "q", "type": "string", "required": False, "description": "Search keyword"},
+                {"name": "category", "type": "string", "required": False, "description": "Primary category"},
+                {"name": "topic_tag", "type": "string", "required": False, "description": "Normalized topic tag"},
+                {"name": "series_key", "type": "string", "required": False, "description": "Curriculum track key"},
+            ],
+        },
+        {
+            "id": "hotspots_paths",
+            "method": "GET",
+            "path": "/api/v1/hotspots/paths",
+            "url": f"{origin}/api/v1/hotspots/paths",
+            "category": "curriculum",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": False,
+            "description": "Five structured AI systems curriculum tracks with per-lecture progress.",
+            "query_params": [],
+        },
+        {
+            "id": "prompts_list",
+            "method": "GET",
+            "path": "/api/v1/prompts",
+            "url": f"{origin}/api/v1/prompts",
+            "category": "corpus",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": False,
+            "description": "Public library of approved engineering prompt templates.",
+            "query_params": [
+                {"name": "search", "type": "string", "required": False, "description": "Search keyword"},
+                {"name": "category", "type": "string", "required": False, "description": "Prompt category"},
+                {"name": "sort", "type": "string", "required": False, "description": "Sort order: popular | latest | likes"},
+            ],
+        },
+        {
+            "id": "knowledge_graph",
+            "method": "GET",
+            "path": "/api/v1/stats/knowledge-graph",
+            "url": f"{origin}/api/v1/stats/knowledge-graph",
+            "category": "telemetry",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Site-wide neural knowledge graph topology and curriculum links.",
+            "query_params": [],
+        },
+        {
+            "id": "observatory_telemetry",
+            "method": "GET",
+            "path": "/api/v1/stats/observatory",
+            "url": f"{origin}/api/v1/stats/observatory",
+            "category": "telemetry",
+            "response_format": "application/json; charset=utf-8",
+            "supports_etag_304": True,
+            "description": "Agentic-SAG2 read-only hypergraph metrics, anti-slop score histogram, and protocol telemetry.",
+            "query_params": [],
+        },
+    ]
+
+    payload: Dict[str, Any] = {
+        "schema_version": "2026-01",
+        "platform": {
+            "name": site_title,
+            "version": "DevLog v6",
+            "description": site_desc,
+            "origin": origin,
+            "language": "zh-CN",
+            "architecture": "FastAPI + SQLite WAL + Agentic-SAG2 Read-Only Corpus",
+        },
+        "privacy_and_safety": {
+            "read_only": True,
+            "pii_free": True,
+            "auth_required": False,
+            "draft_or_hidden_excluded": True,
+            "statement": (
+                "All endpoints exposed in this manifest are 100% public read-only projections "
+                "with zero PII (no emails, IP addresses, credentials, or unpublished/hidden content)."
+            ),
+        },
+        "corpus_stats": {
+            "published_articles": published_articles,
+            "published_hotspots": published_hotspots,
+            "high_score_hotspots_85_plus": high_score_hotspots,
+            "curriculum_tracks": len(curriculum_tracks),
+            "curriculum_planned_lectures": planned_curriculum_lectures,
+            "curriculum_published_lectures": published_curriculum_lectures,
+            "approved_prompts": approved_prompts,
+            "public_forum_threads": public_forum_threads,
+            "research_os_labs": len(RESEARCH_OS_LABS),
+        },
+        "protocols": {
+            "llms_txt": f"{origin}/llms.txt",
+            "llms_full_txt": f"{origin}/llms-full.txt",
+            "llms_full_api_alias": f"{origin}/api/v1/feeds/llms-full.txt",
+            "ai_manifest": f"{origin}/api/v1/feeds/ai-manifest.json",
+            "sitemap_xml": f"{origin}/sitemap.xml",
+            "rss_xml": f"{origin}/feed.xml",
+            "atom_xml": f"{origin}/atom.xml",
+            "json_feed": f"{origin}/feed.json",
+            "custom_rss_xml": f"{origin}/api/v1/feeds/custom.xml",
+            "custom_json_feed": f"{origin}/api/v1/feeds/custom.json",
+        },
+        "research_os_labs": [
+            {
+                "key": lab["key"],
+                "category": lab["category"],
+                "title": lab["title"],
+                "path": lab["path"],
+                "url": f"{origin}{lab['path']}",
+                "description": lab["description"],
+            }
+            for lab in RESEARCH_OS_LABS
+        ],
+        "curriculum_tracks": tracks_manifest,
+        "endpoints": endpoints_schema,
+        "generated_at": _rfc3339(datetime.now(timezone.utc)),
+    }
+
+    body_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw_bytes, etag = await cache_set_bytes(cache_key, body_bytes, ttl=LLMS_FULL_CACHE_TTL)
+    return _build_feed_response(
+        request,
+        raw_bytes,
+        etag,
+        media_type="application/json; charset=utf-8",
+        cache_control=LLMS_FULL_CACHE_CONTROL,
     )
