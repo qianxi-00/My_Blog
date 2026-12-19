@@ -30,6 +30,7 @@ import {
   computeTrackProgress,
   readCompletedLessonKeys,
 } from '../utils/learningProgress';
+import { usePageMeta } from '../utils/pageMeta';
 
 interface Sag2DomainCoverage {
   doc_type: string;
@@ -219,6 +220,11 @@ const ProgressRing: React.FC<{
 
 const Observatory: React.FC = () => {
   const { showToast } = useToast();
+  usePageMeta({
+    title: 'AI 工程透明观测台',
+    description:
+      '公开透明展示 Agentic-SAG2 零向量检索语料覆盖率、Anti-Slop v3 审稿质量分布、五维教学专栏进度与站内开放订阅协议状态。',
+  });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);

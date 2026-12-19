@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from decimal import Decimal
 from html.parser import HTMLParser
 from pathlib import Path
@@ -673,6 +674,7 @@ def build_seo_html(
     author_name: str = "千禧",
     image_url: Optional[str] = None,
     category: Optional[str] = None,
+    tags: Optional[Iterable[str]] = None,
 ) -> bytes:
     """Build a static SEO HTML shell around the live SPA index.html template."""
     tpl_path = _get_seo_template_path(base_dir)
@@ -743,9 +745,18 @@ def build_seo_html(
         ld_payload["dateModified"] = updated_iso
     if category:
         ld_payload["articleSection"] = category
+    clean_tags = _dedup_preserve_order(tags or [])
+    if clean_tags:
+        ld_payload["keywords"] = clean_tags
 
+    keywords_meta = (
+        f'  <meta name="keywords" content="{html_mod.escape(", ".join(clean_tags), quote=True)}" />\n'
+        if clean_tags
+        else ""
+    )
     head_extra = (
         f'  <link rel="canonical" href="{esc_url}" />\n'
+        f"{keywords_meta}"
         f'  <script type="application/ld+json">{_safe_json_ld(ld_payload)}</script>\n'
         f"</head>"
     )
@@ -780,6 +791,38 @@ def _dedup_preserve_order(values: Iterable[Optional[str]]) -> List[str]:
             seen.add(cleaned)
             out.append(cleaned)
     return out
+
+
+def _resolve_canonical_hotspot_tags(
+    topic: Any,
+    extra_tags: Optional[Iterable[str]] = None,
+) -> List[str]:
+    """Return canonical deduplicated hotspot tags matching `/api/v1/hotspots/{id}`."""
+    from ..api.v1.hotspots import _merged_topic_tags
+
+    return _merged_topic_tags(topic, extra_tags=extra_tags)
+
+
+def _resolve_hotspot_sources_meta(sources: Iterable[Any]) -> Tuple[List[str], List[str]]:
+    """Return normalized `(source_domains, source_types)` matching hotspots API."""
+    from ..api.v1.hotspots import _normalized_source_domains, _normalized_source_types
+
+    src_list = list(sources or [])
+    domains = _normalized_source_domains(src_list)
+    types = _normalized_source_types(src_list, domains=domains)
+    return domains, types
+
+
+def _build_hotspot_key_points_payload(topic: Any) -> Dict[str, Any]:
+    """Normalize `key_points_json` with cache metadata matching API/static contract."""
+    key_points = dict(topic.key_points_json or {}) if isinstance(topic.key_points_json, dict) else {}
+    if getattr(topic, "published_at", None):
+        key_points.setdefault(
+            "last_modified",
+            topic.updated_at.isoformat() if getattr(topic, "updated_at", None) else topic.published_at.isoformat(),
+        )
+        key_points.setdefault("cache_max_age", 300)
+    return key_points
 
 
 async def _table_exists(db: AsyncSession, table_name: str) -> bool:
@@ -1198,26 +1241,21 @@ async def materialize_hotspot(
         )
         or 0
     )
-    from .hot_topic_service import build_series_info, resolve_related_hotspots
+    from .hot_topic_service import (
+        build_series_info,
+        load_topic_tag_names_map,
+        resolve_related_hotspots,
+    )
 
     prev_item, next_item = await _get_hotspot_neighbors(db, topic.created_at, topic.id)
     series_info = await build_series_info(db, topic)
     related_hotspots = await resolve_related_hotspots(db, topic)
+    tag_map = await load_topic_tag_names_map(db, [topic.id])
+    canonical_tags = _resolve_canonical_hotspot_tags(topic, extra_tags=tag_map.get(topic.id))
 
     sources = topic.sources or []
-    source_types = [
-        s
-        for s in _dedup_preserve_order([getattr(x, "source_type", None) for x in sources])
-        if s.lower() != "manual"
-    ]
-    source_domains = _dedup_preserve_order([getattr(x, "source_domain", None) for x in sources])
-    key_points = dict(topic.key_points_json or {})
-    if topic.published_at:
-        key_points.setdefault(
-            "last_modified",
-            topic.updated_at.isoformat() if topic.updated_at else topic.published_at.isoformat(),
-        )
-        key_points.setdefault("cache_max_age", 300)
+    source_domains, source_types = _resolve_hotspot_sources_meta(sources)
+    key_points = _build_hotspot_key_points_payload(topic)
 
     payload = {
         "id": topic.id,
@@ -1249,7 +1287,7 @@ async def materialize_hotspot(
         "source_type": source_types[0] if source_types else None,
         "source_types": source_types,
         "source_domains": source_domains,
-        "tags": _dedup_preserve_order([t.name for t in (topic.tags or [])]),
+        "tags": canonical_tags,
         "sources": [
             {
                 "id": s.id,
@@ -1283,6 +1321,7 @@ async def materialize_hotspot(
         updated_iso=topic.updated_at.isoformat() if topic.updated_at else None,
         image_url=img_match.group(1) if img_match else None,
         category=topic.primary_category,
+        tags=canonical_tags,
     )
     atomic_write_with_gzip(seo_path, seo_bytes)
 
@@ -1424,6 +1463,7 @@ async def materialize_article(
         author_name=author.display_name or author.username or "千禧",
         image_url=article.cover_image,
         category=article.category,
+        tags=[t.name for t in (article.tags or [])],
     )
     atomic_write_with_gzip(seo_path, seo_bytes)
 
@@ -1564,8 +1604,11 @@ async def materialize_global_snapshots(
         )
     ).scalars().all()
 
+    from .hot_topic_service import load_topic_tag_names_map
+
     hs_ids = [h.id for h in top_hotspots]
     hs_comments: Dict[int, int] = {}
+    hs_tag_map: Dict[int, List[str]] = {}
     if hs_ids:
         c_rows = (
             await db.execute(
@@ -1577,16 +1620,12 @@ async def materialize_global_snapshots(
             )
         ).all()
         hs_comments = {int(tid): int(cnt) for tid, cnt in c_rows}
+        hs_tag_map = await load_topic_tag_names_map(db, hs_ids)
 
     hotspots_list = []
     for h in top_hotspots:
         sources = h.sources or []
-        source_types = [
-            s
-            for s in _dedup_preserve_order([getattr(x, "source_type", None) for x in sources])
-            if s.lower() != "manual"
-        ]
-        source_domains = _dedup_preserve_order([getattr(x, "source_domain", None) for x in sources])
+        source_domains, source_types = _resolve_hotspot_sources_meta(sources)
         hotspots_list.append({
             "id": h.id,
             "topic_date": h.topic_date.isoformat() if h.topic_date else None,
@@ -1601,7 +1640,7 @@ async def materialize_global_snapshots(
             "article_id": h.article_id,
             "comment_count": hs_comments.get(h.id, 0),
             "source_count": len(sources),
-            "tags": _dedup_preserve_order([t.name for t in (h.tags or [])]),
+            "tags": _resolve_canonical_hotspot_tags(h, extra_tags=hs_tag_map.get(h.id)),
             "source_type": source_types[0] if source_types else None,
             "source_types": source_types,
             "source_domains": source_domains,
@@ -1763,3 +1802,373 @@ async def materialize_global_snapshots(
         "archive_month_counts": archive_month_counts,
     }
     atomic_write_with_gzip(base_dir / "data" / "hotspots-meta.json", _dump_json_bytes(meta_payload))
+
+
+# ---------------------------------------------------------------------------
+# Ultra-fast Pure-Metadata Static JSON Refresher (Zero Node/Markdown Re-render)
+# ---------------------------------------------------------------------------
+
+
+async def refresh_static_hotspot_metadata(
+    db: AsyncSession,
+    *,
+    topic_ids: Optional[Iterable[int]] = None,
+    materialize_dir: Optional[Path] = None,
+    refresh_seo_html: bool = False,
+    refresh_globals: bool = True,
+    create_if_missing_from_bodies: bool = True,
+    force_write: bool = False,
+) -> Dict[str, Any]:
+    """超高速纯元数据静态 JSON 刷新器（零 Node/Markdown 渲染，1,260 篇数秒完成）。
+
+    直接保留已有静态 JSON（或 `hot_topic_bodies`）中的 `rendered_html` 与 `toc`，
+    全量同步规范 `tags`（直查 `hot_topic_tags` + `_merged_topic_tags`）、
+    `key_points_json`、多维语义 `related_hotspots`（Wave 3 语义推荐）、
+    `series_info` 与核心标量元数据，并原子更新 `.json` + `.gz`。
+    """
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import load_only, noload
+    from ..models.comment import Comment
+    from ..models.hot_topic import HotTopic, HotTopicBody, HotTopicSource
+    from .hot_topic_service import (
+        build_series_info,
+        load_topic_tag_names_map,
+        resolve_related_hotspots,
+    )
+
+    t0 = time.perf_counter()
+    base_dir = materialize_dir or get_materialize_dir()
+    hotspots_dir = base_dir / "content" / "hotspots"
+    seo_dir = base_dir / "seo" / "hotspots"
+
+    target_ids: Optional[List[int]] = None
+    if topic_ids is not None:
+        target_ids = list(dict.fromkeys(int(i) for i in topic_ids if i is not None and int(i) > 0))
+        if not target_ids:
+            return {
+                "total_checked": 0,
+                "updated": 0,
+                "created_from_bodies": 0,
+                "unchanged": 0,
+                "skipped_missing": 0,
+                "seo_refreshed": 0,
+                "errors": 0,
+                "elapsed_ms": 0.0,
+            }
+
+    # 显式列投影：严禁拉取大字段 analysis_md，避免全表 IO 放大
+    stmt = (
+        select(HotTopic)
+        .options(
+            load_only(
+                HotTopic.id,
+                HotTopic.topic_date,
+                HotTopic.title,
+                HotTopic.slug,
+                HotTopic.summary,
+                HotTopic.key_points_json,
+                HotTopic.heat_score,
+                HotTopic.status,
+                HotTopic.primary_category,
+                HotTopic.topic_tag,
+                HotTopic.series_key,
+                HotTopic.series_title,
+                HotTopic.lesson_order,
+                HotTopic.difficulty_level,
+                HotTopic.review_score,
+                HotTopic.related_ids_json,
+                HotTopic.published_at,
+                HotTopic.article_id,
+                HotTopic.created_at,
+                HotTopic.updated_at,
+            ),
+            noload(HotTopic.tags),
+            noload(HotTopic.sources),
+            noload(HotTopic.article),
+            noload(HotTopic.creator),
+        )
+        .where(HotTopic.status == "published")
+        .order_by(HotTopic.id.asc())
+    )
+    if target_ids is not None:
+        stmt = stmt.where(HotTopic.id.in_(target_ids))
+
+    topics = list((await db.execute(stmt)).scalars().all())
+    if not topics:
+        if refresh_globals:
+            await materialize_global_snapshots(db, materialize_dir=base_dir)
+        return {
+            "total_checked": 0,
+            "updated": 0,
+            "created_from_bodies": 0,
+            "unchanged": 0,
+            "skipped_missing": 0,
+            "seo_refreshed": 0,
+            "errors": 0,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+        }
+
+    all_ids = [int(t.id) for t in topics]
+    tag_map: Dict[int, List[str]] = {}
+    comment_counts: Dict[int, int] = {}
+
+    # 分批（400/批）查标签与评论数，兼容 SQLite 变量上限
+    for start in range(0, len(all_ids), 400):
+        chunk = all_ids[start : start + 400]
+        tag_map.update(await load_topic_tag_names_map(db, chunk))
+        c_rows = (
+            await db.execute(
+                select(Comment.target_id, func.count(Comment.id))
+                .where(Comment.target_type == "hotspot")
+                .where(Comment.status == "approved")
+                .where(Comment.target_id.in_(chunk))
+                .group_by(Comment.target_id)
+            )
+        ).all()
+        for tid, cnt in c_rows:
+            comment_counts[int(tid)] = int(cnt or 0)
+
+    # 识别缺失静态 JSON 的条目，按需批量查 hot_topic_bodies 与 sources（绝不跑 Node 渲染）
+    missing_ids = [
+        tid for tid in all_ids if not (hotspots_dir / f"{tid}.json").is_file()
+    ]
+    bodies_map: Dict[int, HotTopicBody] = {}
+    sources_map: Dict[int, List[HotTopicSource]] = {}
+    if missing_ids and create_if_missing_from_bodies and await _table_exists(db, "hot_topic_bodies"):
+        for start in range(0, len(missing_ids), 400):
+            chunk = missing_ids[start : start + 400]
+            b_rows = (
+                await db.execute(
+                    select(HotTopicBody).where(HotTopicBody.topic_id.in_(chunk))
+                )
+            ).scalars().all()
+            for body in b_rows:
+                if body.rendered_html and body.rendered_html.strip():
+                    bodies_map[int(body.topic_id)] = body
+            s_rows = (
+                await db.execute(
+                    select(HotTopicSource).where(HotTopicSource.topic_id.in_(chunk))
+                )
+            ).scalars().all()
+            for src in s_rows:
+                sources_map.setdefault(int(src.topic_id), []).append(src)
+
+    updated_count = 0
+    created_count = 0
+    unchanged_count = 0
+    skipped_missing = 0
+    seo_refreshed = 0
+    error_count = 0
+
+    for topic in topics:
+        tid = int(topic.id)
+        json_path = hotspots_dir / f"{tid}.json"
+        gz_path = json_path.with_name(json_path.name + ".gz")
+        is_new_file = False
+        existing_bytes: Optional[bytes] = None
+        payload: Optional[Dict[str, Any]] = None
+
+        try:
+            if json_path.is_file():
+                existing_bytes = json_path.read_bytes()
+                parsed = json.loads(existing_bytes.decode("utf-8"))
+                if isinstance(parsed, dict):
+                    payload = parsed
+            elif tid in bodies_map:
+                body = bodies_map[tid]
+                is_new_file = True
+                prev_item, next_item = await _get_hotspot_neighbors(db, topic.created_at, tid)
+                src_list = sources_map.get(tid, [])
+                src_domains, src_types = _resolve_hotspot_sources_meta(src_list)
+                toc_val: List[Dict[str, Any]] = []
+                if body.toc_json:
+                    try:
+                        parsed_toc = json.loads(body.toc_json)
+                        if isinstance(parsed_toc, list):
+                            toc_val = parsed_toc
+                    except Exception:
+                        toc_val = []
+                payload = {
+                    "id": tid,
+                    "analysis_md": body.analysis_md or "",
+                    "rendered_html": body.rendered_html,
+                    "toc": toc_val,
+                    "prev": prev_item,
+                    "next": next_item,
+                    "source_count": len(src_list),
+                    "source_type": src_types[0] if src_types else None,
+                    "source_types": src_types,
+                    "source_domains": src_domains,
+                    "sources": [
+                        {
+                            "id": s.id,
+                            "source_type": s.source_type,
+                            "source_name": s.source_name,
+                            "source_domain": s.source_domain,
+                            "source_url": s.source_url,
+                            "original_title": s.original_title,
+                            "published_at": s.published_at.isoformat() if s.published_at else None,
+                            "content_snippet": s.content_snippet,
+                            "quality_score": float(s.quality_score or 0),
+                            "created_at": s.created_at.isoformat() if s.created_at else None,
+                        }
+                        for s in src_list
+                    ],
+                }
+
+            if payload is None:
+                skipped_missing += 1
+                continue
+
+            canonical_tags = _resolve_canonical_hotspot_tags(topic, extra_tags=tag_map.get(tid))
+            key_points = _build_hotspot_key_points_payload(topic)
+            related_hotspots = await resolve_related_hotspots(db, topic)
+            series_info = await build_series_info(db, topic) if getattr(topic, "series_key", None) else None
+
+            payload.update({
+                "id": tid,
+                "topic_date": topic.topic_date.isoformat() if topic.topic_date else payload.get("topic_date"),
+                "title": topic.title,
+                "slug": topic.slug,
+                "summary": topic.summary,
+                "key_points_json": key_points,
+                "heat_score": float(topic.heat_score or 0),
+                "status": topic.status,
+                "primary_category": topic.primary_category,
+                "topic_tag": topic.topic_tag,
+                "series_key": getattr(topic, "series_key", None),
+                "series_title": getattr(topic, "series_title", None),
+                "lesson_order": getattr(topic, "lesson_order", None),
+                "difficulty_level": getattr(topic, "difficulty_level", None),
+                "review_score": getattr(topic, "review_score", None),
+                "series_info": series_info,
+                "related_hotspots": related_hotspots,
+                "published_at": topic.published_at.isoformat() if topic.published_at else None,
+                "article_id": topic.article_id,
+                "comment_count": int(comment_counts.get(tid, 0)),
+                "tags": canonical_tags,
+                "created_at": topic.created_at.isoformat() if topic.created_at else payload.get("created_at"),
+                "updated_at": topic.updated_at.isoformat() if topic.updated_at else payload.get("updated_at"),
+            })
+
+            new_bytes = _dump_json_bytes(payload)
+            if force_write or is_new_file or existing_bytes != new_bytes or not gz_path.is_file():
+                atomic_write_with_gzip(json_path, new_bytes)
+                if is_new_file:
+                    created_count += 1
+                else:
+                    updated_count += 1
+            else:
+                unchanged_count += 1
+
+            if refresh_seo_html and payload.get("rendered_html"):
+                rendered_html = str(payload["rendered_html"])
+                img_match = re.search(r'<img\b[^>]*\bsrc="([^"]+)"', rendered_html)
+                seo_bytes = build_seo_html(
+                    base_dir=base_dir,
+                    title=topic.title,
+                    description=topic.summary or topic.title,
+                    canonical_path=f"/hotspots/{tid}",
+                    rendered_html=rendered_html,
+                    published_iso=topic.published_at.isoformat() if topic.published_at else None,
+                    updated_iso=topic.updated_at.isoformat() if topic.updated_at else None,
+                    image_url=img_match.group(1) if img_match else None,
+                    category=topic.primary_category,
+                    tags=canonical_tags,
+                )
+                atomic_write_with_gzip(seo_dir / f"{tid}.html", seo_bytes)
+                seo_refreshed += 1
+        except Exception as exc:
+            error_count += 1
+            logger.warning("refresh_static_hotspot_metadata failed for hotspot#%s: %s", tid, exc)
+
+    if refresh_globals:
+        await materialize_global_snapshots(db, materialize_dir=base_dir)
+
+    return {
+        "total_checked": len(topics),
+        "updated": updated_count,
+        "created_from_bodies": created_count,
+        "unchanged": unchanged_count,
+        "skipped_missing": skipped_missing,
+        "seo_refreshed": seo_refreshed,
+        "errors": error_count,
+        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+    }
+
+
+def _cli_main(argv: Optional[List[str]] = None) -> int:
+    """CLI 入口：支持在线秒级刷新 Scheme A 静态缓存元数据（无需重跑 Node 渲染）。"""
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Scheme A Prerender & Fast Static Metadata Refresher"
+    )
+    parser.add_argument(
+        "--refresh-hotspot-metadata",
+        action="store_true",
+        help="高速刷新所有已发布热点静态 JSON 的 tags / key_points_json / related_hotspots（零 Node 渲染）",
+    )
+    parser.add_argument(
+        "--materialize-dir",
+        type=str,
+        default="",
+        help="静态缓存根目录（默认读取 MATERIALIZE_DIR 或 /data/static-cache）",
+    )
+    parser.add_argument(
+        "--topic-ids",
+        type=str,
+        default="",
+        help="可选逗号分隔热点 ID（如 1370,1357），留空则刷新全部已发布热点",
+    )
+    parser.add_argument(
+        "--refresh-seo-html",
+        action="store_true",
+        help="同时基于已有 rendered_html 刷新静态 SEO HTML 壳（不跑 Node）",
+    )
+    parser.add_argument(
+        "--no-globals",
+        action="store_true",
+        help="跳过刷新 home-bootstrap.json 与 hotspots-meta.json 全局快照",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="即使字节未变化也强制重写 .json 与 .gz",
+    )
+    args = parser.parse_args(argv)
+
+    if not args.refresh_hotspot_metadata:
+        parser.print_help()
+        return 0
+
+    parsed_ids: Optional[List[int]] = None
+    if args.topic_ids.strip():
+        parsed_ids = [
+            int(part.strip())
+            for part in args.topic_ids.split(",")
+            if part.strip().isdigit()
+        ]
+
+    mat_dir = Path(args.materialize_dir.strip()) if args.materialize_dir.strip() else None
+
+    async def _run() -> Dict[str, Any]:
+        from ..core.database import async_session_maker
+
+        async with async_session_maker() as session:
+            return await refresh_static_hotspot_metadata(
+                session,
+                topic_ids=parsed_ids,
+                materialize_dir=mat_dir,
+                refresh_seo_html=args.refresh_seo_html,
+                refresh_globals=not args.no_globals,
+                force_write=args.force,
+            )
+
+    summary = asyncio.run(_run())
+    print(json.dumps(summary, ensure_ascii=False))
+    return 0 if summary.get("errors", 0) == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

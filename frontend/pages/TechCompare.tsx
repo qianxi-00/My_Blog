@@ -28,6 +28,7 @@ import {
 import api from '../api/config';
 import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
+import { usePageMeta } from '../utils/pageMeta';
 import {
   ARTICLE_RADAR_AXES,
   COMPARE_PRESETS,
@@ -351,17 +352,14 @@ const TechCompare: React.FC = () => {
     [activePresetId],
   );
 
-  // 设置简洁页面标题，方便多标签切换与分享预览
-  useEffect(() => {
-    const prev = document.title;
-    document.title =
+  // 动态路由级 SEO <title> / Description / OG 同步
+  usePageMeta({
+    title: mode === 'matrix' ? '站内文章自由 PK 矩阵' : `${activePreset.title} · AI 架构对决`,
+    description:
       mode === 'matrix'
-        ? '站内文章自由 PK 矩阵 · DevLog'
-        : `${activePreset.title} · AI 架构对决 · DevLog`;
-    return () => {
-      document.title = prev;
-    };
-  }, [mode, activePreset.title]);
+        ? '跨站内原创长文与前沿论文的交互式多维指标横向 PK 对比矩阵与雷达图分析。'
+        : activePreset.tagline || 'AI 核心架构、优化器与推理引擎六维工程权衡雷达与选型裁决台。',
+  });
 
   // 同步外部 URL 变化（例如浏览器前进/后退）
   useEffect(() => {

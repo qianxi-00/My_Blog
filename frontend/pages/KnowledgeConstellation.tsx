@@ -40,22 +40,23 @@ import {
   readCompletedLessonKeys,
   toggleLessonCompleted,
 } from '../utils/learningProgress';
+import { usePageMeta } from '../utils/pageMeta';
 
 export type ConstellationNodeKind = 'domain' | 'tag' | 'article' | 'curriculum' | 'hotspot';
 
 export interface ConstellationNode {
   id: string;
   kind: ConstellationNodeKind;
-  entity_id: number | null;
+  entity_id?: number | null;
   title: string;
-  summary: string;
+  summary?: string;
   url: string;
   domain: string;
-  category: string;
+  category?: string;
   color?: string;
   raw_tag?: string;
-  tags: string[];
-  key_points: string[];
+  tags?: string[];
+  key_points?: string[];
   series_key?: string | null;
   series_title?: string | null;
   lesson_order?: number | null;
@@ -89,19 +90,19 @@ export interface DomainSpec {
 export interface CurriculumLessonItem {
   external_id: string;
   series_key: string;
-  lesson_order: number;
+  lesson_order?: number;
   lesson_index: number;
   difficulty_level: string;
   title: string;
-  catalog_title: string;
-  learning_goal: string;
+  catalog_title?: string;
+  learning_goal?: string;
   published: boolean;
-  hotspot_id: number | null;
-  node_id: string | null;
-  url: string | null;
+  hotspot_id?: number | null;
+  node_id?: string | null;
+  url?: string | null;
   summary: string;
-  review_score: number | null;
-  published_at: string | null;
+  review_score?: number | null;
+  published_at?: string | null;
 }
 
 export interface CurriculumTrackItem {
@@ -414,6 +415,11 @@ const KnowledgeConstellation: React.FC = () => {
   const initialTrack = searchParams.get('track') || '';
 
   const [activeView, setActiveView] = useState<ActiveView>(initialView);
+  usePageMeta({
+    title: activeView === 'curriculum' ? '五维 AI 课程矩阵' : '神经知识星图',
+    description:
+      '以 5 大 AI 技术星系串联原创深度长文、56 讲系统教学专栏与前沿论文精读，支持 60fps Canvas 星图漫游与本地学习进度打卡。',
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [payload, setPayload] = useState<KnowledgeGraphPayload | null>(null);
