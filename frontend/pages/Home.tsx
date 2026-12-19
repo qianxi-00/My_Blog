@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   Flame,
+  FlaskConical,
   Hash,
   Network,
   Radio,
@@ -11,6 +12,8 @@ import {
   Rss,
   Search,
   Sparkles,
+  Swords,
+  Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
 import { Button, EmptyState } from '../components/Shared';
@@ -30,6 +33,57 @@ const AIHOT_QUICK_TABS = [
   { label: '主题追踪', to: '/aihot/topics', icon: Hash },
   { label: '模型榜', to: '/aihot/leaderboard', icon: BarChart3 },
   { label: '额度重置', to: '/aihot/resets', icon: RefreshCw },
+] as const;
+
+const ENGINEERING_SUITE_CARDS = [
+  {
+    to: '/constellation',
+    route: '/constellation',
+    tag: 'GRAPH · 56 LECTURES',
+    title: '神经知识星图',
+    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
+    icon: Network,
+    iconWrap:
+      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
+    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
+    accentText: 'text-sky-600 dark:text-sky-400',
+  },
+  {
+    to: '/lab',
+    route: '/lab',
+    tag: 'WASM · WEB WORKER',
+    title: '算法与显存实验室',
+    desc: 'Muon / GRPO / FlashAttention / KV-Cache 浏览器端零负载实时仿真。',
+    icon: FlaskConical,
+    iconWrap:
+      'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-500/25',
+    hoverBorder: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/50',
+    accentText: 'text-indigo-600 dark:text-indigo-400',
+  },
+  {
+    to: '/prompts',
+    route: '/prompts',
+    tag: 'SSE · DIFF · SDK',
+    title: 'Prompt A/B 竞技场',
+    desc: '双路流式盲测、实时词级 Diff、本地 Fork 派生仓与多语言 SDK 代码生成。',
+    icon: Swords,
+    iconWrap:
+      'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
+    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
+    accentText: 'text-amber-600 dark:text-amber-400',
+  },
+  {
+    to: '/observatory',
+    route: '/observatory',
+    tag: 'SAG2 · TELEMETRY',
+    title: 'AI 工程透明观测台',
+    desc: 'Agentic-SAG2 只读超图语料指标、反 Slop 质量分布与开放协议健康度。',
+    icon: Activity,
+    iconWrap:
+      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
+    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
+    accentText: 'text-emerald-600 dark:text-emerald-400',
+  },
 ] as const;
 
 const Home: React.FC = () => {
@@ -376,6 +430,68 @@ const Home: React.FC = () => {
               </div>
             </Link>
           ) : null}
+        </div>
+      </section>
+
+      {/* ===== DevLog 2026 前卫工程矩阵（Interactive Engineering Suite） ===== */}
+      <section aria-label="DevLog 2026 前卫工程矩阵" className="space-y-3.5 min-w-0">
+        <div className="flex flex-wrap items-end justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
+              <Zap className="w-3.5 h-3.5" />
+            </span>
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              DevLog 2026 前卫工程矩阵
+            </h2>
+            <span className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+              Interactive Suite
+            </span>
+          </div>
+          <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
+            零服务端算力负担 · 浏览器端即时交互
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
+          {ENGINEERING_SUITE_CARDS.map((card) => {
+            const CardIcon = card.icon;
+            return (
+              <Link
+                key={card.to}
+                to={card.to}
+                className={`group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors`}
+              >
+                <div className="space-y-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span
+                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${card.iconWrap}`}
+                    >
+                      <CardIcon className="w-4 h-4" />
+                    </span>
+                    <span className="text-[10px] font-mono tracking-wider text-slate-400 dark:text-slate-500 uppercase truncate">
+                      {card.tag}
+                    </span>
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-snug break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                      {card.title}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                      {card.desc}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono">
+                  <span className="text-slate-400 dark:text-slate-500 truncate">{card.route}</span>
+                  <span className={`inline-flex items-center gap-1 font-semibold shrink-0 ${card.accentText}`}>
+                    进入
+                    <Icons.ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+                  </span>
+                </div>
+              </Link>
+            );
+          })}
         </div>
       </section>
 
@@ -744,6 +860,7 @@ const Home: React.FC = () => {
                 { to: '/articles', icon: Icons.FileText, label: '全部文章' },
                 { to: '/hotspots', icon: Icons.TrendingUp, label: 'AI 热点' },
                 { to: '/constellation', icon: Network, label: '神经星图' },
+                { to: '/lab', icon: FlaskConical, label: '算法实验室' },
                 { to: '/observatory', icon: Activity, label: '工程观测台' },
                 { to: '/aihot', icon: Radio, label: 'AI 情报中心' },
                 { to: '/prompts', icon: Icons.Bot, label: '提示词库' },

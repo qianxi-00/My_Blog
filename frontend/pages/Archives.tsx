@@ -14,6 +14,7 @@ import {
   Eye,
   FileText,
   Flame,
+  FlaskConical,
   Folder,
   GraduationCap,
   Heart,
@@ -1633,14 +1634,21 @@ const Archives: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 shrink-0 w-full sm:w-auto">
             <Link
               to="/constellation"
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors whitespace-nowrap"
             >
               <Network className="w-4 h-4 text-sky-500 shrink-0" />
               <span>神经星图</span>
             </Link>
             <Link
+              to="/lab"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-400 no-underline hover:no-underline transition-colors whitespace-nowrap"
+            >
+              <FlaskConical className="w-4 h-4 text-indigo-500 shrink-0" />
+              <span>实验室</span>
+            </Link>
+            <Link
               to="/observatory"
-              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-400 no-underline hover:no-underline transition-colors"
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs sm:text-sm font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-400 no-underline hover:no-underline transition-colors whitespace-nowrap"
             >
               <Activity className="w-4 h-4 text-emerald-500 shrink-0" />
               <span>观测台</span>

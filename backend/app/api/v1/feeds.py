@@ -311,6 +311,9 @@ async def get_sitemap(db: AsyncSession = Depends(get_db)) -> Response:
         ("/", "daily", "1.0"),
         ("/articles", "daily", "0.9"),
         ("/hotspots", "hourly", "0.9"),
+        ("/constellation", "daily", "0.8"),
+        ("/lab", "weekly", "0.8"),
+        ("/observatory", "daily", "0.7"),
         ("/aihot", "hourly", "0.8"),
         ("/ai-daily", "hourly", "0.7"),
         ("/ai-weekly", "daily", "0.7"),
@@ -494,6 +497,22 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
     ).all()
     series_published_map = {str(k): int(c or 0) for k, c in series_count_rows if k}
 
+    forum_threads = (
+        await db.execute(
+            select(
+                ForumThread.id,
+                ForumThread.title,
+                ForumThread.reply_count,
+                ForumThread.is_solved,
+                ForumThread.last_post_at,
+                ForumThread.created_at,
+            )
+            .where(ForumThread.status == "approved", ForumThread.is_hidden == False)
+            .order_by(desc(ForumThread.last_post_at), desc(ForumThread.created_at), desc(ForumThread.id))
+            .limit(20)
+        )
+    ).all()
+
     try:
         from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
     except Exception:
@@ -508,8 +527,11 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
         f"- [Home]({origin}/): 站点首页与精选内容入口",
         f"- [Articles]({origin}/articles): 站长原创技术文章、机器学习与工程实践",
         f"- [AI Hotspots]({origin}/hotspots): 每日 AI 论文深度精读、技术热点与 5 条系统教学专栏",
+        f"- [Neural Knowledge Constellation]({origin}/constellation): 全站神经知识星图与 5 条 AI 教学专栏 56 讲学习路径",
+        f"- [Algorithm & Memory Lab]({origin}/lab): 浏览器端交互实验沙箱（Muon / GRPO / FlashAttention / KV-Cache / Pyodide）",
+        f"- [AI Engineering Observatory]({origin}/observatory): Agentic-SAG2 只读超图指标、反 Slop 质量分布与开放协议遥测",
         f"- [AI Intelligence Hub]({origin}/aihot): AIHOT 精选动态流、48h 热点榜、主题追踪、日报周报、模型榜与额度重置监控",
-        f"- [Prompts]({origin}/prompts): 精选 AI 提示词工作台（支持变量填槽与在线流式实验）",
+        f"- [Prompts]({origin}/prompts): 精选 AI 提示词工作台与 A/B 竞技场（变量填槽、双路流式盲测、实时 Diff 与 SDK 代码生成）",
         f"- [Forum]({origin}/forum): 技术社区讨论与问答",
         f"- [Archives]({origin}/archives): 全站知识档案馆与时间轴",
         "",
@@ -517,8 +539,10 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
         f"- [RSS 2.0 Feed]({origin}/feed.xml): 最新已发布文章与 AI 热点订阅源（别名 `{origin}/rss.xml`）",
         f"- [Atom 1.0 Feed]({origin}/atom.xml): RFC 4287 标准 Atom 订阅源",
         f"- [JSON Feed 1.1]({origin}/feed.json): 结构化 JSON Feed 1.1 订阅源",
-        f"- [XML Sitemap]({origin}/sitemap.xml): 全量站点地图（含全部原创文章、热点精读、提示词与论坛主题）",
+        f"- [XML Sitemap]({origin}/sitemap.xml): 全量站点地图（含全部原创文章、热点精读、提示词、公开论坛主题与交互实验页）",
         f"- [Unified Search API]({origin}/api/v1/search?q=RAG): 全站只读 FTS5 BM25 统一检索 API",
+        f"- [Knowledge Graph API]({origin}/api/v1/stats/knowledge-graph): 全站知识图谱与教学专栏拓扑 JSON",
+        f"- [Observatory Telemetry API]({origin}/api/v1/stats/observatory): Agentic-SAG2 与反 Slop 内容质量遥测 JSON",
         f"- [Health Check API]({origin}/api/v1/health): 轻量级服务健康状态探针",
         f"- [Articles API]({origin}/api/v1/articles): 公开文章列表 JSON（支持 `search`、`category`、`page`、`page_size`）",
         f"- [Hotspots API]({origin}/api/v1/hotspots): 公开 AI 热点列表 JSON（支持 `q`、`category`、`topic_tag`、`series_key`）",
@@ -590,6 +614,19 @@ async def get_llms_txt(db: AsyncSession = Depends(get_db)) -> Response:
             lines.append(f"- {cat_prefix}[{title}]({origin}/hotspots/{row.id}) ({date_str}){suffix}")
     else:
         lines.append("- (暂无已发布热点)")
+
+    lines.append("")
+    lines.append("## Public Forum Discussions")
+
+    if forum_threads:
+        for row in forum_threads:
+            date_str = _iso_date(row.last_post_at or row.created_at)
+            solved_prefix = "[已解决] " if row.is_solved else ""
+            title = _clean_text(row.title).replace("\n", " ")
+            replies = int(row.reply_count or 0)
+            lines.append(f"- {solved_prefix}[{title}]({origin}/forum/threads/{row.id}) ({date_str}, {replies} 回复)")
+    else:
+        lines.append("- (暂无公开论坛讨论)")
 
     body = "\n".join(lines) + "\n"
     return Response(

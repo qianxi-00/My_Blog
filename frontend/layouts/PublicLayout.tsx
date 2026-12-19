@@ -234,7 +234,7 @@ const PublicLayoutInner: React.FC = () => {
   };
 
   const navItemClass = (active: boolean) =>
-    `inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm font-medium transition-colors duration-150 no-underline hover:no-underline ${
+    `inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors duration-150 no-underline hover:no-underline ${
       active
         ? 'text-slate-900 dark:text-white bg-slate-100/90 dark:bg-slate-800/90'
         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-slate-800/50'
@@ -271,8 +271,8 @@ const PublicLayoutInner: React.FC = () => {
               </span>
             </Link>
 
-            {/* Desktop Nav — 精简 7 项（悬停/聚焦即并发预取 Chunk + 首屏数据） */}
-            <nav className="hidden lg:flex items-center gap-1" aria-label="主导航">
+            {/* Desktop Nav（悬停/聚焦即并发预取 Chunk + 首屏数据） */}
+            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1" aria-label="主导航">
               <Link to="/" className={navItemClass(isRouteActive('/'))}>
                 首页
               </Link>
@@ -403,6 +403,12 @@ const PublicLayoutInner: React.FC = () => {
                 星图
               </Link>
               <Link
+                to="/lab"
+                className={navItemClass(isRouteActive('/lab'))}
+              >
+                实验室
+              </Link>
+              <Link
                 to="/observatory"
                 className={navItemClass(isRouteActive('/observatory'))}
               >
@@ -417,7 +423,7 @@ const PublicLayoutInner: React.FC = () => {
                 type="button"
                 onClick={openCommandPalette}
                 aria-label="打开全站搜索 (Cmd+K)"
-                className="hidden sm:inline-flex items-center justify-between gap-3 h-9 w-44 xl:w-52 px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 dark:text-slate-400 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
+                className="hidden sm:inline-flex items-center justify-between gap-2 xl:gap-3 h-9 w-36 xl:w-52 px-2.5 xl:px-3 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900 hover:bg-white dark:hover:bg-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 dark:text-slate-400 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40"
               >
                 <span className="inline-flex items-center gap-2 truncate">
                   <Icons.Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -631,6 +637,7 @@ const PublicLayoutInner: React.FC = () => {
               { label: '论坛', path: '/forum' },
               { label: '归档', path: '/archives' },
               { label: '神经星图 · 56讲', path: '/constellation' },
+              { label: '算法与显存实验室', path: '/lab' },
               { label: '工程观测台', path: '/observatory' },
             ].map((link) => (
               <Link
@@ -759,6 +766,12 @@ const PublicLayoutInner: React.FC = () => {
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 神经星图
+              </Link>
+              <Link
+                to="/lab"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                实验室
               </Link>
               <Link
                 to="/observatory"

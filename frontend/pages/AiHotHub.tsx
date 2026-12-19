@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   BookOpen,
+  Bot,
   Building2,
   Check,
   CheckCheck,
@@ -21,6 +22,7 @@ import {
   Radio,
   Search,
   Sparkles,
+  Star,
   Users,
   X,
 } from 'lucide-react';
@@ -59,6 +61,8 @@ const TAB_CONFIG: {
 
 const READ_STORAGE_KEY = 'aihot-read-ids';
 const MAX_READ_IDS = 500;
+const STAR_STORAGE_KEY = 'aihot-starred-items';
+const MAX_STARRED_ITEMS = 200;
 const FEED_PAGE_SIZE = 24;
 
 type FeedCategoryKey =
@@ -543,6 +547,33 @@ function persistReadIds(ids: string[]): void {
   }
 }
 
+function loadStarredMap(): Record<string, NormalizedFeedItem> {
+  try {
+    const raw = window.localStorage.getItem(STAR_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, NormalizedFeedItem> = {};
+    Object.entries(parsed).forEach(([k, v]) => {
+      if (v && typeof v === 'object' && typeof (v as any).title === 'string') {
+        out[k] = v as NormalizedFeedItem;
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function persistStarredMap(map: Record<string, NormalizedFeedItem>): void {
+  try {
+    const entries = Object.entries(map).slice(-MAX_STARRED_ITEMS);
+    window.localStorage.setItem(STAR_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    /* ignore quota/private-mode errors */
+  }
+}
+
 function formatRelativeTime(value?: string | null): string {
   if (!value) return '—';
   const date = new Date(value);
@@ -594,8 +625,10 @@ function scoreBadgeTone(score?: number | null): string {
 const FeedItemCard: React.FC<{
   item: NormalizedFeedItem;
   isRead: boolean;
+  isStarred: boolean;
   onMarkRead: (id: string) => void;
-}> = ({ item, isRead, onMarkRead }) => {
+  onToggleStar: (item: NormalizedFeedItem) => void;
+}> = ({ item, isRead, isStarred, onMarkRead, onToggleStar }) => {
   const primaryHref = item.originalUrl || item.aihotUrl;
 
   return (
@@ -738,18 +771,37 @@ const FeedItemCard: React.FC<{
             </a>
           )}
         </div>
-        {!isRead && (
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              onMarkRead(item.id);
+              onToggleStar(item);
             }}
-            className="text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+            aria-pressed={isStarred}
+            aria-label={isStarred ? '取消稍后精读收藏' : '收藏到稍后精读'}
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+              isStarred
+                ? 'bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                : 'text-slate-400 hover:text-amber-600 dark:hover:text-amber-400'
+            }`}
           >
-            标为已读
+            <Star className={`w-3 h-3 ${isStarred ? 'fill-current' : ''}`} />
+            <span>{isStarred ? '已收藏' : '精读'}</span>
           </button>
-        )}
+          {!isRead && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onMarkRead(item.id);
+              }}
+              className="text-[11px] text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+            >
+              标为已读
+            </button>
+          )}
+        </div>
       </div>
     </article>
   );
@@ -778,6 +830,27 @@ const AiHotHub: React.FC = () => {
   // Read IDs persisted in localStorage['aihot-read-ids'] (capped at 500)
   const [readIds, setReadIds] = useState<string[]>(() => loadReadIds());
   const readSet = useMemo(() => new Set(readIds), [readIds]);
+
+  // Starred ("稍后精读") bookmarks persisted locally with lightweight snapshot
+  const [starredMap, setStarredMap] = useState<Record<string, NormalizedFeedItem>>(() =>
+    loadStarredMap(),
+  );
+  const starredItems = useMemo(() => Object.values(starredMap).reverse(), [starredMap]);
+  const [starredOnly, setStarredOnly] = useState(false);
+  const [summarizingAi, setSummarizingAi] = useState(false);
+
+  const toggleStar = useCallback((item: NormalizedFeedItem) => {
+    setStarredMap((prev) => {
+      const next = { ...prev };
+      if (next[item.id]) {
+        delete next[item.id];
+      } else {
+        next[item.id] = item;
+      }
+      persistStarredMap(next);
+      return next;
+    });
+  }, []);
 
   const markRead = useCallback((id: string) => {
     setReadIds((prev) => {
@@ -820,6 +893,7 @@ const AiHotHub: React.FC = () => {
   const [hotLoaded, setHotLoaded] = useState(false);
   const [hotUnavailable, setHotUnavailable] = useState(false);
   const [expandedHotId, setExpandedHotId] = useState<string | null>(null);
+  const [hotQuery, setHotQuery] = useState('');
   const [showAllReportsByStory, setShowAllReportsByStory] = useState<Record<string, boolean>>({});
 
   // Tab 3: Topics State
@@ -970,11 +1044,11 @@ const AiHotHub: React.FC = () => {
   // Reset pagination when feed filters change
   useEffect(() => {
     setFeedPage(1);
-  }, [feedMode, feedCategory, feedQuery, unreadOnly]);
+  }, [feedMode, feedCategory, feedQuery, unreadOnly, starredOnly]);
 
   const activeFeedPool = useMemo(
-    () => (feedMode === 'selected' ? feedSelected : feedAll),
-    [feedMode, feedSelected, feedAll],
+    () => (starredOnly ? starredItems : feedMode === 'selected' ? feedSelected : feedAll),
+    [starredOnly, starredItems, feedMode, feedSelected, feedAll],
   );
 
   const feedCategoryCounts = useMemo(() => {
@@ -1020,6 +1094,69 @@ const AiHotHub: React.FC = () => {
     (feedPage - 1) * FEED_PAGE_SIZE,
     feedPage * FEED_PAGE_SIZE,
   );
+
+  const filteredHotStories = useMemo(() => {
+    const kw = hotQuery.trim().toLowerCase();
+    if (!kw) return hotStories;
+    return hotStories.filter((story) => {
+      const timelineText = story.timeline
+        .slice(0, 8)
+        .map((ev) => `${ev.title} ${ev.sourceName || ''} ${ev.summary || ''}`)
+        .join(' ');
+      const hay =
+        `${story.title} ${story.digest || ''} ${story.sourceNames.join(' ')} ${story.keyPoints.join(' ')} ${timelineText}`.toLowerCase();
+      return hay.includes(kw);
+    });
+  }, [hotStories, hotQuery]);
+
+  const handleSummarizeWithAi = useCallback(async () => {
+    if (summarizingAi) return;
+    setSummarizingAi(true);
+    try {
+      let headlines: string[] = [];
+      if (activeTab === 'hot' && filteredHotStories.length > 0) {
+        headlines = filteredHotStories
+          .slice(0, 8)
+          .map((s) => `${s.title}${s.sourceNames.length ? `（${s.sourceNames.slice(0, 2).join('/')}）` : ''}`);
+      } else if (filteredFeedItems.length > 0) {
+        headlines = filteredFeedItems
+          .slice(0, 8)
+          .map((it) => `${it.title}${it.sourceName ? `（${it.sourceName}）` : ''}`);
+      } else if (feedSelected.length > 0) {
+        headlines = feedSelected
+          .slice(0, 8)
+          .map((it) => `${it.title}${it.sourceName ? `（${it.sourceName}）` : ''}`);
+      } else if (hotStories.length > 0) {
+        headlines = hotStories.slice(0, 8).map((s) => s.title);
+      } else {
+        try {
+          const res = await fetch('/data/ai-feed.json', { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            const list = Array.isArray(data?.selected) && data.selected.length > 0
+              ? data.selected
+              : Array.isArray(data?.all)
+                ? data.all
+                : [];
+            headlines = list
+              .slice(0, 8)
+              .map((raw: any, i: number) => normalizeFeedItem(raw, i))
+              .map((it: NormalizedFeedItem) => `${it.title}${it.sourceName ? `（${it.sourceName}）` : ''}`);
+          }
+        } catch {
+          /* graceful fallback prompt below */
+        }
+      }
+
+      const question = headlines.length > 0
+        ? `请提炼以下今日 AI 情报的核心脉络、主要技术趋势与工程落地启示：\n${headlines.map((h, i) => `${i + 1}. ${h}`).join('\n')}`
+        : '请提炼今日 AI 领域的核心情报脉络、关键模型/架构动态与工程落地启示。';
+
+      window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
+    } finally {
+      setSummarizingAi(false);
+    }
+  }, [activeTab, feedSelected, filteredFeedItems, filteredHotStories, hotStories, summarizingAi]);
 
   // Topics grouping preserving canonical order
   const { companyTopics, techTopics } = useMemo(() => {
@@ -1088,12 +1225,21 @@ const AiHotHub: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs text-slate-500 dark:text-slate-400">
+              <button
+                type="button"
+                onClick={() => void handleSummarizeWithAi()}
+                disabled={summarizingAi}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-60 shadow-sm whitespace-nowrap"
+              >
+                <Bot className="w-3.5 h-3.5 shrink-0" />
+                <span>{summarizingAi ? '正在提取…' : 'AI 提炼今日情报脉络'}</span>
+              </button>
               <a
                 href="https://aihot.news"
                 target="_blank"
                 rel="noreferrer noopener"
-                className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                className="no-underline hover:no-underline inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
               >
                 <span>Data source: AIHOT</span>
                 <ExternalLink className="w-3 h-3" />
@@ -1198,6 +1344,20 @@ const AiHotHub: React.FC = () => {
 
                   <button
                     type="button"
+                    onClick={() => setStarredOnly((prev) => !prev)}
+                    aria-pressed={starredOnly}
+                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors tabular-nums ${
+                      starredOnly
+                        ? 'border-amber-400 bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${starredOnly ? 'fill-current' : 'text-amber-500'}`} />
+                    稍后精读 ({starredItems.length})
+                  </button>
+
+                  <button
+                    type="button"
                     disabled={unreadCountInPool === 0}
                     onClick={() => markManyRead(filteredFeedItems.map((i) => i.id))}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
@@ -1270,18 +1430,27 @@ const AiHotHub: React.FC = () => {
             {!feedLoading && !feedUnavailable && filteredFeedItems.length === 0 && (
               <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-14 px-4 text-center">
                 <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                  {unreadOnly ? '当前筛选下的动态已全部读完' : '暂无匹配的 AI 动态'}
+                  {starredOnly
+                    ? starredItems.length === 0
+                      ? '尚未收藏任何稍后精读情报'
+                      : '收藏夹中暂无匹配当前筛选的情报'
+                    : unreadOnly
+                      ? '当前筛选下的动态已全部读完'
+                      : '暂无匹配的 AI 动态'}
                 </div>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {unreadOnly
-                    ? '关闭「只看未读」即可回看已读条目。'
-                    : '尝试切换「全部」模式、放宽分类或清空搜索关键词。'}
+                  {starredOnly
+                    ? '点击任意情报卡片右下角的「精读」星标，即可加入本地稍后精读清单。'
+                    : unreadOnly
+                      ? '关闭「只看未读」即可回看已读条目。'
+                      : '尝试切换「全部」模式、放宽分类或清空搜索关键词。'}
                 </p>
-                {(unreadOnly || feedCategory !== 'all' || feedQuery) && (
+                {(unreadOnly || starredOnly || feedCategory !== 'all' || feedQuery) && (
                   <button
                     type="button"
                     onClick={() => {
                       setUnreadOnly(false);
+                      setStarredOnly(false);
                       setFeedCategory('all');
                       setFeedQuery('');
                     }}
@@ -1301,7 +1470,9 @@ const AiHotHub: React.FC = () => {
                       key={item.id}
                       item={item}
                       isRead={readSet.has(item.id)}
+                      isStarred={Boolean(starredMap[item.id])}
                       onMarkRead={markRead}
+                      onToggleStar={toggleStar}
                     />
                   ))}
                 </div>
@@ -1345,14 +1516,35 @@ const AiHotHub: React.FC = () => {
         {/* ================================================================ */}
         {activeTab === 'hot' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
-                <Flame className="w-4 h-4 text-primary-500" />
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white min-w-0">
+                <Flame className="w-4 h-4 text-primary-500 shrink-0" />
                 <span>48 小时实时热点 Top 10</span>
+                <span className="text-xs font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                  {hotQuery.trim()
+                    ? `匹配 ${filteredHotStories.length} / ${hotStories.length}`
+                    : '点击展开 AI 摘要与多源时间线'}
+                </span>
               </div>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                点击任意热点展开 AI 摘要与多源事件时间线
-              </span>
+              <div className="relative w-full sm:w-64 shrink-0">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={hotQuery}
+                  onChange={(e) => setHotQuery(e.target.value)}
+                  placeholder="过滤热点标题、信源或摘要..."
+                  className="w-full rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 pl-8 pr-8 py-1.5 text-xs text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-primary-500"
+                />
+                {hotQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setHotQuery('')}
+                    aria-label="清空热点过滤"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
 
             {hotLoading && <ListSkeleton rows={4} />}
@@ -1369,9 +1561,24 @@ const AiHotHub: React.FC = () => {
               </div>
             )}
 
-            {!hotLoading && !hotUnavailable && hotStories.length > 0 && (
+            {!hotLoading && !hotUnavailable && hotStories.length > 0 && filteredHotStories.length === 0 && (
+              <div className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-12 px-4 text-center">
+                <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                  未匹配到包含「{hotQuery.trim()}」的热点事件
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHotQuery('')}
+                  className="mt-3 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  清空过滤词
+                </button>
+              </div>
+            )}
+
+            {!hotLoading && !hotUnavailable && filteredHotStories.length > 0 && (
               <div className="space-y-3">
-                {hotStories.map((story) => {
+                {filteredHotStories.map((story) => {
                   const isOpen = expandedHotId === story.id;
                   const rankStr = String(story.rank).padStart(2, '0');
                   const topThree = story.rank <= 3;
@@ -1683,7 +1890,9 @@ const AiHotHub: React.FC = () => {
                         key={`${activeTopic.id}-${item.id}`}
                         item={item}
                         isRead={readSet.has(item.id)}
+                        isStarred={Boolean(starredMap[item.id])}
                         onMarkRead={markRead}
+                        onToggleStar={toggleStar}
                       />
                     ))}
                   </div>
