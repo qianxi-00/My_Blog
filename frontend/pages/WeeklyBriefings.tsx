@@ -26,16 +26,22 @@ import {
   Filter,
   Flame,
   Hash,
+  Headphones,
   Loader2,
   Mail,
   MessageSquare,
   Newspaper,
+  Pause,
+  Play,
   RefreshCw,
   Rss,
+  Search,
   Sparkles,
+  Square,
   Tag as TagIcon,
   ThumbsUp,
   Trophy,
+  Volume2,
   X,
 } from 'lucide-react';
 import api from '../api/config';
@@ -334,6 +340,166 @@ function itemMatchesTag(item: BriefingItem, tag: string): boolean {
 }
 
 // ============================================================================
+// 🎧 语音晨报播报与跨期检索纯函数（零服务端依赖，导出供单测验证）
+// ============================================================================
+
+export const BRIEFING_AUDIO_RATES = [1, 1.25, 1.5] as const;
+export type BriefingAudioRate = (typeof BRIEFING_AUDIO_RATES)[number];
+
+export interface BriefingAudioSegment {
+  id: string;
+  label: string;
+  text: string;
+}
+
+/**
+ * 将单期周刊编排为 3 分钟左右的口播串讲段落：
+ * 1) 本期导语 -> 2) 镇刊深读核心结论 -> 3) 五大领域突破摘要 -> 4) 结束语
+ */
+export function buildBriefingAudioScript(issue: BriefingIssue): BriefingAudioSegment[] {
+  const segments: BriefingAudioSegment[] = [];
+
+  const introParts = [
+    `欢迎收听 DevLog AI 工程精读周刊第 ${issue.issue_number} 期，时间范围 ${issue.date_range_label}。`,
+    issue.editorial_dek?.trim(),
+  ].filter(Boolean);
+
+  if (introParts.length > 0) {
+    segments.push({
+      id: 'intro',
+      label: '本期导语',
+      text: introParts.join(' '),
+    });
+  }
+
+  if (issue.lead_story) {
+    const lead = issue.lead_story;
+    const summaryText = lead.summary?.trim()
+      ? `核心结论：${lead.summary.trim()}`
+      : '建议前往正刊阅读完整深度分析。';
+    segments.push({
+      id: `lead:${lead.item_key}`,
+      label: '镇刊深读',
+      text: `本期镇刊深读是《${lead.title}》。${summaryText}`,
+    });
+  }
+
+  for (const group of (issue.domain_highlights || []).slice(0, 5)) {
+    const picks = (group.items || []).slice(0, 2);
+    if (picks.length === 0) continue;
+    const pickText = picks
+      .map((item, idx) => {
+        const prefix = idx === 0 ? '' : '此外，';
+        const scorePart = item.review_score ? `（${item.review_score} 分精读）` : '';
+        const brief = item.summary?.trim() ? `，${item.summary.trim()}` : '';
+        return `${prefix}《${item.title}》${scorePart}${brief}`;
+      })
+      .join('。');
+    segments.push({
+      id: `domain:${group.domain}`,
+      label: `${group.domain}突破`,
+      text: `${group.domain}领域突破摘要：${pickText}。`,
+    });
+  }
+
+  if (segments.length > 0) {
+    segments.push({
+      id: 'outro',
+      label: '晨报结语',
+      text: `以上就是第 ${issue.issue_number} 期 DevLog 语音简报的核心要点，祝你研发高效，感谢收听。`,
+    });
+  }
+
+  return segments;
+}
+
+export function estimateBriefingAudioMinutes(
+  segments: BriefingAudioSegment[],
+  rate: number = 1,
+): number {
+  const totalChars = segments.reduce((acc, seg) => acc + seg.text.trim().length, 0);
+  if (totalChars === 0) return 0;
+  const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 1;
+  const rawMinutes = totalChars / (240 * safeRate);
+  return Math.max(1, Math.round(rawMinutes));
+}
+
+/**
+ * 跨期关键词/热词检索：支持空格分词（AND 匹配），覆盖刊号、导语、镇刊、原创、五大领域、社区思辨与热词。
+ */
+export function issueMatchesArchiveQuery(issue: BriefingIssue, rawQuery: string): boolean {
+  const tokens = (rawQuery || '')
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+
+  const chunks: string[] = [
+    issue.title,
+    issue.issue_code,
+    issue.week_key,
+    `#${issue.issue_number}`,
+    `第${issue.issue_number}期`,
+    issue.date_range_label,
+    issue.editorial_dek,
+  ];
+
+  const collectItem = (item: BriefingItem | null | undefined) => {
+    if (!item) return;
+    chunks.push(
+      item.title,
+      item.summary,
+      item.category,
+      item.domain,
+      item.topic_tag || '',
+      item.series_title || '',
+      ...(item.tags || []),
+    );
+  };
+
+  collectItem(issue.lead_story);
+  for (const item of issue.originals || []) collectItem(item);
+  for (const item of issue.frontier_picks || []) collectItem(item);
+  for (const group of issue.domain_highlights || []) {
+    chunks.push(group.domain, group.english_label, group.tagline);
+    for (const item of group.items || []) collectItem(item);
+  }
+  for (const th of issue.forum_discussions || []) {
+    chunks.push(th.title, th.category, th.author_nickname);
+  }
+  for (const tag of issue.top_tags || []) {
+    chunks.push(tag.name);
+  }
+
+  const haystack = chunks.filter(Boolean).join(' ').toLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
+export function extractArchiveHotKeywords(
+  issues: BriefingIssue[],
+  limit = 6,
+): Array<{ name: string; count: number }> {
+  const bucket = new Map<string, { name: string; count: number }>();
+  for (const issue of issues) {
+    for (const tag of issue.top_tags || []) {
+      const trimmed = (tag.name || '').trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      const prev = bucket.get(key);
+      if (prev) {
+        prev.count += Math.max(1, tag.count || 1);
+      } else {
+        bucket.set(key, { name: trimmed, count: Math.max(1, tag.count || 1) });
+      }
+    }
+  }
+  return Array.from(bucket.values())
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, Math.max(0, limit));
+}
+
+// ============================================================================
 // 主页面组件（严格确保全部 Hooks 位于任何早返回之前，杜绝 React Error #310）
 // ============================================================================
 
@@ -352,8 +518,14 @@ const WeeklyBriefings: React.FC = () => {
   );
   const [activeDomain, setActiveDomain] = useState<string>('ALL');
   const [activeTag, setActiveTag] = useState<string | null>(null);
+  const [archiveQuery, setArchiveQuery] = useState<string>('');
   const [showMarkdownPreview, setShowMarkdownPreview] = useState<boolean>(false);
   const [copiedMd, setCopiedMd] = useState<boolean>(false);
+
+  // 🎧 浏览器原生 speechSynthesis 语音晨报状态
+  const [audioStatus, setAudioStatus] = useState<'idle' | 'playing' | 'paused'>('idle');
+  const [audioRate, setAudioRate] = useState<BriefingAudioRate>(1);
+  const [audioSegmentIndex, setAudioSegmentIndex] = useState<number>(0);
 
   // 邮件订阅表单状态
   const [emailInput, setEmailInput] = useState<string>('');
@@ -364,6 +536,7 @@ const WeeklyBriefings: React.FC = () => {
   } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const audioSessionRef = useRef<number>(0);
 
   // 固定 SEO 标题契约
   usePageMeta({
@@ -407,6 +580,13 @@ const WeeklyBriefings: React.FC = () => {
   const issues = useMemo(() => data?.issues || [], [data]);
   const summary = data?.summary || null;
 
+  const archiveHotKeywords = useMemo(() => extractArchiveHotKeywords(issues, 6), [issues]);
+
+  const filteredIssues = useMemo(
+    () => issues.filter((issue) => issueMatchesArchiveQuery(issue, archiveQuery)),
+    [issues, archiveQuery],
+  );
+
   const activeIssue = useMemo<BriefingIssue | null>(() => {
     if (issues.length === 0) return null;
     if (selectedWeekKey) {
@@ -415,6 +595,134 @@ const WeeklyBriefings: React.FC = () => {
     }
     return issues[0];
   }, [issues, selectedWeekKey]);
+
+  const audioSegments = useMemo<BriefingAudioSegment[]>(() => {
+    if (!activeIssue) return [];
+    return buildBriefingAudioScript(activeIssue);
+  }, [activeIssue]);
+
+  const estimatedAudioMinutes = useMemo(
+    () => estimateBriefingAudioMinutes(audioSegments, audioRate),
+    [audioSegments, audioRate],
+  );
+
+  const speechSupported = useMemo(
+    () =>
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof window.speechSynthesis?.speak === 'function' &&
+      typeof window.SpeechSynthesisUtterance !== 'undefined',
+    [],
+  );
+
+  const stopAudioBriefing = useCallback(() => {
+    audioSessionRef.current += 1;
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore browser cancel errors
+      }
+    }
+    setAudioStatus('idle');
+    setAudioSegmentIndex(0);
+  }, []);
+
+  const speakAudioFrom = useCallback(
+    (segments: BriefingAudioSegment[], startIdx: number, rate: BriefingAudioRate) => {
+      if (!speechSupported) {
+        showToast('当前浏览器不支持原生语音播报，建议使用 Chrome / Edge / Safari', 'error');
+        return;
+      }
+      if (segments.length === 0) return;
+
+      const synth = window.speechSynthesis;
+      audioSessionRef.current += 1;
+      const sessionId = audioSessionRef.current;
+
+      try {
+        synth.cancel();
+      } catch {
+        // ignore cancel errors before fresh playback
+      }
+
+      const playSegment = (idx: number) => {
+        if (audioSessionRef.current !== sessionId) return;
+        if (idx >= segments.length) {
+          setAudioStatus('idle');
+          setAudioSegmentIndex(0);
+          showToast('本期周刊语音简报播报完成', 'success');
+          return;
+        }
+
+        setAudioSegmentIndex(idx);
+        setAudioStatus('playing');
+
+        const utterance = new window.SpeechSynthesisUtterance(segments[idx].text);
+        utterance.lang = 'zh-CN';
+        utterance.rate = rate;
+        utterance.onend = () => {
+          if (audioSessionRef.current === sessionId) {
+            playSegment(idx + 1);
+          }
+        };
+        utterance.onerror = (ev: Event) => {
+          if (audioSessionRef.current !== sessionId) return;
+          const errCode = (ev as SpeechSynthesisErrorEvent | undefined)?.error;
+          if (errCode === 'canceled' || errCode === 'interrupted') return;
+          setAudioStatus('idle');
+          setAudioSegmentIndex(0);
+          showToast('语音播报意外中断，请重试', 'error');
+        };
+
+        synth.speak(utterance);
+      };
+
+      playSegment(Math.max(0, Math.min(startIdx, segments.length - 1)));
+    },
+    [speechSupported, showToast],
+  );
+
+  const handleToggleAudioBriefing = useCallback(() => {
+    if (audioStatus === 'idle') {
+      speakAudioFrom(audioSegments, 0, audioRate);
+      return;
+    }
+    if (!speechSupported) return;
+    if (audioStatus === 'playing') {
+      try {
+        window.speechSynthesis.pause();
+      } catch {
+        // ignore pause errors
+      }
+      setAudioStatus('paused');
+      return;
+    }
+    try {
+      window.speechSynthesis.resume();
+    } catch {
+      // ignore resume errors
+    }
+    setAudioStatus('playing');
+  }, [audioStatus, audioSegments, audioRate, speakAudioFrom, speechSupported]);
+
+  const handleChangeAudioRate = useCallback(
+    (nextRate: BriefingAudioRate) => {
+      setAudioRate(nextRate);
+      if (audioStatus === 'playing') {
+        speakAudioFrom(audioSegments, audioSegmentIndex, nextRate);
+      }
+    },
+    [audioStatus, audioSegments, audioSegmentIndex, speakAudioFrom],
+  );
+
+  // 切换期次或组件卸载时自动停止语音播报，杜绝后台幽灵语音
+  useEffect(() => {
+    stopAudioBriefing();
+    return () => {
+      stopAudioBriefing();
+    };
+  }, [activeIssue?.week_key, stopAudioBriefing]);
 
   const activeIndex = useMemo(() => {
     if (!activeIssue) return -1;
@@ -699,64 +1007,142 @@ const WeeklyBriefings: React.FC = () => {
                     </h2>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400">
-                    最近 {issues.length} 期
+                    {archiveQuery.trim()
+                      ? `命中 ${filteredIssues.length}/${issues.length} 期`
+                      : `最近 ${issues.length} 期`}
                   </span>
                 </div>
 
-                <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[460px] overflow-y-auto">
-                  {issues.map((issue) => {
-                    const isSelected = issue.week_key === activeIssue.week_key;
-                    return (
+                {/* 跨期关键词 / 热词快速过滤 */}
+                <div className="px-3.5 py-3 border-b border-slate-100 dark:border-slate-800/80 bg-slate-50/50 dark:bg-slate-950/40 space-y-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      data-testid="archive-search-input"
+                      value={archiveQuery}
+                      onChange={(e) => setArchiveQuery(e.target.value)}
+                      placeholder="跨期检索关键词 / 论文 / 热词..."
+                      aria-label="跨期检索历史期次"
+                      className="w-full rounded-lg border border-slate-200/90 dark:border-slate-700/80 bg-white dark:bg-slate-900 pl-8 pr-8 py-1.5 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+                    />
+                    {archiveQuery && (
                       <button
-                        key={issue.week_key}
                         type="button"
-                        data-select-issue={issue.week_key}
-                        onClick={() => handleSelectIssue(issue.week_key)}
-                        className={`w-full text-left px-4 py-3.5 transition-colors flex flex-col gap-1.5 ${
-                          isSelected
-                            ? 'bg-amber-50/70 dark:bg-amber-500/10 border-l-2 border-l-amber-600 dark:border-l-amber-400'
-                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 border-l-2 border-l-transparent'
-                        }`}
+                        data-testid="archive-search-clear"
+                        aria-label="清空跨期检索"
+                        onClick={() => setArchiveQuery('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`text-xs font-mono font-semibold ${
-                              isSelected
-                                ? 'text-amber-800 dark:text-amber-300'
-                                : 'text-slate-800 dark:text-slate-200'
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {archiveHotKeywords.length > 0 && (
+                    <div
+                      data-testid="archive-hot-keywords"
+                      className="flex items-center gap-1.5 flex-wrap"
+                    >
+                      {archiveHotKeywords.map((kw) => {
+                        const isActive =
+                          archiveQuery.trim().toLowerCase() === kw.name.toLowerCase();
+                        return (
+                          <button
+                            key={kw.name}
+                            type="button"
+                            data-archive-hotword={kw.name}
+                            onClick={() =>
+                              setArchiveQuery((prev) =>
+                                prev.trim().toLowerCase() === kw.name.toLowerCase() ? '' : kw.name,
+                              )
+                            }
+                            className={`px-2 py-0.5 rounded-md border text-[10.5px] font-medium transition-colors ${
+                              isActive
+                                ? 'bg-slate-900 text-white border-slate-900 dark:bg-amber-400 dark:text-slate-950 dark:border-amber-400'
+                                : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700/80 hover:border-slate-400 dark:hover:border-slate-500'
                             }`}
                           >
-                            第 #{issue.issue_number} 期 · {issue.week_key}
-                          </span>
-                          <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                            {issue.stats.curated_count} 篇
-                          </span>
-                        </div>
+                            #{kw.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
 
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
-                          {issue.date_range_label}
-                        </div>
-
-                        {issue.lead_story && (
-                          <div className="text-xs text-slate-700 dark:text-slate-300 line-clamp-1 leading-snug">
-                            {issue.lead_story.title}
-                          </div>
-                        )}
-
-                        <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                          {issue.stats.hall_of_fame_count > 0 && (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                              <Award className="w-2.5 h-2.5" />
-                              90+ × {issue.stats.hall_of_fame_count}
-                            </span>
-                          )}
-                          <span className="text-[10px] text-slate-400 font-mono">
-                            {issue.stats.estimated_word_label}
-                          </span>
-                        </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[460px] overflow-y-auto">
+                  {filteredIssues.length === 0 ? (
+                    <div
+                      data-testid="archive-search-empty"
+                      className="px-4 py-8 text-center space-y-2"
+                    >
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        未在历史卷宗中检索到包含「{archiveQuery.trim()}」的期次
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setArchiveQuery('')}
+                        className="text-xs font-medium text-amber-700 dark:text-amber-400 hover:underline"
+                      >
+                        重置检索条件
                       </button>
-                    );
-                  })}
+                    </div>
+                  ) : (
+                    filteredIssues.map((issue) => {
+                      const isSelected = issue.week_key === activeIssue.week_key;
+                      return (
+                        <button
+                          key={issue.week_key}
+                          type="button"
+                          data-select-issue={issue.week_key}
+                          onClick={() => handleSelectIssue(issue.week_key)}
+                          className={`w-full text-left px-4 py-3.5 transition-colors flex flex-col gap-1.5 ${
+                            isSelected
+                              ? 'bg-amber-50/70 dark:bg-amber-500/10 border-l-2 border-l-amber-600 dark:border-l-amber-400'
+                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/50 border-l-2 border-l-transparent'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`text-xs font-mono font-semibold ${
+                                isSelected
+                                  ? 'text-amber-800 dark:text-amber-300'
+                                  : 'text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              第 #{issue.issue_number} 期 · {issue.week_key}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                              {issue.stats.curated_count} 篇
+                            </span>
+                          </div>
+
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                            {issue.date_range_label}
+                          </div>
+
+                          {issue.lead_story && (
+                            <div className="text-xs text-slate-700 dark:text-slate-300 line-clamp-1 leading-snug">
+                              {issue.lead_story.title}
+                            </div>
+                          )}
+
+                          <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                            {issue.stats.hall_of_fame_count > 0 && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                                <Award className="w-2.5 h-2.5" />
+                                90+ × {issue.stats.hall_of_fame_count}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {issue.stats.estimated_word_label}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
                 </div>
               </section>
 
@@ -914,6 +1300,108 @@ const WeeklyBriefings: React.FC = () => {
                           ? `${activeIssue.stats.avg_review_score} / 100`
                           : '原创专刊'}
                       </div>
+                    </div>
+                  </div>
+
+                  {/* 🎧 3 分钟语音晨报播客条（浏览器原生 speechSynthesis，零服务端成本） */}
+                  <div
+                    data-testid="briefing-audio-player"
+                    className="rounded-xl border border-amber-200/80 dark:border-amber-500/25 bg-gradient-to-r from-amber-50/80 via-white to-slate-50/80 dark:from-amber-500/10 dark:via-slate-950/80 dark:to-slate-900 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+                      <button
+                        type="button"
+                        data-testid="briefing-audio-play-btn"
+                        disabled={audioSegments.length === 0}
+                        onClick={handleToggleAudioBriefing}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold shadow-sm transition-colors disabled:opacity-50"
+                      >
+                        {audioStatus === 'playing' ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5" />
+                            暂停播报
+                          </>
+                        ) : audioStatus === 'paused' ? (
+                          <>
+                            <Play className="w-3.5 h-3.5" />
+                            继续播报
+                          </>
+                        ) : (
+                          <>
+                            <Headphones className="w-3.5 h-3.5" />
+                            🎧 听本期周刊语音简报
+                          </>
+                        )}
+                      </button>
+
+                      {audioStatus !== 'idle' && (
+                        <button
+                          type="button"
+                          data-testid="briefing-audio-stop-btn"
+                          onClick={stopAudioBriefing}
+                          aria-label="停止语音播报"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 transition-colors"
+                        >
+                          <Square className="w-3 h-3 fill-current" />
+                          停止
+                        </button>
+                      )}
+
+                      <div
+                        data-testid="briefing-audio-status"
+                        className="flex items-center gap-1.5 text-[11.5px] text-slate-600 dark:text-slate-300 min-w-0"
+                      >
+                        <Volume2
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            audioStatus === 'playing'
+                              ? 'text-amber-600 dark:text-amber-400 animate-pulse'
+                              : 'text-slate-400'
+                          }`}
+                        />
+                        {audioStatus !== 'idle' && audioSegments[audioSegmentIndex] ? (
+                          <span className="truncate">
+                            {audioStatus === 'playing' ? '正在串播' : '已暂停'} ·{' '}
+                            <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                              {audioSegments[audioSegmentIndex].label}
+                            </strong>{' '}
+                            <span className="font-mono text-[10.5px] text-slate-400">
+                              ({audioSegmentIndex + 1}/{audioSegments.length})
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="truncate">
+                            3 分钟语音晨报 · 导语 + 镇刊结论 + 领域突破（约 {estimatedAudioMinutes}{' '}
+                            分钟）
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 倍速切换 1.0x / 1.25x / 1.5x */}
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      role="group"
+                      aria-label="语音播报倍速"
+                    >
+                      {BRIEFING_AUDIO_RATES.map((rate) => {
+                        const active = audioRate === rate;
+                        const label = rate === 1 ? '1.0x' : `${rate}x`;
+                        return (
+                          <button
+                            key={rate}
+                            type="button"
+                            data-audio-rate={String(rate)}
+                            onClick={() => handleChangeAudioRate(rate)}
+                            className={`px-2 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors ${
+                              active
+                                ? 'bg-slate-900 text-white dark:bg-amber-400 dark:text-slate-950 font-semibold'
+                                : 'bg-white/80 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700 hover:border-slate-400'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

@@ -27,6 +27,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Tag,
+  Terminal,
   X,
 } from 'lucide-react';
 import api from '../api/config';
@@ -359,6 +360,88 @@ const formatDateLabel = (iso?: string): string => {
   return d.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', year: 'numeric' });
 };
 
+// ============================================================================
+// 主流阅读器一键订阅深链 & 开发者 JSON Feed 拉流代码生成器（导出供单测验证）
+// ============================================================================
+
+export interface ReaderDeepLink {
+  id: 'follow' | 'feedly' | 'inoreader' | 'netnewswire';
+  name: string;
+  badge: string;
+  href: string;
+  externalWeb: boolean;
+}
+
+export type DigestCodeLang = 'curl' | 'python';
+
+export function buildReaderDeepLinks(rssUrl: string): ReaderDeepLink[] {
+  const cleanUrl = (rssUrl || '').trim();
+  const encoded = encodeURIComponent(cleanUrl);
+  const netNewsWireHref = /^feed:/i.test(cleanUrl) ? cleanUrl : `feed:${cleanUrl}`;
+
+  return [
+    {
+      id: 'follow',
+      name: 'Follow / Folo',
+      badge: 'follow://',
+      href: `follow://add?url=${encoded}`,
+      externalWeb: false,
+    },
+    {
+      id: 'feedly',
+      name: 'Feedly',
+      badge: 'Web / App',
+      href: `https://feedly.com/i/subscription/feed/${encoded}`,
+      externalWeb: true,
+    },
+    {
+      id: 'inoreader',
+      name: 'Inoreader',
+      badge: 'Web / App',
+      href: `https://www.inoreader.com/?add_feed=${encoded}`,
+      externalWeb: true,
+    },
+    {
+      id: 'netnewswire',
+      name: 'NetNewsWire',
+      badge: 'feed:',
+      href: netNewsWireHref,
+      externalWeb: false,
+    },
+  ];
+}
+
+export function buildFeedPollingSnippet(jsonFeedUrl: string, lang: DigestCodeLang): string {
+  const cleanUrl = (jsonFeedUrl || '').trim();
+  if (lang === 'python') {
+    const escapedPy = cleanUrl.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    return [
+      '# Python Agent 定时拉取专属 JSON Feed（零第三方依赖）',
+      'import json',
+      'import urllib.request',
+      '',
+      `FEED_URL = "${escapedPy}"`,
+      'req = urllib.request.Request(',
+      '    FEED_URL,',
+      '    headers={"Accept": "application/json", "User-Agent": "DevLog-Agent/1.0"},',
+      ')',
+      'with urllib.request.urlopen(req, timeout=15) as resp:',
+      '    feed = json.loads(resp.read().decode("utf-8"))',
+      '',
+      'for item in feed.get("items", [])[:5]:',
+      '    print(f"- {item[\'title\']} -> {item[\'url\']}")',
+    ].join('\n');
+  }
+
+  const escapedShell = cleanUrl.replace(/'/g, "'\\''");
+  return [
+    '# cURL 定时拉取最新定制 JSON Feed（可接 jq / 飞书 / Slack Webhook）',
+    `curl -sSL '${escapedShell}' \\`,
+    "  -H 'Accept: application/json' \\",
+    "  | jq '.items[:5] | .[] | {title, url, date_published}'",
+  ].join('\n');
+}
+
 const CustomDigest: React.FC = () => {
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -366,6 +449,7 @@ const CustomDigest: React.FC = () => {
   const [meta, setMeta] = useState<HotTopicMeta | null>(null);
   const [tracks, setTracks] = useState<LearningPath[]>([]);
   const [includeCompanionOpml, setIncludeCompanionOpml] = useState(true);
+  const [codeLang, setCodeLang] = useState<DigestCodeLang>('curl');
 
   // Live preview state
   const [preview, setPreview] = useState<CustomFeedResponse | null>(null);
@@ -482,6 +566,11 @@ const CustomDigest: React.FC = () => {
   const shareUrl = useMemo(
     () => `${siteOrigin}/digest${queryString ? `?${queryString}` : ''}`,
     [siteOrigin, queryString]
+  );
+  const readerLinks = useMemo(() => buildReaderDeepLinks(rssUrl), [rssUrl]);
+  const developerSnippet = useMemo(
+    () => buildFeedPollingSnippet(jsonFeedUrl, codeLang),
+    [jsonFeedUrl, codeLang]
   );
 
   // Facet data enriched with live counts
@@ -1117,6 +1206,41 @@ const CustomDigest: React.FC = () => {
               </div>
             </div>
 
+            {/* 主流阅读器一键唤起订阅 */}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  主流阅读器一键唤起订阅
+                </span>
+                <span className="text-[11px] text-slate-400">同步当前定制 RSS 链接</span>
+              </div>
+              <div
+                data-testid="reader-deeplink-group"
+                className="grid grid-cols-2 gap-2"
+              >
+                {readerLinks.map((reader) => (
+                  <a
+                    key={reader.id}
+                    href={reader.href}
+                    data-reader-link={reader.id}
+                    target={reader.externalWeb ? '_blank' : undefined}
+                    rel={reader.externalWeb ? 'noopener noreferrer' : undefined}
+                    className="group flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-50/70 hover:bg-sky-50/70 hover:border-sky-300 dark:bg-slate-950/60 dark:hover:bg-sky-500/10 dark:hover:border-sky-500/40 transition-colors min-w-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {reader.name}
+                      </div>
+                      <div className="text-[10.5px] font-mono text-slate-400 truncate">
+                        {reader.badge}
+                      </div>
+                    </div>
+                    <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 transition-colors" />
+                  </a>
+                ))}
+              </div>
+            </div>
+
             {/* OPML 打包导出 */}
             <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
               <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
@@ -1140,6 +1264,83 @@ const CustomDigest: React.FC = () => {
                 兼容 Follow / Folo · Feedly · Inoreader · NetNewsWire · Readwise Reader · Reeder，直接导入即可自动建立分组订阅夹。
               </p>
             </div>
+          </section>
+
+          {/* 4. 开发者 / Agent 定时拉取 JSON Feed 代码卡 */}
+          <section
+            data-testid="developer-snippet-card"
+            className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Terminal className="w-4 h-4 text-emerald-500" />
+                4. 开发者 / Agent 定时拉流示例
+              </h2>
+              <div className="flex items-center gap-1.5">
+                <div
+                  role="tablist"
+                  aria-label="拉流代码示例语言"
+                  className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-0.5"
+                >
+                  {(
+                    [
+                      { id: 'curl', label: 'cURL' },
+                      { id: 'python', label: 'Python Agent' },
+                    ] as const
+                  ).map((tab) => {
+                    const active = codeLang === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-snippet-tab={tab.id}
+                        onClick={() => setCodeLang(tab.id)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <button
+                  type="button"
+                  data-testid="copy-snippet-btn"
+                  onClick={() =>
+                    void handleCopy(
+                      `snippet-${codeLang}`,
+                      developerSnippet,
+                      codeLang === 'curl' ? 'cURL 拉流命令' : 'Python Agent 拉流代码',
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors"
+                >
+                  {copiedKey === `snippet-${codeLang}` ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  复制
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950 text-slate-100 p-3.5 overflow-x-auto">
+              <pre
+                data-testid="developer-snippet-code"
+                className="text-[11.5px] font-mono leading-relaxed whitespace-pre"
+              >
+                <code>{developerSnippet}</code>
+              </pre>
+            </div>
+            <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+              上方代码会随左侧筛选条件实时同步更新，可直接接入 cron、GitHub Actions、n8n 或 AI Agent 每日晨报流水线。
+            </p>
           </section>
         </div>
 
