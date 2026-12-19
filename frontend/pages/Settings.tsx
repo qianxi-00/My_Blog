@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Download,
   Globe,
   MessageSquare,
   RefreshCw,
@@ -154,6 +155,162 @@ function isTruthySetting(val?: string): boolean {
   return ['true', '1', 'yes', 'on'].includes(String(val).trim().toLowerCase());
 }
 
+export const REDACTED_PLACEHOLDER = '[REDACTED]';
+export const SENSITIVE_SETTING_KEY_PATTERN = /(?:key|token|secret|password|smtp|pat)/i;
+
+/**
+ * 递归自动脱敏任意配置对象/数组：
+ * 凡键名匹配 `key|token|secret|password|smtp|pat`（大小写不敏感）的字段，
+ * 无论值为字符串、数字还是嵌套对象，一律替换为 `"[REDACTED]"`，零密钥外泄风险。
+ */
+export function redactSensitiveConfig<T>(
+  input: T,
+  seen = new WeakSet<object>(),
+  redactedPaths?: Set<string>,
+  prefix = '',
+): T {
+  if (input === null || input === undefined || typeof input !== 'object') {
+    return input;
+  }
+  if (seen.has(input as object)) {
+    return input;
+  }
+  seen.add(input as object);
+
+  if (Array.isArray(input)) {
+    return input.map((item, idx) =>
+      redactSensitiveConfig(item, seen, redactedPaths, `${prefix}[${idx}]`),
+    ) as unknown as T;
+  }
+
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    const pathKey = prefix ? `${prefix}.${key}` : key;
+    if (SENSITIVE_SETTING_KEY_PATTERN.test(key)) {
+      output[key] = REDACTED_PLACEHOLDER;
+      redactedPaths?.add(pathKey);
+      continue;
+    }
+    output[key] = redactSensitiveConfig(value, seen, redactedPaths, pathKey);
+  }
+  return output as T;
+}
+
+function tryRedactEmbeddedJsonString(
+  rawValue: string,
+  parentKey: string,
+  redactedPaths: Set<string>,
+): unknown {
+  const trimmed = rawValue.trim();
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  ) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object') {
+        return redactSensitiveConfig(parsed, new WeakSet<object>(), redactedPaths, parentKey);
+      }
+    } catch {
+      // Not valid JSON; keep plain string
+    }
+  }
+  return rawValue;
+}
+
+export interface RedactedSettingsSnapshot {
+  schema: string;
+  exported_at: string;
+  redaction_policy: string;
+  total_keys: number;
+  redacted_count: number;
+  redacted_keys: string[];
+  has_unsaved_changes: boolean;
+  settings: Record<string, unknown>;
+  items: Array<{
+    key: string;
+    type: string;
+    description?: string;
+    value: unknown;
+    updated_at?: string;
+  }>;
+}
+
+/**
+ * 构建站点配置安全脱敏快照 JSON 对象（同时处理扁平键值与内嵌 JSON 字符串中的敏感字段）。
+ */
+export function buildRedactedSettingsSnapshot(
+  values: Record<string, unknown>,
+  rawSettings: ReadonlyArray<SiteSetting> = [],
+  meta?: {
+    exportedAt?: string;
+    hasUnsavedChanges?: boolean;
+  },
+): RedactedSettingsSnapshot {
+  const redactedPaths = new Set<string>();
+  const rawByKey = new Map<string, SiteSetting>();
+  for (const row of rawSettings) {
+    rawByKey.set(row.key, row);
+  }
+
+  const allKeys = Array.from(
+    new Set([...Object.keys(values), ...rawSettings.map((s) => s.key)]),
+  ).sort();
+
+  const assembled: Record<string, unknown> = {};
+  for (const key of allKeys) {
+    const rawVal = values[key] !== undefined ? values[key] : rawByKey.get(key)?.value ?? '';
+    if (SENSITIVE_SETTING_KEY_PATTERN.test(key)) {
+      assembled[key] = REDACTED_PLACEHOLDER;
+      redactedPaths.add(key);
+    } else if (typeof rawVal === 'string') {
+      assembled[key] = tryRedactEmbeddedJsonString(rawVal, key, redactedPaths);
+    } else {
+      assembled[key] = redactSensitiveConfig(rawVal, new WeakSet<object>(), redactedPaths, key);
+    }
+  }
+
+  const safeSettings = redactSensitiveConfig(assembled, new WeakSet<object>(), redactedPaths);
+
+  const items = allKeys.map((key) => {
+    const metaRow = rawByKey.get(key);
+    const value = safeSettings[key];
+    return {
+      key,
+      type: metaRow?.type || 'string',
+      ...(metaRow?.description ? { description: metaRow.description } : {}),
+      value,
+      ...(metaRow?.updated_at ? { updated_at: metaRow.updated_at } : {}),
+    };
+  });
+
+  const redactedKeys = Array.from(redactedPaths).sort();
+
+  return {
+    schema: 'devlog-site-settings-snapshot/v1',
+    exported_at: meta?.exportedAt || new Date().toISOString(),
+    redaction_policy: 'recursive-key-pattern(key|token|secret|password|smtp|pat)',
+    total_keys: allKeys.length,
+    redacted_count: redactedKeys.length,
+    redacted_keys: redactedKeys,
+    has_unsaved_changes: Boolean(meta?.hasUnsavedChanges),
+    settings: safeSettings,
+    items,
+  };
+}
+
+function triggerSettingsSnapshotDownload(content: string, filename: string) {
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
 const KNOWN_KEYS = new Set([
   ...SITE_FIELDS.map((f) => f.key),
   ...FEATURE_TOGGLE_SPECS.map((f) => f.key),
@@ -261,6 +418,23 @@ const Settings: React.FC = () => {
   const handleReset = () => {
     setDraftValues(initialValues);
     showToast('已放弃未保存的修改', 'info');
+  };
+
+  const handleExportRedactedSnapshot = () => {
+    const snapshot = buildRedactedSettingsSnapshot(draftValues, rawSettings, {
+      hasUnsavedChanges: hasChanges,
+    });
+    const stamp = new Date().toISOString().slice(0, 10);
+    triggerSettingsSnapshotDownload(
+      `${JSON.stringify(snapshot, null, 2)}\n`,
+      `devlog-settings-snapshot-${stamp}.json`,
+    );
+    showToast(
+      snapshot.redacted_count > 0
+        ? `脱敏配置快照已导出（共 ${snapshot.total_keys} 项，已自动脱敏 ${snapshot.redacted_count} 项敏感字段）`
+        : `脱敏配置快照已导出（共 ${snapshot.total_keys} 项公开配置）`,
+      'success',
+    );
   };
 
   const handleSave = async () => {
@@ -457,7 +631,17 @@ const Settings: React.FC = () => {
           )
         }
         actions={
-          <>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="settings-export-snapshot-btn"
+              onClick={handleExportRedactedSnapshot}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-sky-300 dark:hover:border-sky-600 hover:text-sky-600 dark:hover:text-sky-400 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              📥 导出脱敏配置快照 (.json)
+            </button>
             <button
               type="button"
               onClick={() => void fetchSettings(true)}
@@ -480,7 +664,7 @@ const Settings: React.FC = () => {
               )}
               {saving ? '保存中…' : '保存修改'}
             </button>
-          </>
+          </div>
         }
       />
 
@@ -501,7 +685,7 @@ const Settings: React.FC = () => {
             {/* Site & SEO Card */}
             <AdminCard padding="md" className="space-y-4">
               <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-sky-50 dark:bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
                     <Globe className="w-4 h-4" />
                   </span>
@@ -521,7 +705,7 @@ const Settings: React.FC = () => {
             {/* Feature Toggles Card (Fixes missing groups.feature!) */}
             <AdminCard padding="md" className="space-y-4">
               <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
                     <Sliders className="w-4 h-4" />
                   </span>
@@ -550,7 +734,7 @@ const Settings: React.FC = () => {
           <div className="lg:col-span-5 space-y-5">
             <AdminCard padding="md" className="space-y-4">
               <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="w-7 h-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                     <MessageSquare className="w-4 h-4" />
                   </span>
@@ -570,7 +754,7 @@ const Settings: React.FC = () => {
             {dynamicOtherSettings.length > 0 && (
               <AdminCard padding="md" className="space-y-4">
                 <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 dark:border-slate-800">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="w-7 h-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center justify-center">
                       <Shield className="w-4 h-4" />
                     </span>
@@ -620,7 +804,7 @@ const Settings: React.FC = () => {
                 {changedKeys.length > 4 ? ` +${changedKeys.length - 4}` : ''})
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={handleReset}
