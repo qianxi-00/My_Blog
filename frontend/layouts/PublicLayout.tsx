@@ -4,7 +4,9 @@ import {
   Activity,
   BarChart3,
   BookA,
+  Calculator,
   Download,
+  FileCode2,
   Flame,
   FlaskConical,
   Gauge,
@@ -12,6 +14,7 @@ import {
   Hash,
   Keyboard,
   Layers,
+  Library,
   Network,
   Newspaper,
   Radar,
@@ -83,7 +86,7 @@ const AIHOT_SUB_ITEMS = [
   },
 ] as const;
 
-const GEEK_LAB_SIMULATION_ITEMS = [
+const GEEK_LAB_SANDBOX_ITEMS = [
   {
     label: '算法显存沙盒',
     desc: 'Muon / GRPO / KV-Cache 实时仿真',
@@ -91,22 +94,31 @@ const GEEK_LAB_SIMULATION_ITEMS = [
     icon: FlaskConical,
   },
   {
-    label: '架构对决矩阵',
-    desc: '大模型与系统架构横向 PK',
-    path: '/compare',
-    icon: GitCompareArrows,
+    label: '系统与显存计算器',
+    desc: '参数/KV-Cache/算力吞吐工程估算',
+    path: '/calculators',
+    icon: Calculator,
   },
   {
-    label: '论文拆解与反 Slop 体检',
-    desc: '流式审稿诊断与证据链拆解',
-    path: '/deconstruct',
-    icon: ScanSearch,
+    label: '架构图与公式工坊',
+    desc: 'Mermaid 矢量导出与 KaTeX 推导',
+    path: '/studio',
+    icon: Workflow,
   },
   {
     label: 'Prompt A/B 竞技场',
     desc: '双路流式盲测、Diff 与 SDK 生成',
     path: '/prompts',
     icon: Swords,
+  },
+] as const;
+
+const GEEK_LAB_RESEARCH_ITEMS = [
+  {
+    label: '论文与代码探索器',
+    desc: 'arXiv 脉冲与开源代码直达精读',
+    path: '/papers',
+    icon: FileCode2,
   },
   {
     label: '模型帕累托与显卡匹配',
@@ -115,19 +127,31 @@ const GEEK_LAB_SIMULATION_ITEMS = [
     icon: Gauge,
   },
   {
-    label: '架构图与公式工坊',
-    desc: 'Mermaid 矢量导出与 KaTeX 推导',
-    path: '/studio',
-    icon: Workflow,
+    label: '架构对决矩阵',
+    desc: '大模型与系统架构横向 PK',
+    path: '/compare',
+    icon: GitCompareArrows,
+  },
+  {
+    label: 'AI 技术雷达与演进史',
+    desc: '四象限技术成熟度与关键里程碑',
+    path: '/radar',
+    icon: Radar,
+  },
+  {
+    label: '论文拆解与反 Slop 体检',
+    desc: '流式审稿诊断与证据链拆解',
+    path: '/deconstruct',
+    icon: ScanSearch,
   },
 ] as const;
 
 const GEEK_LAB_KNOWLEDGE_ITEMS = [
   {
-    label: '神经知识星图',
-    desc: '知识拓扑图谱与 56 讲课程打卡',
-    path: '/constellation',
-    icon: Network,
+    label: '技术专著书架',
+    desc: '体系化专题合集与深度长文书架',
+    path: '/collections',
+    icon: Library,
   },
   {
     label: '六大通关路线图',
@@ -136,10 +160,10 @@ const GEEK_LAB_KNOWLEDGE_ITEMS = [
     icon: RouteIcon,
   },
   {
-    label: 'AI 技术雷达与演进史',
-    desc: '四象限技术成熟度与关键里程碑',
-    path: '/radar',
-    icon: Radar,
+    label: '神经知识星图',
+    desc: '知识拓扑图谱与 56 讲课程打卡',
+    path: '/constellation',
+    icon: Network,
   },
   {
     label: 'SM-2 记忆闪卡',
@@ -167,8 +191,15 @@ const GEEK_LAB_KNOWLEDGE_ITEMS = [
   },
 ] as const;
 
+const GEEK_LAB_GROUPS = [
+  { key: 'sandbox', title: '① 交互沙盒与计算器', items: GEEK_LAB_SANDBOX_ITEMS },
+  { key: 'research', title: '② 评测、雷达与论文库', items: GEEK_LAB_RESEARCH_ITEMS },
+  { key: 'knowledge', title: '③ 体系专著、星图与助记', items: GEEK_LAB_KNOWLEDGE_ITEMS },
+] as const;
+
 const GEEK_LAB_SUB_ITEMS = [
-  ...GEEK_LAB_SIMULATION_ITEMS,
+  ...GEEK_LAB_SANDBOX_ITEMS,
+  ...GEEK_LAB_RESEARCH_ITEMS,
   ...GEEK_LAB_KNOWLEDGE_ITEMS,
 ] as const;
 
@@ -540,7 +571,7 @@ const PublicLayoutInner: React.FC = () => {
                 )}
               </div>
 
-              {/* 极客实验室下拉菜单（收纳 6 大实验室板块 + 离线仓 & 快捷键 HUD） */}
+              {/* 极客实验室超级菜单（DevLog Research OS 三栏分组 + 离线仓 & 快捷键 HUD） */}
               <div
                 ref={geekLabMenuRef}
                 className="relative"
@@ -566,100 +597,61 @@ const PublicLayoutInner: React.FC = () => {
                 {isGeekLabMenuOpen && (
                   <div
                     role="menu"
-                    className="absolute left-1/2 -translate-x-1/2 top-full pt-2 z-50 w-[620px] xl:w-[660px] max-w-[calc(100vw-2rem)]"
+                    className="absolute left-1/2 -translate-x-1/2 top-full pt-2 z-50 w-[840px] xl:w-[920px] max-w-[calc(100vw-2rem)]"
                   >
                     <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
-                      <div className="grid grid-cols-2 divide-x divide-slate-100 dark:divide-slate-800">
-                        {/* 左栏：交互仿真与拆解 */}
-                        <div className="p-2.5 space-y-1">
-                          <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
-                            🔬 交互仿真与拆解
-                          </div>
-                          {GEEK_LAB_SIMULATION_ITEMS.map((sub) => {
-                            const SubIcon = sub.icon;
-                            const subActive =
-                              location.pathname === sub.path ||
-                              location.pathname.startsWith(`${sub.path}/`);
-                            return (
-                              <Link
-                                key={sub.path}
-                                to={sub.path}
-                                role="menuitem"
-                                onClick={() => setIsGeekLabMenuOpen(false)}
-                                className={`flex items-start gap-2.5 px-2.5 py-2 rounded-lg transition-colors no-underline hover:no-underline ${
-                                  subActive
-                                    ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
-                                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
-                                }`}
-                              >
-                                <span
-                                  className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                      <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800">
+                        {GEEK_LAB_GROUPS.map((group) => (
+                          <div key={group.key} className="p-2.5 space-y-0.5 min-w-0">
+                            <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tracking-wide truncate">
+                              {group.title}
+                            </div>
+                            {group.items.map((sub) => {
+                              const SubIcon = sub.icon;
+                              const subActive =
+                                location.pathname === sub.path ||
+                                location.pathname.startsWith(`${sub.path}/`);
+                              return (
+                                <Link
+                                  key={sub.path}
+                                  to={sub.path}
+                                  role="menuitem"
+                                  onClick={() => setIsGeekLabMenuOpen(false)}
+                                  className={`flex items-start gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors no-underline hover:no-underline ${
                                     subActive
-                                      ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
-                                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                                      ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
+                                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
                                   }`}
                                 >
-                                  <SubIcon className="w-3.5 h-3.5" />
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="text-[13px] font-medium leading-tight">{sub.label}</div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                                    {sub.desc}
+                                  <span
+                                    className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
+                                      subActive
+                                        ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
+                                        : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    <SubIcon className="w-3.5 h-3.5" />
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="text-[13px] font-medium leading-tight truncate">
+                                      {sub.label}
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                                      {sub.desc}
+                                    </div>
                                   </div>
-                                </div>
-                              </Link>
-                            );
-                          })}
-                        </div>
-
-                        {/* 右栏：知识图谱与助记 */}
-                        <div className="p-2.5 space-y-0.5">
-                          <div className="px-2.5 pt-1 pb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 tracking-wide">
-                            🌌 知识图谱与助记
+                                </Link>
+                              );
+                            })}
                           </div>
-                          {GEEK_LAB_KNOWLEDGE_ITEMS.map((sub) => {
-                            const SubIcon = sub.icon;
-                            const subActive =
-                              location.pathname === sub.path ||
-                              location.pathname.startsWith(`${sub.path}/`);
-                            return (
-                              <Link
-                                key={sub.path}
-                                to={sub.path}
-                                role="menuitem"
-                                onClick={() => setIsGeekLabMenuOpen(false)}
-                                className={`flex items-start gap-2.5 px-2.5 py-1.5 rounded-lg transition-colors no-underline hover:no-underline ${
-                                  subActive
-                                    ? 'bg-primary-50/80 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300'
-                                    : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/80'
-                                }`}
-                              >
-                                <span
-                                  className={`mt-0.5 w-7 h-7 rounded-md border flex items-center justify-center shrink-0 ${
-                                    subActive
-                                      ? 'border-primary-200 dark:border-primary-500/30 bg-white dark:bg-slate-900 text-primary-600 dark:text-primary-400'
-                                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-slate-500 dark:text-slate-400'
-                                  }`}
-                                >
-                                  <SubIcon className="w-3.5 h-3.5" />
-                                </span>
-                                <div className="min-w-0">
-                                  <div className="text-[13px] font-medium leading-tight">{sub.label}</div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                                    {sub.desc}
-                                  </div>
-                                </div>
-                              </Link>
-                            );
-                          })}
-                        </div>
+                        ))}
                       </div>
 
                       <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2 flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                          DevLog 十四大极客矩阵
+                        <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                          DevLog Research OS · 十七大研究操作系统
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             role="menuitem"
@@ -933,7 +925,7 @@ const PublicLayoutInner: React.FC = () => {
               </div>
             </div>
 
-            {/* 极客实验室分组 */}
+            {/* 极客实验室分组（DevLog Research OS 三组） */}
             <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-2.5 space-y-2 my-1">
               <div className="flex items-center justify-between px-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
                 <span className="inline-flex items-center gap-1.5">
@@ -941,47 +933,34 @@ const PublicLayoutInner: React.FC = () => {
                   极客实验室
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                  13 模块 + 工具
+                  16 模块 + 工具
                 </span>
               </div>
               <div className="space-y-2">
-                <div className="px-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  🔬 交互仿真与拆解
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {GEEK_LAB_SIMULATION_ITEMS.map((sub) => {
-                    const SubIcon = sub.icon;
-                    return (
-                      <Link
-                        key={sub.path}
-                        to={sub.path}
-                        onClick={() => setIsMobileMenuOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
-                      >
-                        <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                        <span className="truncate">{sub.label}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
-                <div className="px-1 pt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                  🌌 知识图谱与助记
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {GEEK_LAB_KNOWLEDGE_ITEMS.map((sub) => {
-                    const SubIcon = sub.icon;
-                    return (
-                      <Link
-                        key={sub.path}
-                        to={sub.path}
-                        onClick={() => setIsMobileMenuOpen(false)}
-                        className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
-                      >
-                        <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                        <span className="truncate">{sub.label}</span>
-                      </Link>
-                    );
-                  })}
+                {GEEK_LAB_GROUPS.map((group) => (
+                  <React.Fragment key={group.key}>
+                    <div className="px-1 pt-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      {group.title}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {group.items.map((sub) => {
+                        const SubIcon = sub.icon;
+                        return (
+                          <Link
+                            key={sub.path}
+                            to={sub.path}
+                            onClick={() => setIsMobileMenuOpen(false)}
+                            className="flex items-center gap-2 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 no-underline hover:no-underline transition-colors min-w-0"
+                          >
+                            <SubIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                            <span className="truncate">{sub.label}</span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </React.Fragment>
+                ))}
+                <div className="grid grid-cols-2 gap-1.5 pt-1">
                   <button
                     type="button"
                     onClick={openOfflineVault}
@@ -1199,6 +1178,24 @@ const PublicLayoutInner: React.FC = () => {
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 图与公式工坊
+              </Link>
+              <Link
+                to="/papers"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                论文代码库
+              </Link>
+              <Link
+                to="/calculators"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                系统计算器
+              </Link>
+              <Link
+                to="/collections"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                专著书架
               </Link>
               <button
                 type="button"

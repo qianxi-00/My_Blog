@@ -135,8 +135,8 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     return null;
   };
 
-  it('registers all 17 g-sequence routes accurately', () => {
-    expect(GEEK_NAV_SHORTCUTS).toHaveLength(17);
+  it('registers all 20 g-sequence routes accurately with zero conflicts', () => {
+    expect(GEEK_NAV_SHORTCUTS).toHaveLength(20);
     const expected: Record<string, string> = {
       h: '/',
       a: '/articles',
@@ -155,12 +155,17 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
       k: '/roadmaps',
       b: '/benchmarks',
       u: '/studio',
+      e: '/papers',
+      v: '/calculators',
+      z: '/collections',
     };
+    const keys = GEEK_NAV_SHORTCUTS.map((item) => item.key);
+    expect(new Set(keys).size).toBe(20);
     for (const [key, route] of Object.entries(expected)) {
       expect(resolveGSequenceRoute(key)).toBe(route);
       expect(resolveGSequenceRoute(key.toUpperCase())).toBe(route);
     }
-    expect(resolveGSequenceRoute('z')).toBeNull();
+    expect(resolveGSequenceRoute('q')).toBeNull();
   });
 
   it('identifies editable DOM elements accurately', () => {
@@ -288,6 +293,27 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     });
     expect(currentPath).toBe('/studio');
 
+    // `g` -> `e` navigates to /papers
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true }));
+    });
+    expect(currentPath).toBe('/papers');
+
+    // `g` -> `v` navigates to /calculators
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', bubbles: true }));
+    });
+    expect(currentPath).toBe('/calculators');
+
+    // `g` -> `z` navigates to /collections
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
+    });
+    expect(currentPath).toBe('/collections');
+
     // Chord timeout expires cleanly
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }));
@@ -299,7 +325,7 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
     });
-    expect(currentPath).toBe('/studio');
+    expect(currentPath).toBe('/collections');
 
     // Input element strictly suppresses shortcuts
     const input = document.createElement('input');
@@ -357,7 +383,7 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     const nav = host.querySelector('nav[aria-label="主导航"]');
     expect(nav?.textContent).toContain('极客实验室');
     expect(nav?.textContent).toContain('AI 情报');
-    // Footer includes Wave 5/7 links and shortcuts trigger
+    // Footer includes Wave 5/7/8 links and shortcuts trigger
     const footer = host.querySelector('footer');
     expect(footer?.textContent).toContain('架构对决');
     expect(footer?.textContent).toContain('记忆闪卡');
@@ -365,9 +391,12 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(footer?.textContent).toContain('通关路线图');
     expect(footer?.textContent).toContain('帕累托榜');
     expect(footer?.textContent).toContain('图与公式工坊');
+    expect(footer?.textContent).toContain('论文代码库');
+    expect(footer?.textContent).toContain('系统计算器');
+    expect(footer?.textContent).toContain('专著书架');
     expect(footer?.textContent).toContain('快捷键 ?');
 
-    // Clicking dropdown reveals Wave 5/6/7 entries and actions
+    // Clicking dropdown reveals 3-column Research OS menu entries and actions
     const labTrigger = Array.from(nav?.querySelectorAll('button') || []).find((b) =>
       b.textContent?.includes('极客实验室'),
     );
@@ -375,6 +404,12 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     act(() => {
       labTrigger!.click();
     });
+    expect(nav?.textContent).toContain('① 交互沙盒与计算器');
+    expect(nav?.textContent).toContain('② 评测、雷达与论文库');
+    expect(nav?.textContent).toContain('③ 体系专著、星图与助记');
+    expect(nav?.textContent).toContain('系统与显存计算器');
+    expect(nav?.textContent).toContain('论文与代码探索器');
+    expect(nav?.textContent).toContain('技术专著书架');
     expect(nav?.textContent).toContain('架构对决矩阵');
     expect(nav?.textContent).toContain('SM-2 记忆闪卡');
     expect(nav?.textContent).toContain('AI 技术雷达与演进史');
@@ -386,13 +421,13 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(nav?.textContent).toContain('专属订阅定制');
     expect(nav?.textContent).toContain('离线阅读仓');
     expect(nav?.textContent).toContain('快捷键');
-    expect(nav?.textContent).toContain('DevLog 十四大极客矩阵');
+    expect(nav?.textContent).toContain('DevLog Research OS · 十七大研究操作系统');
 
     act(() => root.unmount());
     host.remove();
   });
 
-  it('Home renders all 8 geek ecosystem cards and offline vault action', () => {
+  it('Home renders all 17 Research OS cards with working category filters and offline vault action', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -409,14 +444,46 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
       );
     });
 
-    const section = host.querySelector('section[aria-label="DevLog 2026 十四大极客能力生态"]');
+    const section = host.querySelector('section[aria-label="DevLog Research OS 十七大极客研究操作系统"]');
     expect(section).not.toBeNull();
+    expect(section?.textContent).toContain('论文与代码探索器');
+    expect(section?.textContent).toContain('系统与显存计算器');
+    expect(section?.textContent).toContain('技术专著书架');
     expect(section?.textContent).toContain('架构对决矩阵');
     expect(section?.textContent).toContain('间隔重复闪卡');
     expect(section?.textContent).toContain('定制 RSS 订阅');
     expect(section?.textContent).toContain('六大通关路线图');
     expect(section?.textContent).toContain('模型帕累托与显卡匹配');
     expect(section?.textContent).toContain('架构图与公式工坊');
+    expect(section?.textContent).toContain('离线飞行阅读仓');
+
+    // Category filter tabs narrow the grid accurately
+    const tabs = Array.from(section?.querySelectorAll<HTMLButtonElement>('button[role="tab"]') || []);
+    expect(tabs).toHaveLength(4);
+    const sandboxTab = tabs.find((b) => b.textContent?.includes('交互实验'));
+    const researchTab = tabs.find((b) => b.textContent?.includes('论文评测'));
+    const knowledgeTab = tabs.find((b) => b.textContent?.includes('体系助记'));
+    expect(sandboxTab).toBeTruthy();
+    expect(researchTab).toBeTruthy();
+    expect(knowledgeTab).toBeTruthy();
+
+    act(() => {
+      sandboxTab!.click();
+    });
+    expect(section?.textContent).toContain('系统与显存计算器');
+    expect(section?.textContent).not.toContain('论文与代码探索器');
+    expect(section?.textContent).not.toContain('技术专著书架');
+
+    act(() => {
+      researchTab!.click();
+    });
+    expect(section?.textContent).toContain('论文与代码探索器');
+    expect(section?.textContent).not.toContain('系统与显存计算器');
+
+    act(() => {
+      knowledgeTab!.click();
+    });
+    expect(section?.textContent).toContain('技术专著书架');
     expect(section?.textContent).toContain('离线飞行阅读仓');
 
     const vaultBtn = Array.from(section?.querySelectorAll('button') || []).find((b) =>
@@ -469,6 +536,9 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
     expect(host.textContent).toContain('打开六大通关路线图');
     expect(host.textContent).toContain('打开模型帕累托与显卡匹配');
     expect(host.textContent).toContain('打开架构图与公式工坊');
+    expect(host.textContent).toContain('打开论文与代码探索器');
+    expect(host.textContent).toContain('打开 AI 系统与显存计算器');
+    expect(host.textContent).toContain('打开技术专著书架');
     expect(host.textContent).toContain('打开离线飞行阅读仓');
     expect(host.textContent).toContain('查看键盘快捷键指南');
 
