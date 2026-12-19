@@ -8,6 +8,7 @@ import ReactionBar from '../components/ReactionBar';
 import SelectionQuoteToolbar from '../components/SelectionQuoteToolbar';
 import ReaderStudioBar, { getReaderThemeClasses } from '../components/ReaderStudioBar';
 import ArticleNotebookDrawer from '../components/ArticleNotebookDrawer';
+import ConceptGlossaryPopover from '../components/ConceptGlossaryPopover';
 import { useToast } from '../components/Toast';
 import {
   AdjacentArticleItem,
@@ -52,6 +53,8 @@ const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownCo
 interface CommentWithUser extends Comment {
   user?: { username: string; display_name?: string; avatar_url?: string };
 }
+
+const DEFAULT_SITE_TITLE = '千禧的个人博客 — AI 与大模型实战笔记';
 
 const REPORT_REASONS = [
   { value: 'spam', label: '垃圾广告' },
@@ -168,6 +171,26 @@ const ArticleDetail: React.FC = () => {
   const handleToggleZen = useCallback(() => {
     setZenMode((prev) => !prev);
   }, []);
+
+  const handleQuoteToComment = useCallback((selectedText: string) => {
+    const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
+    setCommentText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoteBlock}` : quoteBlock));
+    window.setTimeout(() => {
+      document.getElementById('comments-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const ta = commentTextareaRef.current;
+      if (ta) {
+        ta.focus();
+        const len = ta.value.length;
+        ta.setSelectionRange(len, len);
+      }
+    }, 60);
+  }, []);
+
+  const conceptScanText = useMemo(() => {
+    if (article?.content_md) return article.content_md;
+    if (article?.rendered_html) return article.rendered_html.replace(/<[^>]+>/g, ' ');
+    return '';
+  }, [article?.content_md, article?.rendered_html]);
 
   const themeClasses = useMemo(() => getReaderThemeClasses(readerPrefs), [readerPrefs]);
   const articleTagNames = useMemo(
@@ -311,15 +334,18 @@ const ArticleDetail: React.FC = () => {
   }, [numericId, slug]);
 
   useEffect(() => {
-    if (article?.title) {
-      document.title = `${article.title} - 千禧的个人博客`;
-      recordRecentVisit({
-        path: `/articles/${article.id}`,
-        title: article.title,
-        type: 'article',
-        category: article.category || undefined,
-      });
-    }
+    if (!article?.title) return;
+    const prevTitle = document.title;
+    document.title = `${article.title} · DevLog`;
+    recordRecentVisit({
+      path: `/articles/${article.id}`,
+      title: article.title,
+      type: 'article',
+      category: article.category || undefined,
+    });
+    return () => {
+      document.title = prevTitle || DEFAULT_SITE_TITLE;
+    };
   }, [article?.id, article?.title, article?.category]);
 
   const refreshComments = async () => {
@@ -759,20 +785,6 @@ const ArticleDetail: React.FC = () => {
     }
   };
 
-  const handleQuoteToComment = useCallback((selectedText: string) => {
-    const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
-    setCommentText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoteBlock}` : quoteBlock));
-    window.setTimeout(() => {
-      document.getElementById('comments-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      const ta = commentTextareaRef.current;
-      if (ta) {
-        ta.focus();
-        const len = ta.value.length;
-        ta.setSelectionRange(len, len);
-      }
-    }, 60);
-  }, []);
-
   const canonicalUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/articles/${article.id}` : `/articles/${article.id}`;
   const forumDiscussionUrl = buildForumDiscussionUrl('article', article.id, article.title);
@@ -781,7 +793,7 @@ const ArticleDetail: React.FC = () => {
     <div
       data-zen-mode={zenMode ? 'true' : 'false'}
       data-paper-theme={readerPrefs.paperTheme}
-      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-12 xl:pb-0`}
+      className={`relative min-h-screen ${themeClasses.pageBgClass} pb-28 md:pb-24`}
     >
       <ReadingProgressBar />
 
@@ -875,6 +887,14 @@ const ArticleDetail: React.FC = () => {
                   onOpenNotebook={() => setNotebookOpen(true)}
                 />
               </div>
+              <ConceptGlossaryPopover
+                proseContainerRef={proseContainerRef}
+                title={article.title}
+                summary={article.summary}
+                tags={articleTagNames}
+                contentText={conceptScanText}
+                className="mb-5 sm:mb-6"
+              />
               {(() => {
                 let intro: { summary?: string; questions?: string[] } | null = null;
                 try {
@@ -975,7 +995,7 @@ const ArticleDetail: React.FC = () => {
 
               <article
                 ref={proseContainerRef}
-                className={`prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}
+                className={`prose prose-slate dark:prose-invert prose-base sm:prose-lg min-w-0 max-w-none pb-24 prose-headings:scroll-mt-24 prose-headings:tracking-tight prose-a:text-primary-600 dark:prose-a:text-primary-400 prose-a:no-underline hover:prose-a:underline prose-img:rounded-xl transition-colors ${themeClasses.proseSizeClass} ${themeClasses.proseThemeClass}`}
               >
                 {hasPreRendered ? (
                   <PreRenderedArticle html={article.rendered_html as string} className={`!max-w-none ${themeClasses.proseThemeClass}`} />
@@ -1082,6 +1102,34 @@ const ArticleDetail: React.FC = () => {
                 >
                   <span aria-hidden="true">📥</span>
                   <span>离线缓存</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent('devlog:open-share-poster', {
+                        detail: {
+                          type: 'article',
+                          id: article.id,
+                          title: article.title,
+                          subtitle: article.summary || '',
+                          quote: article.summary || '',
+                          category: article.category || '原创文章',
+                          tags: articleTagNames,
+                          url: canonicalUrl,
+                          metrics: {
+                            views: article.view_count,
+                            likes: articleLikeCount,
+                            readMinutes: article.read_time_minutes || 5,
+                          },
+                        },
+                      }),
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:border-amber-300 dark:hover:border-amber-500/50 hover:text-amber-600 dark:hover:text-amber-400 px-3 py-1.5 text-xs font-medium transition-colors"
+                >
+                  <span aria-hidden="true">🖼️</span>
+                  <span>生成分享海报</span>
                 </button>
               </div>
             </div>
