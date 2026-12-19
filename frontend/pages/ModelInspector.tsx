@@ -4,6 +4,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowRight,
+  Binary,
   BookOpen,
   Bot,
   Check,
@@ -11,6 +12,7 @@ import {
   Cpu,
   Filter,
   Flame,
+  Grid3X3,
   Layers,
   Microscope,
   RotateCcw,
@@ -23,17 +25,31 @@ import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 import {
+  ATTENTION_MASK_MODES,
+  AttentionMaskAnalysis,
+  AttentionMaskInput,
+  AttentionMaskMode,
   BPE_MODEL_PROFILES,
   BPE_PRESETS,
   BpeAnalysisResult,
   BpeModelId,
   BpePresetId,
   BpeToken,
+  FloatFormatId,
+  FloatQuantStatus,
+  FormatDissection,
   INSPECTOR_ARTICLE_CITATIONS,
   InspectorTabId,
+  MLA_PRESETS,
+  MlaCompareInput,
+  MlaCompressionAnalysis,
+  MlaPresetId,
   MoeSimInput,
   MoeSimResult,
   MoeStrategySummary,
+  NF4_QUANT_TABLE,
+  PRECISION_PRESETS,
+  PrecisionAnalysisResult,
   RopeAnalysisResult,
   RopeInput,
   RopeStrategy,
@@ -42,11 +58,15 @@ import {
   SamplingInput,
   SamplingPresetId,
   TokenFilterStatus,
+  analyzeAttentionMask,
   analyzeBpeText,
+  analyzeMlaCompression,
+  analyzePrecisionFormats,
   analyzeRopeSpectrum,
   analyzeSamplingDistribution,
   buildInspectorPoroPrompt,
   buildInspectorReportMarkdown,
+  flipFormatBit,
   normalizeInspectorTab,
   simulateMoeRouting,
 } from '../utils/inspectorMath';
@@ -98,7 +118,87 @@ const LENS_TABS: Array<{
     label: 'Logits 采样截断分布仪',
     subtitle: 'Temp × Top-K × Top-P × Min-P · 香农熵',
   },
+  {
+    id: 'attention',
+    badge: '透镜 5',
+    label: '注意力掩码与 MLA 潜空间',
+    subtitle: 'Causal / SWA / Sink / Prefix-LM · MHA vs GQA vs MLA',
+  },
+  {
+    id: 'precision',
+    badge: '透镜 6',
+    label: 'FP8 / BF16 / NF4 位级解剖仪',
+    subtitle: '点击翻转 0/1 位 · E4M3 vs E5M2 上下溢与误差对比',
+  },
 ];
+
+const NF4_SCALE_PRESETS = [
+  { value: 1, label: '±1.0 (标准 N(0,1))' },
+  { value: 4, label: '±4.0 (权重块)' },
+  { value: 64, label: '±64' },
+  { value: 512, label: '±512 (E4M3 量级)' },
+  { value: 65536, label: '±65536 (FP16 量级)' },
+];
+
+function formatDecodedNumber(val: number): string {
+  if (Number.isNaN(val)) return 'NaN';
+  if (val === Number.POSITIVE_INFINITY) return '+Inf';
+  if (val === Number.NEGATIVE_INFINITY) return '-Inf';
+  if (Object.is(val, -0)) return '-0';
+  if (val === 0) return '0';
+  const abs = Math.abs(val);
+  if (abs >= 1e6 || abs < 1e-3) {
+    return val.toExponential(4);
+  }
+  if (Number.isInteger(val)) return String(val);
+  return Number(val.toPrecision(7)).toString();
+}
+
+function formatInputFromNumber(val: number): string {
+  if (Number.isNaN(val)) return 'NaN';
+  if (!Number.isFinite(val)) return val > 0 ? 'Infinity' : '-Infinity';
+  if (val === 0) return Object.is(val, -0) ? '-0' : '0';
+  const abs = Math.abs(val);
+  if (abs >= 1e7 || abs < 1e-4) return val.toExponential(5);
+  return Number(val.toPrecision(8)).toString();
+}
+
+function quantStatusBadge(status: FloatQuantStatus): { label: string; className: string } {
+  if (status === 'overflow') {
+    return {
+      label: '上溢告警 Inf/饱和',
+      className: 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-300/70 dark:border-rose-800',
+    };
+  }
+  if (status === 'underflow') {
+    return {
+      label: '下溢归零 0',
+      className: 'bg-rose-100 text-rose-800 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-300/70 dark:border-rose-800',
+    };
+  }
+  if (status === 'subnormal') {
+    return {
+      label: '次正规 Subnormal',
+      className: 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300/70 dark:border-amber-800',
+    };
+  }
+  if (status === 'nan') {
+    return {
+      label: '非数值 NaN',
+      className: 'bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-950/80 dark:text-fuchsia-300 border border-fuchsia-300/70 dark:border-fuchsia-800',
+    };
+  }
+  if (status === 'zero') {
+    return {
+      label: '精确零值',
+      className: 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    };
+  }
+  return {
+    label: '正规 Normal',
+    className: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300/70 dark:border-emerald-800',
+  };
+}
 
 const CONTEXT_STEPS = [4096, 16384, 32768, 65536, 131072, 262144, 1048576];
 const BASE_THETA_PRESETS = [
@@ -942,6 +1042,402 @@ const SamplingDistributionSvg: React.FC<{
 };
 
 // ============================================================================
+// 原生 SVG 5A：12×12 Token 注意力掩码与权重交互热力图
+// ============================================================================
+
+const AttentionHeatmapSvg: React.FC<{
+  analysis: AttentionMaskAnalysis;
+  activeCell: { q: number; k: number };
+  onHoverCell: (q: number, k: number) => void;
+}> = ({ analysis, activeCell, onHoverCell }) => {
+  const n = analysis.seqLen;
+  const cellSize = 36;
+  const padL = 72;
+  const padT = 66;
+  const padR = 16;
+  const padB = 18;
+  const svgW = padL + n * cellSize + padR;
+  const svgH = padT + n * cellSize + padB;
+
+  const weightFill = (weight: number, isSink: boolean, isPrefixBi: boolean) => {
+    const intensity = Math.min(1, Math.pow(weight, 0.55));
+    if (isSink) {
+      return `rgba(245, 158, 11, ${(0.18 + intensity * 0.78).toFixed(2)})`;
+    }
+    if (isPrefixBi) {
+      return `rgba(124, 58, 237, ${(0.16 + intensity * 0.74).toFixed(2)})`;
+    }
+    return `rgba(2, 132, 199, ${(0.12 + intensity * 0.84).toFixed(2)})`;
+  };
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label={`12×12 注意力掩码热力图，当前模式 ${analysis.modeMeta.label}`}
+    >
+      {/* 顶部 Key 标签 */}
+      <text
+        x={padL + (n * cellSize) / 2}
+        y={14}
+        textAnchor="middle"
+        className="text-[10px] font-mono font-semibold fill-slate-500 dark:fill-slate-400"
+      >
+        Key 位置 k（被关注的历史/前缀槽位）→
+      </text>
+      {analysis.tokens.map((tk, k) => {
+        const cx = padL + k * cellSize + cellSize / 2;
+        const isColActive = activeCell.k === k;
+        return (
+          <text
+            key={`k-${k}`}
+            x={cx}
+            y={padT - 8}
+            textAnchor="start"
+            transform={`rotate(-36 ${cx} ${padT - 8})`}
+            className={`text-[10px] font-mono ${
+              isColActive
+                ? 'font-bold fill-primary-600 dark:fill-primary-400'
+                : 'fill-slate-600 dark:fill-slate-300'
+            }`}
+          >
+            {`${k}:${tk}`}
+          </text>
+        );
+      })}
+
+      {/* 左侧 Query 标签 + 每行 12 格 */}
+      {analysis.cells.map((row, q) => {
+        const y = padT + q * cellSize;
+        const isRowActive = activeCell.q === q;
+        return (
+          <g key={`q-${q}`}>
+            <text
+              x={padL - 8}
+              y={y + cellSize / 2 + 3.5}
+              textAnchor="end"
+              className={`text-[10px] font-mono ${
+                isRowActive
+                  ? 'font-bold fill-primary-600 dark:fill-primary-400'
+                  : 'fill-slate-600 dark:fill-slate-300'
+              }`}
+            >
+              {`${q}:${analysis.tokens[q]}`}
+            </text>
+
+            {row.map((cell) => {
+              const x = padL + cell.k * cellSize;
+              const isSelected = activeCell.q === cell.q && activeCell.k === cell.k;
+              const isCrosshair = activeCell.q === cell.q || activeCell.k === cell.k;
+              return (
+                <g
+                  key={`${cell.q}-${cell.k}`}
+                  data-attn-cell={`${cell.q}-${cell.k}`}
+                  onMouseEnter={() => onHoverCell(cell.q, cell.k)}
+                  onClick={() => onHoverCell(cell.q, cell.k)}
+                  className="cursor-pointer"
+                >
+                  <rect
+                    x={x + 1.5}
+                    y={y + 1.5}
+                    width={cellSize - 3}
+                    height={cellSize - 3}
+                    rx={5}
+                    fill={
+                      cell.allowed
+                        ? weightFill(cell.weight, cell.isSinkSlot, cell.isPrefixBidirectional)
+                        : undefined
+                    }
+                    className={
+                      cell.allowed
+                        ? ''
+                        : 'fill-slate-100/90 dark:fill-slate-900/90'
+                    }
+                    stroke={
+                      isSelected
+                        ? '#0f172a'
+                        : cell.isSinkSlot
+                        ? '#d97706'
+                        : cell.isPrefixBidirectional
+                        ? '#7c3aed'
+                        : isCrosshair
+                        ? 'rgba(14, 165, 233, 0.45)'
+                        : 'rgba(148, 163, 184, 0.28)'
+                    }
+                    strokeWidth={isSelected ? 2.2 : cell.isSinkSlot || cell.isPrefixBidirectional ? 1.2 : 0.8}
+                    strokeDasharray={cell.allowed ? undefined : '2 2'}
+                  >
+                    <title>
+                      {cell.allowed
+                        ? `Q[${cell.q}:${cell.queryToken}] → K[${cell.k}:${cell.keyToken}] 权重 ${(cell.weight * 100).toFixed(1)}%`
+                        : `Q[${cell.q}:${cell.queryToken}] ↛ K[${cell.k}:${cell.keyToken}]（掩码屏蔽 -∞）`}
+                    </title>
+                  </rect>
+
+                  {cell.allowed ? (
+                    <text
+                      x={x + cellSize / 2}
+                      y={y + cellSize / 2 + 3.5}
+                      textAnchor="middle"
+                      className={`text-[9px] font-mono pointer-events-none ${
+                        cell.weight >= 0.22
+                          ? 'font-bold fill-white'
+                          : 'fill-slate-800 dark:fill-slate-100'
+                      }`}
+                    >
+                      {(cell.weight * 100).toFixed(0)}
+                    </text>
+                  ) : (
+                    <text
+                      x={x + cellSize / 2}
+                      y={y + cellSize / 2 + 3}
+                      textAnchor="middle"
+                      className="text-[9px] font-mono fill-slate-300 dark:fill-slate-700 pointer-events-none"
+                    >
+                      ×
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 5B：MHA vs GQA vs DeepSeek MLA 每 Token 缓存元素数对比条形图
+// ============================================================================
+
+const MlaKvComparisonSvg: React.FC<{ analysis: MlaCompressionAnalysis }> = ({ analysis }) => {
+  const rows = analysis.architectures;
+  const maxElems = Math.max(1, ...rows.map((r) => r.elementsPerTokenPerLayer));
+  const svgW = 540;
+  const rowH = 44;
+  const padL = 134;
+  const padR = 112;
+  const padT = 8;
+  const svgH = padT + rows.length * rowH + 6;
+  const plotW = svgW - padL - padR;
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label="MHA、GQA 与 DeepSeek MLA 每 Token 每层 KV 缓存元素数对比"
+    >
+      {rows.map((row, idx) => {
+        const y = padT + idx * rowH;
+        const barW = Math.max(10, (row.elementsPerTokenPerLayer / maxElems) * plotW);
+        return (
+          <g key={row.id}>
+            <text
+              x={padL - 10}
+              y={y + 18}
+              textAnchor="end"
+              className="text-[11px] font-semibold fill-slate-800 dark:fill-slate-200"
+            >
+              {row.id === 'mha' ? 'MHA 全头' : row.id === 'gqa' ? `GQA-${analysis.input.gqaKvHeads}` : 'DeepSeek MLA'}
+            </text>
+            <text
+              x={padL - 10}
+              y={y + 32}
+              textAnchor="end"
+              className="text-[9px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {row.formula}
+            </text>
+            <rect
+              x={padL}
+              y={y + 8}
+              width={plotW}
+              height={22}
+              rx={6}
+              className="fill-slate-100 dark:fill-slate-800/80"
+            />
+            <rect
+              x={padL}
+              y={y + 8}
+              width={barW}
+              height={22}
+              rx={6}
+              fill={row.accentColor}
+              fillOpacity={0.9}
+            >
+              <title>{`${row.label}: ${row.elementsPerTokenPerLayer} 元素/Token/层 · BF16 ${row.kvCacheBf16Gb.toFixed(2)} GB`}</title>
+            </rect>
+            <text
+              x={padL + barW + 8}
+              y={y + 23}
+              className="text-[11px] font-mono font-bold fill-slate-800 dark:fill-slate-100"
+            >
+              {`${row.elementsPerTokenPerLayer.toLocaleString('en-US')} (${row.compressionVsMha.toFixed(1)}×)`}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 6：低精度数值格式量化误差与上下溢告警柱状图
+// ============================================================================
+
+const PrecisionErrorSvg: React.FC<{ analysis: PrecisionAnalysisResult }> = ({ analysis }) => {
+  const rows = analysis.lowPrecisionFormats;
+  const svgW = 600;
+  const rowH = 36;
+  const padL = 94;
+  const padR = 110;
+  const padT = 8;
+  const svgH = padT + rows.length * rowH + 8;
+  const plotW = svgW - padL - padR;
+
+  const toBarRatio = (f: FormatDissection): number => {
+    if (f.status === 'overflow' || f.status === 'underflow' || f.status === 'nan' || !Number.isFinite(f.relErrorPct)) {
+      return 1;
+    }
+    if (f.relErrorPct <= 0) return 0.02;
+    // 对数尺度映射 0.001% ~ 100% 相对误差，让 0.03% 与 4.5% 同屏清晰可辨
+    const logVal = Math.log10(Math.max(1e-3, Math.min(100, f.relErrorPct)));
+    return Math.max(0.04, (logVal + 3) / 5);
+  };
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      aria-label="BF16、FP16、FP8-E4M3、FP8-E5M2 与 NF4 量化相对误差对比"
+    >
+      {rows.map((f, idx) => {
+        const y = padT + idx * rowH;
+        const barW = Math.max(6, toBarRatio(f) * plotW);
+        const color =
+          f.status === 'overflow' || f.status === 'underflow' || f.status === 'nan'
+            ? '#e11d48'
+            : f.status === 'subnormal'
+            ? '#f59e0b'
+            : f.relErrorPct <= 0.1
+            ? '#10b981'
+            : '#0284c7';
+        const labelText =
+          f.status === 'overflow'
+            ? 'OVERFLOW'
+            : f.status === 'underflow'
+            ? 'UNDERFLOW (100%)'
+            : f.status === 'nan'
+            ? 'NaN'
+            : `${f.relErrorPct.toFixed(f.relErrorPct < 0.1 ? 4 : 2)}%`;
+
+        return (
+          <g key={f.formatId}>
+            <text
+              x={padL - 8}
+              y={y + 20}
+              textAnchor="end"
+              className="text-[11px] font-mono font-semibold fill-slate-700 dark:fill-slate-300"
+            >
+              {f.shortName}
+            </text>
+            <rect
+              x={padL}
+              y={y + 6}
+              width={plotW}
+              height={20}
+              rx={5}
+              className="fill-slate-100 dark:fill-slate-800/80"
+            />
+            <rect x={padL} y={y + 6} width={barW} height={20} rx={5} fill={color} fillOpacity={0.9}>
+              <title>{`${f.name}: 还原值 ${formatDecodedNumber(f.decodedValue)} · 误差 ${labelText}`}</title>
+            </rect>
+            <text
+              x={padL + plotW + 8}
+              y={y + 20}
+              className={`text-[10px] font-mono font-bold ${
+                f.status === 'overflow' || f.status === 'underflow'
+                  ? 'fill-rose-600 dark:fill-rose-400'
+                  : 'fill-slate-700 dark:fill-slate-200'
+              }`}
+            >
+              {labelText}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 交互式位格子条（点击翻转 0/1）
+// ============================================================================
+
+const BitCellsStrip: React.FC<{
+  dissection: FormatDissection;
+  size?: 'sm' | 'lg';
+  onFlipBit: (formatId: FloatFormatId, rawBits: number, bitIndex: number) => void;
+}> = ({ dissection, size = 'sm', onFlipBit }) => {
+  const roleClass = (role: FormatDissection['bitCells'][number]['role'], bit: 0 | 1) => {
+    if (role === 'sign') {
+      return bit === 1
+        ? 'bg-rose-600 text-white border-rose-700'
+        : 'bg-rose-50 text-rose-800 border-rose-300 dark:bg-rose-950/60 dark:text-rose-200 dark:border-rose-800';
+    }
+    if (role === 'exponent') {
+      return bit === 1
+        ? 'bg-sky-600 text-white border-sky-700'
+        : 'bg-sky-50 text-sky-800 border-sky-300 dark:bg-sky-950/60 dark:text-sky-200 dark:border-sky-800';
+    }
+    if (role === 'nf4-code') {
+      return bit === 1
+        ? 'bg-violet-600 text-white border-violet-700'
+        : 'bg-violet-50 text-violet-800 border-violet-300 dark:bg-violet-950/60 dark:text-violet-200 dark:border-violet-800';
+    }
+    return bit === 1
+      ? 'bg-emerald-600 text-white border-emerald-700'
+      : 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-800';
+  };
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 font-mono">
+      {dissection.bitCells.map((cell, idx) => {
+        const prevRole = idx > 0 ? dissection.bitCells[idx - 1].role : cell.role;
+        const needGap = idx > 0 && prevRole !== cell.role;
+        return (
+          <button
+            key={`${dissection.formatId}-${cell.index}`}
+            type="button"
+            data-bit-cell={`${dissection.formatId}-${cell.index}`}
+            onClick={() => onFlipBit(dissection.formatId, dissection.rawBits, cell.index)}
+            title={`点击翻转 ${dissection.shortName} ${cell.label}（当前 ${cell.bit} → ${cell.bit === 1 ? 0 : 1}）`}
+            aria-label={`翻转 ${dissection.shortName} 位 ${cell.label}`}
+            className={`${needGap ? 'ml-1.5' : ''} ${
+              size === 'lg' ? 'w-7 h-9 text-xs' : 'w-5 h-6 text-[10px]'
+            } rounded border font-bold transition-transform hover:scale-110 active:scale-95 flex flex-col items-center justify-center leading-none ${roleClass(
+              cell.role,
+              cell.bit,
+            )}`}
+          >
+            <span>{cell.bit}</span>
+            {size === 'lg' && (
+              <span className="text-[8px] opacity-75 mt-0.5 font-normal">
+                {cell.role === 'sign' ? 'S' : cell.label.replace('NF4', 'N')}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+// ============================================================================
 // 主页面组件：ModelInspector
 // ============================================================================
 
@@ -953,7 +1449,7 @@ const ModelInspector: React.FC = () => {
   usePageMeta({
     title: '大模型内部机制显微镜 · DevLog',
     description:
-      '纯前端实时交互的大模型内部机制显微镜：BPE 分词与 Token 税、RoPE/NTK/YaRN 旋转波长衰减谱、DeepSeek 无辅助损失 MoE 负载均衡热力图与 Logits 采样截断分布仪。',
+      '纯前端实时交互的 6 大 LLM 内部机制显微镜：BPE 分词与 Token 税、RoPE/YaRN 旋转频谱、DeepSeek 无损 MoE 热力图、Logits 采样截断、注意力掩码/MLA 潜空间与 FP8/BF16/NF4 位级浮点解剖仪。',
   });
 
   const activeTab: InspectorTabId = useMemo(
@@ -1003,6 +1499,23 @@ const ModelInspector: React.FC = () => {
     minP: 0.06,
   });
 
+  // 透镜 5 状态：注意力掩码拓扑与 DeepSeek MLA 低秩潜空间
+  const [attentionInput, setAttentionInput] = useState<AttentionMaskInput>({
+    mode: 'streaming-sink',
+    windowSize: 4,
+    sinkTokens: 2,
+    prefixLength: 4,
+  });
+  const [activeAttnCell, setActiveAttnCell] = useState<{ q: number; k: number }>({ q: 11, k: 0 });
+  const [mlaPresetId, setMlaPresetId] = useState<MlaPresetId>('deepseek-v3');
+  const [mlaInput, setMlaInput] = useState<MlaCompareInput>(MLA_PRESETS[0].config);
+
+  // 透镜 6 状态：低精度浮点与 NF4 位级解剖仪
+  const [precisionText, setPrecisionText] = useState<string>('3.14159265');
+  const [precisionValue, setPrecisionValue] = useState<number>(Math.PI);
+  const [activeBitFormat, setActiveBitFormat] = useState<FloatFormatId>('fp8-e4m3');
+  const [nf4BlockScale, setNf4BlockScale] = useState<number>(4);
+
   const [copiedReport, setCopiedReport] = useState(false);
 
   // 实时纯前端确定性计算
@@ -1010,6 +1523,31 @@ const ModelInspector: React.FC = () => {
   const ropeResult = useMemo(() => analyzeRopeSpectrum(ropeInput), [ropeInput]);
   const moeResult = useMemo(() => simulateMoeRouting(moeInput), [moeInput]);
   const samplingResult = useMemo(() => analyzeSamplingDistribution(samplingInput), [samplingInput]);
+  const attentionResult = useMemo(() => analyzeAttentionMask(attentionInput), [attentionInput]);
+  const mlaResult = useMemo(() => analyzeMlaCompression(mlaInput), [mlaInput]);
+  const precisionResult = useMemo(
+    () => analyzePrecisionFormats(precisionValue, nf4BlockScale),
+    [precisionValue, nf4BlockScale],
+  );
+
+  const activeFormatDissection = useMemo(
+    () =>
+      precisionResult.allFormats.find((f) => f.formatId === activeBitFormat) ??
+      precisionResult.fp32,
+    [precisionResult, activeBitFormat],
+  );
+
+  const activeAttnRowStat = useMemo(
+    () => attentionResult.rowStats[activeAttnCell.q] ?? attentionResult.rowStats[0],
+    [attentionResult, activeAttnCell.q],
+  );
+
+  const activeAttnCellDetail = useMemo(
+    () =>
+      attentionResult.cells[activeAttnCell.q]?.[activeAttnCell.k] ??
+      attentionResult.cells[0][0],
+    [attentionResult, activeAttnCell],
+  );
 
   const inspectedToken: BpeToken | null = useMemo(() => {
     if (bpeResult.tokens.length === 0) return null;
@@ -1036,6 +1574,42 @@ const ModelInspector: React.FC = () => {
     setInspectedTokenIdx(0);
   }, []);
 
+  const handleSelectMlaPreset = useCallback((id: MlaPresetId) => {
+    const found = MLA_PRESETS.find((p) => p.id === id);
+    if (!found) return;
+    setMlaPresetId(id);
+    setMlaInput({ ...found.config });
+  }, []);
+
+  const handlePrecisionTextChange = useCallback((raw: string) => {
+    setPrecisionText(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    if (trimmed.toLowerCase() === 'pi' || trimmed === 'π') {
+      setPrecisionValue(Math.PI);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isNaN(parsed)) {
+      setPrecisionValue(parsed);
+    }
+  }, []);
+
+  const handleSelectPrecisionPreset = useCallback((val: number, labelText: string) => {
+    setPrecisionValue(val);
+    setPrecisionText(labelText);
+  }, []);
+
+  const handleFlipBit = useCallback(
+    (formatId: FloatFormatId, rawBits: number, bitIndex: number) => {
+      const { nextValue } = flipFormatBit(formatId, rawBits, bitIndex, nf4BlockScale);
+      setActiveBitFormat(formatId);
+      setPrecisionValue(nextValue);
+      setPrecisionText(formatInputFromNumber(nextValue));
+    },
+    [nf4BlockScale],
+  );
+
   const handleCopyReport = useCallback(async () => {
     const md = buildInspectorReportMarkdown({
       bpe: bpeResult,
@@ -1045,6 +1619,9 @@ const ModelInspector: React.FC = () => {
       moe: moeResult,
       samplingInput,
       sampling: samplingResult,
+      attention: attentionResult,
+      mla: mlaResult,
+      precision: precisionResult,
     });
     const ok = await copyToClipboard(md);
     if (ok) {
@@ -1054,7 +1631,19 @@ const ModelInspector: React.FC = () => {
     } else {
       showToast('剪贴板写入失败，请手动复制', 'error');
     }
-  }, [bpeResult, ropeInput, ropeResult, moeInput, moeResult, samplingInput, samplingResult, showToast]);
+  }, [
+    bpeResult,
+    ropeInput,
+    ropeResult,
+    moeInput,
+    moeResult,
+    samplingInput,
+    samplingResult,
+    attentionResult,
+    mlaResult,
+    precisionResult,
+    showToast,
+  ]);
 
   const handleAskPoro = useCallback(() => {
     const question = buildInspectorPoroPrompt(activeTab, {
@@ -1065,10 +1654,26 @@ const ModelInspector: React.FC = () => {
       moe: moeResult,
       samplingInput,
       sampling: samplingResult,
+      attention: attentionResult,
+      mla: mlaResult,
+      precision: precisionResult,
     });
     window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
     showToast('已将当前显微镜实测参数发送给小魄罗拆解', 'success');
-  }, [activeTab, bpeResult, ropeInput, ropeResult, moeInput, moeResult, samplingInput, samplingResult, showToast]);
+  }, [
+    activeTab,
+    bpeResult,
+    ropeInput,
+    ropeResult,
+    moeInput,
+    moeResult,
+    samplingInput,
+    samplingResult,
+    attentionResult,
+    mlaResult,
+    precisionResult,
+    showToast,
+  ]);
 
   const moeStrategiesList: MoeStrategySummary[] = useMemo(
     () => [
@@ -1107,18 +1712,20 @@ const ModelInspector: React.FC = () => {
                   LLM Internals Microscope
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  Byte-BPE · RoPE/YaRN · Aux-Free MoE · Top-P/Min-P
+                  Byte-BPE · RoPE/YaRN · Aux-Free MoE · Top-P/Min-P · MLA Mask · FP8/NF4
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                 大模型内部机制可视化显微镜
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-                100% 浏览器纯前端实时数学仿真（零服务端开销 · 原生 SVG 60fps）：像拆解精密光学仪器一样，直观透视{' '}
-                <span className="font-mono text-slate-800 dark:text-slate-200">Byte-BPE</span> 多语种 Token 税、
-                <span className="font-mono text-slate-800 dark:text-slate-200">RoPE/YaRN</span> 旋转频率衰减、
-                <span className="font-mono text-slate-800 dark:text-slate-200">DeepSeek Aux-Free MoE</span> 路由热力图与{' '}
-                <span className="font-mono text-slate-800 dark:text-slate-200">Logits</span> 采样截断分布。
+                100% 浏览器纯前端实时数学仿真（零服务端开销 · 原生 SVG 60fps）：六大对称光学透镜同屏透视{' '}
+                <span className="font-mono text-slate-800 dark:text-slate-200">Byte-BPE</span> Token 税、
+                <span className="font-mono text-slate-800 dark:text-slate-200">RoPE/YaRN</span> 旋转衰减、
+                <span className="font-mono text-slate-800 dark:text-slate-200">Aux-Free MoE</span> 路由、
+                <span className="font-mono text-slate-800 dark:text-slate-200">Logits</span> 采样、
+                <span className="font-mono text-slate-800 dark:text-slate-200">MLA</span> 低秩注意力掩码与{' '}
+                <span className="font-mono text-slate-800 dark:text-slate-200">FP8/NF4</span> 位级浮点解剖。
               </p>
             </div>
 
@@ -1144,11 +1751,11 @@ const ModelInspector: React.FC = () => {
             </div>
           </div>
 
-          {/* 四大显微镜切换 Tab */}
+          {/* 六大显微镜 3×2 满格对称切换 Tab */}
           <div
             role="tablist"
             aria-label="大模型内部机制显微镜切换"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1"
           >
             {LENS_TABS.map((tab) => {
               const active = activeTab === tab.id;
@@ -1174,6 +1781,8 @@ const ModelInspector: React.FC = () => {
                     {tab.id === 'rope' && <Waves className="w-4 h-4 text-emerald-500 shrink-0" />}
                     {tab.id === 'moe' && <Layers className="w-4 h-4 text-violet-500 shrink-0" />}
                     {tab.id === 'sampling' && <Filter className="w-4 h-4 text-amber-500 shrink-0" />}
+                    {tab.id === 'attention' && <Grid3X3 className="w-4 h-4 text-cyan-500 shrink-0" />}
+                    {tab.id === 'precision' && <Binary className="w-4 h-4 text-rose-500 shrink-0" />}
                   </div>
                   <div
                     className={`mt-1 text-xs font-semibold ${
@@ -2186,6 +2795,700 @@ const ModelInspector: React.FC = () => {
           </section>
         )}
 
+        {/* ==================== 透镜 5：注意力掩码拓扑与 DeepSeek MLA 低秩潜空间 ==================== */}
+        {activeTab === 'attention' && (
+          <section data-inspector-panel="attention" className="space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* 左列：4 种注意力掩码模式控制与 12×12 探针 */}
+              <div className="lg:col-span-5 space-y-4 min-w-0">
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <Grid3X3 className="w-4 h-4 text-cyan-500" />
+                      注意力掩码拓扑模式（12×12）
+                    </h2>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-300">
+                      {attentionResult.modeMeta.kvComplexity}
+                    </span>
+                  </div>
+
+                  {/* 4 种掩码模式切换 */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {ATTENTION_MASK_MODES.map((m) => {
+                      const active = attentionInput.mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          data-attn-mode={m.id}
+                          onClick={() =>
+                            setAttentionInput((prev) => ({
+                              ...prev,
+                              mode: m.id as AttentionMaskMode,
+                            }))
+                          }
+                          className={`rounded-xl border px-3 py-2.5 text-left transition-all ${
+                            active
+                              ? 'border-cyan-500 bg-cyan-50/80 dark:bg-cyan-950/40 ring-1 ring-cyan-500/25'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {m.shortLabel}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                              {m.badge}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-2 leading-snug">
+                            {m.description}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 掩码参数滑块 */}
+                  <div className="space-y-3 pt-1">
+                    {(attentionInput.mode === 'swa' || attentionInput.mode === 'streaming-sink') && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            滑窗宽度 W (Sliding Window)
+                          </span>
+                          <span className="font-mono font-bold text-cyan-600 dark:text-cyan-400">
+                            W = {attentionInput.windowSize} tokens
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={8}
+                          step={1}
+                          value={attentionInput.windowSize}
+                          aria-label="滑窗宽度 W 滑块"
+                          onChange={(e) =>
+                            setAttentionInput((prev) => ({
+                              ...prev,
+                              windowSize: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full accent-cyan-600"
+                        />
+                      </div>
+                    )}
+
+                    {attentionInput.mode === 'streaming-sink' && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            Attention Sink 首词锚点数 S
+                          </span>
+                          <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                            S = {attentionInput.sinkTokens} slots
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={1}
+                          max={4}
+                          step={1}
+                          value={attentionInput.sinkTokens}
+                          aria-label="Attention Sink 锚点数滑块"
+                          onChange={(e) =>
+                            setAttentionInput((prev) => ({
+                              ...prev,
+                              sinkTokens: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full accent-amber-500"
+                        />
+                      </div>
+                    )}
+
+                    {attentionInput.mode === 'prefix-lm' && (
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-slate-700 dark:text-slate-300">
+                            双向前缀长度 P (Prefix Tokens)
+                          </span>
+                          <span className="font-mono font-bold text-violet-600 dark:text-violet-400">
+                            P = {attentionInput.prefixLength} tokens
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={8}
+                          step={1}
+                          value={attentionInput.prefixLength}
+                          aria-label="双向前缀长度 P 滑块"
+                          onChange={(e) =>
+                            setAttentionInput((prev) => ({
+                              ...prev,
+                              prefixLength: Number(e.target.value),
+                            }))
+                          }
+                          className="w-full accent-violet-600"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4 个掩码拓扑 KPI */}
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-3">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">末词有效 KV 槽位</div>
+                      <div className="mt-0.5 text-lg font-bold font-mono text-cyan-600 dark:text-cyan-400">
+                        {attentionResult.lastTokenKvSlots} / {attentionResult.seqLen}
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        {attentionResult.asymptoticKvSlotsLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-3">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">有效注意力边 / 密度</div>
+                      <div className="mt-0.5 text-lg font-bold font-mono text-slate-900 dark:text-white">
+                        {attentionResult.activeEdges}
+                        <span className="text-xs font-normal text-slate-400"> / 144</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {attentionResult.kvEdgeSavingsVsCausalPct >= 0
+                          ? `较全因果省 ${attentionResult.kvEdgeSavingsVsCausalPct.toFixed(1)}%`
+                          : `双向前缀多 ${Math.abs(attentionResult.kvEdgeSavingsVsCausalPct).toFixed(1)}%`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 悬停 Query→Key 实时探针条 */}
+                  <div
+                    data-attn-probe="1"
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/60 p-3 text-xs space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                      <span className="font-bold text-slate-900 dark:text-white">
+                        Q[{activeAttnCellDetail.q}: {activeAttnCellDetail.queryToken}] → K[
+                        {activeAttnCellDetail.k}: {activeAttnCellDetail.keyToken}]
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                          activeAttnCellDetail.allowed
+                            ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/70 dark:text-cyan-300'
+                            : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                        }`}
+                      >
+                        {activeAttnCellDetail.allowed
+                          ? `权重 ${(activeAttnCellDetail.weight * 100).toFixed(2)}%`
+                          : 'Mask = -∞ (屏蔽)'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-600 dark:text-slate-400">
+                      <span>当前行可见 KV 槽: {activeAttnRowStat.visibleKvSlots}</span>
+                      <span>首词 Sink 占比: {(activeAttnRowStat.sinkMass * 100).toFixed(1)}%</span>
+                      <span>行注意力熵: {activeAttnRowStat.entropyBits.toFixed(2)} bits</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 右列：12×12 原生 SVG 交互热力图 */}
+              <div className="lg:col-span-7 min-w-0">
+                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      12×12 Token 注意力权重矩阵热力图（行 Softmax 归一化 = 100%）
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-sky-500 inline-block" /> 因果/滑窗
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" /> Sink 锚点
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-violet-600 inline-block" /> 双向前缀
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-200 dark:bg-slate-800 inline-block" /> -∞ 屏蔽
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[440px]">
+                      <AttentionHeatmapSvg
+                        analysis={attentionResult}
+                        activeCell={activeAttnCell}
+                        onHoverCell={(q, k) => setActiveAttnCell({ q, k })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 下半区：MHA vs GQA vs DeepSeek MLA 低秩潜空间联合压缩与矩阵吸收 */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-primary-500" />
+                    MHA vs GQA vs DeepSeek MLA 低秩潜空间压缩与矩阵吸收（Matrix Absorption）
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    缓存联合低秩潜向量 c_t^(KV) ∈ ℝ^(d_c) 与解耦 RoPE 键 k_t^R ∈ ℝ^(d_h^R)，Decode 阶段吸收 W^(UK)/W^(UV) 免解压直算
+                  </p>
+                </div>
+
+                {/* 3 个架构预设 */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {MLA_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-mla-preset={p.id}
+                      onClick={() => handleSelectMlaPreset(p.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                        mlaPresetId === p.id
+                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 4 个 MLA 参数滑块 */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">注意力头数 n_h</span>
+                    <span className="font-mono font-bold text-slate-900 dark:text-white">
+                      {mlaInput.numHeads} heads
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={16}
+                    max={128}
+                    step={8}
+                    value={mlaInput.numHeads}
+                    aria-label="MLA 注意力头数滑块"
+                    onChange={(e) => {
+                      const nextHeads = Number(e.target.value);
+                      setMlaInput((prev) => ({
+                        ...prev,
+                        numHeads: nextHeads,
+                        gqaKvHeads: Math.min(prev.gqaKvHeads, nextHeads),
+                      }));
+                    }}
+                    className="w-full accent-primary-600"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">GQA KV 头数 n_kv</span>
+                    <span className="font-mono font-bold text-amber-600 dark:text-amber-400">
+                      {mlaInput.gqaKvHeads} kv-heads
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1}
+                    max={Math.min(32, mlaInput.numHeads)}
+                    step={1}
+                    value={mlaInput.gqaKvHeads}
+                    aria-label="GQA KV 头数滑块"
+                    onChange={(e) =>
+                      setMlaInput((prev) => ({ ...prev, gqaKvHeads: Number(e.target.value) }))
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">MLA 潜空间维度 d_c</span>
+                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                      d_c = {mlaInput.kvLoraRank}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={128}
+                    max={1024}
+                    step={64}
+                    value={mlaInput.kvLoraRank}
+                    aria-label="MLA 潜空间维度 d_c 滑块"
+                    onChange={(e) =>
+                      setMlaInput((prev) => ({ ...prev, kvLoraRank: Number(e.target.value) }))
+                    }
+                    className="w-full accent-sky-600"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="font-medium text-slate-700 dark:text-slate-300">解耦 RoPE 维度 d_h^R</span>
+                    <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                      d_h^R = {mlaInput.ropeHeadDim}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={32}
+                    max={128}
+                    step={16}
+                    value={mlaInput.ropeHeadDim}
+                    aria-label="解耦 RoPE 维度滑块"
+                    onChange={(e) =>
+                      setMlaInput((prev) => ({ ...prev, ropeHeadDim: Number(e.target.value) }))
+                    }
+                    className="w-full accent-emerald-600"
+                  />
+                </div>
+              </div>
+
+              {/* 对比图表 + 矩阵吸收卡片 */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+                <div className="lg:col-span-7 space-y-3 min-w-0">
+                  <MlaKvComparisonSvg analysis={mlaResult} />
+
+                  <div className="grid grid-cols-3 gap-2.5 text-center font-mono">
+                    <div className="rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200/80 dark:border-sky-800/70 p-2.5">
+                      <div className="text-[10px] font-sans text-slate-500 dark:text-slate-400">MLA vs MHA 压缩</div>
+                      <div className="text-base font-bold text-sky-700 dark:text-sky-300">
+                        {mlaResult.mlaVsMhaRatio.toFixed(1)}×
+                      </div>
+                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                        省 {mlaResult.mla.savingsVsMhaPct.toFixed(2)}%
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-2.5">
+                      <div className="text-[10px] font-sans text-slate-500 dark:text-slate-400">
+                        MLA vs GQA-{mlaInput.gqaKvHeads}
+                      </div>
+                      <div className="text-base font-bold text-slate-900 dark:text-white">
+                        {mlaResult.mlaVsGqaRatio.toFixed(2)}×
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        等效 {mlaResult.equivalentGqaKvHeads.toFixed(2)} KV 头
+                      </div>
+                    </div>
+                    <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 p-2.5">
+                      <div className="text-[10px] font-sans text-slate-500 dark:text-slate-400">
+                        {formatContextLabel(mlaInput.contextLength)} 单并发显存
+                      </div>
+                      <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">
+                        {mlaResult.mla.kvCacheBf16Gb.toFixed(2)} GB
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        MHA 需 {mlaResult.mha.kvCacheBf16Gb.toFixed(1)} GB
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 rounded-xl border border-sky-200/80 dark:border-sky-900/70 bg-sky-50/50 dark:bg-sky-950/25 p-4 space-y-2.5 text-xs">
+                  <div className="font-bold text-sky-900 dark:text-sky-200">
+                    矩阵吸收（Matrix Absorption）推理优势
+                  </div>
+                  <div className="rounded-lg bg-white/85 dark:bg-slate-950/70 border border-sky-200/70 dark:border-sky-900 p-2.5 font-mono text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                    q_t^C · (W^(UK) · c_t^(KV))ᵀ = (q_t^C · W^(UK)) · (c_t^(KV))ᵀ
+                  </div>
+                  <ul className="space-y-1.5 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed list-disc pl-4">
+                    <li>
+                      <strong>为何解耦 RoPE</strong>：位置旋转矩阵 R_t 夹在 Q 与 K 之间会破坏结合律，因此单独留出{' '}
+                      <span className="font-mono font-semibold">d_h^R={mlaInput.ropeHeadDim}</span> 共享旋转键，主体内容走可吸收低秩潜空间{' '}
+                      <span className="font-mono font-semibold">d_c={mlaInput.kvLoraRank}</span>。
+                    </li>
+                    <li>
+                      <strong>HBM 带宽减免 {mlaResult.matrixAbsorptionHbmReductionRatio.toFixed(1)}×</strong>：Decode 每步直接读取压缩后的{' '}
+                      <span className="font-mono font-semibold">{mlaResult.mla.elementsPerTokenPerLayer}</span> 维潜向量，无需在显存中物化{' '}
+                      <span className="font-mono">{mlaResult.mha.elementsPerTokenPerLayer.toLocaleString('en-US')}</span> 维完整 K/V。
+                    </li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ==================== 透镜 6：低精度数值格式位级解剖仪（FP32/BF16/FP16/FP8/NF4） ==================== */}
+        {activeTab === 'precision' && (
+          <section data-inspector-panel="precision" className="space-y-5">
+            {/* 顶部：实数输入 + 典型边界预设 + NF4 块缩放 */}
+            <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
+                <div className="lg:col-span-5 space-y-1.5">
+                  <label
+                    htmlFor="precision-value-input"
+                    className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-2"
+                  >
+                    <Binary className="w-4 h-4 text-rose-500" />
+                    输入任意实数（或下方直接点击 0/1 位格子翻转）
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="precision-value-input"
+                      data-precision-input="1"
+                      type="text"
+                      value={precisionText}
+                      onChange={(e) => handlePrecisionTextChange(e.target.value)}
+                      placeholder="例如 65504、448、57344、1e-5、3.14159"
+                      className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/70 px-3.5 py-2 text-sm font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-primary-500/40"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleSelectPrecisionPreset(-precisionValue, formatInputFromNumber(-precisionValue))}
+                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono font-semibold text-slate-700 dark:text-slate-200 hover:border-primary-400"
+                      title="正负号取反"
+                    >
+                      ± 取反
+                    </button>
+                  </div>
+                </div>
+
+                {/* NF4 Block Absmax 缩放控制 */}
+                <div className="lg:col-span-7 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300">
+                      NF4 Block Absmax 缩放上限（QLoRA 64-权重分块）
+                    </span>
+                    <span className="font-mono text-[11px] text-violet-600 dark:text-violet-400">
+                      当前 ±{nf4BlockScale}（16 档 N(0,1) 分位点）
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {NF4_SCALE_PRESETS.map((sc) => (
+                      <button
+                        key={sc.value}
+                        type="button"
+                        data-nf4-scale={sc.value}
+                        onClick={() => setNf4BlockScale(sc.value)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-mono font-semibold border transition-colors ${
+                          nf4BlockScale === sc.value
+                            ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300'
+                            : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                        }`}
+                      >
+                        {sc.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 典型边界值一键切换（含 65504 / 448 / 57344 / 1e-5 / π / 70000） */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {PRECISION_PRESETS.map((preset) => {
+                  const isCurrent =
+                    Number.isFinite(precisionValue) &&
+                    Math.abs(precisionValue - preset.value) <= Math.max(1e-9, Math.abs(preset.value) * 1e-5);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-precision-preset={preset.id}
+                      onClick={() => handleSelectPrecisionPreset(preset.value, preset.valueLabel)}
+                      className={`rounded-xl border px-3 py-2 text-left transition-all ${
+                        isCurrent
+                          ? 'border-rose-500 bg-rose-50/75 dark:bg-rose-950/40'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate">
+                          {preset.label}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-xs font-mono font-bold text-primary-600 dark:text-primary-400">
+                        {preset.valueLabel}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* DeepSeek-V3/V4 工程实时诊断条 */}
+              <div className="rounded-xl border border-primary-200/80 dark:border-primary-900/70 bg-primary-50/60 dark:bg-primary-950/30 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                <span className="font-bold text-primary-700 dark:text-primary-300 mr-1.5">
+                  DeepSeek-V3/V4 FP8 诊断：
+                </span>
+                {precisionResult.deepseekInsight}
+              </div>
+            </div>
+
+            {/* 交互式大号二进制位翻转工作台 + 误差对比图 */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    交互式二进制位翻转解剖台（点击任意位 0 ↔ 1）
+                  </h3>
+                  <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                    <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                      Sign 符号位
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                      Exponent 指数位
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+                      Mantissa 尾数位
+                    </span>
+                  </div>
+                </div>
+
+                {/* 切换放大解剖的目标格式 */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {precisionResult.allFormats.map((fmt) => (
+                    <button
+                      key={fmt.formatId}
+                      type="button"
+                      data-bit-focus-format={fmt.formatId}
+                      onClick={() => setActiveBitFormat(fmt.formatId)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border transition-colors ${
+                        activeBitFormat === fmt.formatId
+                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {fmt.shortName} ({fmt.totalBits}b)
+                    </button>
+                  ))}
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 space-y-3 overflow-x-auto">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                    <span className="font-bold text-slate-900 dark:text-white">
+                      {activeFormatDissection.name} · {activeFormatDissection.hexString}
+                    </span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      {activeFormatDissection.formatId === 'nf4'
+                        ? `码表索引 #${activeFormatDissection.expRaw} → ${NF4_QUANT_TABLE[activeFormatDissection.expRaw].toFixed(4)} × ${nf4BlockScale}`
+                        : `Sign=${activeFormatDissection.signBit} · Exp=${activeFormatDissection.expRaw} (Bias=${activeFormatDissection.expBias}) · Mant=${activeFormatDissection.mantRaw}`}
+                    </span>
+                  </div>
+
+                  <BitCellsStrip
+                    dissection={activeFormatDissection}
+                    size="lg"
+                    onFlipBit={handleFlipBit}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                    <span className="font-mono text-slate-700 dark:text-slate-200">
+                      还原值：<strong>{formatDecodedNumber(activeFormatDissection.decodedValue)}</strong>
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {activeFormatDissection.alertMessage}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 右列：5 种低精度格式量化相对误差图 */}
+              <div className="lg:col-span-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    相对量化误差与上下溢告警（对数尺度）
+                  </h3>
+                  <span className="text-[10px] font-mono text-slate-400">越短越精准</span>
+                </div>
+                <PrecisionErrorSvg analysis={precisionResult} />
+                <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-3 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed space-y-1">
+                  <div>
+                    <strong className="text-slate-900 dark:text-white">前向激活/权重为何偏爱 E4M3</strong>：
+                    3 位尾数相对误差比 E5M2 小近一倍；配合 DeepSeek-V3/V4 细粒度 1×128 / 128×128 分块动态缩放，可规避 ±448 上限。
+                  </div>
+                  <div>
+                    <strong className="text-slate-900 dark:text-white">反向梯度为何必须关注 E5M2 / 动态缩放</strong>：
+                    梯度跨度常达 10⁻⁶~10⁴，E4M3 最小次正规数仅 2⁻⁹≈1.95×10⁻³，极易归零失真，需 E5M2（5 位指数）或在线分块缩放护航。
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 5 种低精度格式（BF16 / FP16 / FP8-E4M3 / FP8-E5M2 / NF4）并排精确解剖卡片 */}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-3">
+              {precisionResult.lowPrecisionFormats.map((fmt) => {
+                const badge = quantStatusBadge(fmt.status);
+                return (
+                  <div
+                    key={fmt.formatId}
+                    data-precision-card={fmt.formatId}
+                    className={`rounded-2xl border p-4 space-y-3 min-w-0 bg-white dark:bg-slate-900/75 ${
+                      fmt.status === 'overflow' || fmt.status === 'underflow'
+                        ? 'border-rose-300 dark:border-rose-800/80'
+                        : fmt.status === 'subnormal'
+                        ? 'border-amber-300 dark:border-amber-800/80'
+                        : 'border-slate-200/80 dark:border-slate-800'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                          {fmt.shortName}
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          {fmt.formatId === 'nf4'
+                            ? '4-bit 非均匀分位'
+                            : `1S + ${fmt.expBits}E + ${fmt.mantBits}M · ${fmt.hexString}`}
+                        </div>
+                      </div>
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    </div>
+
+                    {/* 可直接点击翻转的精简二进制位排布 */}
+                    <div className="rounded-lg bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2 overflow-x-auto">
+                      <BitCellsStrip dissection={fmt} size="sm" onFlipBit={handleFlipBit} />
+                      <div className="mt-1.5 text-[10px] font-mono text-slate-500 dark:text-slate-400 break-all">
+                        {fmt.bitStringGrouped}
+                      </div>
+                    </div>
+
+                    {/* 量化还原值与相对误差 */}
+                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2">
+                        <div className="text-[9px] font-sans text-slate-400">量化还原值</div>
+                        <div className="font-bold text-slate-900 dark:text-white truncate">
+                          {formatDecodedNumber(fmt.decodedValue)}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 p-2">
+                        <div className="text-[9px] font-sans text-slate-400">相对误差</div>
+                        <div
+                          className={`font-bold truncate ${
+                            fmt.status === 'overflow' || fmt.status === 'underflow'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : fmt.relErrorPct > 1
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {Number.isFinite(fmt.relErrorPct)
+                            ? `${fmt.relErrorPct.toFixed(fmt.relErrorPct < 0.1 ? 3 : 2)}%`
+                            : '∞'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      {fmt.alertMessage}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         {/* ==================== 第一性原理公式与站内深文直达 ==================== */}
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2217,7 +3520,7 @@ const ModelInspector: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs font-mono">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs font-mono">
             <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
               <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
                 1. Byte-level BPE 压缩比与 1M 调用成本
@@ -2248,6 +3551,22 @@ const ModelInspector: React.FC = () => {
               </div>
               <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
                 Pᵢ = softmax(zᵢ/T)；Min-P 保留 Pᵢ ≥ p_min·P_max；重归一化后香农熵 H(p) = −Σ pᵢ log₂ pᵢ，PPL = 2^H。
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                5. DeepSeek MLA 低秩压缩与矩阵吸收（arXiv:2405.04434）
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                每 Token 仅存 c_t^(KV)∈ℝ^(d_c) 与解耦 k_t^R∈ℝ^(d_h^R)；Decode 吸收 W^(UK) 进 Q 投影，HBM 带宽直降 2·n_h·d_h/(d_c+d_h^R)。
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                6. OCP FP8 (E4M3FN / E5M2) 与 QLoRA NF4
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                (−1)^s·2^(e−bias)·(1+m/2^M)：E4M3FN 上限 448（无 Inf，高精度前向）；E5M2 上限 57344（大动态梯度）；NF4 按 N(0,1) 分位量化。
               </div>
             </div>
           </div>
