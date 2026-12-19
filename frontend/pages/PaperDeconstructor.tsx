@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  Activity,
   AlertTriangle,
+  ArrowRightLeft,
   BookOpen,
   Brain,
   Check,
@@ -9,6 +11,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   Eye,
   FileCode2,
   FileText,
@@ -32,9 +35,13 @@ import { useToast } from '../components/Toast';
 import { buildCodeLabUrl } from '../utils/codeSandboxWorker';
 import { copyToClipboard } from '../utils/helpers';
 import {
+  ParagraphDensitySegment,
   SlopDimension,
   SlopOccurrence,
   SlopTermHit,
+  analyzeParagraphDensity,
+  buildOpenReviewMarkdown,
+  compareDeslopMetrics,
   extractRunnableCodeBlocks,
   lintTechDraft,
 } from '../utils/slopLinter';
@@ -265,6 +272,9 @@ const PaperDeconstructor: React.FC = () => {
   });
   const [editorView, setEditorView] = useState<'edit' | 'highlight'>('edit');
   const [selectedTerm, setSelectedTerm] = useState<string | null>(null);
+  const [focusedSegmentIdx, setFocusedSegmentIdx] = useState<number | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const segmentNodeRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   // Site sample picker state
   const [sitePickerOpen, setSitePickerOpen] = useState(false);
@@ -279,6 +289,10 @@ const PaperDeconstructor: React.FC = () => {
     if (q === 'mechanism' || q === 'reviewer2' || q === 'deslop' || q === 'blueprint') return q;
     return 'mechanism';
   });
+  const [lastRunLens, setLastRunLens] = useState<PaperCriticLens | null>(null);
+  const [lastRunDraft, setLastRunDraft] = useState<string>('');
+  const [outputViewMode, setOutputViewMode] = useState<'rendered' | 'diff'>('rendered');
+  const [diffOnlyChanges, setDiffOnlyChanges] = useState(false);
   const [enableThinking, setEnableThinking] = useState(false);
   const [temperature, setTemperature] = useState<number>(0.4);
   const [streaming, setStreaming] = useState(false);
@@ -288,6 +302,7 @@ const PaperDeconstructor: React.FC = () => {
   const [usage, setUsage] = useState<StreamUsage | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [copiedOutput, setCopiedOutput] = useState(false);
+  const [copiedReview, setCopiedReview] = useState(false);
   const [selectedCodeIdx, setSelectedCodeIdx] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -349,8 +364,20 @@ const PaperDeconstructor: React.FC = () => {
     };
   }, [searchParams, showToast]);
 
-  // Real-time 0ms anti-AI Slop linter
-  const lintReport = useMemo(() => lintTechDraft(draft), [draft]);
+  // Real-time 0ms anti-AI Slop linter & paragraph information density heatmap
+  const normalizedDraft = useMemo(() => draft.replace(/\r\n/g, '\n'), [draft]);
+  const lintReport = useMemo(() => lintTechDraft(normalizedDraft), [normalizedDraft]);
+  const densitySegments = useMemo(() => analyzeParagraphDensity(normalizedDraft), [normalizedDraft]);
+
+  const isDeslopAvailable =
+    output.trim().length > 0 &&
+    (lastRunLens === 'deslop' || (lastRunLens === null && lens === 'deslop'));
+
+  const deslopComparison = useMemo(() => {
+    if (!isDeslopAvailable) return null;
+    const baseDraft = lastRunDraft || normalizedDraft;
+    return compareDeslopMetrics(baseDraft, output);
+  }, [isDeslopAvailable, lastRunDraft, normalizedDraft, output]);
 
   // Detect runnable Python/JS code blocks in streamed AI output for "/lab" one-click handoff
   const runnableBlocks = useMemo(() => extractRunnableCodeBlocks(output), [output]);
@@ -366,6 +393,20 @@ const PaperDeconstructor: React.FC = () => {
       setSelectedTerm(null);
     }
   }, [lintReport.termHits, selectedTerm]);
+
+  // Reset focused heatmap segment if draft changed and index is out of range
+  useEffect(() => {
+    if (focusedSegmentIdx !== null && focusedSegmentIdx >= densitySegments.length) {
+      setFocusedSegmentIdx(null);
+    }
+  }, [densitySegments.length, focusedSegmentIdx]);
+
+  // Fallback to rendered view if diff comparison is no longer applicable
+  useEffect(() => {
+    if (outputViewMode === 'diff' && !deslopComparison) {
+      setOutputViewMode('rendered');
+    }
+  }, [deslopComparison, outputViewMode]);
 
   const loadSiteSampleList = useCallback(async () => {
     if (siteHotspots.length > 0 || siteArticles.length > 0 || siteLoading) return;
@@ -479,6 +520,9 @@ const PaperDeconstructor: React.FC = () => {
     abortRef.current = controller;
 
     setStreaming(true);
+    setLastRunLens(lens);
+    setLastRunDraft(trimmed);
+    setOutputViewMode('rendered');
     setThinking('');
     setOutput('');
     setUsage(null);
@@ -605,41 +649,221 @@ const PaperDeconstructor: React.FC = () => {
     setEditorView('highlight');
   };
 
-  // Highlighted preview segments
+  const scrollToSegment = useCallback(
+    (seg: ParagraphDensitySegment, mode: 'edit' | 'highlight') => {
+      if (mode === 'edit') {
+        const ta = textareaRef.current;
+        if (!ta) return;
+        ta.focus();
+        try {
+          ta.setSelectionRange(seg.charStart, seg.charEnd);
+        } catch {
+          // ignore selection errors on detached nodes
+        }
+        const totalLines = Math.max(1, normalizedDraft.split('\n').length);
+        const ratio = Math.max(0, (seg.lineStart - 1) / totalLines);
+        ta.scrollTop = Math.max(0, Math.round(ratio * ta.scrollHeight - 36));
+      } else {
+        const node = segmentNodeRefs.current[seg.index];
+        if (node && typeof node.scrollIntoView === 'function') {
+          node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    },
+    [normalizedDraft],
+  );
+
+  const handleFocusSegment = useCallback(
+    (seg: ParagraphDensitySegment) => {
+      setFocusedSegmentIdx(seg.index);
+      scrollToSegment(seg, editorView);
+    },
+    [editorView, scrollToSegment],
+  );
+
+  const handleJumpSegmentInHighlight = useCallback(
+    (seg: ParagraphDensitySegment) => {
+      setFocusedSegmentIdx(seg.index);
+      setEditorView('highlight');
+      window.setTimeout(() => {
+        scrollToSegment(seg, 'highlight');
+      }, 0);
+    },
+    [scrollToSegment],
+  );
+
+  const buildCurrentOpenReviewMd = useCallback(() => {
+    return buildOpenReviewMarkdown({
+      title: draftTitle || sourceRef.title || 'Untitled Technical Draft',
+      draft: normalizedDraft,
+      lintReport,
+      densitySegments,
+      lens: lastRunLens || lens,
+      aiOutput: output,
+      deslopComparison,
+    });
+  }, [densitySegments, deslopComparison, draftTitle, lastRunLens, lens, lintReport, normalizedDraft, output, sourceRef.title]);
+
+  const handleDownloadOpenReview = useCallback(() => {
+    if (!normalizedDraft.trim()) {
+      showToast('请先输入待评审的技术稿件正文', 'error');
+      return;
+    }
+    const md = buildCurrentOpenReviewMd();
+    const rawSlug = (draftTitle || sourceRef.title || 'draft')
+      .replace(/[\\/:*?"<>|\s]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+    const filename = `openreview-${rawSlug || 'report'}.md`;
+
+    try {
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast(`已导出 OpenReview 审稿报告：${filename}`, 'success');
+    } catch {
+      showToast('导出文件失败，请尝试右侧一键复制评审报告', 'error');
+    }
+  }, [buildCurrentOpenReviewMd, draftTitle, normalizedDraft, showToast, sourceRef.title]);
+
+  const handleCopyOpenReview = useCallback(async () => {
+    if (!normalizedDraft.trim()) {
+      showToast('请先输入待评审的技术稿件正文', 'error');
+      return;
+    }
+    const md = buildCurrentOpenReviewMd();
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      setCopiedReview(true);
+      showToast('已复制 OpenReview 结构化评审报告（Markdown）', 'success');
+      window.setTimeout(() => setCopiedReview(false), 1800);
+    } else {
+      showToast('复制失败，请稍后重试', 'error');
+    }
+  }, [buildCurrentOpenReviewMd, normalizedDraft, showToast]);
+
+  const handleAdoptDeslopDraft = useCallback(() => {
+    if (!output.trim()) return;
+    setDraft(output.trim().slice(0, MAX_INPUT_CHARS));
+    setOutputViewMode('rendered');
+    setFocusedSegmentIdx(null);
+    setSelectedTerm(null);
+    showToast('已将脱水精修稿应用至左侧编辑器，0ms 体检已实时重算', 'success');
+  }, [output, showToast]);
+
+  // Highlighted preview segments (preserves exact spans + paragraph anchors for heatmap jump)
   const highlightedNodes = useMemo(() => {
-    if (!draft) return null;
+    if (!normalizedDraft) return null;
     const spans: SlopOccurrence[] = selectedTerm
       ? lintReport.matchSpans.filter((s) => s.term === selectedTerm)
       : lintReport.matchSpans;
 
-    if (spans.length === 0) {
-      return <span>{draft}</span>;
+    const renderRangeWithSpans = (start: number, end: number, keyPrefix: string): React.ReactNode => {
+      const localSpans = spans.filter((sp) => sp.start >= start && sp.end <= end);
+      if (localSpans.length === 0) {
+        return normalizedDraft.slice(start, end);
+      }
+      const parts: React.ReactNode[] = [];
+      let cursor = start;
+      localSpans.forEach((sp, i) => {
+        if (sp.start > cursor) {
+          parts.push(
+            <React.Fragment key={`${keyPrefix}-t-${i}`}>{normalizedDraft.slice(cursor, sp.start)}</React.Fragment>,
+          );
+        }
+        const cls =
+          sp.category === 'fabrication'
+            ? 'bg-rose-500/20 text-rose-800 dark:text-rose-200 ring-1 ring-rose-500/40 rounded px-0.5 font-semibold'
+            : sp.category === 'buzzword'
+              ? 'bg-amber-400/25 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500/40 rounded px-0.5 font-medium'
+              : 'bg-orange-400/20 text-orange-900 dark:text-orange-200 ring-1 ring-orange-500/35 rounded px-0.5';
+        parts.push(
+          <mark key={`${keyPrefix}-m-${i}`} title={`L${sp.line} · 命中「${sp.term}」`} className={cls}>
+            {normalizedDraft.slice(sp.start, sp.end)}
+          </mark>,
+        );
+        cursor = sp.end;
+      });
+      if (cursor < end) {
+        parts.push(<React.Fragment key={`${keyPrefix}-end`}>{normalizedDraft.slice(cursor, end)}</React.Fragment>);
+      }
+      return parts;
+    };
+
+    if (densitySegments.length === 0) {
+      return <span>{renderRangeWithSpans(0, normalizedDraft.length, 'all')}</span>;
     }
 
-    const parts: React.ReactNode[] = [];
+    const blocks: React.ReactNode[] = [];
     let cursor = 0;
-    spans.forEach((sp, i) => {
-      if (sp.start > cursor) {
-        parts.push(<React.Fragment key={`t-${i}`}>{draft.slice(cursor, sp.start)}</React.Fragment>);
+    for (const seg of densitySegments) {
+      if (seg.charStart > cursor) {
+        blocks.push(
+          <React.Fragment key={`gap-${seg.index}`}>
+            {renderRangeWithSpans(cursor, seg.charStart, `gap-${seg.index}`)}
+          </React.Fragment>,
+        );
       }
-      const cls =
-        sp.category === 'fabrication'
-          ? 'bg-rose-500/20 text-rose-800 dark:text-rose-200 ring-1 ring-rose-500/40 rounded px-0.5 font-semibold'
-          : sp.category === 'buzzword'
-            ? 'bg-amber-400/25 text-amber-900 dark:text-amber-200 ring-1 ring-amber-500/40 rounded px-0.5 font-medium'
-            : 'bg-orange-400/20 text-orange-900 dark:text-orange-200 ring-1 ring-orange-500/35 rounded px-0.5';
-      parts.push(
-        <mark key={`m-${i}`} title={`L${sp.line} · 命中「${sp.term}」`} className={cls}>
-          {draft.slice(sp.start, sp.end)}
-        </mark>,
+      const isFocused = focusedSegmentIdx === seg.index;
+      const borderCls =
+        seg.level === 'low'
+          ? isFocused
+            ? 'border-l-4 border-rose-500 bg-rose-500/12 ring-1 ring-rose-500/45 pl-2.5 py-1 rounded-r-lg'
+            : 'border-l-2 border-rose-400/70 pl-2'
+          : seg.level === 'high'
+            ? isFocused
+              ? 'border-l-4 border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40 pl-2.5 py-1 rounded-r-lg'
+              : 'border-l-2 border-emerald-400/60 pl-2'
+            : isFocused
+              ? 'border-l-4 border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40 pl-2.5 py-1 rounded-r-lg'
+              : 'border-l-2 border-slate-300/60 dark:border-slate-700/60 pl-2';
+
+      blocks.push(
+        <div
+          key={`seg-${seg.index}`}
+          ref={(el) => {
+            segmentNodeRefs.current[seg.index] = el;
+          }}
+          data-segment-index={seg.index}
+          data-density-level={seg.level}
+          className={`transition-all ${borderCls}`}
+        >
+          {renderRangeWithSpans(seg.charStart, seg.charEnd, `seg-${seg.index}`)}
+        </div>,
       );
-      cursor = sp.end;
-    });
-    if (cursor < draft.length) {
-      parts.push(<React.Fragment key="t-end">{draft.slice(cursor)}</React.Fragment>);
+      cursor = seg.charEnd;
     }
-    return parts;
-  }, [draft, lintReport.matchSpans, selectedTerm]);
+    if (cursor < normalizedDraft.length) {
+      blocks.push(
+        <React.Fragment key="gap-tail">
+          {renderRangeWithSpans(cursor, normalizedDraft.length, 'tail')}
+        </React.Fragment>,
+      );
+    }
+    return blocks;
+  }, [densitySegments, focusedSegmentIdx, lintReport.matchSpans, normalizedDraft, selectedTerm]);
+
+  const densityCounts = useMemo(() => {
+    let high = 0;
+    let medium = 0;
+    let low = 0;
+    for (const seg of densitySegments) {
+      if (seg.level === 'high') high += 1;
+      else if (seg.level === 'medium') medium += 1;
+      else low += 1;
+    }
+    return { high, medium, low };
+  }, [densitySegments]);
+
+  const focusedSegment =
+    focusedSegmentIdx !== null ? densitySegments[focusedSegmentIdx] || null : null;
 
   const activeLensMeta = LENS_OPTIONS.find((item) => item.id === lens) || LENS_OPTIONS[0];
   const gradeStyle = GRADE_STYLE[lintReport.grade];
@@ -850,6 +1074,7 @@ const PaperDeconstructor: React.FC = () => {
                     setDraftTitle('');
                     setSourceRef({ type: 'paste', title: '' });
                     setSelectedTerm(null);
+                    setFocusedSegmentIdx(null);
                     setEditorView('edit');
                   }}
                   title="清空输入"
@@ -871,8 +1096,114 @@ const PaperDeconstructor: React.FC = () => {
                 className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/40"
               />
 
+              {/* Paragraph-level Engineering Information Density Heatmap Bar */}
+              {densitySegments.length > 0 && (
+                <div
+                  data-testid="paragraph-density-heatmap"
+                  className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 px-3 py-2.5 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+                      <Activity className="w-3.5 h-3.5 text-primary-500" />
+                      段落级信息密度热力谱（点击色块聚焦对应段落）
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+                        <span className="w-2 h-2 rounded-sm bg-emerald-500" />
+                        硬核 {densityCounts.high}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300">
+                        <span className="w-2 h-2 rounded-sm bg-amber-400" />
+                        常规 {densityCounts.medium}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300">
+                        <span className="w-2 h-2 rounded-sm bg-rose-500" />
+                        重灾 {densityCounts.low}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    role="list"
+                    aria-label="段落信息密度热力导航谱"
+                    className="flex items-stretch gap-1 w-full overflow-x-auto pb-0.5"
+                  >
+                    {densitySegments.map((seg) => {
+                      const isFocused = focusedSegmentIdx === seg.index;
+                      const levelCls =
+                        seg.level === 'high'
+                          ? 'bg-emerald-500/85 hover:bg-emerald-500 text-white'
+                          : seg.level === 'low'
+                            ? 'bg-rose-500/90 hover:bg-rose-500 text-white'
+                            : 'bg-amber-400/85 hover:bg-amber-400 text-slate-900';
+                      const focusRing = isFocused
+                        ? 'ring-2 ring-offset-1 ring-slate-900 dark:ring-white dark:ring-offset-slate-950 scale-[1.03]'
+                        : 'opacity-90 hover:opacity-100';
+                      const labelPrefix =
+                        seg.level === 'high' ? '高密度硬核段' : seg.level === 'low' ? '注水/超长重灾段' : '常规论述段';
+                      return (
+                        <button
+                          key={`hm-${seg.index}`}
+                          type="button"
+                          role="listitem"
+                          data-testid={`heatmap-block-${seg.index}`}
+                          data-density-level={seg.level}
+                          data-line-start={seg.lineStart}
+                          onClick={() => handleFocusSegment(seg)}
+                          style={{ flexGrow: Math.max(1, Math.min(4, Math.ceil(seg.charCount / 120))) }}
+                          title={`#${seg.index + 1} [L${seg.lineStart}-L${seg.lineEnd}] ${labelPrefix} (${seg.densityScore}/100) · ${seg.reasons.join(' / ')}`}
+                          className={`min-w-[22px] h-6 px-1 rounded-md text-[10px] font-mono font-bold transition-all flex items-center justify-center shrink-0 ${levelCls} ${focusRing}`}
+                        >
+                          {seg.index + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {focusedSegment && (
+                    <div
+                      data-testid="focused-segment-banner"
+                      className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] border ${
+                        focusedSegment.level === 'low'
+                          ? 'bg-rose-500/10 border-rose-500/30 text-rose-800 dark:text-rose-200'
+                          : focusedSegment.level === 'high'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-800 dark:text-emerald-200'
+                            : 'bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5 font-semibold">
+                          <span>
+                            已定位段落 #{focusedSegment.index + 1}（L{focusedSegment.lineStart}–L{focusedSegment.lineEnd}）
+                          </span>
+                          {focusedSegment.heading && (
+                            <span className="truncate max-w-[180px] opacity-80">· {focusedSegment.heading}</span>
+                          )}
+                          <span className="font-mono px-1.5 py-0.5 rounded bg-white/70 dark:bg-slate-900/70 text-[10px]">
+                            信噪比 {focusedSegment.densityScore}/100
+                          </span>
+                        </div>
+                        <div className="text-[10px] opacity-90 truncate">
+                          {focusedSegment.reasons.join(' · ')}
+                        </div>
+                      </div>
+                      {editorView === 'edit' && (
+                        <button
+                          type="button"
+                          onClick={() => handleJumpSegmentInHighlight(focusedSegment)}
+                          className="shrink-0 px-2 py-1 rounded-md text-[10px] font-semibold bg-white/85 dark:bg-slate-900/80 border border-current/20 hover:opacity-85 transition-opacity"
+                        >
+                          高亮视图定位
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {editorView === 'edit' ? (
                 <textarea
+                  ref={textareaRef}
                   value={draft}
                   onChange={(e) => {
                     setDraft(e.target.value);
@@ -975,14 +1306,40 @@ const PaperDeconstructor: React.FC = () => {
               </div>
 
               <div className="space-y-1.5 min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 dark:text-white">
-                    <Gauge className="w-4 h-4 text-primary-500" />
-                    反 AI Slop 实时体检报告
-                  </span>
-                  <span className={`px-2 py-0.5 text-xs font-bold rounded-md border ${gradeStyle.badge}`}>
-                    {lintReport.grade} 级
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1 text-sm font-bold text-slate-900 dark:text-white">
+                      <Gauge className="w-4 h-4 text-primary-500" />
+                      反 AI Slop 实时体检报告
+                    </span>
+                    <span className={`px-2 py-0.5 text-xs font-bold rounded-md border ${gradeStyle.badge}`}>
+                      {lintReport.grade} 级
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={lintReport.isEmpty}
+                      onClick={handleDownloadOpenReview}
+                      data-testid="export-openreview-download-btn"
+                      title="汇总当前 0ms 定量体检指标与 AI 审稿结论，下载 OpenReview 标准 Markdown 评审单"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-primary-500/35 bg-primary-500/10 text-primary-700 dark:text-primary-300 hover:bg-primary-500/20 disabled:opacity-40 transition-colors"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>导出 OpenReview (.md)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={lintReport.isEmpty}
+                      onClick={() => void handleCopyOpenReview()}
+                      data-testid="export-openreview-copy-btn"
+                      title="复制 OpenReview 结构化同行评审报告（Markdown）"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-primary-400 disabled:opacity-40 transition-colors"
+                    >
+                      {copiedReview ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedReview ? '已复制评审单' : '复制评审单'}</span>
+                    </button>
+                  </div>
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   {lintReport.verdict}
@@ -1294,6 +1651,24 @@ const PaperDeconstructor: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                {deslopComparison && (
+                  <button
+                    type="button"
+                    data-testid="toggle-deslop-diff-btn"
+                    onClick={() => setOutputViewMode((prev) => (prev === 'diff' ? 'rendered' : 'diff'))}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                      outputViewMode === 'diff'
+                        ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+                        : 'border-primary-500/40 bg-primary-500/10 text-primary-700 dark:text-primary-300 hover:bg-primary-500/20'
+                    }`}
+                  >
+                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                    <span>
+                      {outputViewMode === 'diff' ? '返回精修预览' : '🔍 原稿 vs 精修 Diff & 减脂战报'}
+                    </span>
+                  </button>
+                )}
+
                 {primaryRunnable && (
                   <div className="inline-flex items-center gap-1">
                     {runnableBlocks.length > 1 && (
@@ -1364,12 +1739,148 @@ const PaperDeconstructor: React.FC = () => {
               </div>
             )}
 
-            {/* Markdown / KaTeX / Mermaid Body */}
+            {/* Markdown / KaTeX / Mermaid Body OR Deslop Diff & Telemetry Panel */}
             <div className="p-4 sm:p-5 min-h-[380px] max-h-[760px] overflow-y-auto">
               {output ? (
-                <div className="prose prose-sm prose-slate dark:prose-invert max-w-none break-words">
-                  <MarkdownContent allowHtml={false}>{output}</MarkdownContent>
-                </div>
+                outputViewMode === 'diff' && deslopComparison ? (
+                  <div data-testid="deslop-diff-panel" className="space-y-4">
+                    {/* De-Slop Compression & Score Delta Telemetry */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          字数压缩减脂率
+                        </div>
+                        <div
+                          className={`text-lg font-bold font-mono tabular-nums ${
+                            deslopComparison.compressionPercent >= 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-sky-600 dark:text-sky-400'
+                          }`}
+                        >
+                          {deslopComparison.compressionPercent >= 0
+                            ? `-${deslopComparison.compressionPercent}%`
+                            : `+${Math.abs(deslopComparison.compressionPercent)}%`}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {deslopComparison.originalChars.toLocaleString()} →{' '}
+                          {deslopComparison.revisedChars.toLocaleString()} 字
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          反 Slop 体检分跃升
+                        </div>
+                        <div className="flex items-baseline gap-1.5 font-mono tabular-nums">
+                          <span className="text-lg font-bold text-slate-900 dark:text-white">
+                            {deslopComparison.originalScore}分 → {deslopComparison.revisedScore}分
+                          </span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              deslopComparison.scoreDelta >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            ({deslopComparison.scoreDelta >= 0 ? '+' : ''}
+                            {deslopComparison.scoreDelta})
+                          </span>
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          评级 {deslopComparison.originalGrade} → {deslopComparison.revisedGrade}
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 space-y-1">
+                        <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                          消除套话 &amp; 虚构词
+                        </div>
+                        <div className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                          消除 {Math.max(0, deslopComparison.slopEliminated)} 处套话
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          套话 {deslopComparison.originalSlopCount} → {deslopComparison.revisedSlopCount}
+                          {deslopComparison.originalFabricationCount > 0 &&
+                            ` · 虚构 ${deslopComparison.originalFabricationCount} → ${deslopComparison.revisedFabricationCount}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Diff Toolbar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-2 font-mono">
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+                          +{deslopComparison.diff.addedCount} 新增行
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-rose-500/12 text-rose-700 dark:text-rose-300">
+                          -{deslopComparison.diff.removedCount} 删除行
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">
+                          ={deslopComparison.diff.unchangedCount} 未变行
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={diffOnlyChanges}
+                            onChange={(e) => setDiffOnlyChanges(e.target.checked)}
+                            className="rounded border-slate-300 dark:border-slate-700"
+                          />
+                          <span>仅看变动行</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAdoptDeslopDraft}
+                          className="px-2.5 py-1 rounded-lg font-semibold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors"
+                        >
+                          采纳精修稿到编辑器
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* LCS Line-by-Line Red/Green Diff */}
+                    <div
+                      data-testid="deslop-lcs-diff-lines"
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/70 overflow-x-auto font-mono text-xs leading-relaxed"
+                    >
+                      {(diffOnlyChanges
+                        ? deslopComparison.diff.lines.filter((l) => l.type !== 'equal')
+                        : deslopComparison.diff.lines
+                      ).map((line, idx) => {
+                        const rowCls =
+                          line.type === 'remove'
+                            ? 'bg-rose-500/12 text-rose-800 dark:text-rose-200'
+                            : line.type === 'add'
+                              ? 'bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                              : 'text-slate-600 dark:text-slate-400';
+                        const sign = line.type === 'remove' ? '-' : line.type === 'add' ? '+' : ' ';
+                        return (
+                          <div
+                            key={`diff-${idx}`}
+                            data-diff-type={line.type}
+                            className={`flex items-start px-2.5 py-0.5 border-b border-slate-200/40 dark:border-slate-800/40 last:border-b-0 ${rowCls}`}
+                          >
+                            <span className="w-8 shrink-0 text-right pr-2 select-none opacity-55 tabular-nums">
+                              {line.oldLineNumber ?? ''}
+                            </span>
+                            <span className="w-8 shrink-0 text-right pr-2 select-none opacity-55 tabular-nums">
+                              {line.newLineNumber ?? ''}
+                            </span>
+                            <span className="w-4 shrink-0 select-none font-bold">{sign}</span>
+                            <span className="whitespace-pre-wrap break-words flex-1 min-w-0">
+                              {line.text || ' '}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="prose prose-sm prose-slate dark:prose-invert max-w-none break-words">
+                    <MarkdownContent allowHtml={false}>{output}</MarkdownContent>
+                  </div>
+                )
               ) : (
                 <div className="h-[340px] flex flex-col items-center justify-center text-center px-4 space-y-3">
                   <div className="w-12 h-12 rounded-2xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400">
