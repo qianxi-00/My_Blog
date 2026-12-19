@@ -11,6 +11,7 @@ import {
   Clock,
   Download,
   Flame,
+  GraduationCap,
   Keyboard,
   Layers,
   List,
@@ -27,9 +28,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import api from '../api/config';
+import CurriculumExamArena from '../components/deck/CurriculumExamArena';
 import MarkdownContent from '../components/MarkdownContent';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
+import {
+  ExamTrackId,
+  isValidExamTrackId,
+  readCurriculumCerts,
+} from '../utils/examEngine';
 import {
   CardDifficulty,
   FlashcardItem,
@@ -235,16 +242,20 @@ function matchesDeckFilter(
 }
 
 const KnowledgeDeck: React.FC = () => {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   usePageMeta({
     title: '间隔重复知识闪卡',
     description:
-      '基于 SM-2 间隔重复算法的 AI 硬核知识闪卡系统，涵盖大模型基石公式、强化学习、具身智能与 Agent 工程，支持 Anki/Obsidian 导出。',
+      '基于 SM-2 间隔重复算法的 AI 硬核知识闪卡系统，涵盖大模型基石公式、强化学习、具身智能与 Agent 工程，支持专栏认证统考与 Anki/Obsidian 导出。',
   });
 
   const urlModeParam = searchParams.get('mode');
   const urlFilterParam = searchParams.get('filter') as DeckFilterKey | null;
+  const urlTrackParam = searchParams.get('track');
+  const resolvedUrlExamTrack: ExamTrackId | null = isValidExamTrackId(urlTrackParam)
+    ? urlTrackParam
+    : null;
   const initialFilter: DeckFilterKey =
     urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam)
       ? urlFilterParam
@@ -262,8 +273,12 @@ const KnowledgeDeck: React.FC = () => {
 
   const [activeFilter, setActiveFilter] = useState<DeckFilterKey>(initialFilter);
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [viewMode, setViewMode] = useState<'study' | 'browse' | 'quiz'>(
-    urlModeParam === 'quiz' ? 'quiz' : 'study',
+  const [viewMode, setViewMode] = useState<'study' | 'browse' | 'quiz' | 'exam'>(
+    urlModeParam === 'exam' ? 'exam' : urlModeParam === 'quiz' ? 'quiz' : 'study',
+  );
+  const [examTrackParam, setExamTrackParam] = useState<ExamTrackId | null>(resolvedUrlExamTrack);
+  const [earnedCertCount, setEarnedCertCount] = useState<number>(
+    () => Object.keys(readCurriculumCerts()).length,
   );
   const [currentIndex, setCurrentIndex] = useState<number>(0);
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
@@ -283,7 +298,9 @@ const KnowledgeDeck: React.FC = () => {
   const [quizRoundSeq, setQuizRoundSeq] = useState<number>(1);
   const [quizPoolLabel, setQuizPoolLabel] = useState<string>('全部卡组');
   const quizAutoStartedRef = useRef<boolean>(false);
-  const lastSearchSigRef = useRef<string>(`${urlModeParam || ''}|${urlFilterParam || ''}`);
+  const lastSearchSigRef = useRef<string>(
+    `${urlModeParam || ''}|${urlFilterParam || ''}|${urlTrackParam || ''}`,
+  );
 
   // 新建自建闪卡弹窗状态
   const [creatorOpen, setCreatorOpen] = useState<boolean>(false);
@@ -464,11 +481,16 @@ const KnowledgeDeck: React.FC = () => {
     [activeFilter, allCards, filteredCards, quizRoundSeq],
   );
 
-  // 响应 URL 参数变化（如从 /glossary 点击「随机抽考本领域核心概念」跳转至 /deck?mode=quiz&filter=...）
+  // 响应 URL 参数变化（支持 ?mode=quiz&filter=... 与 ?mode=exam&track=... 深链直达）
   useEffect(() => {
-    const sig = `${urlModeParam || ''}|${urlFilterParam || ''}`;
+    const sig = `${urlModeParam || ''}|${urlFilterParam || ''}|${urlTrackParam || ''}`;
     if (sig === lastSearchSigRef.current) return;
     lastSearchSigRef.current = sig;
+    if (urlModeParam === 'exam') {
+      setViewMode('exam');
+      setExamTrackParam(isValidExamTrackId(urlTrackParam) ? urlTrackParam : null);
+      return;
+    }
     if (urlModeParam === 'quiz') {
       const targetFilter: DeckFilterKey =
         urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam) ? urlFilterParam : 'all';
@@ -478,7 +500,38 @@ const KnowledgeDeck: React.FC = () => {
       setQuizFinished(false);
       quizAutoStartedRef.current = false;
     }
-  }, [urlModeParam, urlFilterParam]);
+  }, [urlModeParam, urlFilterParam, urlTrackParam]);
+
+  const handleExamTrackChange = useCallback(
+    (nextTrack: ExamTrackId | null) => {
+      setExamTrackParam(nextTrack);
+      const nextParams = new URLSearchParams();
+      nextParams.set('mode', 'exam');
+      if (nextTrack) {
+        nextParams.set('track', nextTrack);
+      }
+      lastSearchSigRef.current = `exam||${nextTrack || ''}`;
+      setSearchParams(nextParams, { replace: true });
+    },
+    [setSearchParams],
+  );
+
+  const handleEnterExamMode = useCallback(() => {
+    setViewMode('exam');
+    const nextParams = new URLSearchParams();
+    nextParams.set('mode', 'exam');
+    if (examTrackParam) {
+      nextParams.set('track', examTrackParam);
+    }
+    lastSearchSigRef.current = `exam||${examTrackParam || ''}`;
+    setSearchParams(nextParams, { replace: true });
+  }, [examTrackParam, setSearchParams]);
+
+  const handleEnterStudyMode = useCallback(() => {
+    setViewMode('study');
+    lastSearchSigRef.current = '||';
+    setSearchParams({}, { replace: true });
+  }, [setSearchParams]);
 
   // 卡片加载完成后，如 URL 指定 ?mode=quiz 则自动开考
   useEffect(() => {
@@ -698,6 +751,7 @@ const KnowledgeDeck: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (creatorOpen) return;
+      if (viewMode === 'exam') return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
 
@@ -910,40 +964,81 @@ const KnowledgeDeck: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="quiz-mode-toggle"
-                onClick={() => {
-                  if (viewMode === 'quiz') {
-                    setViewMode('study');
-                  } else {
-                    quizAutoStartedRef.current = true;
-                    const pool = filteredCards.length >= 2 ? filteredCards : allCards;
-                    const label =
-                      filteredCards.length >= 2
-                        ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
-                        : '全部卡组';
-                    startQuizRound(pool, label);
-                  }
-                }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold shadow-sm transition-colors ${
-                  viewMode === 'quiz'
-                    ? 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white'
-                    : 'bg-amber-500 hover:bg-amber-600 text-white'
-                }`}
+              {/* 顶部三模式并列切换栏：SM-2 闪卡 / 10 题极速抽考 / 专栏认证统考 */}
+              <div
+                role="tablist"
+                aria-label="学习与考核模式切换"
+                className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950/70"
               >
-                {viewMode === 'quiz' ? (
-                  <>
-                    <Layers className="w-3.5 h-3.5" />
-                    3D 翻转记忆卡
-                  </>
-                ) : (
-                  <>
-                    <Target className="w-3.5 h-3.5" />
-                    🎯 10 题极速闯关测验
-                  </>
-                )}
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'study' || viewMode === 'browse'}
+                  data-testid="study-mode-toggle"
+                  onClick={handleEnterStudyMode}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    viewMode === 'study' || viewMode === 'browse'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  SM-2 闪卡
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'quiz'}
+                  data-testid="quiz-mode-toggle"
+                  onClick={() => {
+                    if (viewMode === 'quiz') {
+                      handleEnterStudyMode();
+                    } else {
+                      quizAutoStartedRef.current = true;
+                      const pool = filteredCards.length >= 2 ? filteredCards : allCards;
+                      const label =
+                        filteredCards.length >= 2
+                          ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
+                          : '全部卡组';
+                      startQuizRound(pool, label);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    viewMode === 'quiz'
+                      ? 'bg-amber-500 text-white shadow-sm'
+                      : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                  }`}
+                >
+                  <Target className="w-3.5 h-3.5" />
+                  {viewMode === 'quiz' ? '3D 翻转记忆卡' : '🎯 10 题极速闯关测验'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'exam'}
+                  data-testid="exam-mode-toggle"
+                  onClick={handleEnterExamMode}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    viewMode === 'exam'
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
+                  }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  🎓 专栏认证统考
+                  {earnedCertCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                        viewMode === 'exam'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {earnedCertCount}/6
+                    </span>
+                  )}
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setCreatorOpen(true)}
@@ -1060,7 +1155,8 @@ const KnowledgeDeck: React.FC = () => {
           </div>
         </section>
 
-        {/* 卡组筛选条 + 搜索 */}
+        {/* 卡组筛选条 + 搜索（专栏认证统考模式隐藏以聚焦考场） */}
+        {viewMode !== 'exam' && (
         <section className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">
             <div className="relative flex-1 min-w-0">
@@ -1132,9 +1228,10 @@ const KnowledgeDeck: React.FC = () => {
             })}
           </div>
         </section>
+        )}
 
-        {/* 接口异常提示（不阻塞自建卡使用） */}
-        {fetchError && (
+        {/* 接口异常提示（不阻塞自建卡与离线专栏统考使用） */}
+        {fetchError && viewMode !== 'exam' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 dark:border-amber-900/70 bg-amber-50/80 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">
             <span>{fetchError}</span>
             <button
@@ -1148,8 +1245,16 @@ const KnowledgeDeck: React.FC = () => {
           </div>
         )}
 
-        {/* 主内容区：加载态 / 极速四选一闯关 / 沉浸 3D 训练台 / 列表总览 */}
-        {loading && allCards.length === 0 ? (
+        {/* 主内容区：专栏认证统考 / 加载态 / 极速四选一闯关 / 沉浸 3D 训练台 / 列表总览 */}
+        {viewMode === 'exam' ? (
+          <CurriculumExamArena
+            cards={allCards}
+            initialTrackId={examTrackParam}
+            onTrackChange={handleExamTrackChange}
+            onBackToStudy={handleEnterStudyMode}
+            onCertsChange={setEarnedCertCount}
+          />
+        ) : loading && allCards.length === 0 ? (
           <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 space-y-4">
             <Skeleton className="h-5 w-40" />
             <Skeleton className="h-8 w-3/4" />
