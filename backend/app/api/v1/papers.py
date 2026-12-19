@@ -20,7 +20,7 @@ import re
 from typing import Any, Dict, Iterable, List, Literal, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +34,10 @@ router = APIRouter(prefix="/papers", tags=["Papers"])
 
 PaperSortMode = Literal["score", "latest", "heat"]
 
-PAPERS_CACHE_TTL = 120
+PAPERS_PUBLIC_MAX_AGE = 120
+PAPERS_PUBLIC_S_MAXAGE = 300
+PAPERS_PUBLIC_SWR = 600
+PAPERS_CACHE_TTL = PAPERS_PUBLIC_MAX_AGE
 BASE_INDEX_CACHE_KEY = "papers:v1:base_index"
 
 STANDARD_CATEGORIES: Tuple[str, ...] = (
@@ -44,6 +47,41 @@ STANDARD_CATEGORIES: Tuple[str, ...] = (
     "AI安全",
     "AI产品",
 )
+_STANDARD_CATEGORY_BY_LOWER: Dict[str, str] = {cat.lower(): cat for cat in STANDARD_CATEGORIES}
+
+
+def _build_public_papers_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出论文检索与趋势的公开字节缓存响应（Cache-Control + Weak ETag + 304 Not Modified）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=PAPERS_PUBLIC_MAX_AGE,
+        s_maxage=PAPERS_PUBLIC_S_MAXAGE,
+        swr=PAPERS_PUBLIC_SWR,
+    )
+
+
+def invalidate_papers_cache() -> None:
+    """主动清理本进程内所有论文基础索引、检索库与趋势字节缓存。"""
+    local_cache.delete_pattern("papers:*")
+
+
+def _canonicalize_category_filter(raw: Optional[str]) -> str:
+    """将领域筛选参数去空白并归一至标准五大分类大小写，防止大小写分桶互相污染。"""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    return _STANDARD_CATEGORY_BY_LOWER.get(cleaned.lower(), cleaned)
+
+
+def _normalize_query_text(raw: Optional[str]) -> str:
+    """折叠查询关键词多余空白，确保等价查询共享同一缓存分桶。"""
+    return " ".join((raw or "").strip().split())
 
 _CATEGORY_KEYWORD_MAP: Tuple[Tuple[str, str], ...] = (
     ("安全", "AI安全"),
@@ -812,9 +850,10 @@ def _filter_and_sort_papers(
 ) -> Dict[str, Any]:
     raw_items: List[Dict[str, Any]] = base_index.get("items", [])
 
-    norm_cat = (category or "").strip()
+    norm_cat = _canonicalize_category_filter(category)
+    norm_cat_lower = norm_cat.lower()
     norm_tag_lower = (tag or "").strip().lower()
-    raw_q = (q or "").strip()
+    raw_q = _normalize_query_text(q)
     q_arxiv_match = _ARXIV_PURE_ID_RE.match(raw_q) if raw_q else None
     q_tokens = [tok.lower() for tok in raw_q.split() if tok.strip()] if raw_q else []
 
@@ -830,8 +869,11 @@ def _filter_and_sort_papers(
             sc = item.get("review_score")
             if sc is None or int(sc) < min_score:
                 continue
-        if norm_cat:
-            if item.get("category") != norm_cat and item.get("primary_category") != norm_cat:
+        if norm_cat_lower:
+            if (
+                str(item.get("category") or "").lower() != norm_cat_lower
+                and str(item.get("primary_category") or "").lower() != norm_cat_lower
+            ):
                 continue
         if norm_tag_lower:
             if norm_tag_lower not in item.get("_tags_lower", []):
@@ -926,9 +968,9 @@ def _build_explorer_cache_key(
             f"arxiv={int(has_arxiv)}",
             f"hf={int(has_hf)}",
             f"score={min_score if min_score is not None else ''}",
-            f"cat={(category or '').strip().lower()}",
+            f"cat={_canonicalize_category_filter(category).lower()}",
             f"tag={(tag or '').strip().lower()}",
-            f"q={(q or '').strip().lower()}",
+            f"q={_normalize_query_text(q).lower()}",
             f"sort={sort}",
             f"p={page}",
             f"ps={page_size}",
@@ -981,13 +1023,17 @@ def _aggregate_papers_trends(
     基于只读标量索引聚合近 N 个月前沿论文收录趋势、GitHub 开源率、90+ 殿堂级占比与高频开源技术栈标签。
     """
     raw_items: List[Dict[str, Any]] = base_index.get("items", [])
-    norm_cat = (category or "").strip()
+    norm_cat = _canonicalize_category_filter(category)
+    norm_cat_lower = norm_cat.lower()
 
     scoped_items: List[Dict[str, Any]] = []
     latest_item_ym: Optional[str] = None
     for item in raw_items:
-        if norm_cat:
-            if item.get("category") != norm_cat and item.get("primary_category") != norm_cat:
+        if norm_cat_lower:
+            if (
+                str(item.get("category") or "").lower() != norm_cat_lower
+                and str(item.get("primary_category") or "").lower() != norm_cat_lower
+            ):
                 continue
         ym = _extract_item_year_month(item)
         if ym and (latest_item_ym is None or ym > latest_item_ym):
@@ -1156,7 +1202,7 @@ def _aggregate_papers_trends(
 
 
 def _build_trends_cache_key(*, months: int, category: Optional[str]) -> str:
-    raw = f"m={months}|cat={(category or '').strip().lower()}"
+    raw = f"m={months}|cat={_canonicalize_category_filter(category).lower()}"
     digest = hashlib.blake2b(raw.encode("utf-8"), digest_size=10).hexdigest()
     return f"papers:v1:trends:{digest}"
 
@@ -1168,30 +1214,16 @@ async def get_papers_trends(
     category: Optional[str] = Query(None, max_length=64, description="可选：按五大标准领域筛选趋势"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取近 12 个月站内前沿论文收录、GitHub 开源率、90+ 殿堂级占比与高频开源技术栈标签（纯标量只读 SQL + 120s 缓存 + 弱 ETag/304）。"""
+    """获取近 12 个月站内前沿论文收录、GitHub 开源率、90+ 殿堂级占比与高频开源技术栈标签（LocalVersionedBytesCache + Weak ETag/304）。"""
     cache_key = _build_trends_cache_key(months=months, category=category)
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(
-            request,
-            hit[0],
-            hit[1],
-            max_age=PAPERS_CACHE_TTL,
-            s_maxage=300,
-            swr=600,
-        )
+        return _build_public_papers_response(request, hit[0], hit[1])
 
     base_index = await _build_base_papers_index(db)
     payload = _aggregate_papers_trends(base_index, months=months, category=category)
     raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=PAPERS_CACHE_TTL)
-    return build_public_json_response(
-        request,
-        raw_bytes,
-        etag,
-        max_age=PAPERS_CACHE_TTL,
-        s_maxage=300,
-        swr=600,
-    )
+    return _build_public_papers_response(request, raw_bytes, etag)
 
 
 @router.get("/explorer")
@@ -1209,7 +1241,7 @@ async def get_papers_explorer(
     page_size: int = Query(18, ge=1, le=60, description="每页条数"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取结构化前沿论文与开源代码检索库数据（纯标量只读 SQL + 120s 缓存 + 弱 ETag/304）。"""
+    """获取结构化前沿论文与开源代码检索库数据（LocalVersionedBytesCache + Weak ETag/304）。"""
     cache_key = _build_explorer_cache_key(
         has_code=has_code,
         has_arxiv=has_arxiv,
@@ -1224,14 +1256,7 @@ async def get_papers_explorer(
     )
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(
-            request,
-            hit[0],
-            hit[1],
-            max_age=PAPERS_CACHE_TTL,
-            s_maxage=300,
-            swr=600,
-        )
+        return _build_public_papers_response(request, hit[0], hit[1])
 
     base_index = await _build_base_papers_index(db)
     payload = _filter_and_sort_papers(
@@ -1248,11 +1273,4 @@ async def get_papers_explorer(
         page_size=page_size,
     )
     raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=PAPERS_CACHE_TTL)
-    return build_public_json_response(
-        request,
-        raw_bytes,
-        etag,
-        max_age=PAPERS_CACHE_TTL,
-        s_maxage=300,
-        swr=600,
-    )
+    return _build_public_papers_response(request, raw_bytes, etag)

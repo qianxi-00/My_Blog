@@ -15,14 +15,15 @@ Wave 5 间隔重复（SM-2 SRS）AI 知识闪卡纯只读提炼 API。
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ...core.cache import build_public_json_response, compute_etag, dumps_bytes
+from ...core.cache import build_public_json_response, loads_bytes, local_cache
 from ...core.database import get_db
 from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article, ArticleTag, Tag
@@ -32,8 +33,11 @@ from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
 router = APIRouter(prefix="/deck", tags=["Deck"])
 
 _CST = timezone(timedelta(hours=8))
+DECK_PUBLIC_MAX_AGE = 120
+DECK_PUBLIC_S_MAXAGE = 300
+DECK_PUBLIC_SWR = 600
 _DECK_CACHE_KEY = "deck:cards:v1:all"
-_DECK_CACHE_TTL = 120
+_DECK_CACHE_TTL = DECK_PUBLIC_MAX_AGE
 
 _TRACK_SHORT_LABELS: Dict[str, str] = {
     "foundations": "核心基石公式",
@@ -44,6 +48,68 @@ _TRACK_SHORT_LABELS: Dict[str, str] = {
     "rl-post-training": "强化学习与后训练",
     "multimodal-world-models": "多模态与世界模型",
 }
+
+
+def _build_public_deck_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出知识闪卡公开字节缓存响应（Cache-Control + Weak ETag + 304 Not Modified）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=DECK_PUBLIC_MAX_AGE,
+        s_maxage=DECK_PUBLIC_S_MAXAGE,
+        swr=DECK_PUBLIC_SWR,
+    )
+
+
+def invalidate_deck_cache() -> None:
+    """主动清理本进程内所有全量与筛选分桶知识闪卡字节缓存。"""
+    local_cache.delete_pattern("deck:*")
+
+
+def _canonicalize_deck_track(raw: Optional[str]) -> str:
+    """规范化卡组 track 筛选参数，使等价别名（rl / RL / 强化学习）共享同一缓存桶。"""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low in ("rl", "强化学习"):
+        return "rl"
+    if low in _TRACK_SHORT_LABELS:
+        return low
+    return cleaned
+
+
+def _build_deck_cards_cache_key(
+    *,
+    track: str,
+    source_type: str,
+    limit: Optional[int],
+) -> str:
+    if not track and not source_type and limit is None:
+        return _DECK_CACHE_KEY
+    raw = f"track={track}|source={source_type}|limit={limit if limit is not None else ''}"
+    digest = hashlib.blake2b(raw.encode("utf-8"), digest_size=10).hexdigest()
+    return f"deck:cards:v1:q:{digest}"
+
+
+async def _get_or_load_all_deck_payload(db: AsyncSession) -> Dict[str, Any]:
+    """优先复用 LocalVersionedBytesCache 中的全量闪卡快照，避免筛选分桶冷加载重复扫库。"""
+    hit = await cache_get_bytes(_DECK_CACHE_KEY)
+    if hit is not None:
+        try:
+            parsed = loads_bytes(hit[0])
+            if isinstance(parsed, dict) and isinstance(parsed.get("cards"), list):
+                return parsed
+        except Exception:
+            pass
+    payload = await build_deck_cards_payload(db)
+    await cache_set_bytes(_DECK_CACHE_KEY, payload, ttl=_DECK_CACHE_TTL)
+    return payload
 
 
 # ============================================================================
@@ -786,26 +852,29 @@ async def get_deck_cards(
     limit: Optional[int] = Query(default=None, ge=1, le=300, description="最多返回卡片数"),
     db: AsyncSession = Depends(get_db),
 ):
-    """纯只读动态提炼全站 SM-2 间隔重复知识闪卡（120s 缓存 + ETag，零 DB 写入）。"""
-    clean_track = (track or "").strip()
+    """纯只读动态提炼全站 SM-2 间隔重复知识闪卡（LocalVersionedBytesCache + Weak ETag/304，全量与筛选分桶均零 DB/零重复序列化直出）。"""
+    clean_track = _canonicalize_deck_track(track)
     clean_source = (source_type or "").strip().lower()
     is_unfiltered = not clean_track and not clean_source and limit is None
+    cache_key = _build_deck_cards_cache_key(
+        track=clean_track,
+        source_type=clean_source,
+        limit=limit,
+    )
 
-    hit = await cache_get_bytes(_DECK_CACHE_KEY)
+    hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        raw_bytes, etag = hit
-        if is_unfiltered:
-            return build_public_json_response(request, raw_bytes, etag, max_age=_DECK_CACHE_TTL)
-        payload = json.loads(raw_bytes.decode("utf-8"))
-    else:
+        return _build_public_deck_response(request, hit[0], hit[1])
+
+    if is_unfiltered:
         payload = await build_deck_cards_payload(db)
         raw_bytes, etag = await cache_set_bytes(_DECK_CACHE_KEY, payload, ttl=_DECK_CACHE_TTL)
-        if is_unfiltered:
-            return build_public_json_response(request, raw_bytes, etag, max_age=_DECK_CACHE_TTL)
+        return _build_public_deck_response(request, raw_bytes, etag)
 
+    payload = await _get_or_load_all_deck_payload(db)
     filtered_cards = payload["cards"]
     if clean_track:
-        if clean_track in ("rl", "强化学习"):
+        if clean_track == "rl":
             filtered_cards = [
                 c
                 for c in filtered_cards
@@ -828,6 +897,5 @@ async def get_deck_cards(
         },
         "generated_at": payload["generated_at"],
     }
-    out_bytes = dumps_bytes(filtered_payload)
-    out_etag = compute_etag(out_bytes)
-    return build_public_json_response(request, out_bytes, out_etag, max_age=_DECK_CACHE_TTL)
+    raw_bytes, etag = await cache_set_bytes(cache_key, filtered_payload, ttl=_DECK_CACHE_TTL)
+    return _build_public_deck_response(request, raw_bytes, etag)
