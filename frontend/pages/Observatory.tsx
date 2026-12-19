@@ -20,8 +20,9 @@ import {
   Rss,
   ShieldCheck,
   Sparkles,
+  Zap,
 } from 'lucide-react';
-import api from '../api/config';
+import api, { API_BASE_URL } from '../api/config';
 import { useToast } from '../components/Toast';
 import { Skeleton } from '../components/Skeleton';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
@@ -218,6 +219,81 @@ const ProgressRing: React.FC<{
   );
 };
 
+export type ProbeCacheStatus = 'HIT' | 'MISS' | 'REVALIDATED' | 'BYPASS';
+
+export interface LatencyProbeResult {
+  query: string;
+  searchRttMs: number;
+  healthRttMs: number;
+  searchTookMs: number | null;
+  searchEngine: string;
+  hitCount: number;
+  cacheStatus: ProbeCacheStatus;
+  searchStatus: number;
+  healthStatus: number;
+  probedAt: string;
+}
+
+interface SearchProbeResponse {
+  query?: string;
+  engine?: string;
+  took_ms?: number;
+  articles?: unknown[];
+  hotspots?: unknown[];
+  prompts?: unknown[];
+  threads?: unknown[];
+}
+
+/**
+ * 解析 CDN / 代理 / 浏览器缓存命中状态（cf-cache-status > x-cache > age > transferSize）
+ */
+export function detectCacheStatus(
+  headers: Pick<Headers, 'get'>,
+  transferSize?: number,
+): ProbeCacheStatus {
+  const cfStatus = (headers.get('cf-cache-status') || '').toUpperCase().trim();
+  if (cfStatus === 'HIT') return 'HIT';
+  if (cfStatus === 'REVALIDATED' || cfStatus === 'UPDATING' || cfStatus === 'STALE') {
+    return 'REVALIDATED';
+  }
+  if (cfStatus === 'MISS' || cfStatus === 'EXPIRED') return 'MISS';
+
+  const xCache = (headers.get('x-cache') || '').toUpperCase().trim();
+  if (xCache.includes('HIT')) return 'HIT';
+  if (xCache.includes('MISS')) return 'MISS';
+
+  const ageRaw = headers.get('age');
+  if (ageRaw !== null) {
+    const ageNum = Number(ageRaw);
+    if (Number.isFinite(ageNum) && ageNum > 0) return 'HIT';
+  }
+
+  if (typeof transferSize === 'number' && transferSize === 0) {
+    return 'HIT';
+  }
+
+  return cfStatus === 'BYPASS' || cfStatus === 'DYNAMIC' ? 'BYPASS' : 'MISS';
+}
+
+const CACHE_BADGE_META: Record<ProbeCacheStatus, { label: string; cls: string }> = {
+  HIT: {
+    label: 'HIT',
+    cls: 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/30',
+  },
+  REVALIDATED: {
+    label: 'REVALIDATED',
+    cls: 'bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/30',
+  },
+  MISS: {
+    label: 'MISS',
+    cls: 'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30',
+  },
+  BYPASS: {
+    label: 'BYPASS',
+    cls: 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-700',
+  },
+};
+
 const Observatory: React.FC = () => {
   const { showToast } = useToast();
   usePageMeta({
@@ -231,6 +307,9 @@ const Observatory: React.FC = () => {
   const [data, setData] = useState<ObservatoryPayload | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [completedKeys, setCompletedKeys] = useState<string[]>(() => readCompletedLessonKeys());
+  const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
+  const [probeResult, setProbeResult] = useState<LatencyProbeResult | null>(null);
 
   const loadData = useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
@@ -287,6 +366,67 @@ const Observatory: React.FC = () => {
     return Math.max(1, ...hist.map((b) => b.count));
   }, [data]);
 
+  const handleRunLatencyProbe = useCallback(async () => {
+    if (probing) return;
+    setProbing(true);
+    setProbeError(null);
+    const probeQuery = 'Muon';
+    const healthUrl = `${API_BASE_URL}/api/v1/health`;
+    const searchUrl = `${API_BASE_URL}/api/v1/search?q=${encodeURIComponent(probeQuery)}`;
+
+    try {
+      const healthStart = performance.now();
+      const healthRes = await fetch(healthUrl, { method: 'GET', credentials: 'omit' });
+      const healthRttMs = Number((performance.now() - healthStart).toFixed(1));
+
+      const searchStart = performance.now();
+      const searchRes = await fetch(searchUrl, { method: 'GET', credentials: 'omit' });
+      const searchJson = (await searchRes.json().catch(() => ({}))) as SearchProbeResponse;
+      const searchRttMs = Number((performance.now() - searchStart).toFixed(1));
+
+      let transferSize: number | undefined;
+      if (typeof performance.getEntriesByName === 'function') {
+        const entries = performance.getEntriesByName(
+          new URL(searchUrl, window.location.origin).href,
+        ) as PerformanceResourceTiming[];
+        const latest = entries.length > 0 ? entries[entries.length - 1] : undefined;
+        if (latest && typeof latest.transferSize === 'number' && latest.encodedBodySize > 0) {
+          transferSize = latest.transferSize;
+        }
+      }
+
+      const hitCount =
+        (Array.isArray(searchJson.articles) ? searchJson.articles.length : 0) +
+        (Array.isArray(searchJson.hotspots) ? searchJson.hotspots.length : 0) +
+        (Array.isArray(searchJson.prompts) ? searchJson.prompts.length : 0) +
+        (Array.isArray(searchJson.threads) ? searchJson.threads.length : 0);
+
+      const result: LatencyProbeResult = {
+        query: probeQuery,
+        searchRttMs,
+        healthRttMs,
+        searchTookMs: typeof searchJson.took_ms === 'number' ? Number(searchJson.took_ms.toFixed(2)) : null,
+        searchEngine: searchJson.engine || 'sag2_fts5',
+        hitCount,
+        cacheStatus: detectCacheStatus(searchRes.headers, transferSize),
+        searchStatus: searchRes.status,
+        healthStatus: healthRes.status,
+        probedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      };
+
+      setProbeResult(result);
+      showToast(
+        `实测完成：RTT ${result.searchRttMs}ms · FTS5 ${result.searchTookMs ?? '—'}ms (${result.cacheStatus})`,
+        'success',
+      );
+    } catch {
+      setProbeError('实时延迟探针请求失败，请检查网络连接后重试');
+      showToast('延迟探针测速失败', 'error');
+    } finally {
+      setProbing(false);
+    }
+  }, [probing, showToast]);
+
   const generatedTimeText = useMemo(() => {
     if (!data?.generated_at) return '—';
     const d = new Date(data.generated_at);
@@ -322,6 +462,16 @@ const Observatory: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              data-observatory-probe="1"
+              onClick={() => void handleRunLatencyProbe()}
+              disabled={probing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300/80 dark:border-amber-500/40 bg-amber-50/90 dark:bg-amber-500/10 hover:bg-amber-100/90 dark:hover:bg-amber-500/20 text-xs font-semibold text-amber-800 dark:text-amber-300 transition-colors disabled:opacity-60"
+            >
+              <Zap className={`w-3.5 h-3.5 text-amber-500 ${probing ? 'animate-pulse' : ''}`} />
+              <span>{probing ? '测速中...' : '实测检索延迟'}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void loadData(true)}
               disabled={refreshing}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-60"
@@ -339,6 +489,113 @@ const Observatory: React.FC = () => {
             </Link>
           </div>
         </div>
+
+        {(probeResult || probeError) && (
+          <div
+            data-observatory-probe-panel="1"
+            className={`mt-4 rounded-xl border p-3.5 space-y-2.5 ${
+              probeError
+                ? 'border-rose-200/80 dark:border-rose-500/30 bg-rose-50/60 dark:bg-rose-500/10'
+                : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70'
+            }`}
+          >
+            {probeError ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-rose-700 dark:text-rose-300">
+                <span>{probeError}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRunLatencyProbe()}
+                  className="font-semibold underline hover:opacity-80"
+                >
+                  重新测速
+                </button>
+              </div>
+            ) : probeResult ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                  <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-300">
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
+                      <Zap className="w-3.5 h-3.5 text-amber-500" />
+                      终端 → 源站实时探针
+                    </span>
+                    <span className="text-slate-400">
+                      /api/v1/search?q={probeResult.query}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10px] text-slate-600 dark:text-slate-300">
+                      {probeResult.searchEngine}
+                    </span>
+                  </div>
+                  <span className="text-slate-400 tabular-nums">
+                    实测于 {probeResult.probedAt}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 flex items-baseline justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">网络往返 RTT</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate tabular-nums">
+                        /health 基线 {probeResult.healthRttMs} ms
+                      </div>
+                    </div>
+                    <span className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0">
+                      {probeResult.searchRttMs} ms
+                    </span>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 flex items-baseline justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">源站 FTS5 耗时</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate tabular-nums">
+                        命中 {probeResult.hitCount} 条结果
+                      </div>
+                    </div>
+                    <span className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
+                      {probeResult.searchTookMs !== null ? `${probeResult.searchTookMs} ms` : '—'}
+                    </span>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">缓存命中状态</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate tabular-nums">
+                        HTTP {probeResult.searchStatus} / {probeResult.healthStatus}
+                      </div>
+                    </div>
+                    <span
+                      data-observatory-cache-status={probeResult.cacheStatus}
+                      className={`px-2 py-0.5 rounded-md border text-xs font-mono font-bold shrink-0 ${
+                        CACHE_BADGE_META[probeResult.cacheStatus].cls
+                      }`}
+                    >
+                      {CACHE_BADGE_META[probeResult.cacheStatus].label}
+                    </span>
+                  </div>
+                </div>
+
+                {probeResult.searchTookMs !== null && probeResult.searchRttMs > 0 && (
+                  <div className="space-y-1">
+                    <div className="h-1.5 w-full rounded-full bg-sky-100 dark:bg-sky-950/60 overflow-hidden flex">
+                      <div
+                        className="h-full bg-emerald-500"
+                        style={{
+                          width: `${Math.min(100, Math.max(2, (probeResult.searchTookMs / probeResult.searchRttMs) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                      <span>绿色：源站 FTS5 计算（took_ms）</span>
+                      <span>
+                        计算占比{' '}
+                        {Math.min(100, Math.round((probeResult.searchTookMs / probeResult.searchRttMs) * 100))}%
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        )}
 
         <div className="mt-4 pt-3 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
           <span>零密钥 · 零 PII · 60s 边缘缓存 + ETag</span>

@@ -45,11 +45,13 @@ import {
   ParetoYAxis,
   QUANTIZATION_SPECS,
   QuantizationMode,
+  ScatterLabelPlacement,
   buildBenchmarkPoroPrompt,
   buildLabSandboxUrl,
   computeParetoFrontier,
   evaluateModelOnHardware,
   getHardwareById,
+  resolveScatterLabelLayout,
 } from '../utils/hardwareMatcher';
 
 // ============================================================================
@@ -161,29 +163,38 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
     return `${frontierPathD} L ${mapX(last.x).toFixed(1)} ${baseY} L ${mapX(first.x).toFixed(1)} ${baseY} Z`;
   }, [frontier.frontierPoints, frontierPathD, mapX]);
 
-  // 轻量防重叠标签排布：前沿模型 + 当前选中/悬停点始终展示，其它点按像素间距择优显示
-  const labeledIds = useMemo(() => {
-    const keep = new Set<string>();
-    const placed: Array<{ x: number; y: number }> = [];
-    const prioritized: ParetoPoint[] = [
-      ...frontier.points.filter((p) => p.model.id === hoveredId || p.model.id === selectedId),
-      ...frontier.frontierPoints,
-      ...frontier.points.filter((p) => !p.isFrontier),
-    ];
-
-    for (const pt of prioritized) {
-      if (keep.has(pt.model.id)) continue;
-      const px = mapX(pt.x);
-      const py = mapY(pt.y);
-      const forced = pt.model.id === hoveredId || pt.model.id === selectedId || pt.isFrontier;
-      const collides = placed.some((q) => Math.abs(q.x - px) < 76 && Math.abs(q.y - py) < 18);
-      if (forced || !collides) {
-        keep.add(pt.model.id);
-        placed.push({ x: px, y: py });
-      }
-    }
-    return keep;
+  // 确定性防碰撞排斥标签布局：前沿/选中/悬停 100% 展示且严格零文字重叠，密集点自动上下错位并补引线
+  const labelPlacements = useMemo(() => {
+    const inputs = frontier.points.map((pt: ParetoPoint) => {
+      const isSelected = pt.model.id === selectedId;
+      const isHovered = pt.model.id === hoveredId;
+      const radius = isSelected ? 8.5 : isHovered ? 7.8 : pt.isFrontier ? 6.8 : 5.4;
+      return {
+        id: pt.model.id,
+        label: pt.model.name.replace(/\s*\([^)]*\)$/, ''),
+        cx: mapX(pt.x),
+        cy: mapY(pt.y),
+        radius,
+        isFrontier: pt.isFrontier,
+        isSelected,
+        isHovered,
+      };
+    });
+    return resolveScatterLabelLayout(inputs, {
+      plotLeft: PAD_L,
+      plotRight: PAD_L + PLOT_W,
+      plotTop: PAD_T,
+      plotBottom: PAD_T + PLOT_H,
+    });
   }, [frontier, hoveredId, selectedId, mapX, mapY]);
+
+  const placementById = useMemo(() => {
+    const map = new Map<string, ScatterLabelPlacement>();
+    for (const item of labelPlacements) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [labelPlacements]);
 
   return (
     <div className="relative w-full">
@@ -326,6 +337,30 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
           />
         )}
 
+        {/* 错位标签极细引线层（置于散点之下） */}
+        <g data-pareto-leaders="1" className="pointer-events-none">
+          {labelPlacements
+            .filter((lp) => lp.needsLeader)
+            .map((lp) => (
+              <line
+                key={`leader-${lp.id}`}
+                x1={lp.cx}
+                y1={lp.cy}
+                x2={lp.leaderX}
+                y2={lp.leaderY}
+                className={
+                  lp.isHighlighted
+                    ? 'stroke-slate-500/85 dark:stroke-slate-300/80'
+                    : lp.isFrontier
+                      ? 'stroke-slate-400/70 dark:stroke-slate-500/75'
+                      : 'stroke-slate-300/70 dark:stroke-slate-600/70'
+                }
+                strokeWidth={lp.isHighlighted ? 1.15 : 0.85}
+                strokeDasharray="2 2"
+              />
+            ))}
+        </g>
+
         {/* 模型散点：开源圆形（青绿/天蓝）vs 闭源菱形（紫罗兰） */}
         {frontier.points.map((pt) => {
           const cx = mapX(pt.x);
@@ -341,8 +376,6 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
               ? '#8b5cf6'
               : '#a855f7';
           const radius = isSelected ? 8.5 : isHovered ? 7.8 : pt.isFrontier ? 6.8 : 5.4;
-          const showLabel = labeledIds.has(pt.model.id);
-          const labelOnLeft = cx > PAD_L + PLOT_W * 0.78;
 
           return (
             <g
@@ -386,28 +419,41 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
                 />
               )}
 
-              {showLabel && (
-                <text
-                  x={labelOnLeft ? cx - radius - 6 : cx + radius + 6}
-                  y={cy + 3.5}
-                  textAnchor={labelOnLeft ? 'end' : 'start'}
-                  className={`text-[10.5px] pointer-events-none ${
-                    isSelected || isHovered
-                      ? 'fill-slate-950 dark:fill-white font-bold'
-                      : pt.isFrontier
-                        ? 'fill-slate-800 dark:fill-slate-100 font-semibold'
-                        : 'fill-slate-500 dark:fill-slate-400 font-medium'
-                  }`}
-                >
-                  {pt.model.name.replace(/\s*\([^)]*\)$/, '')}
-                </text>
-              )}
               <title>
                 {`${pt.model.name} | ${xMeta.shortLabel}: ${formatXValue(frontier.xAxis, pt.x)} | ${yMeta.shortLabel}: ${pt.y}${pt.isFrontier ? ' ★ 帕累托前沿' : ''}`}
               </title>
             </g>
           );
         })}
+
+        {/* 独立防碰撞文字标签层（置于散点之上，零遮挡零重叠） */}
+        <g data-pareto-labels="1" data-label-count={labelPlacements.length} className="pointer-events-none">
+          {frontier.points.map((pt) => {
+            const lp = placementById.get(pt.model.id);
+            if (!lp) return null;
+            return (
+              <text
+                key={`label-${lp.id}`}
+                data-pareto-label={lp.id}
+                x={lp.x}
+                y={lp.y}
+                textAnchor={lp.anchor}
+                style={{ paintOrder: 'stroke' }}
+                strokeWidth="3"
+                strokeLinejoin="round"
+                className={`text-[10.5px] stroke-white/90 dark:stroke-slate-950/90 ${
+                  lp.isHighlighted
+                    ? 'fill-slate-950 dark:fill-white font-bold'
+                    : lp.isFrontier
+                      ? 'fill-slate-800 dark:fill-slate-100 font-semibold'
+                      : 'fill-slate-500 dark:fill-slate-400 font-medium'
+                }`}
+              >
+                {lp.label}
+              </text>
+            );
+          })}
+        </g>
       </svg>
     </div>
   );

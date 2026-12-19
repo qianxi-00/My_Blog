@@ -667,6 +667,286 @@ export function computeParetoFrontier(
 }
 
 // ============================================================================
+// 3b. 确定性 SVG 散点标签防碰撞排斥布局（零文字重叠）
+// ============================================================================
+
+export interface ScatterLabelInput {
+  id: string;
+  label: string;
+  cx: number;
+  cy: number;
+  radius: number;
+  isFrontier: boolean;
+  isSelected?: boolean;
+  isHovered?: boolean;
+}
+
+export interface ScatterLabelBounds {
+  plotLeft: number;
+  plotRight: number;
+  plotTop: number;
+  plotBottom: number;
+}
+
+export interface ScatterLabelBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface ScatterLabelPlacement {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  anchor: 'start' | 'end';
+  box: ScatterLabelBox;
+  cx: number;
+  cy: number;
+  /** 引线终点（贴近标签水平锚边） */
+  leaderX: number;
+  leaderY: number;
+  needsLeader: boolean;
+  isFrontier: boolean;
+  isHighlighted: boolean;
+}
+
+const LABEL_FONT_HEIGHT = 13;
+const LABEL_PAD_X = 4;
+const LABEL_PAD_Y = 2;
+
+function estimateSvgLabelWidth(text: string): number {
+  let width = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code > 0x7f) {
+      width += 11;
+    } else if (code >= 65 && code <= 90) {
+      width += 7.2;
+    } else if (text[i] === '-' || text[i] === '.' || text[i] === ' ') {
+      width += 3.8;
+    } else {
+      width += 6.2;
+    }
+  }
+  return width + 4;
+}
+
+export function scatterLabelBoxesOverlap(
+  a: ScatterLabelBox,
+  b: ScatterLabelBox,
+  gapX = 0,
+  gapY = 0,
+): boolean {
+  return (
+    a.left < b.right + gapX &&
+    a.right + gapX > b.left &&
+    a.top < b.bottom + gapY &&
+    a.bottom + gapY > b.top
+  );
+}
+
+function buildCandidatePlacement(
+  input: ScatterLabelInput,
+  anchor: 'start' | 'end',
+  dx: number,
+  dy: number,
+  width: number,
+  bounds: ScatterLabelBounds,
+): ScatterLabelPlacement {
+  const baselineOffset = 3.5;
+  const rawX = anchor === 'start' ? input.cx + input.radius + dx : input.cx - input.radius - dx;
+  const rawY = input.cy + baselineOffset + dy;
+
+  // 水平方向钳制在绘图区内，保证标签不被 SVG 边缘裁切
+  let x = rawX;
+  if (anchor === 'start') {
+    x = Math.max(bounds.plotLeft + 2, Math.min(bounds.plotRight - width - 2, rawX));
+  } else {
+    x = Math.min(bounds.plotRight - 2, Math.max(bounds.plotLeft + width + 2, rawX));
+  }
+
+  // 垂直方向钳制在绘图区内
+  const minBaseline = bounds.plotTop + LABEL_FONT_HEIGHT;
+  const maxBaseline = bounds.plotBottom - 3;
+  const y = Math.max(minBaseline, Math.min(maxBaseline, rawY));
+
+  const left = anchor === 'start' ? x : x - width;
+  const right = anchor === 'start' ? x + width : x;
+  const top = y - LABEL_FONT_HEIGHT + 2;
+  const bottom = y + 2;
+
+  const leaderX = anchor === 'start' ? left - 2 : right + 2;
+  const leaderY = (top + bottom) / 2;
+  const distFromDot = Math.hypot(leaderX - input.cx, leaderY - input.cy);
+  const needsLeader = Math.abs(dy) >= 12 || dx >= 14 || distFromDot > input.radius + 14;
+
+  return {
+    id: input.id,
+    label: input.label,
+    x: Number(x.toFixed(1)),
+    y: Number(y.toFixed(1)),
+    anchor,
+    box: {
+      left: Number(left.toFixed(1)),
+      top: Number(top.toFixed(1)),
+      right: Number(right.toFixed(1)),
+      bottom: Number(bottom.toFixed(1)),
+    },
+    cx: input.cx,
+    cy: input.cy,
+    leaderX: Number(leaderX.toFixed(1)),
+    leaderY: Number(leaderY.toFixed(1)),
+    needsLeader,
+    isFrontier: input.isFrontier,
+    isHighlighted: Boolean(input.isHovered || input.isSelected),
+  };
+}
+
+/**
+ * 确定性 SVG 散点标签防碰撞排斥布局算法。
+ *
+ * 优先级：悬停点 > 选中点 > 帕累托前沿模型 > 普通非前沿模型。
+ * - 前沿 / 选中 / 悬停标签保证 100% 展示，且相互之间严格 0 重叠；
+ * - 密集簇自动尝试上下错位、左右翻转与引线扩展槽位；
+ * - 非前沿点仅在存在无碰撞空位时展示，悬停时自动优先亮起。
+ */
+export function resolveScatterLabelLayout(
+  inputs: ReadonlyArray<ScatterLabelInput>,
+  bounds: ScatterLabelBounds,
+): ScatterLabelPlacement[] {
+  const plotMidRight = bounds.plotRight - (bounds.plotRight - bounds.plotLeft) * 0.24;
+
+  const sorted = [...inputs].sort((a, b) => {
+    const rank = (item: ScatterLabelInput) => {
+      if (item.isHovered) return 0;
+      if (item.isSelected) return 1;
+      if (item.isFrontier) return 2;
+      return 3;
+    };
+    const rDiff = rank(a) - rank(b);
+    if (rDiff !== 0) return rDiff;
+    if (a.cy !== b.cy) return a.cy - b.cy;
+    if (a.cx !== b.cx) return a.cx - b.cx;
+    return a.id.localeCompare(b.id);
+  });
+
+  const placed: ScatterLabelPlacement[] = [];
+
+  // 记录所有散点中心（用于避免非前沿/前沿文字盖住别的圆点）
+  const dotBoxes: Array<{ id: string; box: ScatterLabelBox }> = inputs.map((pt) => {
+    const r = pt.radius + 2.5;
+    return {
+      id: pt.id,
+      box: { left: pt.cx - r, top: pt.cy - r, right: pt.cx + r, bottom: pt.cy + r },
+    };
+  });
+
+  const buildSlots = (preferred: 'start' | 'end'): Array<{ anchor: 'start' | 'end'; dx: number; dy: number }> => {
+    const other: 'start' | 'end' = preferred === 'start' ? 'end' : 'start';
+    return [
+      // 1. 紧邻默认槽位
+      { anchor: preferred, dx: 6, dy: 0 },
+      { anchor: other, dx: 6, dy: 0 },
+      // 2. 轻度上下错位（消除如 Qwen3-Coder / Llama-4-Scout 的双点微叠）
+      { anchor: preferred, dx: 6, dy: -16 },
+      { anchor: preferred, dx: 6, dy: 16 },
+      { anchor: other, dx: 6, dy: -16 },
+      { anchor: other, dx: 6, dy: 16 },
+      // 3. 中距错位 + 引线
+      { anchor: preferred, dx: 16, dy: -22 },
+      { anchor: other, dx: 16, dy: -22 },
+      { anchor: preferred, dx: 16, dy: 24 },
+      { anchor: other, dx: 16, dy: 24 },
+      { anchor: preferred, dx: 10, dy: -36 },
+      { anchor: other, dx: 10, dy: -36 },
+      { anchor: preferred, dx: 10, dy: 38 },
+      { anchor: other, dx: 10, dy: 38 },
+      // 4. 远距引线槽位（极端密集簇兜底）
+      { anchor: preferred, dx: 24, dy: -52 },
+      { anchor: other, dx: 24, dy: -52 },
+      { anchor: preferred, dx: 24, dy: 52 },
+      { anchor: other, dx: 24, dy: 52 },
+      { anchor: preferred, dx: 34, dy: -18 },
+      { anchor: other, dx: 34, dy: -18 },
+      { anchor: preferred, dx: 34, dy: 20 },
+      { anchor: other, dx: 34, dy: 20 },
+      { anchor: preferred, dx: 12, dy: -68 },
+      { anchor: other, dx: 12, dy: -68 },
+      { anchor: preferred, dx: 12, dy: 68 },
+      { anchor: other, dx: 12, dy: 68 },
+    ];
+  };
+
+  for (const item of sorted) {
+    const forced = Boolean(item.isHovered || item.isSelected || item.isFrontier);
+    const width = estimateSvgLabelWidth(item.label);
+    const preferred: 'start' | 'end' = item.cx > plotMidRight ? 'end' : 'start';
+    const slots = buildSlots(preferred);
+
+    let chosen: ScatterLabelPlacement | null = null;
+    let firstLabelSafe: ScatterLabelPlacement | null = null;
+
+    for (const slot of slots) {
+      const candidate = buildCandidatePlacement(item, slot.anchor, slot.dx, slot.dy, width, bounds);
+      const hitsLabel = placed.some((p) =>
+        scatterLabelBoxesOverlap(candidate.box, p.box, LABEL_PAD_X, LABEL_PAD_Y),
+      );
+      if (hitsLabel) continue;
+
+      if (!firstLabelSafe) firstLabelSafe = candidate;
+
+      const hitsDot = dotBoxes.some(
+        (d) => d.id !== item.id && scatterLabelBoxesOverlap(candidate.box, d.box, 1, 1),
+      );
+      if (!hitsDot) {
+        chosen = candidate;
+        break;
+      }
+    }
+
+    if (!chosen && firstLabelSafe) {
+      // 前沿/选中/悬停允许压过空白边缘点位，但仍保证严格不与任何已放置文字重叠
+      if (forced) {
+        chosen = firstLabelSafe;
+      } else {
+        // 非前沿点若无完全避开圆点的槽位，优先保持画面清爽不遮挡散点
+        chosen = null;
+      }
+    }
+
+    // 极端兜底：扫描更大垂直偏移网格，确保必展示标签 100% 零文字重叠
+    if (!chosen && forced) {
+      const scanAnchors: Array<'start' | 'end'> = [preferred, preferred === 'start' ? 'end' : 'start'];
+      const maxSpan = Math.ceil(bounds.plotBottom - bounds.plotTop);
+      outer: for (let dist = 16; dist <= maxSpan; dist += 15) {
+        for (const dy of [-dist, dist]) {
+          for (const dx of [8, 22, 42]) {
+            for (const anchor of scanAnchors) {
+              const candidate = buildCandidatePlacement(item, anchor, dx, dy, width, bounds);
+              const hitsLabel = placed.some((p) =>
+                scatterLabelBoxesOverlap(candidate.box, p.box, 1, 1),
+              );
+              if (!hitsLabel) {
+                chosen = candidate;
+                break outer;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (chosen) {
+      placed.push(chosen);
+    }
+  }
+
+  return placed;
+}
+
+// ============================================================================
 // 4. 跨页面联动 URL 与小魄罗提示词构造
 // ============================================================================
 
