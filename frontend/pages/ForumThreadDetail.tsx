@@ -10,6 +10,8 @@ import {
   ArrowUpRight,
   Award,
   BarChart3,
+  BookmarkCheck,
+  BookmarkPlus,
   BookOpen,
   Bot,
   Check,
@@ -17,9 +19,13 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Code2,
   Copy,
+  Crown,
+  Download,
   Eye,
   EyeOff,
+  FileText,
   Flag,
   Flame,
   Image as ImageIcon,
@@ -74,6 +80,13 @@ import {
 } from '../api/forum';
 import { errorText } from '../utils/errors';
 import { copyToClipboard } from '../utils/helpers';
+import { downloadMarkdownFile } from '../utils/readerNotes';
+import {
+  WORKSPACE_MEMOS_CHANGED_EVENT,
+  addWorkspaceMemo,
+  readWorkspaceMemos,
+  type WorkspaceMemoItem,
+} from '../utils/workspaceAggregator';
 
 const LazyMarkdownContent = React.lazy(() => import('../components/MarkdownContent'));
 
@@ -300,6 +313,289 @@ export function buildForumCitationMarkdown(
   return lines.join('\n');
 }
 
+export type ReplyFilterMode = 'all' | 'top' | 'code' | 'op';
+
+export const FORUM_WORKSPACE_PIN_PREFIX = 'forum:thread:';
+
+export interface ForumWorkspacePinResult {
+  status: 'added' | 'duplicate';
+  dedupeKey: string;
+  memo: WorkspaceMemoItem | null;
+  memos: WorkspaceMemoItem[];
+}
+
+const FENCED_CODE_RE = /```[\s\S]*?```|~~~[\s\S]*?~~~/;
+const DISPLAY_MATH_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]/;
+const LATEX_CMD_RE =
+  /\\(?:\(|frac|sum|int|sqrt|alpha|beta|gamma|delta|theta|lambda|sigma|omega|nabla|partial|text|mathbf|mathbb|mathcal|cdot|times|le|ge|approx|ll|gg)\b/;
+const INLINE_MATH_RE = /(?<!\\)\$(?!\s|\d+(?:[.,]\d+)?(?:\s|$))[^$\n]{2,}?(?<!\s)\$/;
+const INLINE_CODE_RE = /`[^`\n]{3,}`/;
+
+/** 检测回复正文是否包含代码块、行内代码或 LaTeX 数学公式方案 */
+export function postHasCodeOrFormula(content?: string | null): boolean {
+  const raw = (content || '').trim();
+  if (!raw) return false;
+  return (
+    FENCED_CODE_RE.test(raw) ||
+    DISPLAY_MATH_RE.test(raw) ||
+    LATEX_CMD_RE.test(raw) ||
+    INLINE_MATH_RE.test(raw) ||
+    INLINE_CODE_RE.test(raw)
+  );
+}
+
+/** 计算当前回复列表的高赞洞见阈值（高互动帖 ≥3 赞，低互动帖平滑降级为 ≥1 赞） */
+export function getHighLikeThreshold(replies: ReadonlyArray<ForumPost>): number {
+  let maxLikes = 0;
+  for (const post of replies) {
+    const likes = post.like_count ?? 0;
+    if (likes > maxLikes) maxLikes = likes;
+  }
+  return maxLikes >= 3 ? 3 : 1;
+}
+
+/** 判断楼层是否属于高赞洞见或已采纳最佳解答 */
+export function isHighLikeInsightPost(
+  post: ForumPost,
+  acceptedPostId?: number | null,
+  minLikes = 1,
+): boolean {
+  if (acceptedPostId != null && post.id === acceptedPostId) return true;
+  return (post.like_count ?? 0) >= Math.max(1, minLikes);
+}
+
+/** 回复流多维快筛（全部 / 高赞洞见 / 含代码公式方案 / 楼主发言） */
+export function filterForumReplies(
+  replies: ReadonlyArray<ForumPost>,
+  mode: ReplyFilterMode,
+  thread: { user_id?: number | null; accepted_post_id?: number | null },
+): ForumPost[] {
+  if (mode === 'all') return [...replies];
+  if (mode === 'op') {
+    return replies.filter((p) => isPostOpAuthor(thread, p, false));
+  }
+  if (mode === 'code') {
+    return replies.filter((p) => postHasCodeOrFormula(p.content));
+  }
+  const threshold = getHighLikeThreshold(replies);
+  return replies
+    .filter((p) => isHighLikeInsightPost(p, thread.accepted_post_id, threshold))
+    .sort((a, b) => {
+      const aAccepted = thread.accepted_post_id === a.id ? 1 : 0;
+      const bAccepted = thread.accepted_post_id === b.id ? 1 : 0;
+      if (aAccepted !== bAccepted) return bAccepted - aAccepted;
+      const likeDiff = (b.like_count ?? 0) - (a.like_count ?? 0);
+      if (likeDiff !== 0) return likeDiff;
+      return a.floor - b.floor;
+    });
+}
+
+/** 构造精确到楼层的直链（#post-<id>） */
+export function buildForumPostDeepLink(canonicalThreadUrl: string, postId: number): string {
+  const base = (canonicalThreadUrl || '').replace(/#.*$/, '');
+  return `${base}#post-${postId}`;
+}
+
+/** 生成文本进度条，用于技术立场投票的 Markdown 纪要可视化 */
+export function formatPollProgressBar(percent: number, width = 20): string {
+  const safeWidth = Math.max(4, Math.min(40, Math.trunc(width)));
+  const clamped = Number.isFinite(percent) ? Math.min(100, Math.max(0, percent)) : 0;
+  const filled = Math.round((clamped / 100) * safeWidth);
+  return `${'█'.repeat(filled)}${'░'.repeat(safeWidth - filled)}`;
+}
+
+/** 生成 RFC 思辨纪要导出文件名 */
+export function buildForumRfcFilename(
+  thread: Pick<ForumThreadDetailV2, 'id' | 'title'>,
+  exportedAt?: string,
+): string {
+  const ymd = (exportedAt || new Date().toISOString().slice(0, 10))
+    .replace(/[^0-9]/g, '')
+    .slice(0, 8) || 'export';
+  return `devlog-rfc-thread-${thread.id}-${ymd}.md`;
+}
+
+/** 自动合成结构化《极客社区技术 RFC 思辨纪要 (.md)》 */
+export function buildForumRfcMinutesMarkdown(input: {
+  thread: ForumThreadDetailV2;
+  firstPost: ForumPost | null;
+  replies: ReadonlyArray<ForumPost>;
+  canonicalUrl: string;
+  exportedAt?: string;
+}): string {
+  const { thread, firstPost, replies, canonicalUrl } = input;
+  const exportedIso = input.exportedAt || new Date().toISOString();
+  const author = thread.author_display_name || thread.author_nickname;
+  const statusLabel = thread.is_solved ? '已解决（已采纳最佳解答）' : thread.is_locked ? '已锁定' : '讨论中';
+  const lines: string[] = [
+    `# 极客社区技术 RFC 思辨纪要：${thread.title}`,
+    '',
+    `- **议题编号**：#${thread.id}`,
+    `- **所属版块**：${thread.category_name || '未分类'}${thread.thread_kind ? ` · 帖型：${thread.thread_kind}` : ''}`,
+    `- **发起人 (OP)**：${author}`,
+    `- **当前状态**：${statusLabel}`,
+    `- **互动指标**：${thread.reply_count} 回复 · ${thread.like_count ?? 0} 点赞 · ${thread.view_count} 浏览`,
+    `- **原帖直链**：${canonicalUrl}`,
+  ];
+
+  if (thread.ref_type && thread.ref_id) {
+    const refPath = thread.ref_type === 'article' ? `/articles/${thread.ref_id}` : `/hotspots/${thread.ref_id}`;
+    lines.push(
+      `- **关联原文**：《${thread.ref_title || `#${thread.ref_id}`}》（${thread.ref_type === 'article' ? '原创文章' : 'AI 热点'} · ${refPath}）`,
+    );
+  }
+  lines.push(`- **纪要合成时间**：${exportedIso}`);
+  lines.push('');
+
+  lines.push('## 1. 核心议题与背景（#1 楼主陈述）');
+  lines.push('');
+  if (firstPost?.content?.trim()) {
+    lines.push(firstPost.content.trim());
+  } else {
+    lines.push('> 主帖首楼未位于当前分页，请通过原帖直链查看完整陈述。');
+  }
+  lines.push('');
+
+  if (thread.poll && thread.poll.options.length > 0) {
+    const maxVotes = Math.max(0, ...thread.poll.options.map((o) => o.votes));
+    const leading = getLeadingPollSummary(thread.poll);
+    lines.push('## 2. 技术立场投票分布');
+    lines.push('');
+    lines.push(`**投票议题**：${thread.poll.question}（共 **${thread.poll.total_votes}** 票）`);
+    if (leading) {
+      lines.push('');
+      lines.push(`> ${leading}`);
+    }
+    lines.push('');
+    for (const opt of thread.poll.options) {
+      const code = String.fromCharCode(65 + opt.index);
+      const bar = formatPollProgressBar(opt.percent, 20);
+      const leaderTag = maxVotes > 0 && opt.votes === maxVotes ? ' 🏆 领先' : '';
+      lines.push(
+        `- **[${code}] ${opt.label}** \`${bar}\` **${opt.percent.toFixed(1)}%**（${opt.votes}/${thread.poll.total_votes} 票）${leaderTag}`,
+      );
+    }
+    lines.push('');
+  }
+
+  const insightSectionNum = thread.poll && thread.poll.options.length > 0 ? 3 : 2;
+  const topInsights = filterForumReplies(replies, 'top', thread).slice(0, 5);
+  const featuredReplies =
+    topInsights.length > 0
+      ? topInsights
+      : [...replies].sort((a, b) => (b.like_count ?? 0) - (a.like_count ?? 0) || a.floor - b.floor).slice(0, 3);
+
+  lines.push(`## ${insightSectionNum}. 高赞核心洞见与权威方案`);
+  lines.push('');
+  if (featuredReplies.length === 0) {
+    lines.push('> 当前暂无社区回复，欢迎前往原帖发表工程见解。');
+    lines.push('');
+  } else {
+    for (const post of featuredReplies) {
+      const postAuthor = post.author_display_name || post.nickname;
+      const isAccepted = thread.accepted_post_id === post.id;
+      const badges: string[] = [];
+      if (isAccepted) badges.push('✅ 已采纳最佳解答');
+      if (isPostOpAuthor(thread, post, false)) badges.push('楼主 OP');
+      if (isSiteAuthorRole(post.author_role, post.is_admin_post)) badges.push('站长');
+      if (postHasCodeOrFormula(post.content)) badges.push('含代码/公式');
+      const badgeSuffix = badges.length > 0 ? ` · ${badges.join(' / ')}` : '';
+      const floorUrl = buildForumPostDeepLink(canonicalUrl, post.id);
+      lines.push(`### #${post.floor} ${postAuthor}（👍 ${post.like_count ?? 0}${badgeSuffix}）`);
+      lines.push(`楼层直链：${floorUrl}`);
+      lines.push('');
+      lines.push((post.content || '').trim());
+      lines.push('');
+    }
+  }
+
+  const opReplies = replies.filter((p) => isPostOpAuthor(thread, p, false));
+  lines.push(`## ${insightSectionNum + 1}. 楼主（OP）补充与结论`);
+  lines.push('');
+  if (opReplies.length === 0) {
+    lines.push('> 楼主暂未在当前分页发布后续补充结论。');
+    lines.push('');
+  } else {
+    for (const post of opReplies) {
+      const floorUrl = buildForumPostDeepLink(canonicalUrl, post.id);
+      lines.push(`- **#${post.floor}**（${formatDateTime(post.created_at) || post.created_at} · [直链](${floorUrl})）：`);
+      const indented = (post.content || '')
+        .trim()
+        .split(/\r?\n/)
+        .map((line) => `  ${line}`)
+        .join('\n');
+      lines.push(indented);
+      lines.push('');
+    }
+  }
+
+  lines.push('---');
+  lines.push(`> 由 DevLog 极客技术社区 RFC 思辨精读舱自动合成 · 原帖直链：${canonicalUrl}`);
+  lines.push('');
+  return lines.join('\n');
+}
+
+/** 检查当前讨论帖是否已幂等钉入 /workspace 研究备忘 */
+export function isForumThreadPinnedInWorkspace(threadId: number): boolean {
+  if (!Number.isFinite(threadId)) return false;
+  const marker = `[ref:${FORUM_WORKSPACE_PIN_PREFIX}${threadId}]`;
+  return readWorkspaceMemos().some((m) => m.content.includes(marker));
+}
+
+/** 一键幂等钉入 localStorage['devlog:workspace-memos:v1']（自动容错损坏 JSON） */
+export function pinForumThreadToWorkspaceMemo(input: {
+  thread: ForumThreadDetailV2;
+  firstPost: ForumPost | null;
+  canonicalUrl: string;
+}): ForumWorkspacePinResult {
+  const { thread, firstPost, canonicalUrl } = input;
+  const dedupeKey = `${FORUM_WORKSPACE_PIN_PREFIX}${thread.id}`;
+  const marker = `[ref:${dedupeKey}]`;
+  const existing = readWorkspaceMemos();
+  const found = existing.find((m) => m.content.includes(marker));
+  if (found) {
+    return { status: 'duplicate', dedupeKey, memo: found, memos: existing };
+  }
+
+  const leadingPoll = getLeadingPollSummary(thread.poll);
+  const excerpt = (firstPost?.content || '')
+    .replace(/```[\s\S]*?```/g, ' [代码片段] ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+
+  const lines: string[] = [
+    `## 社区思辨备忘：${thread.title}`,
+    `版块：${thread.category_name || '未分类'}${thread.thread_kind ? ` · ${thread.thread_kind}` : ''} · ${thread.reply_count} 回复 / ${thread.like_count ?? 0} 赞`,
+  ];
+  if (leadingPoll) {
+    lines.push(leadingPoll);
+  }
+  if (excerpt) {
+    lines.push(`核心议题：${excerpt}${firstPost && firstPost.content.trim().length > 180 ? '…' : ''}`);
+  }
+  lines.push(`讨论直链：/forum/threads/${thread.id}`);
+  if (canonicalUrl && canonicalUrl !== `/forum/threads/${thread.id}`) {
+    lines.push(`完整链接：${canonicalUrl}`);
+  }
+
+  const finalContent = `${lines.join('\n')}\n\n${marker}`.slice(0, 4000);
+  const tags = [
+    '社区思辨',
+    thread.thread_kind || '',
+    thread.category_name || '',
+    'ForumRFC',
+  ].filter(Boolean);
+
+  const { memos, created } = addWorkspaceMemo({
+    content: finalContent,
+    tags,
+    pinned: false,
+  });
+
+  return { status: 'added', dedupeKey, memo: created, memos };
+}
+
 const THREAD_KIND_BADGE_MAP: Record<string, { cls: string; dot: string }> = {
   架构思辨: {
     cls: 'border-indigo-200/90 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300',
@@ -371,21 +667,36 @@ const ForumThreadDetailPage: React.FC = () => {
   const [reportDesc, setReportDesc] = useState('');
   const [submittingReport, setSubmittingReport] = useState(false);
 
-  // 本地关注追踪、引用导出与锚点高亮状态（所有 Hook 严格位于早返回之前）
+  // 本地关注追踪、引用导出、回复快筛、楼层直链、/workspace 钉入与锚点高亮状态（所有 Hook 严格位于早返回之前）
   const [isTracked, setIsTracked] = useState<boolean>(() => isThreadTrackedInStorage(threadId));
   const [copiedCitation, setCopiedCitation] = useState(false);
+  const [copiedPostId, setCopiedPostId] = useState<number | null>(null);
+  const [replyFilter, setReplyFilter] = useState<ReplyFilterMode>('all');
+  const [isPinnedToWorkspace, setIsPinnedToWorkspace] = useState<boolean>(() =>
+    isForumThreadPinnedInWorkspace(threadId),
+  );
   const [highlightedPostId, setHighlightedPostId] = useState<number | null>(null);
   const highlightTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+  const postCopyTimerRef = useRef<number | null>(null);
+  const handledHashRef = useRef<string>('');
 
   useEffect(() => {
     setIsTracked(isThreadTrackedInStorage(threadId));
+    setIsPinnedToWorkspace(isForumThreadPinnedInWorkspace(threadId));
+    setReplyFilter('all');
+    handledHashRef.current = '';
     const syncTracked = () => setIsTracked(isThreadTrackedInStorage(threadId));
+    const syncWorkspacePin = () => setIsPinnedToWorkspace(isForumThreadPinnedInWorkspace(threadId));
     window.addEventListener('storage', syncTracked);
+    window.addEventListener('storage', syncWorkspacePin);
     window.addEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+    window.addEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, syncWorkspacePin);
     return () => {
       window.removeEventListener('storage', syncTracked);
+      window.removeEventListener('storage', syncWorkspacePin);
       window.removeEventListener(FORUM_TRACKED_CHANGE_EVENT, syncTracked);
+      window.removeEventListener(WORKSPACE_MEMOS_CHANGED_EVENT, syncWorkspacePin);
     };
   }, [threadId]);
 
@@ -393,6 +704,7 @@ const ForumThreadDetailPage: React.FC = () => {
     return () => {
       if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (postCopyTimerRef.current !== null) window.clearTimeout(postCopyTimerRef.current);
     };
   }, []);
 
@@ -457,6 +769,46 @@ const ForumThreadDetailPage: React.FC = () => {
 
   const firstPost = useMemo(() => posts.find((p) => p.floor === 1) || null, [posts]);
   const replies = useMemo(() => posts.filter((p) => p.floor !== 1), [posts]);
+
+  const topInsightReplies = useMemo(
+    () => filterForumReplies(replies, 'top', thread || {}),
+    [replies, thread],
+  );
+  const codeFormulaReplies = useMemo(
+    () => filterForumReplies(replies, 'code', thread || {}),
+    [replies, thread],
+  );
+  const opOnlyReplies = useMemo(
+    () => filterForumReplies(replies, 'op', thread || {}),
+    [replies, thread],
+  );
+  const filteredReplies = useMemo(() => {
+    if (replyFilter === 'top') return topInsightReplies;
+    if (replyFilter === 'code') return codeFormulaReplies;
+    if (replyFilter === 'op') return opOnlyReplies;
+    return replies;
+  }, [replyFilter, replies, topInsightReplies, codeFormulaReplies, opOnlyReplies]);
+
+  useEffect(() => {
+    if (posts.length === 0 || typeof window === 'undefined') return;
+    const hash = window.location.hash || '';
+    const match = /^#post-(\d+)$/.exec(hash);
+    if (!match) return;
+    const hashKey = `${threadId}:${hash}`;
+    if (handledHashRef.current === hashKey) return;
+    const targetId = Number(match[1]);
+    if (!posts.some((p) => p.id === targetId)) return;
+    handledHashRef.current = hashKey;
+    const el = document.getElementById(`post-${targetId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedPostId(targetId);
+      if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        setHighlightedPostId((curr) => (curr === targetId ? null : curr));
+      }, 2200);
+    }
+  }, [posts, threadId]);
 
   const isThreadOwner = Boolean(
     isAuthenticated && user && thread?.user_id && user.id === thread.user_id,
@@ -914,6 +1266,90 @@ const ForumThreadDetailPage: React.FC = () => {
     }
   };
 
+  // 复制精确楼层直链（#post-<id>）
+  const handleCopyPostDeepLink = async (post: ForumPost) => {
+    const deepLink = buildForumPostDeepLink(getCanonicalUrl(), post.id);
+    const ok = await copyToClipboard(deepLink);
+    if (ok) {
+      setCopiedPostId(post.id);
+      showToast(`已复制 #${post.floor} 楼直链（#post-${post.id}）`, 'success');
+      if (postCopyTimerRef.current !== null) window.clearTimeout(postCopyTimerRef.current);
+      postCopyTimerRef.current = window.setTimeout(() => {
+        setCopiedPostId((curr) => (curr === post.id ? null : curr));
+      }, 2000);
+    } else {
+      showToast('复制楼层直链失败，请手动复制地址栏链接', 'error');
+    }
+  };
+
+  // 点击高赞洞见快跳定位条
+  const handleJumpToInsight = (postId: number) => {
+    const visibleInCurrentFilter = filteredReplies.some((p) => p.id === postId);
+    if (!visibleInCurrentFilter) {
+      setReplyFilter('all');
+      window.setTimeout(() => scrollToPost(postId), 40);
+      return;
+    }
+    scrollToPost(postId);
+  };
+
+  // 一键导出《极客社区技术 RFC 思辨纪要 (.md)》
+  const handleExportRfcMinutes = async () => {
+    if (!thread) return;
+    const canonicalUrl = getCanonicalUrl();
+    const md = buildForumRfcMinutesMarkdown({
+      thread,
+      firstPost,
+      replies,
+      canonicalUrl,
+    });
+    const filename = buildForumRfcFilename(thread);
+    const downloaded = downloadMarkdownFile(filename, md);
+    if (downloaded) {
+      showToast(`已导出技术思辨纪要（${filename}）`, 'success');
+      return;
+    }
+    const copied = await copyToClipboard(md);
+    if (copied) {
+      showToast('浏览器受限，已改为复制技术思辨纪要 Markdown 到剪贴板', 'success');
+    } else {
+      showToast('导出思辨纪要失败，请稍后重试', 'error');
+    }
+  };
+
+  // 复制技术思辨纪要 Markdown
+  const handleCopyRfcMinutes = async () => {
+    if (!thread) return;
+    const md = buildForumRfcMinutesMarkdown({
+      thread,
+      firstPost,
+      replies,
+      canonicalUrl: getCanonicalUrl(),
+    });
+    const ok = await copyToClipboard(md);
+    if (ok) {
+      showToast('已复制 RFC 技术思辨纪要 Markdown 到剪贴板', 'success');
+    } else {
+      showToast('复制思辨纪要失败，请稍后重试', 'error');
+    }
+  };
+
+  // 一键幂等钉入 /workspace 研究备忘
+  const handlePinToWorkspace = () => {
+    if (!thread) return;
+    const res = pinForumThreadToWorkspaceMemo({
+      thread,
+      firstPost,
+      canonicalUrl: getCanonicalUrl(),
+    });
+    setIsPinnedToWorkspace(true);
+    if (res.status === 'duplicate') {
+      showToast('该讨论帖已在 /workspace 研究备忘中（已自动去重）', 'info');
+    } else {
+      showToast('已钉入 /workspace 研究备忘，可在个人研究工作台随时回看', 'success');
+    }
+  };
+
   if (!Number.isFinite(threadId)) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-20 text-center">
@@ -1038,16 +1474,37 @@ const ForumThreadDetailPage: React.FC = () => {
             </div>
           </div>
 
-          <a
-            href={`#post-${p.id}`}
-            onClick={(e) => {
-              e.preventDefault();
-              scrollToPost(p.id);
-            }}
-            className="font-mono text-xs tabular-nums text-slate-400 hover:text-primary-500 dark:text-slate-500 dark:hover:text-primary-400"
-          >
-            #{p.floor}
-          </a>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <a
+              href={`#post-${p.id}`}
+              onClick={(e) => {
+                e.preventDefault();
+                scrollToPost(p.id);
+              }}
+              className="font-mono text-xs tabular-nums text-slate-400 hover:text-primary-500 dark:text-slate-500 dark:hover:text-primary-400"
+            >
+              #{p.floor}
+            </a>
+            <button
+              type="button"
+              data-testid={`copy-floor-link-${p.id}`}
+              onClick={() => void handleCopyPostDeepLink(p)}
+              title={`复制 #${p.floor} 楼精确直链（#post-${p.id}）`}
+              aria-label={`复制 #${p.floor} 楼直链`}
+              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium transition-colors motion-reduce:transition-none ${
+                copiedPostId === p.id
+                  ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
+                  : 'border-slate-200/80 dark:border-slate-800 text-slate-400 dark:text-slate-500 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400'
+              }`}
+            >
+              {copiedPostId === p.id ? (
+                <Check className="h-3 w-3 text-emerald-500" />
+              ) : (
+                <Link2 className="h-3 w-3" />
+              )}
+              <span className="hidden sm:inline">{copiedPostId === p.id ? '已复制' : '直链'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Quoted parent preview */}
@@ -1489,6 +1946,39 @@ const ForumThreadDetailPage: React.FC = () => {
 
                 <button
                   type="button"
+                  data-testid="export-rfc-md-btn"
+                  onClick={() => void handleExportRfcMinutes()}
+                  title="将主帖议题、技术立场投票分布、高赞洞见与楼主结论合成为 RFC 思辨纪要 (.md)"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200/90 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-emerald-950/45 px-3 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/55 transition-colors motion-reduce:transition-none"
+                >
+                  <FileText className="h-3.5 w-3.5 shrink-0" />
+                  <span>📝 导出技术思辨纪要 (.md)</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="pin-workspace-memo-btn"
+                  onClick={handlePinToWorkspace}
+                  aria-pressed={isPinnedToWorkspace}
+                  title="将本讨论帖核心议题与链接幂等钉入 /workspace 个人研究备忘"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                    isPinnedToWorkspace
+                      ? 'border-violet-300 dark:border-violet-700 bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300'
+                      : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-700 dark:text-slate-200 hover:border-violet-300 dark:hover:border-violet-700 hover:text-violet-600 dark:hover:text-violet-300'
+                  }`}
+                >
+                  {isPinnedToWorkspace ? (
+                    <BookmarkCheck className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  ) : (
+                    <BookmarkPlus className="h-3.5 w-3.5 shrink-0 text-violet-500" />
+                  )}
+                  <span>
+                    {isPinnedToWorkspace ? '📌 已钉入 /workspace 备忘' : '📌 钉入 /workspace 研究备忘'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void handleCopyCitation()}
                   title="复制 Markdown 讨论引用（含链接与投票结论）"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-2.5 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-700 hover:text-primary-600 dark:hover:text-primary-400 transition-colors motion-reduce:transition-none"
@@ -1783,14 +2273,132 @@ const ForumThreadDetailPage: React.FC = () => {
 
           {/* Replies Section */}
           <section className="space-y-3.5">
-            <div className="flex items-center justify-between pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 全部回复
                 <span className="font-mono text-xs tabular-nums text-slate-400 dark:text-slate-500">
                   ({thread.reply_count})
                 </span>
               </h2>
+
+              {/* Reply Stream Multi-Dimensional Quick Filters */}
+              {replies.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="回复快速筛选"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  <button
+                    type="button"
+                    data-testid="reply-filter-all"
+                    aria-pressed={replyFilter === 'all'}
+                    onClick={() => setReplyFilter('all')}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      replyFilter === 'all'
+                        ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    }`}
+                  >
+                    <span>全部回复</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                      ({replies.length})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="reply-filter-top"
+                    aria-pressed={replyFilter === 'top'}
+                    onClick={() => setReplyFilter('top')}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      replyFilter === 'top'
+                        ? 'border-amber-500 dark:border-amber-400 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-amber-300 dark:hover:border-amber-700'
+                    }`}
+                  >
+                    <span>🔥 高赞洞见</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                      ({topInsightReplies.length})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="reply-filter-code"
+                    aria-pressed={replyFilter === 'code'}
+                    onClick={() => setReplyFilter('code')}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      replyFilter === 'code'
+                        ? 'border-sky-500 dark:border-sky-400 bg-sky-50 dark:bg-sky-950/60 text-sky-800 dark:text-sky-200'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-700'
+                    }`}
+                  >
+                    <Code2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>💻 含代码/公式方案</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                      ({codeFormulaReplies.length})
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="reply-filter-op"
+                    aria-pressed={replyFilter === 'op'}
+                    onClick={() => setReplyFilter('op')}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      replyFilter === 'op'
+                        ? 'border-indigo-500 dark:border-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-200'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-indigo-300 dark:hover:border-indigo-700'
+                    }`}
+                  >
+                    <Crown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>👑 楼主发言</span>
+                    <span className="font-mono text-[11px] tabular-nums opacity-80">
+                      ({opOnlyReplies.length})
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
+
+            {/* High-Like Insight Quick Locator Bar */}
+            {topInsightReplies.length > 0 && (
+              <div
+                data-testid="high-like-insight-bar"
+                className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200/80 dark:border-amber-900/60 bg-amber-50/55 dark:bg-amber-950/25 px-3.5 py-2.5 text-xs"
+              >
+                <span className="inline-flex items-center gap-1 font-semibold text-amber-800 dark:text-amber-200 shrink-0 mr-1">
+                  <Flame className="h-3.5 w-3.5 text-amber-500" />
+                  <span>高赞洞见快跳：</span>
+                </span>
+                {topInsightReplies.slice(0, 3).map((insight) => {
+                  const insightAuthor = insight.author_display_name || insight.nickname;
+                  const isAcc = thread.accepted_post_id === insight.id;
+                  return (
+                    <button
+                      key={insight.id}
+                      type="button"
+                      data-testid={`insight-jump-${insight.id}`}
+                      onClick={() => handleJumpToInsight(insight.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200/90 dark:border-amber-800/70 bg-white/90 dark:bg-slate-900/90 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-amber-400 dark:hover:border-amber-600 hover:text-amber-700 dark:hover:text-amber-300 transition-colors motion-reduce:transition-none"
+                    >
+                      <span className="font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                        #{insight.floor}
+                      </span>
+                      <span className="max-w-[7rem] truncate">{insightAuthor}</span>
+                      <span className="font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                        👍 {insight.like_count ?? 0}
+                      </span>
+                      {isAcc && (
+                        <span className="rounded bg-emerald-100 dark:bg-emerald-950/80 px-1 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                          最佳
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {replies.length === 0 ? (
               <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center">
@@ -1799,8 +2407,24 @@ const ForumThreadDetailPage: React.FC = () => {
                   还没有回复，欢迎分享你的见解或解决方案。
                 </p>
               </div>
+            ) : filteredReplies.length === 0 ? (
+              <div
+                data-testid="reply-filter-empty"
+                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center"
+              >
+                <p className="text-sm text-slate-500 dark:text-slate-400">
+                  当前筛选条件下本页暂无匹配回复。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReplyFilter('all')}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                >
+                  重置为全部回复 ({replies.length})
+                </button>
+              </div>
             ) : (
-              <div className="space-y-3">{replies.map((p) => renderFloorCard(p, false))}</div>
+              <div className="space-y-3">{filteredReplies.map((p) => renderFloorCard(p, false))}</div>
             )}
 
             {/* Posts Pagination */}
@@ -2039,6 +2663,57 @@ const ForumThreadDetailPage: React.FC = () => {
               <Sparkles className="h-3.5 w-3.5" />
               🤖 邀请小魄罗参与技术思辨
             </button>
+          </div>
+
+          <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/70 bg-emerald-50/45 dark:bg-emerald-950/25 p-4">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+              <FileText className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>RFC 思辨精读资产</span>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+              一键汇总主帖、投票分布、高赞洞见与楼主结论为 Markdown 纪要，或沉淀至个人研究工作台。
+            </p>
+            <div className="mt-3 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleExportRfcMinutes()}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  下载纪要 (.md)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyRfcMinutes()}
+                  title="复制完整 RFC 技术思辨纪要 Markdown"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  复制
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={handlePinToWorkspace}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-violet-200/90 dark:border-violet-800/70 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-violet-700 dark:text-violet-300 hover:bg-violet-50 dark:hover:bg-violet-950/50 transition-colors"
+              >
+                {isPinnedToWorkspace ? (
+                  <BookmarkCheck className="h-3.5 w-3.5" />
+                ) : (
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                )}
+                {isPinnedToWorkspace ? '已钉入 /workspace 备忘' : '钉入 /workspace 研究备忘'}
+              </button>
+              {isPinnedToWorkspace && (
+                <Link
+                  to="/workspace"
+                  className="block text-center text-[11px] font-medium text-violet-600 dark:text-violet-400 hover:underline"
+                >
+                  前往 /workspace 查看研究备忘 →
+                </Link>
+              )}
+            </div>
           </div>
 
           <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
