@@ -773,23 +773,23 @@ const TechCompare: React.FC = () => {
 
             {/* 当前预设头部裁决 + 操作条 */}
             <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 sm:p-6 space-y-4">
-              <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-                <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-col gap-3">
+                <div className="space-y-1.5 min-w-0 w-full">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
                       {activePreset.category}
                     </span>
-                    <span className="text-xs font-mono text-slate-400">
+                    <span className="text-xs font-mono text-slate-400 min-w-0 break-words">
                       {activePreset.tagline}
                     </span>
                   </div>
-                  <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white min-w-0 break-words">
                     {activePreset.title}
                   </h2>
                 </div>
 
                 {/* 动作按钮组 */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 w-full min-w-0 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                   <button
                     type="button"
                     onClick={handleAskPoroVerdict}
@@ -1106,17 +1106,17 @@ const TechCompare: React.FC = () => {
           <div className="space-y-6">
             {/* 已选槽位控制栏 + 候选检索器 */}
             <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4 sm:p-5 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Layers className="w-4 h-4 text-primary-500" />
+              <div className="flex flex-col gap-3">
+                <div className="min-w-0 w-full">
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2 min-w-0 break-words">
+                    <Layers className="w-4 h-4 text-primary-500 shrink-0" />
                     站内文章自由 PK 选台（已选 {selectedIds.length} / 4 篇）
                   </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 break-words">
                     支持挑选任意 2~4 篇原创文章、56 讲教学专栏或高分 AI 热点，实时提取公式/代码/结论/信源并排比武
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 w-full min-w-0">
                   <button
                     type="button"
                     onClick={handleRandomBattle}
@@ -1332,8 +1332,8 @@ const TechCompare: React.FC = () => {
             ) : (
               <>
                 {/* 自由 PK 操作条 */}
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-3">
-                  <div className="text-xs text-slate-600 dark:text-slate-300">
+                <div className="flex flex-col gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/70 px-4 py-3">
+                  <div className="text-xs text-slate-600 dark:text-slate-300 min-w-0 break-words">
                     当前正在并排对比 <span className="font-bold text-slate-900 dark:text-white">{matrixItems.length}</span> 篇站内内容
                     {matrixItems.length === 1 && (
                       <span className="ml-2 text-amber-600 dark:text-amber-400">
@@ -1341,7 +1341,7 @@ const TechCompare: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 w-full min-w-0">
                     <button
                       type="button"
                       onClick={handleAskPoroVerdict}
