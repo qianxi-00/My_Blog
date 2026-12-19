@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, BackgroundTasks, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from ...core.redis import (
 )
 from ...models.user import User
 from ...models.article import Article, ArticleBody, Tag, ArticleTag, ArticleLike
+from ...models.hot_topic import HotTopic, HotTopicTag
 from ...models.subscriber import Subscriber
 from ...schemas.article import (
     ArticleAdminStatsResponse,
@@ -41,6 +43,7 @@ from ...schemas.article import (
 )
 from ...schemas.common import PaginatedResponse
 from ...services.cache_purge import purge_article, schedule_purge
+from ...services.hot_topic_service import _GENERIC_HOTSPOT_TAGS, _extract_title_features
 from ...services.markdown_service import parse_markdown, extract_frontmatter, estimate_read_time
 from ...services.email_service import email_service
 from ...services.notification_service import create_notification
@@ -50,6 +53,66 @@ from ...core.prompt import SYSTEM_PROMPT_ARTICLE_SUMMARY
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+ARTICLE_PUBLIC_MAX_AGE = 30
+ARTICLE_PUBLIC_S_MAXAGE = 180
+ARTICLE_PUBLIC_SWR = 300
+ARTICLE_LIST_CACHE_TTL = 120
+ARTICLE_FEATURED_CACHE_TTL = 120
+ARTICLE_RELATED_CACHE_TTL = 120
+
+_SERIES_PREFIX_RE = re.compile(r"^\s*[【\[（(]([^】\]）)]{2,24})[】\]）)]")
+_GENERIC_SERIES_PREFIXES: frozenset[str] = frozenset({
+    "论文解读", "论文精读", "论文笔记", "技术笔记", "学习笔记", "读书笔记",
+    "实战", "教程", "指南", "原理", "源码解析", "深度解析", "总结", "综述", "随笔",
+})
+
+
+def _build_public_article_response(
+    request: Request,
+    payload_bytes: bytes,
+    etag: str,
+) -> Response:
+    """统一输出公开文章列表/精选/推荐响应（Cache-Control + 弱 ETag + 304）。"""
+    return build_public_json_response(
+        request,
+        payload_bytes,
+        etag,
+        max_age=ARTICLE_PUBLIC_MAX_AGE,
+        s_maxage=ARTICLE_PUBLIC_S_MAXAGE,
+        swr=ARTICLE_PUBLIC_SWR,
+    )
+
+
+def _extract_series_prefix(title: Optional[str]) -> Optional[str]:
+    """提取标题开头系列前缀（如【强化学习】、【论文解读】、[LLM架构]）。"""
+    if not title:
+        return None
+    m = _SERIES_PREFIX_RE.match(title)
+    if not m:
+        return None
+    prefix = m.group(1).strip()
+    return prefix or None
+
+
+def _strip_generic_series_prefix(title: Optional[str]) -> str:
+    """剥离泛化格式前缀（如【论文解读】、【笔记】），防止跨字 bigram 造成无相关误匹配。"""
+    raw = (title or "").strip()
+    if not raw:
+        return ""
+    m = _SERIES_PREFIX_RE.match(raw)
+    if m and m.group(1).strip() in _GENERIC_SERIES_PREFIXES:
+        return raw[m.end() :].strip()
+    return raw
+
+
+def _truncate_excerpt(value: Optional[str], max_chars: int = 180) -> Optional[str]:
+    if not value:
+        return None
+    cleaned = " ".join(value.split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max_chars - 1].rstrip() + "…"
 
 
 _AUTHOR_PUBLIC_COLUMNS = (
@@ -207,6 +270,9 @@ async def _get_adjacent_articles(
 async def _invalidate_article_caches(article_id: int = None, slug: Optional[str] = None):
     """清除文章相关缓存"""
     await cache_delete_pattern("articles:list:*")
+    await cache_delete_pattern("articles:featured:*")
+    await cache_delete_pattern("articles:popular:*")
+    await cache_delete_pattern("articles:related:*")
     await cache_delete_pattern("articles:series:*")
     await cache_delete_pattern("articles:slug:*")
     await cache_delete(CacheKeys.ARTICLES_TAGS)
@@ -262,19 +328,32 @@ async def get_articles(
 ):
     """
     获取文章列表（分页）
-    公开访问只能看到已发布的文章，管理员可以看到所有文章
+    公开已发布列表走 LocalVersionedBytesCache + 弱 ETag 304；管理员或私有状态严格 private, no-store 隔离
     """
-    cache_key = None
-    if admin is not None:
+    norm_status = (status_filter or "").strip().lower() or None
+    norm_category = (category or "").strip() or None
+    norm_tag = (tag or "").strip() or None
+    norm_search = (search or "").strip() or None
+    norm_sort_by = (sort_by or "").strip().lower() or None
+    norm_sort_order = (sort_order or "").strip().lower() or None
+
+    is_private_query = admin is not None or (norm_status is not None and norm_status != "published")
+    cache_key: Optional[str] = None
+    if is_private_query:
         set_private_no_store(response)
     else:
         cache_key = CacheKeys.articles_list(
-            page=page, page_size=page_size, category=category,
-            tag=tag, search=search, sort_by=sort_by, sort_order=sort_order
+            page=page,
+            page_size=page_size,
+            category=norm_category,
+            tag=norm_tag,
+            search=norm_search,
+            sort_by=norm_sort_by,
+            sort_order=norm_sort_order,
         )
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
-            return build_public_json_response(request, hit[0], hit[1])
+            return _build_public_article_response(request, hit[0], hit[1])
 
     # 先按轻量条件统计总数与排序分页，严禁把大正文包进 count 子查询
     base_id_query = select(Article.id)
@@ -284,34 +363,34 @@ async def get_articles(
     if admin is None:
         base_id_query = base_id_query.where(Article.status == "published")
         query = query.where(Article.status == "published")
-    elif status_filter:
-        base_id_query = base_id_query.where(Article.status == status_filter)
-        query = query.where(Article.status == status_filter)
+    elif norm_status:
+        base_id_query = base_id_query.where(Article.status == norm_status)
+        query = query.where(Article.status == norm_status)
 
     # 分类过滤
-    if category:
-        base_id_query = base_id_query.where(Article.category == category)
-        query = query.where(Article.category == category)
+    if norm_category:
+        base_id_query = base_id_query.where(Article.category == norm_category)
+        query = query.where(Article.category == norm_category)
 
     # 标签过滤
-    if tag:
-        base_id_query = base_id_query.join(ArticleTag).join(Tag).where(Tag.name == tag)
-        query = query.join(ArticleTag).join(Tag).where(Tag.name == tag)
+    if norm_tag:
+        base_id_query = base_id_query.join(ArticleTag).join(Tag).where(Tag.name == norm_tag)
+        query = query.join(ArticleTag).join(Tag).where(Tag.name == norm_tag)
 
     # 搜索
-    if search:
+    if norm_search:
         search_cond = or_(
-            Article.title.ilike(f"%{search}%"),
-            Article.summary.ilike(f"%{search}%")
+            Article.title.ilike(f"%{norm_search}%"),
+            Article.summary.ilike(f"%{norm_search}%")
         )
         base_id_query = base_id_query.where(search_cond)
         query = query.where(search_cond)
 
     # 排序
-    is_asc = sort_order == "asc"
-    if sort_by == "views":
+    is_asc = norm_sort_order == "asc"
+    if norm_sort_by == "views":
         query = query.order_by(Article.view_count.asc() if is_asc else Article.view_count.desc())
-    elif sort_by == "likes":
+    elif norm_sort_by == "likes":
         query = query.order_by(Article.like_count.asc() if is_asc else Article.like_count.desc())
     else:
         if is_asc:
@@ -320,7 +399,7 @@ async def get_articles(
             query = query.order_by(Article.published_at.desc(), Article.created_at.desc())
 
     # 统计总数
-    if tag:
+    if norm_tag:
         total = await db.scalar(select(func.count()).select_from(base_id_query.subquery())) or 0
     else:
         total = await db.scalar(base_id_query.with_only_columns(func.count(Article.id))) or 0
@@ -342,9 +421,106 @@ async def get_articles(
         total_pages=(int(total) + page_size - 1) // page_size
     )
     if cache_key:
-        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
-        return build_public_json_response(request, raw_bytes, etag)
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            resp.model_dump(mode="json"),
+            ttl=ARTICLE_LIST_CACHE_TTL,
+        )
+        return _build_public_article_response(request, raw_bytes, etag)
     return resp
+
+
+@router.get("/featured", response_model=List[ArticleListResponse])
+async def get_featured_articles(
+    request: Request,
+    response: Response,
+    limit: int = Query(6, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    admin: Optional[User] = Depends(get_current_admin_optional),
+):
+    """
+    获取精选原创文章（置顶优先 + 浏览/点赞综合排序，跳过冗余 COUNT(*)）
+    公开请求走 LocalVersionedBytesCache + 弱 ETag 304；管理员走 private, no-store 隔离
+    """
+    cache_key: Optional[str] = None
+    if admin is not None:
+        set_private_no_store(response)
+    else:
+        cache_key = f"articles:featured:{limit}"
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return _build_public_article_response(request, hit[0], hit[1])
+
+    result = await db.execute(
+        select(Article)
+        .options(*_article_list_options())
+        .where(Article.status == "published")
+        .order_by(
+            Article.is_pinned.desc(),
+            Article.view_count.desc(),
+            Article.like_count.desc(),
+            Article.published_at.desc(),
+            Article.id.desc(),
+        )
+        .limit(limit)
+    )
+    articles = result.scalars().all()
+    items = [ArticleListResponse.model_validate(a) for a in articles]
+
+    if cache_key:
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            [item.model_dump(mode="json") for item in items],
+            ttl=ARTICLE_FEATURED_CACHE_TTL,
+        )
+        return _build_public_article_response(request, raw_bytes, etag)
+    return items
+
+
+@router.get("/popular", response_model=List[ArticleListResponse])
+async def get_popular_articles(
+    request: Request,
+    response: Response,
+    limit: int = Query(6, ge=1, le=20),
+    db: AsyncSession = Depends(get_db),
+    admin: Optional[User] = Depends(get_current_admin_optional),
+):
+    """
+    获取热门原创文章（按浏览量与点赞量排序，跳过冗余 COUNT(*)）
+    公开请求走 LocalVersionedBytesCache + 弱 ETag 304；管理员走 private, no-store 隔离
+    """
+    cache_key: Optional[str] = None
+    if admin is not None:
+        set_private_no_store(response)
+    else:
+        cache_key = f"articles:popular:{limit}"
+        hit = await cache_get_bytes(cache_key)
+        if hit is not None:
+            return _build_public_article_response(request, hit[0], hit[1])
+
+    result = await db.execute(
+        select(Article)
+        .options(*_article_list_options())
+        .where(Article.status == "published")
+        .order_by(
+            Article.view_count.desc(),
+            Article.like_count.desc(),
+            Article.published_at.desc(),
+            Article.id.desc(),
+        )
+        .limit(limit)
+    )
+    articles = result.scalars().all()
+    items = [ArticleListResponse.model_validate(a) for a in articles]
+
+    if cache_key:
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            [item.model_dump(mode="json") for item in items],
+            ttl=ARTICLE_FEATURED_CACHE_TTL,
+        )
+        return _build_public_article_response(request, raw_bytes, etag)
+    return items
 
 
 @router.get("/tags", response_model=List[TagResponse])
@@ -869,6 +1045,401 @@ async def get_article_by_slug(
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
         return build_public_json_response(request, raw_bytes, etag)
     return resp
+
+
+@router.get("/{article_id}/related")
+async def get_related_articles(
+    article_id: int,
+    request: Request,
+    article_limit: int = Query(4, ge=0, le=8, description="最多返回的同脉络原创文章篇数"),
+    hotspot_limit: int = Query(2, ge=0, le=6, description="最多返回的高分互补前沿论文精读篇数"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    原创长文智能跨库延伸推荐（纯标量轻量 SQL <15ms，120s 字节缓存 + 弱 ETag 304）。
+
+    综合共同标签重合、系列前缀（如【强化学习】、【论文解读】）、分类与标题技术词匹配，
+    返回 Top 4 同脉络已发布原创深文 + Top 2 高分互补已发布前沿论文精读（hot_topics），
+    零正文大字段读取、严格 status=='published'。
+    """
+    cache_key = f"articles:related:{article_id}:{article_limit}:{hotspot_limit}"
+    hit = await cache_get_bytes(cache_key)
+    if hit is not None:
+        return _build_public_article_response(request, hit[0], hit[1])
+
+    # 1. 纯标量查询目标文章（绝不触碰 content_md/content_html/toc_html/ai_intro 及关联表）
+    target_row = (
+        await db.execute(
+            select(
+                Article.id,
+                Article.title,
+                Article.slug,
+                Article.category,
+                Article.status,
+                Article.published_at,
+            ).where(Article.id == article_id)
+        )
+    ).first()
+    if target_row is None or target_row.status != "published":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="文章不存在",
+        )
+
+    # 2. 纯标量索引查询目标文章标签
+    cur_tag_rows = (
+        await db.execute(
+            select(Tag.id, Tag.name)
+            .select_from(ArticleTag)
+            .join(Tag, Tag.id == ArticleTag.tag_id)
+            .where(ArticleTag.article_id == article_id)
+        )
+    ).all()
+
+    cur_series_prefix = _extract_series_prefix(target_row.title)
+    cur_series_norm = cur_series_prefix.lower() if cur_series_prefix else None
+    cur_category = (target_row.category or "").strip() or None
+    cur_category_norm = cur_category.lower() if cur_category else None
+
+    source_en_tokens, source_zh_bigrams = _extract_title_features(_strip_generic_series_prefix(target_row.title))
+    tag_weights: Dict[int, float] = {}
+    tag_names_by_id: Dict[int, str] = {}
+    cur_tag_names_lower: set[str] = set()
+    for tid, tname in cur_tag_rows:
+        clean_name = (tname or "").strip()
+        norm_name = clean_name.lower()
+        if not norm_name:
+            continue
+        itid = int(tid)
+        tag_names_by_id[itid] = clean_name
+        cur_tag_names_lower.add(norm_name)
+        is_generic = norm_name in _GENERIC_HOTSPOT_TAGS
+        tag_weights[itid] = 3.0 if is_generic else 18.0
+        if not is_generic:
+            t_en, t_zh = _extract_title_features(clean_name)
+            source_en_tokens |= t_en
+            source_zh_bigrams |= t_zh
+
+    # 3. 同脉络原创深文候选（纯标量投影 + 1 次批量标签查询，零正文大字段）
+    related_articles_out: List[Dict[str, Any]] = []
+    if article_limit > 0:
+        cand_article_rows = (
+            await db.execute(
+                select(
+                    Article.id,
+                    Article.title,
+                    Article.slug,
+                    Article.summary,
+                    Article.category,
+                    Article.published_at,
+                    Article.read_time_minutes,
+                    Article.view_count,
+                    Article.like_count,
+                    Article.is_pinned,
+                )
+                .where(Article.status == "published")
+                .where(Article.id != article_id)
+                .order_by(Article.published_at.desc(), Article.id.desc())
+                .limit(200)
+            )
+        ).all()
+
+        cand_tags_map: Dict[int, List[Tuple[int, str]]] = {}
+        if cand_article_rows:
+            cand_aids = [int(r.id) for r in cand_article_rows]
+            cand_tag_rows = (
+                await db.execute(
+                    select(ArticleTag.article_id, Tag.id, Tag.name)
+                    .select_from(ArticleTag)
+                    .join(Tag, Tag.id == ArticleTag.tag_id)
+                    .where(ArticleTag.article_id.in_(cand_aids))
+                )
+            ).all()
+            for aid, tid, tname in cand_tag_rows:
+                clean_name = (tname or "").strip()
+                if clean_name:
+                    cand_tags_map.setdefault(int(aid), []).append((int(tid), clean_name))
+
+        scored_articles: List[Tuple[float, float, int, Dict[str, Any]]] = []
+        for row in cand_article_rows:
+            cid = int(row.id)
+            sem = 0.0
+            reasons: List[str] = []
+
+            # 维度 1：系列前缀完全匹配（如【强化学习】、【论文解读】）
+            cand_series = _extract_series_prefix(row.title)
+            if cur_series_norm and cand_series and cand_series.lower() == cur_series_norm:
+                sem += 24.0
+                reasons.append(f"同系列·{cand_series}")
+
+            # 维度 2：共同标签重合
+            cand_tags = cand_tags_map.get(cid, [])
+            specific_matched_names: List[str] = []
+            generic_matched_names: List[str] = []
+            for tid, tname in cand_tags:
+                w = tag_weights.get(tid)
+                if w is None:
+                    continue
+                sem += w
+                if w >= 10.0:
+                    specific_matched_names.append(tname)
+                else:
+                    generic_matched_names.append(tname)
+            if len(specific_matched_names) >= 2:
+                sem += 6.0
+            for tname in (specific_matched_names + generic_matched_names)[:2]:
+                reasons.append(f"共同标签·{tname}")
+
+            # 维度 3：同分类
+            cand_cat = (row.category or "").strip() or None
+            if cur_category_norm and cand_cat and cand_cat.lower() == cur_category_norm:
+                sem += 8.0
+                reasons.append(f"同分类·{cand_cat}")
+
+            # 维度 4：标题技术词与中文 bigram 语义匹配
+            cand_en, cand_zh = _extract_title_features(_strip_generic_series_prefix(row.title))
+            title_sem = 0.0
+            if source_en_tokens and cand_en:
+                en_overlap = len(source_en_tokens & cand_en)
+                if en_overlap > 0:
+                    title_sem += min(24.0, en_overlap * 8.0)
+            if source_zh_bigrams and cand_zh:
+                zh_inter = len(source_zh_bigrams & cand_zh)
+                if zh_inter > 0:
+                    zh_union = len(source_zh_bigrams | cand_zh)
+                    jaccard = zh_inter / max(1, zh_union)
+                    title_sem += min(18.0, zh_inter * 3.5) + jaccard * 10.0
+            if title_sem > 0.0:
+                sem += title_sem
+                if title_sem >= 4.0:
+                    reasons.append("核心技术词关联")
+
+            if sem < 3.0:
+                continue
+
+            tie = (
+                (0.3 if row.is_pinned else 0.0)
+                + min(int(row.view_count or 0), 5000) * 0.0002
+                + min(int(row.like_count or 0), 500) * 0.002
+            )
+            pub_ts = row.published_at.timestamp() if row.published_at else 0.0
+            scored_articles.append(
+                (
+                    sem + tie,
+                    pub_ts,
+                    cid,
+                    {
+                        "id": cid,
+                        "title": row.title,
+                        "slug": row.slug,
+                        "summary": _truncate_excerpt(row.summary),
+                        "category": cand_cat,
+                        "published_at": row.published_at.isoformat() if row.published_at else None,
+                        "read_time_minutes": row.read_time_minutes,
+                        "view_count": int(row.view_count or 0),
+                        "like_count": int(row.like_count or 0),
+                        "tags": [tname for _, tname in cand_tags],
+                        "series_prefix": cand_series,
+                        "match_reasons": reasons[:3],
+                        "score": round(sem + tie, 2),
+                    },
+                )
+            )
+
+        scored_articles.sort(key=lambda item: (-item[0], -item[1], -item[2]))
+        related_articles_out = [item[3] for item in scored_articles[:article_limit]]
+
+    # 4. 跨库高分互补前沿论文精读候选（hot_topics，纯标量投影，走 ix_hot_topics_status_review_pub 覆盖索引）
+    related_hotspots_out: List[Dict[str, Any]] = []
+    if hotspot_limit > 0:
+        ht_shared_tag_scores: Dict[int, float] = {}
+        ht_shared_specific_counts: Dict[int, int] = {}
+        ht_matched_tag_names: Dict[int, List[str]] = {}
+        if tag_weights:
+            ht_tag_rows = (
+                await db.execute(
+                    select(HotTopicTag.topic_id, HotTopicTag.tag_id)
+                    .where(HotTopicTag.tag_id.in_(list(tag_weights.keys())))
+                )
+            ).all()
+            for htid, tid in ht_tag_rows:
+                hid = int(htid)
+                itid = int(tid)
+                w = tag_weights.get(itid, 0.0)
+                ht_shared_tag_scores[hid] = ht_shared_tag_scores.get(hid, 0.0) + w
+                if w >= 10.0:
+                    ht_shared_specific_counts[hid] = ht_shared_specific_counts.get(hid, 0) + 1
+                tname = tag_names_by_id.get(itid)
+                if tname:
+                    names = ht_matched_tag_names.setdefault(hid, [])
+                    if tname not in names:
+                        names.append(tname)
+
+        top_ht_tag_ids = [
+            hid
+            for hid, _ in sorted(ht_shared_tag_scores.items(), key=lambda kv: (-kv[1], -kv[0]))[:60]
+        ]
+
+        hotspot_scalar_cols = (
+            HotTopic.id,
+            HotTopic.title,
+            HotTopic.slug,
+            HotTopic.summary,
+            HotTopic.primary_category,
+            HotTopic.topic_tag,
+            HotTopic.series_key,
+            HotTopic.series_title,
+            HotTopic.review_score,
+            HotTopic.heat_score,
+            HotTopic.topic_date,
+            HotTopic.published_at,
+            HotTopic.article_id,
+        )
+        ht_candidates_by_id: Dict[int, Any] = {}
+
+        if top_ht_tag_ids:
+            tag_ht_rows = (
+                await db.execute(
+                    select(*hotspot_scalar_cols)
+                    .where(HotTopic.status == "published")
+                    .where(HotTopic.id.in_(top_ht_tag_ids))
+                    .limit(60)
+                )
+            ).all()
+            for row in tag_ht_rows:
+                if row.article_id != article_id:
+                    ht_candidates_by_id[int(row.id)] = row
+
+        high_score_ht_rows = (
+            await db.execute(
+                select(*hotspot_scalar_cols)
+                .where(HotTopic.status == "published")
+                .order_by(HotTopic.review_score.desc(), HotTopic.published_at.desc())
+                .limit(160)
+            )
+        ).all()
+        for row in high_score_ht_rows:
+            hid = int(row.id)
+            if row.article_id != article_id and hid not in ht_candidates_by_id:
+                ht_candidates_by_id[hid] = row
+
+        scored_hotspots: List[Tuple[float, float, float, int, Dict[str, Any]]] = []
+        domain_prefix_norm = (
+            cur_series_norm
+            if (cur_series_prefix and cur_series_prefix not in _GENERIC_SERIES_PREFIXES)
+            else None
+        )
+        for hid, row in ht_candidates_by_id.items():
+            sem = 0.0
+            reasons: List[str] = []
+
+            # 维度 1：跨库共同标签重合
+            tag_score = ht_shared_tag_scores.get(hid, 0.0)
+            if tag_score > 0.0:
+                sem += tag_score
+                if ht_shared_specific_counts.get(hid, 0) >= 2:
+                    sem += 6.0
+                for tname in ht_matched_tag_names.get(hid, [])[:2]:
+                    reasons.append(f"共同标签·{tname}")
+
+            # 维度 2：topic_tag / primary_category / 专栏与系列前缀对齐
+            cand_topic_tag = (row.topic_tag or "").strip() or None
+            cand_cat = (row.primary_category or "").strip() or None
+            cand_series_title = (row.series_title or "").strip() or None
+
+            topic_tag_norm = cand_topic_tag.lower() if cand_topic_tag else None
+            if topic_tag_norm and (
+                topic_tag_norm == cur_category_norm
+                or topic_tag_norm == cur_series_norm
+                or topic_tag_norm in cur_tag_names_lower
+            ):
+                sem += 12.0
+                reasons.append(f"同主题·{cand_topic_tag}")
+            elif cur_category_norm and cand_cat and cand_cat.lower() == cur_category_norm:
+                sem += 5.0
+                reasons.append(f"同领域·{cand_cat}")
+
+            if domain_prefix_norm:
+                ht_haystack = f"{row.title or ''} {cand_series_title or ''}".lower()
+                if domain_prefix_norm in ht_haystack:
+                    sem += 10.0
+                    if f"同主题·{cand_topic_tag}" not in reasons:
+                        reasons.append(f"同专题·{cur_series_prefix}")
+
+            # 维度 3：标题与标签技术词跨库语义匹配
+            ht_text = " ".join(p for p in (row.title, cand_topic_tag, cand_series_title) if p)
+            cand_en, cand_zh = _extract_title_features(ht_text)
+            title_sem = 0.0
+            if source_en_tokens and cand_en:
+                en_overlap = len(source_en_tokens & cand_en)
+                if en_overlap > 0:
+                    title_sem += min(24.0, en_overlap * 8.0)
+            if source_zh_bigrams and cand_zh:
+                zh_inter = len(source_zh_bigrams & cand_zh)
+                if zh_inter > 0:
+                    zh_union = len(source_zh_bigrams | cand_zh)
+                    jaccard = zh_inter / max(1, zh_union)
+                    title_sem += min(18.0, zh_inter * 3.5) + jaccard * 10.0
+            if title_sem > 0.0:
+                sem += title_sem
+                if title_sem >= 4.0:
+                    reasons.append("前沿技术互补")
+
+            if sem < 3.0:
+                continue
+
+            # 高分前沿论文精读质量加权（仅作用于通过语义门槛的候选，严禁高分不相关文章越界）
+            rev = float(row.review_score) if row.review_score is not None else 0.0
+            heat = float(row.heat_score) if row.heat_score is not None else 0.0
+            quality_boost = (
+                (min(max(rev, 0.0), 100.0) / 100.0) * 6.0
+                + (3.0 if rev >= 85.0 else 0.0)
+                + min(max(heat, 0.0), 100.0) * 0.02
+            )
+            if rev >= 85.0:
+                reasons = reasons[:2] + [f"高分精读·{int(round(rev))}分"]
+            else:
+                reasons = reasons[:3]
+
+            total_score = sem + quality_boost
+            scored_hotspots.append(
+                (
+                    total_score,
+                    rev,
+                    heat,
+                    hid,
+                    {
+                        "id": hid,
+                        "title": row.title,
+                        "slug": row.slug,
+                        "summary": _truncate_excerpt(row.summary),
+                        "primary_category": cand_cat,
+                        "topic_tag": cand_topic_tag,
+                        "series_key": row.series_key,
+                        "series_title": cand_series_title,
+                        "review_score": int(row.review_score) if row.review_score is not None else None,
+                        "heat_score": float(row.heat_score) if row.heat_score is not None else 0.0,
+                        "topic_date": row.topic_date.isoformat() if row.topic_date else None,
+                        "published_at": row.published_at.isoformat() if row.published_at else None,
+                        "match_reasons": reasons,
+                        "score": round(total_score, 2),
+                    },
+                )
+            )
+
+        scored_hotspots.sort(key=lambda item: (-item[0], -item[1], -item[2], -item[3]))
+        related_hotspots_out = [item[4] for item in scored_hotspots[:hotspot_limit]]
+
+    payload = {
+        "article_id": int(target_row.id),
+        "series_prefix": cur_series_prefix,
+        "articles": related_articles_out,
+        "hotspots": related_hotspots_out,
+        "total_articles": len(related_articles_out),
+        "total_hotspots": len(related_hotspots_out),
+    }
+    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=ARTICLE_RELATED_CACHE_TTL)
+    return _build_public_article_response(request, raw_bytes, etag)
 
 
 @router.get("/{article_id}", response_model=ArticleResponse)
