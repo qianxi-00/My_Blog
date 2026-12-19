@@ -4,13 +4,13 @@
   <img src="https://img.shields.io/badge/Backend-FastAPI%20%2B%20SQLite%20WAL-009688" alt="FastAPI + SQLite WAL">
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Vite%206-646CFF" alt="React 19 + Vite 6">
   <img src="https://img.shields.io/badge/AI-Agentic--SAG2%20%2B%20Read--Only%20Sandbox-orange" alt="Agentic-SAG2 + Read-Only Sandbox">
-  <img src="https://img.shields.io/badge/Tests-1180%2B%20Automated%20Gates-brightgreen" alt="1180+ Tests">
+  <img src="https://img.shields.io/badge/Tests-1220%2B%20Automated%20Gates-brightgreen" alt="1220+ Tests">
 </p>
 
 <h1 align="center">🚀 DevLog v6 Research OS — 千禧的个人 AI 研究操作系统</h1>
 
 <p align="center">
-  <strong>集 4×4=16 对称可折叠极客矩阵、20 大统一研究模块（16+ 科研交互实验舱）、Anti-Slop v4 循证产文与 600+ 篇存量深度翻新、<code>&lt;35ms</code> SAG2 FTS5 倒排检索、全站公开协议 100% Weak ETag <code>304</code> 零拷贝缓存、4 层物理只读 AI 沙箱与 1,180+ 自动化测试门禁于一体的全栈 AI 工程知识平台。</strong>
+  <strong>集 4×4=16 对称可折叠极客矩阵、20 大统一研究模块（16+ 科研交互实验舱）、Anti-Slop v4 循证产文与 625+ 篇存量深度重写（总翻新 860+ 篇，覆盖全站 68%+）、<code>&lt;35ms</code> SAG2 FTS5 倒排检索、全站公开协议 100% Weak ETag <code>304</code> 零拷贝缓存、4 层物理只读 AI 沙箱与 1,220+ 项自动化 CI 门禁全绿于一体的全栈 AI 工程知识平台。</strong>
 </p>
 
 <p align="center">
@@ -32,13 +32,13 @@
 
 `My_Blog`（**DevLog v6 Research OS**）是一个持续在线运行的个人全栈 AI 技术博客与研究操作系统，线上地址：[blog.qianxi7988.me](https://blog.qianxi7988.me)。
 
-历经 **22 个并行工程波次（Wave 1 ~ Wave 22）** 演进至 v6 终态，平台围绕五条核心工程主线完成完整闭环：
+历经 **23 个并行工程波次（Wave 1 ~ Wave 23）** 演进至 v6 终态，平台围绕五条核心工程主线完成完整闭环：
 
 - **4×4=16 对称极客方阵 & 全站 5 模块折叠生态**：首页严格按 `4 大分类 × 4 板块 = 16` 零缺角满格方阵排布，支持首页全部 **5 大主模块独立及全局折叠收起**（状态持久化于 `localStorage['devlog:home-sections:v1']`）；配合 **24 组 `g`-chord 快捷键**、`Cmd/Ctrl + K` 命令面板（0.2ms 瞬时概念卡 + BM25 倒排检索）与 **Network-First PWA 离线飞行阅读仓**，串联 **20 大统一研究模块**。
-- **Anti-Slop v4 循证产文管线 & 600+ 篇存量深度翻新**：独立低优容器 `qianxi-hotspot-worker` 驱动 `LangGraph` 状态机（`paper_tools.py` 抽真表/防竖线碎列/提取官方代码仓、`planner.py`/`writer.py` 图表代码配额与 Mermaid 括号自愈、`quality_gates.py` 公式表格确定性自愈与 2026 反八股熔断、`lock_and_queue.py` 4 层参考消毒）；同步完成 **600+ 篇存量热点外科手术式重写（总翻新 840+ 篇，覆盖全站 66%+）** 与 5 条系统化教学专栏（56 讲）。
+- **Anti-Slop v4 循证产文管线 & 625+ 篇存量深度重写**：独立低优容器 `qianxi-hotspot-worker` 驱动 `LangGraph` 状态机（`paper_tools.py` 抽真表/防竖线碎列/提取官方代码仓、`planner.py`/`writer.py` 图表代码配额与 Mermaid 括号自愈、`quality_gates.py` 公式表格确定性自愈与 2026 反八股熔断、`lock_and_queue.py` 4 层参考消毒）；同步完成 **625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪（总翻新 860+ 篇，覆盖全站 68%+）** 与 5 条系统化教学专栏（56 讲），配合 `verify_articles.py` 零告警巡检状态。
 - **`<35ms` SAG2 FTS5 倒排检索 + 全站 Weak ETag `304` 零拷贝缓存**：全站发布/编辑/删除经 `sync_hook.py` 与跨进程文件锁 `.sag2_write.lock`（`fcntl.flock`）实时增量写入 `sag2_corpus.db`；统一检索 `GET /api/v1/search` 走 `search_passages_grouped_fast`（`<35ms`，连字符/arXiv 冒号专名零误判 + `mtime_ns` ETag `304`）；**全站公开只读 API 与 AI-Native 开放协议（`/llms.txt`、`/llms-full.txt`、`/api/v1/feeds/ai-manifest.json`、`/rss.xml`、`/atom.xml`、`/feed.json`、`/sitemap.xml`）100% 覆盖 Weak ETag `304 Not Modified` 零拷贝字节缓存**。
 - **4 层物理只读双端多模态 AI 体系**：永久物理删除 `execute_sql.py`、`call_api.py` 与全部写业务技能。前台小魄罗（`DesktopPet`）与后台独立容器 **`qianxi-agent-sandbox`**（`Claude Agent SDK` + `uid=10001` + `--read-only` + `--cap-drop=ALL` + `:ro` 脱敏语料卷 + `sag2_corpus.db` `journal_mode=DELETE` + `?mode=ro` + `PreToolUse` 白名单钩子）共享 **Agentic-SAG2**（`arXiv:2610.22588v2` + 硬锁原生 `jev-1.13-free`），支持深度思考/联网双开关、500K 上下文仪、`PaddleOCR-VL-1.8` 图表/PDF 解析与硅基流动双免费 ASR 语音输入。
-- **双 AST 静态防线、纵深安全头与 1,180+ 自动化门禁**：主库列表查询保持 **`O(1)` 常数级 ORM**（`≤4` 条 SQL），限流器采用 **`MAX_BUCKETS = 8192` LRU** 淘汰，边缘 Nginx 配齐 **6/6 安全响应头（含 Pyodide 兼容 CSP）** + FastAPI 源站纵深安全头；内置 **双 TypeScript AST 静态防线**（61 页 React #310 零早返回后 Hook 守卫 + 全仓 0 原生 `alert()` 守卫），支撑 **1,180+ 项前后端自动化测试全绿**。
+- **双 AST 静态防线、纵深安全头与 1,220+ 项自动化 CI 门禁全绿**：主库列表查询保持 **`O(1)` 常数级 ORM**（`≤4` 条 SQL），限流器采用 **`MAX_BUCKETS = 8192` LRU** 淘汰，边缘 Nginx 配齐 **6/6 安全响应头（含 Pyodide 兼容 CSP）** + FastAPI 源站纵深安全头；内置 **双 TypeScript AST 静态防线**（61 页 React #310 零早返回后 Hook 守卫 + 全仓 0 原生 `alert()` 守卫），支撑 **1,220+ 项自动化 CI 门禁全绿**。
 
 > 仓库仅追踪源码、运维/部署脚本、CI 配置与文档；构建产物、密钥 `.env`、日志与数据库文件绝不进入 Git，公开仓库严禁出现任何真实服务器 IP 或明文凭据（生产节点统一标记为 `<生产服务器>`）。
 
@@ -98,7 +98,7 @@ Docker 博客容器栈（宿主机: <生产服务器>, docker network: blog-net�
 | 19 | 关于与系统架构展厅 | `/about` | `g j` | DevLog 设计宣言、系统架构白皮书与实时生态能力总览 |
 | 20 | Prompt 工作台 5.0 | `/prompts` | `g p` | 自动变量填槽、**`{{prev_output}}` 多步链式执行**、**双流 A/B 盲测**、**5 维 Linter**、一键编译为 **`SKILL.md` / Cursor `.mdc` / `AGENTS.md` / `mcp-prompt.json`**、SSE 实验室与双 AI 联动 |
 
-> **阅读器全链路联动**：文章详情页目录一键展开 **24 节点贝塞尔 SVG 逻辑脑图**（支持导出 `.opml` / Markmap）；全站正文 Python/JS 代码块一键送入 `/lab` 沙箱，服务端 Mermaid 图一键带源码跳入 `/studio` 二创；全站配备 `MediaLightbox` 缩放拖拽灯箱、划线引用工具条、30s AI 导读与兼容常见旧路径的智能重定向（如 `/hotspots/series` → `/collections`、`/exam` → `/deck`）。
+> **阅读器全链路联动**：文章详情页目录一键展开 **24 节点贝塞尔 SVG 逻辑脑图**（支持导出 `.opml` / Markmap）；全站正文 Python/JS 代码块一键送入 `/lab` 沙箱，服务端 Mermaid 图一键带源码跳入 `/studio` 二创；全站配备 `MediaLightbox` 缩放拖拽灯箱、划线引用工具条、30s AI 导读与旧路径路由别名重定向闭环（`/hotspots/series` & `/series` → `/collections`、`/exam` → `/deck?mode=exam`）。
 
 ---
 
@@ -111,8 +111,8 @@ Docker 博客容器栈（宿主机: <生产服务器>, docker network: blog-net�
 | 安全隔离与响应头 | **4 层物理只读 `qianxi-agent-sandbox`**（`uid=10001`、`--read-only`、`sag2_corpus.db` `journal_mode=DELETE`）+ Nginx **6/6 安全响应头（含 Pyodide 兼容 CSP）** + FastAPI 源站纵深安全头 |
 | ORM 与限流保护 | 文章列表与评论树消除隐式 `selectin` 级联，严格 **`O(1)` 常数级**（列表 `≤4` SQL）；限流器 `OrderedDict` LRU 硬上限 **`MAX_BUCKETS = 8192`** |
 | 双 AST 静态防线 | **61 页 React #310 零早返回后 Hook 守卫** + **全仓 0 原生 `alert()` 守卫** + 三大重型前端容器瘦身锁（`<450` / `<450` / `<400` 行） |
-| 自动化测试门禁 | **1,180+ 项前后端自动化测试全绿**（**53+** 后端 `pytest` 文件 + **113+** 前端 `vitest` 文件 + `selfcheck_skills.py` 只读安全契约） |
-| 内容治理与产文规模 | 57 篇原创深文（100% 图床镜像与 30s 导读）· **1,266+ 篇 AI 热点（600+ 篇存量外科手术式重写，总翻新 840+ 篇，覆盖全站 66%+）** · 5 条教学专栏（56 讲）· 9 部专著 · 60 条零 `Other` 工程提示词 |
+| 自动化测试门禁 | **1,220+ 项自动化 CI 门禁全绿**（**53+** 后端 `pytest` 文件 + **113+** 前端 `vitest` 文件 + `selfcheck_skills.py` 只读安全契约） |
+| 内容治理与产文规模 | 57 篇原创深文（100% 图床镜像与 30s 导读）· **1,266+ 篇 AI 热点（625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪，总翻新 860+ 篇，覆盖全站 68%+，`verify_articles.py` 零告警巡检状态）** · 5 条教学专栏（56 讲）· 9 部专著 · 60 条零 `Other` 工程提示词 |
 
 ---
 
@@ -184,7 +184,7 @@ cd ../frontend && npm ci && npm run dev
 
 推送至 `master` 分支（触及 `backend/`、`sandbox/` 或 `frontend/`）自动触发 [ci-cd.yml](./.github/workflows/ci-cd.yml)；推送至 `docs/` 自动触发 VitePress 文档站构建发布：
 
-1. **`backend-checks`**：运行 `backend/scripts/selfcheck_skills.py`（零写库与只读沙箱契约）与 Wave 2 ~ Wave 22 全量 `pytest` 回归套件。
+1. **`backend-checks`**：运行 `backend/scripts/selfcheck_skills.py`（零写库与只读沙箱契约）与 Wave 2 ~ Wave 23 全量 `pytest` 回归套件。
 2. **`frontend-checks`**：在 GitHub Actions Runner 上执行 `npm ci` → `npx tsc --noEmit` → `npx vitest run`（含双 AST 守卫与首屏懒加载卫生守卫）→ `npm run build`（自动生成 `.gz` 预压缩产物）。
 3. **`deploy`**：按 `git diff` 判定后端/前端变更，后端通过 `scripts/ci/deploy_backend.sh` 双镜像自检并切换 `qianxi-blog` 与 `qianxi-agent-sandbox`（失败自动回滚）；前端通过 `scripts/ci/deploy_frontend.sh` 原子替换 `/var/www/blog/dist`、保留 3 天旧 chunk 并同步刷新静态 SEO HTML 壳资源 hash。
 

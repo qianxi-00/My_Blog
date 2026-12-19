@@ -3,7 +3,7 @@
 维护对象：千禧的个人博客 DevLog / My_Blog，域名 `https://blog.qianxi7988.me`，生产服务器 `<生产服务器>`。
 仓库：`qianxi-00/My_Blog`（公开仓库，**严禁落服务器 IP 与任何明文密钥**），默认分支 `master`。
 
-> **2026-12-20 演进刷新说明（v6）**：按十小时二十二波次（Wave 1–22）全栈进化与生产实测同步刷新了「一眼看现状 / 动手前必读 / 现行生产 / 热点文章流水线（v2 50/日 + Anti-Slop v4 + 5 条教学专栏）/ 定时任务与常驻 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 凭据位置 / 待办」，并在完整保留 **五十六期**、**五十七期**、**五十八期** 的基础上追加 **五十九期**（DevLog v6 Research OS：首页 `4×4=16` 对称能力矩阵与 5 模块折叠、16+ 大科研实验舱、`<35ms` 统一 BM25 搜索与全站公开 API / `/llms-full.txt` / `/api/v1/feeds/ai-manifest.json` 100% Weak ETag `304` 零拷贝缓存、Nginx 6/6 安全头 + FastAPI 源站纵深安全头、预渲染 Mermaid 全站工具条 + 代码块直通 `/lab` + 24 节点贝塞尔脑图、写稿流水线 Anti-Slop v4、**600+ 篇存量热点外科手术式重写 + 235 篇去噪（总翻新 840+ 篇，覆盖全站 66%+）** 与 **1,180+ 项自动化 CI 门禁全绿**）。**全部历史期次（八期~五十八期）正文 100% 原样保留**。
+> **2026-12-20 演进刷新说明（v6）**：按十小时二十三波次（Wave 1–23）全栈进化与生产实测同步刷新了「一眼看现状 / 动手前必读 / 现行生产 / 热点文章流水线（v2 50/日 + Anti-Slop v4 + 5 条教学专栏）/ 定时任务与常驻 / AI 链路 / 源码与仓库 / 数据事实 / 已知缺口 / 验证 / 凭据位置 / 待办」，并在完整保留 **五十六期**、**五十七期**、**五十八期** 的基础上追加 **五十九期**（DevLog v6 Research OS：首页 `4×4=16` 对称能力矩阵与 5 模块折叠、16+ 大科研实验舱、`<35ms` 统一 BM25 搜索与全站公开 API / `/llms-full.txt` / `/api/v1/feeds/ai-manifest.json` 100% Weak ETag `304` 零拷贝缓存、Nginx 6/6 安全头 + FastAPI 源站纵深安全头、预渲染 Mermaid 全站工具条 + 代码块直通 `/lab` + 24 节点贝塞尔脑图、路由别名重定向闭环 `/hotspots/series` & `/series` → `/collections` 与 `/exam` → `/deck?mode=exam`、写稿流水线 Anti-Slop v4、**625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪（总翻新 860+ 篇，覆盖全站 68%+）**、`verify_articles.py` 零告警巡检状态与 **1,220+ 项自动化 CI 门禁全绿**）。**全部历史期次（八期~五十八期）正文 100% 原样保留**。
 
 ## 一眼看现状（2026-12-20 实测）
 
@@ -13,15 +13,15 @@
 | 模型网关 | **全站统一走容器 `magpie`**（`Up (healthy)`，`http://magpie:3425`，OpenAI + Anthropic 双协议）：路由组 **`group/blog-main`**（13 个 WorkBuddy 账号轮询 **`DeepSeek-V4.1-1214`**），原生支持 `thinking` 深度思考开关 |
 | AI 问答与提示词工作台 | **100% 物理只读**（永久删除 `execute_sql.py`、`call_api.py` 与全部写业务技能）；基于 **`arXiv:2610.22588v2` Agentic-SAG2** 零向量多跳超图检索 + 硬锁原生 **`jev-1.13-free`** 决策模型；双端支持 **PaddleOCR-VL-1.8** 图片/PDF 解析、**硅基流动双免费 ASR**（`XingChenGSR-V1.0` 主 / `SenseVoiceSmall` 备）、深度思考/联网双开关、**500K 上下文仪**、DeepSeek 风格时间分组与批量删除、登录双向同步与匿名 24h 清理；**Prompt 工作台 v6** 支持自动变量填槽、多步链式编排与 **`SKILL.md` / `.mdc` / MCP 编译器**、SSE 流式实验室（`/api/v1/chat/prompt-lab/stream`）、AI 一键润色（`/api/v1/chat/prompt-optimize/stream`）及双 AI 联动（`poro-ask` / `/admin/ai-agent?prefill=`） |
 | 实时倒排索引、统一搜索与全站 304 缓存 | 全站发布/编辑/删除经 `sync_hook.py` 与跨进程文件锁 `/data/sag2/.sag2_write.lock`（`fcntl.flock`）实时增量更新 `sag2_corpus.db`（强守 `PRAGMA journal_mode=DELETE` + `a+rX`），每日 `03:45` CST 由 `sag2-reconcile` cron 执行 `--reconcile-optimize`；统一只读 BM25 搜索 **`GET /api/v1/search`** 经 `search_passages_grouped_fast` 压进 **`<35ms`**，内置连字符/arXiv 冒号专名防 FTS5 误判与 `mtime_ns` Weak ETag `304`；**全站所有公开只读 API 与开放协议（含新增 `/llms-full.txt` 与 `/api/v1/feeds/ai-manifest.json`）100% 落地 Weak ETag `304 Not Modified` 零拷贝字节缓存** |
-| 前端 Research OS、首页与预渲染 | React 19 + TypeScript + Vite 6 + Tailwind 3.4 构建期编译 + **React Router v7（`BrowserRouter` + `HashRedirect` 兼容）**；首页 **`4×4=16` 对称极客能力矩阵** + **5 大模块可折叠收起**（`localStorage['devlog:home-sections:v1']`）；内置 **16+ 大 Research OS 交互实验舱**（`/constellation`、`/lab` 12 实验、`/compare` 8 矩阵、`/deck` SM-2 + 10 题抽考 + 5 大专栏 12 题通关统考与 SVG/2×PNG 防伪荣誉证书、`/prompts`、`/observatory` HTTP 304 实时基准台、`/digest`、`/radar` 团队技术栈 ADR 评估器、`/deconstruct` NeurIPS 五维审稿卡、`/glossary` 80 词条血缘词典、`/roadmaps` 161 节点与周度冲刺排期、`/benchmarks` 六维雷达比武与 Prompt Cache 月账单模拟、`/studio` 12 模板+PyTorch 公式双生、`/papers` Overleaf `.bib`/LaTeX `booktabs`/Zotero `.ris`、`/calculators` 6 大工业计算器含 PD 分离与量化损益、`/collections` 9 部专著离线 `.html` 电子书编译、`/workspace` 数字学术护照 v2、`/inspector`、`/briefings`、`/about`）；`render_markdown.mjs` 安全透传 `data-mermaid-source` + `PreRenderedArticle` 水合全站 Mermaid 缩放/导出 SVG/工坊二创工具条、Python/JS 代码块直通 `/lab?share=...` 沙箱与大纲 24 节点贝塞尔 SVG 逻辑脑图（`.opml`/Markmap）；移动端 5 Tab 底部导航与 390px 全站零溢出；**服务器永不跑 `npm/node` 构建（红线）** |
-| 安全基线、CDN、证书与 CI 门禁 | Cloudflare 代理（橙云）+ **Nginx 6/6 安全头**（含 Pyodide 兼容 CSP）+ `real_ip`（`CF-Connecting-IP` + `$remote_addr`）+ **FastAPI 源站纵深安全头（`SecurityHeadersMiddleware`）** + `/data/*` 边缘缓存 5 分钟；双 AST 静态守卫（61 页 React #310 Hooks 守卫 + 全仓 0 `alert()`）+ **1,180+ 项自动化 CI 门禁全绿**；Let's Encrypt 证书到期 **2027-02-21 12:09 UTC**（certbot 自动续） |
+| 前端 Research OS、首页与预渲染 | React 19 + TypeScript + Vite 6 + Tailwind 3.4 构建期编译 + **React Router v7（`BrowserRouter` + `HashRedirect` 兼容 + `/hotspots/series` & `/series` → `/collections`、`/exam` → `/deck?mode=exam` 路由别名重定向闭环）**；首页 **`4×4=16` 对称极客能力矩阵** + **5 大模块可折叠收起**（`localStorage['devlog:home-sections:v1']`）；内置 **16+ 大 Research OS 交互实验舱**（`/constellation`、`/lab` 12 实验、`/compare` 8 矩阵、`/deck` SM-2 + 10 题抽考 + 5 大专栏 12 题通关统考与 SVG/2×PNG 防伪荣誉证书、`/prompts`、`/observatory` HTTP 304 实时基准台、`/digest`、`/radar` 团队技术栈 ADR 评估器、`/deconstruct` NeurIPS 五维审稿卡、`/glossary` 80 词条血缘词典、`/roadmaps` 161 节点与周度冲刺排期、`/benchmarks` 六维雷达比武与 Prompt Cache 月账单模拟、`/studio` 12 模板+PyTorch 公式双生、`/papers` Overleaf `.bib`/LaTeX `booktabs`/Zotero `.ris`、`/calculators` 6 大工业计算器含 PD 分离与量化损益、`/collections` 9 部专著离线 `.html` 电子书编译、`/workspace` 数字学术护照 v2、`/inspector`、`/briefings`、`/about`）；`render_markdown.mjs` 安全透传 `data-mermaid-source` + `PreRenderedArticle` 水合全站 Mermaid 缩放/导出 SVG/工坊二创工具条、Python/JS 代码块直通 `/lab?share=...` 沙箱与大纲 24 节点贝塞尔 SVG 逻辑脑图（`.opml`/Markmap）；移动端 5 Tab 底部导航与 390px 全站零溢出；**服务器永不跑 `npm/node` 构建（红线）** |
+| 安全基线、CDN、证书与 CI 门禁 | Cloudflare 代理（橙云）+ **Nginx 6/6 安全头**（含 Pyodide 兼容 CSP）+ `real_ip`（`CF-Connecting-IP` + `$remote_addr`）+ **FastAPI 源站纵深安全头（`SecurityHeadersMiddleware`）** + `/data/*` 边缘缓存 5 分钟；双 AST 静态守卫（61 页 React #310 Hooks 守卫 + 全仓 0 `alert()`）+ **1,220+ 项自动化 CI 门禁全绿**；Let's Encrypt 证书到期 **2027-02-21 12:09 UTC**（certbot 自动续） |
 | 写稿产能（v2 高产档 + Anti-Slop v4） | 日配额 **50 篇/日**，Gate 0 价值复核 + 反八股多叙事蓝图 + AnySearch 双 Key / DeepSeek Tools 双擎联网 + 一期 **5 条教学专栏（共 56 讲）** + **Anti-Slop v4**（`paper_tools.py` 抽真表/防竖线碎列/提官方代码仓、`planner.py`/`writer.py` 蓝图图表代码配额分配与 Mermaid 括号自愈、`quality_gates.py` 公式/表格确定性自愈与 2026 反八股熔断、`lock_and_queue.py` 4 层参考资料消毒、`HOTSPOT_WORKERS=2` 低内存运行）+ 满轮 75–84 分入 `polish_pending` 待精修池 |
-| 内容量与语料治理（12-20 快照） | 原创深文 **57/57** 篇（100% 图床本地镜像 + 30s AI 导读）；AI 热点 **1,266+** 篇（覆盖 5 大标准分类与 5 条教学专栏，已完成 **600+ 篇存量外科手术式重写 + 235 篇去噪，总翻新 840+ 篇 = 66%+**）；工程提示词 **60** 条（零 `Other` 分类）；极客社区 **8** 场旗舰技术辩论与立场投票；评论 **42+**；SQLite `/data/blog/data/blog.db`（WAL）+ 脱敏语料库 `/data/blog/data/sag2/sag2_corpus.db`（`journal_mode=DELETE`） |
+| 内容量与语料治理（12-20 快照） | 原创深文 **57/57** 篇（100% 图床本地镜像 + 30s AI 导读）；AI 热点 **1,266+** 篇（覆盖 5 大标准分类与 5 条教学专栏，已完成 **625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪（总翻新 860+ 篇，覆盖全站 68%+）**，`verify_articles.py` 零告警巡检状态）；工程提示词 **60** 条（零 `Other` 分类）；极客社区 **8** 场旗舰技术辩论与立场投票；评论 **42+**；SQLite `/data/blog/data/blog.db`（WAL）+ 脱敏语料库 `/data/blog/data/sag2/sag2_corpus.db`（`journal_mode=DELETE`） |
 | AIHOT 2.0 扩展 | AI 日报 `/ai-daily`（每 30 分钟）、周报/月报 `/ai-weekly` & 额度重置 `/ai-resets` & Top10（每 30 分钟 `:02/:32`）、模型榜 `/leaderboard`（每小时 `:25`）；静态 JSON 写 `/var/www/blog/dist/data/` |
 | 备份与台账 | 每日 `04:30` DB 热备到 `/data/blog/backups/`，`04:35` NAS 导出；每日 `03:45` `sag2-reconcile` 对账优化；不可变里程碑快照 `/root/myblog_backups/baseline_20261219/`；`ops/activity/YYYY-MM-DD.md` 由 `blog-activity` cron 每 10 分钟按 `--slot auto` 每天随机提交 10–20 次（纯 `.md` 不触发 CI） |
 | 宿主机规格 | `/dev/vda2` 59G，内存 3724 MB，`nproc` = 2 |
 
-**部署链路一句话**：推 `master`（触及 `backend/`、`sandbox/` 或 `frontend/`）→ GitHub Actions（`backend-checks` 12 项零写库与只读沙箱安全红线自检 + Wave 3–22 全套后端不变量/安全/性能/语料单测 + `frontend-checks` tsc & Vitest 双 AST 守卫 & vite build，合计 **1,180+ 项门禁**）→ `deploy` job 按 `git diff` 判定后端/前端 → 后端 `scripts/ci/deploy_backend.sh` 依次构建并自检 `qianxi-blog` 与 `qianxi-agent-sandbox`、增量合并 `runtime.env` 切换双容器、初始化 SAG2 语料、更新 `qianxi-blog:current` 标签并带失败回滚；前端产物从 runner `scp` 上传后 `scripts/ci/deploy_frontend.sh` 原子替换 nginx 根并同步刷新静态 SEO 壳资源 hash。
+**部署链路一句话**：推 `master`（触及 `backend/`、`sandbox/` 或 `frontend/`）→ GitHub Actions（`backend-checks` 12 项零写库与只读沙箱安全红线自检 + Wave 3–23 全套后端不变量/安全/性能/语料单测 + `frontend-checks` tsc & Vitest 双 AST 守卫 & vite build，合计 **1,220+ 项自动化 CI 门禁全绿**）→ `deploy` job 按 `git diff` 判定后端/前端 → 后端 `scripts/ci/deploy_backend.sh` 依次构建并自检 `qianxi-blog` 与 `qianxi-agent-sandbox`、增量合并 `runtime.env` 切换双容器、初始化 SAG2 语料、更新 `qianxi-blog:current` 标签并带失败回滚；前端产物从 runner `scp` 上传后 `scripts/ci/deploy_frontend.sh` 原子替换 nginx 根并同步刷新静态 SEO 壳资源 hash。
 
 ## 动手前必读（七条硬红线）
 
@@ -166,7 +166,7 @@ quality_gates (公式/表格确定性自愈 + 2026 反八股熔断 + Mermaid 结
      - 交互沙盒与计算：`/lab`（12 实验浏览器端零负载仿真，含 Pyodide 兼容与代码分享桥接）、`/calculators`（6 大工业计算器，覆盖显存/KV-Cache/训练算力与 PD 分离及量化损益）、`/inspector`（LLM 内部机制显微镜：FP8/注意力/KV/MTP）、`/studio`（12 模板 Mermaid/LaTeX 工坊 + PyTorch 公式代码双生）；
      - 科研检索、拆解与评测：`/constellation`（知识星图与 BFS/Ego 网络漫游）、`/papers`（arXiv 论文探索器 + Overleaf `.bib` / LaTeX `booktabs` / Zotero `.ris` 一键导出）、`/deconstruct`（论文拆解台 + NeurIPS 五维审稿卡）、`/compare`（8 维技术矩阵横向对比）、`/benchmarks`（六维雷达比武与 Prompt Cache 月账单模拟）；
      - 知识内化与工程规划：`/deck`（SM-2 间隔重复闪卡 + 10 题随堂抽考 + **5 大教学专栏 12 题通关统考与 SVG/2×PNG 防伪荣誉证书**）、`/roadmaps`（161 节点科研路线图与周度冲刺排期）、`/glossary`（80 词条技术血缘词典与行内概念气泡跳转）、`/collections`（9 部结构化专著与离线 `.html` 电子书编译）；
-     - 情报、决策与个人科研中枢：`/prompts`（多步链式编排 + `SKILL.md` / `.mdc` / MCP 编译器 + SSE 实验室与一键润色）、`/observatory`（HTTP 304 实时观测基准台）、`/radar`（技术雷达 + 团队技术栈 ADR 评估器）、`/digest`（个性化订阅器）、`/workspace`（数字学术护照 v2 + 个人研究工作台）、`/briefings`（深度周报）、`/about`（平台架构与开放协议总览）；同步补齐 `/hotspots/series` → `/collections`、`/exam` → `/deck` 等友好重定向。
+     - 情报、决策与个人科研中枢：`/prompts`（多步链式编排 + `SKILL.md` / `.mdc` / MCP 编译器 + SSE 实验室与一键润色）、`/observatory`（HTTP 304 实时观测基准台）、`/radar`（技术雷达 + 团队技术栈 ADR 评估器）、`/digest`（个性化订阅器）、`/workspace`（数字学术护照 v2 + 个人研究工作台）、`/briefings`（深度周报）、`/about`（平台架构与开放协议总览）；同步补齐 `/hotspots/series` & `/series` → `/collections`、`/exam` → `/deck?mode=exam` 路由别名重定向闭环。
 2. **预渲染增强、Mermaid 全站交互与阅读器科研闭环**：
    - 服务端预渲染引擎 `backend/scripts/render_markdown.mjs` 安全透传转义后的 `data-mermaid-source` 属性（配合后端 HTML 净化白名单回归单测），`PreRenderedArticle` 与 `MarkdownRenderer` 水合全站 **Mermaid 缩放/平移/导出 SVG/一键送入 `/studio` 二创工具条**；
    - 全站文章与热点的 Python/JS 代码块支持一键直通 **`/lab?share=...` 交互沙箱** 及本地脚本下载；`ReadingOutline` 升级 **24 节点贝塞尔 SVG 逻辑脑图**（支持 `.opml` / Markmap / Studio 导出）；选区工具条、概念血缘气泡、Peer-Review 3.0 评论与分享海报全线贯通。
@@ -187,6 +187,10 @@ quality_gates (公式/表格确定性自愈 + 2026 反八股熔断 + Mermaid 结
    - **57/57 原创深文** 完成 100% 图床本地镜像化与 30s AI 导读补齐；
    - 围绕生产主库（改前落盘不可变基线快照 `/root/myblog_backups/baseline_20261219/` 含 `SHA256SUMS.txt`），持续推进 20 批次外科手术式存量治理，累计完成 **600+ 篇存量热点深度重写 + 235 篇低质去噪（总翻新 840+ 篇，覆盖全站 1,266+ 篇热点 66%+ = 三分之二彻底焕新）**，并同步物化预渲染 HTML 缓存、`data-mermaid-source` 属性与 SAG2 倒排索引；
    - 提示词库扩充清洗至 **60 条零 `Other` 分类工程提示词**；极客社区落地 **8 场旗舰技术辩论与立场投票**，形成高密度 AI 研究与工程讨论生态。
+7. **Wave 23 十小时终极收官指标同步与巡检闭环（2026-12-20）**：
+   - 自动化测试门禁由 Wave 22 基线（`1,180+`）推进至 **`1,220+ 项自动化 CI 门禁全绿`**，持续固化安全红线契约（`selfcheck_skills.py` 12/12）、全站安全/脱敏不变量与双 AST 静态守卫；
+   - 存量热点翻新规模由 Wave 22 基线（`600+` 重写 / `840+` 总翻新）推进至 **`625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪（总翻新 860+ 篇，覆盖全站 68%+）`**，并同步完成 **`verify_articles.py` 零告警巡检状态**；
+   - 确认旧路径路由别名重定向闭环：`/hotspots/series` & `/series` → `/collections`、`/exam` → `/deck?mode=exam`。
 
 ## 五十八期：DevLog v5——提示词工作台 × 双 AI 联动 + 实时增量倒排索引 + 移动端 390px 全站重塑 + 会话分组与性能加速（2026-12-15）
 
@@ -2338,7 +2342,7 @@ python backend/scripts/selfcheck_skills.py       # 本地（若已装 backend �
 
 | 副本 / 表 | 状态 |
 |---|---|
-| `/data/blog/data/blog.db`（**生产主库**） | SQLite WAL。**原创深文 57/57（100% 本地镜像 + 30s AI 导读）/ AI 热点 1,266+（含 5 条教学专栏，600+ 外科手术式重写 + 235 去噪 = 840+ 总翻新，覆盖 66%+）/ 工程提示词 60（零 `Other`）/ 极客社区 8 场旗舰辩论 / 评论 42+** |
+| `/data/blog/data/blog.db`（**生产主库**） | SQLite WAL。**原创深文 57/57（100% 本地镜像 + 30s AI 导读）/ AI 热点 1,266+（含 5 条教学专栏，625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪，总翻新 860+ 篇，覆盖全站 68%+，`verify_articles.py` 零告警巡检状态）/ 工程提示词 60（零 `Other`）/ 极客社区 8 场旗舰辩论 / 评论 42+** |
 | `/data/blog/data/sag2/sag2_corpus.db`（**脱敏语料库**） | SQLite FTS5，`PRAGMA journal_mode=DELETE`，零 PII，`chmod -R a+rX` 供只读沙箱 `:ro` 挂载；全站内容写入口经 `/data/sag2/.sag2_write.lock` 实时增量更新，统一搜索 `<35ms`（`search_passages_grouped_fast` + `mtime_ns` ETag `304`），每日 `03:45` `--reconcile-optimize` 对账压紧 |
 | `/data/blog/static-cache/` | Scheme A 预渲染与静态 SEO HTML 壳（`seo/{hotspots,articles}/*.html`，含 `data-mermaid-source` 安全透传），前端发版自动同步资源 hash |
 | `/data/blog/backups/` & `/root/myblog_backups/` | 每天 `04:30` 自动热备，`04:35` NAS 导出；不可变里程碑快照 `/root/myblog_backups/baseline_20261219/`（附 `SHA256SUMS.txt`） |
@@ -2422,7 +2426,7 @@ mv /data/blog/data/pipeline/figures/_failed/*.json /data/blog/data/pipeline/figu
 5. ~~v2 50/日 Agentic 写稿提质 + 5 条教学专栏 + 放大灯箱 + 参考资料 4 层消毒~~ 已完成（五十六期）。
 6. ~~Admin v3 极简重塑 + 100% 物理只读 Agentic-SAG2 沙箱 + 多模态双向同步 + 知识档案馆 + 全站文档刷新~~ 已完成（五十七期）。
 7. ~~DevLog v5：Prompt 工作台 × 双 AI 联动 + 跨进程锁实时增量 SAG2 倒排索引 + `/api/v1/search` + 移动端 390px 重塑 + 会话时间分组批量删除~~ 已完成（五十八期）。
-8. ~~DevLog v6 Research OS：十小时二十二波次全栈进化 + 16+ 大科研实验舱 + 全站 HTTP 304 零拷贝缓存 + AI-Native 开放协议 + 写稿流水线 Anti-Slop v4 + 600+ 篇存量深度翻新 + 1,180+ 项 CI 门禁~~ 已完成（五十九期）。
+8. ~~DevLog v6 Research OS：十小时二十三波次全栈进化 + 16+ 大科研实验舱 + 全站 HTTP 304 零拷贝缓存 + AI-Native 开放协议 + 写稿流水线 Anti-Slop v4 + 625+ 篇存量热点外科手术式重写 + 235 篇确定性去噪（总翻新 860+ 篇，覆盖全站 68%+） + 路由别名重定向闭环 + `verify_articles.py` 零告警巡检状态 + 1,220+ 项自动化 CI 门禁全绿~~ 已完成（五十九期）。
 
 ## 待确认（自主判断，待千禧拍板）
 
