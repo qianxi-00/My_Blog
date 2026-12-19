@@ -135,8 +135,8 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
     return null;
   };
 
-  it('registers all 11 g-sequence routes accurately', () => {
-    expect(GEEK_NAV_SHORTCUTS).toHaveLength(11);
+  it('registers all 14 g-sequence routes accurately', () => {
+    expect(GEEK_NAV_SHORTCUTS).toHaveLength(14);
     const expected: Record<string, string> = {
       h: '/',
       a: '/articles',
@@ -149,6 +149,9 @@ describe('KeyboardShortcutsModal routing, guards, and HUD', () => {
       f: '/forum',
       o: '/observatory',
       s: '/digest',
+      t: '/radar',
+      x: '/deconstruct',
+      w: '/glossary',
     };
     for (const [key, route] of Object.entries(expected)) {
       expect(resolveGSequenceRoute(key)).toBe(route);
@@ -341,8 +344,11 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
       labTrigger!.click();
     });
     expect(nav?.textContent).toContain('架构对决矩阵');
-    expect(nav?.textContent).toContain('间隔重复闪卡');
-    expect(nav?.textContent).toContain('定制 RSS 订阅');
+    expect(nav?.textContent).toContain('SM-2 记忆闪卡');
+    expect(nav?.textContent).toContain('AI 技术雷达与演进史');
+    expect(nav?.textContent).toContain('论文拆解与反 Slop 体检');
+    expect(nav?.textContent).toContain('核心概念词典');
+    expect(nav?.textContent).toContain('专属订阅定制');
     expect(nav?.textContent).toContain('离线阅读仓');
     expect(nav?.textContent).toContain('快捷键');
 
@@ -367,7 +373,7 @@ describe('Shell integration: PublicLayout, Home, CommandPalette', () => {
       );
     });
 
-    const section = host.querySelector('section[aria-label="DevLog 2026 八大极客能力生态"]');
+    const section = host.querySelector('section[aria-label="DevLog 2026 十一大极客能力生态"]');
     expect(section).not.toBeNull();
     expect(section?.textContent).toContain('架构对决矩阵');
     expect(section?.textContent).toContain('间隔重复闪卡');

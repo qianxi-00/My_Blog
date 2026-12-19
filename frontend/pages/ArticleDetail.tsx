@@ -491,20 +491,6 @@ const ArticleDetail: React.FC = () => {
     });
   };
 
-  const handleQuoteToComment = useCallback((selectedText: string) => {
-    const quoteBlock = `> ${selectedText.replace(/\n+/g, '\n> ')}\n\n`;
-    setCommentText((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoteBlock}` : quoteBlock));
-    window.setTimeout(() => {
-      document.getElementById('comments-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      const ta = commentTextareaRef.current;
-      if (ta) {
-        ta.focus();
-        const len = ta.value.length;
-        ta.setSelectionRange(len, len);
-      }
-    }, 60);
-  }, []);
-
   if (loading) {
     return <DetailSkeleton />;
   }

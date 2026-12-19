@@ -48,25 +48,11 @@ const CustomDigest = lazyWithRetry(() => import('./pages/CustomDigest'));
 const OfflineVaultModal = lazyOptional(() => import('./components/OfflineVaultModal'));
 const CitationModal = lazyOptional(() => import('./components/CitationModal'));
 
-// Wave 6 可选模块零冲突预挂载（文件合流前静默降级，合流后由集成者切为直接懒加载）
-type LazyModuleLoader = () => Promise<{ default: React.ComponentType<any> }>;
-const WAVE6_PAGES = import.meta.glob<{ default: React.ComponentType<any> }>([
-  './pages/TechRadar.tsx',
-  './pages/PaperDeconstructor.tsx',
-  './pages/TechGlossary.tsx',
-]);
-const WAVE6_COMPONENTS = import.meta.glob<{ default: React.ComponentType<any> }>([
-  './components/SharePosterModal.tsx',
-]);
-const lazyGlobPage = (loaders: Record<string, LazyModuleLoader>, key: string) =>
-  loaders[key] ? lazyWithRetry(loaders[key]) : () => <Navigate to="/" replace />;
-const lazyGlobOptional = (loaders: Record<string, LazyModuleLoader>, key: string) =>
-  loaders[key] ? lazyOptional(loaders[key]) : () => null;
-
-const TechRadar = lazyGlobPage(WAVE6_PAGES, './pages/TechRadar.tsx');
-const PaperDeconstructor = lazyGlobPage(WAVE6_PAGES, './pages/PaperDeconstructor.tsx');
-const TechGlossary = lazyGlobPage(WAVE6_PAGES, './pages/TechGlossary.tsx');
-const SharePosterModal = lazyGlobOptional(WAVE6_COMPONENTS, './components/SharePosterModal.tsx');
+// Wave 6 公共页面与全局按需弹窗
+const TechRadar = lazyWithRetry(() => import('./pages/TechRadar'));
+const PaperDeconstructor = lazyWithRetry(() => import('./pages/PaperDeconstructor'));
+const TechGlossary = lazyWithRetry(() => import('./pages/TechGlossary'));
+const SharePosterModal = lazyOptional(() => import('./components/SharePosterModal'));
 
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
