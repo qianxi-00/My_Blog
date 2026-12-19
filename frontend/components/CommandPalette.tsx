@@ -15,6 +15,7 @@ import {
   FileText,
   Flame,
   FlaskConical,
+  Gauge,
   GitCompareArrows,
   GraduationCap,
   Hash,
@@ -32,6 +33,7 @@ import {
   Radar,
   Radio,
   RefreshCw,
+  Route as RouteIcon,
   Rss,
   ScanSearch,
   Search,
@@ -41,7 +43,9 @@ import {
   Terminal,
   Trash2,
   TrendingUp,
+  Workflow,
   X,
+  Zap,
 } from 'lucide-react';
 import api from '../api/config';
 import { getRandomPick } from '../api/stats';
@@ -50,6 +54,11 @@ import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from './Toast';
 import { copyToClipboard } from '../utils/helpers';
 import { withViewTransition } from '../utils/viewTransitions';
+import {
+  GLOSSARY_CLUSTER_MAP,
+  GlossaryTerm,
+  searchGlossaryTerms,
+} from '../utils/glossaryCatalog';
 import {
   clearRecentSearches,
   clearRecentVisits,
@@ -501,6 +510,36 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         onSelect: () => go('/glossary'),
       },
       {
+        id: 'action-roadmaps',
+        group: '极客快捷指令',
+        title: '打开六大通关路线图',
+        subtitle: '原创长文 × 56 讲教学专栏融合技能树与 .ics 日历课表导出（g → k）',
+        keywords: 'roadmap roadmaps track path ics calendar 路线图 通关 技能树 学习计划 日历',
+        badge: '/roadmaps',
+        icon: <RouteIcon className="w-4 h-4" />,
+        onSelect: () => go('/roadmaps'),
+      },
+      {
+        id: 'action-benchmarks',
+        group: '极客快捷指令',
+        title: '打开模型帕累托与显卡匹配',
+        subtitle: '2026 主流大模型成本/性能帕累托前沿与本地 GPU 显存匹配器（g → b）',
+        keywords: 'benchmark benchmarks pareto gpu vram tok/s 帕累托 评测 显卡 显存 匹配 部署',
+        badge: '/benchmarks',
+        icon: <Gauge className="w-4 h-4" />,
+        onSelect: () => go('/benchmarks'),
+      },
+      {
+        id: 'action-studio',
+        group: '极客快捷指令',
+        title: '打开架构图与公式工坊',
+        subtitle: 'Mermaid 矢量架构图导出 SVG/2×PNG 与 KaTeX 数学公式推导板（g → u）',
+        keywords: 'studio mermaid katex latex svg png diagram formula 架构图 公式 工坊 推导',
+        badge: '/studio',
+        icon: <Workflow className="w-4 h-4" />,
+        onSelect: () => go('/studio'),
+      },
+      {
         id: 'action-offline-vault',
         group: '极客快捷指令',
         title: '打开离线飞行阅读仓',
@@ -708,6 +747,23 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     ];
     return items;
   }, [go, handleCopyRss, handleOpenPoro, handleRandomRoam, isAdmin, onClose, randomBusy, theme, toggleTheme]);
+
+  // 0.2ms 纯本地概念与公式即时直答卡（零网络等待，置顶于 FTS5 远程结果上方）
+  const instantConcept = useMemo<GlossaryTerm | null>(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return null;
+    const raw = trimmed.toLowerCase();
+    const hits = searchGlossaryTerms({ query: trimmed });
+    if (hits.length === 0) return null;
+    const top = hits[0];
+    const matchesIdentity =
+      top.id.toLowerCase() === raw ||
+      top.term.toLowerCase().includes(raw) ||
+      top.zhName.toLowerCase().includes(raw) ||
+      top.aliases.some((a) => a.toLowerCase().includes(raw));
+    if (!matchesIdentity) return null;
+    return top;
+  }, [query]);
 
   // 合并所有结果项
   const allItems = useMemo<PaletteItem[]>(() => {
@@ -959,7 +1015,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               setQuery(e.target.value);
               setActiveIndex(0);
             }}
-            placeholder="搜索文章、热点、提示词、论坛，或输入极客指令…"
+            placeholder="搜索文章、概念公式（如 Muon / GRPO）、热点、提示词，或极客指令…"
             className="flex-1 min-w-0 bg-transparent text-base sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 outline-none"
             autoComplete="off"
             spellCheck={false}
@@ -993,6 +1049,94 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
 
         {/* Results */}
         <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden py-2 px-1.5 sm:px-2 space-y-3">
+          {/* ⚡ 0.2ms 本地概念公式即时直答卡（无需等待后端 FTS5 返回） */}
+          {instantConcept && (() => {
+            const clusterMeta = GLOSSARY_CLUSTER_MAP[instantConcept.cluster];
+            return (
+              <div
+                data-testid="instant-concept-card"
+                className="mx-1 rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-gradient-to-br from-sky-50/90 via-white to-slate-50/80 dark:from-sky-950/45 dark:via-slate-900/95 dark:to-slate-900/80 p-3 sm:p-3.5 shadow-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100/90 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/30 text-[10.5px] font-mono font-semibold shrink-0">
+                      <Zap className="w-3 h-3" />
+                      概念直答 · &lt;0.2ms
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10.5px] font-medium shrink-0 ${clusterMeta.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${clusterMeta.dotClass}`} />
+                      {clusterMeta.shortLabel}
+                    </span>
+                  </div>
+                  <span className="text-[10.5px] font-mono text-slate-400 dark:text-slate-500 uppercase tracking-wider shrink-0">
+                    {instantConcept.difficulty}
+                  </span>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 min-w-0">
+                  <span className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                    {instantConcept.term}
+                  </span>
+                  <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+                    {instantConcept.zhName}
+                  </span>
+                </div>
+
+                <p className="mt-1.5 text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                  {instantConcept.intuition}
+                </p>
+
+                <div className="mt-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/75 px-2.5 py-1.5 overflow-x-auto">
+                  <code className="block text-[11.5px] font-mono text-sky-800 dark:text-sky-300 whitespace-nowrap">
+                    {instantConcept.formula}
+                  </code>
+                </div>
+
+                <div className="mt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                    复杂度：{instantConcept.complexity}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecentSearches(recordRecentSearch(query.trim()));
+                        go(`/glossary?term=${encodeURIComponent(instantConcept.id)}`, {
+                          title: `词典 · ${instantConcept.term}`,
+                          type: 'page',
+                          category: '概念词典',
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-sky-400 dark:hover:border-sky-500/60 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
+                    >
+                      <BookA className="w-3 h-3" />
+                      <span>查看词典</span>
+                    </button>
+                    {instantConcept.labLink && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecentSearches(recordRecentSearch(query.trim()));
+                          go(instantConcept.labLink!.to, {
+                            title: instantConcept.labLink!.label,
+                            type: 'page',
+                            category: '实验室',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 dark:bg-sky-500 text-white hover:bg-slate-800 dark:hover:bg-sky-400 text-[11px] font-semibold transition-colors"
+                      >
+                        <FlaskConical className="w-3 h-3" />
+                        <span>去 /lab 实验</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {grouped.length === 0 ? (
             <div className="py-12 px-4 text-center">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">

@@ -7,6 +7,7 @@ import {
   Download,
   Flame,
   FlaskConical,
+  Gauge,
   GitCompareArrows,
   Hash,
   Keyboard,
@@ -16,9 +17,11 @@ import {
   Radar,
   Radio,
   RefreshCw,
+  Route as RouteIcon,
   Rss,
   ScanSearch,
   Swords,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
@@ -105,6 +108,18 @@ const GEEK_LAB_SIMULATION_ITEMS = [
     path: '/prompts',
     icon: Swords,
   },
+  {
+    label: '模型帕累托与显卡匹配',
+    desc: '性能成本帕累托前沿与显存匹配',
+    path: '/benchmarks',
+    icon: Gauge,
+  },
+  {
+    label: '架构图与公式工坊',
+    desc: 'Mermaid 矢量导出与 KaTeX 推导',
+    path: '/studio',
+    icon: Workflow,
+  },
 ] as const;
 
 const GEEK_LAB_KNOWLEDGE_ITEMS = [
@@ -113,6 +128,12 @@ const GEEK_LAB_KNOWLEDGE_ITEMS = [
     desc: '知识拓扑图谱与 56 讲课程打卡',
     path: '/constellation',
     icon: Network,
+  },
+  {
+    label: '六大通关路线图',
+    desc: '原创长文 × 56 讲专栏技能树',
+    path: '/roadmaps',
+    icon: RouteIcon,
   },
   {
     label: 'AI 技术雷达与演进史',
@@ -381,6 +402,14 @@ const PublicLayoutInner: React.FC = () => {
 
   return (
     <div className="min-h-screen flex flex-col relative max-w-full overflow-x-clip bg-slate-50/50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
+      {/* 无障碍键盘直达主内容锚点（Tab 聚焦可见，零视觉干扰） */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-slate-900 focus:text-white dark:focus:bg-white dark:focus:text-slate-900 focus:text-sm focus:font-semibold focus:shadow-xl focus:outline-none focus:ring-2 focus:ring-primary-500"
+      >
+        跳至主要内容
+      </a>
+
       {/* 极克制顶部中性微光（零紫青渐变） */}
       <div
         aria-hidden
@@ -628,7 +657,7 @@ const PublicLayoutInner: React.FC = () => {
 
                       <div className="border-t border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 px-3 py-2 flex items-center justify-between gap-2">
                         <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500">
-                          DevLog 十一大极客矩阵
+                          DevLog 十四大极客矩阵
                         </span>
                         <div className="flex items-center gap-1.5">
                           <button
@@ -912,7 +941,7 @@ const PublicLayoutInner: React.FC = () => {
                   极客实验室
                 </span>
                 <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                  10 模块 + 工具
+                  13 模块 + 工具
                 </span>
               </div>
               <div className="space-y-2">
@@ -1066,7 +1095,7 @@ const PublicLayoutInner: React.FC = () => {
         )}
       </header>
 
-      <main className="flex-grow pt-16 min-w-0 max-w-full">
+      <main id="main-content" tabIndex={-1} className="flex-grow pt-16 min-w-0 max-w-full focus:outline-none">
         {/* 路由切换焦距上浮入场：/aihot/* 子视图共享外层容器，由 AiHotHub 内部执行 tab-enter，避免顶部标签栏闪烁 */}
         <div
           key={location.pathname.startsWith('/aihot') ? '/aihot' : location.pathname}
@@ -1152,6 +1181,24 @@ const PublicLayoutInner: React.FC = () => {
                 className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
               >
                 概念词典
+              </Link>
+              <Link
+                to="/roadmaps"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                通关路线图
+              </Link>
+              <Link
+                to="/benchmarks"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                帕累托榜
+              </Link>
+              <Link
+                to="/studio"
+                className="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline transition-colors"
+              >
+                图与公式工坊
               </Link>
               <button
                 type="button"
