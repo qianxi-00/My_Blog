@@ -22,8 +22,6 @@ from __future__ import annotations
 import asyncio
 import atexit
 import datetime as dt
-import gzip
-import hashlib
 import html as html_mod
 import json
 import logging
@@ -31,13 +29,58 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
-from decimal import Decimal
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, Iterable, List, Optional, Tuple
+
+from .prerender_helpers import (  # noqa: F401
+    _ALLOWED_TAGS,
+    _DANGEROUS_STYLE_RE,
+    _DROP_CONTENT_TAGS,
+    _FALLBACK_SEO_TEMPLATE,
+    _HEADING_STRIP_RE,
+    _LEADING_FRONTMATTER_RE,
+    _SAFE_GLOBAL_ATTRS,
+    _SAFE_TAG_ATTRS,
+    _SVG_ATTR_CASE_MAP,
+    _SVG_TAG_CASE_MAP,
+    _VOID_TAGS,
+    DEFAULT_MATERIALIZE_DIR,
+    SITE_ORIGIN,
+    _StrictHtmlSanitizer,
+    _allocate_unique_heading_id,
+    _dedup_preserve_order,
+    _dump_json_bytes,
+    _get_seo_template_path,
+    _is_safe_url,
+    _json_default,
+    _safe_json_ld,
+    _sanitize_style,
+    apply_opengraph_meta,
+    atomic_write_with_gzip,
+    build_canonical_url,
+    build_heading_id,
+    build_seo_html as _build_seo_html_impl,
+    build_tech_article_json_ld,
+    clean_plain_text_summary,
+    compute_content_hash,
+    dedup_preserve_order,
+    extract_first_image_url,
+    get_materialize_dir,
+    get_seo_template_path,
+    normalize_canonical_path,
+    normalize_markdown_payload,
+    remove_materialized_file,
+    resolve_og_image_url,
+    safe_json_ld,
+    safe_regex_replace,
+    sanitize_rendered_html,
+    strip_leading_frontmatter,
+    upsert_canonical_link,
+    upsert_meta_tag,
+    upsert_title_tag,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -53,346 +96,39 @@ _BACKEND_ROOT = _THIS_FILE.parents[2]
 _RENDER_SCRIPT = _BACKEND_ROOT / "scripts" / "render_markdown.mjs"
 _NODE_MODULES_DIR = _BACKEND_ROOT / "scripts" / "node_modules"
 
-SITE_ORIGIN = os.environ.get("SITE_ORIGIN", "https://blog.qianxi7988.me").rstrip("/")
-DEFAULT_MATERIALIZE_DIR = "/data/static-cache"
 
-
-def get_materialize_dir() -> Path:
-    """Return configured root directory for static materialized JSON/HTML files."""
-    raw = os.environ.get("MATERIALIZE_DIR", "").strip() or DEFAULT_MATERIALIZE_DIR
-    return Path(raw)
-
-
-def _get_seo_template_path(base_dir: Path) -> Optional[Path]:
-    candidates = [
-        Path(os.environ["SEO_INDEX_HTML_PATH"]) if os.environ.get("SEO_INDEX_HTML_PATH") else None,
-        base_dir / "_template" / "index.html",
-        Path("/var/www/blog/dist/index.html"),
-    ]
-    for path in candidates:
-        if path and path.is_file():
-            return path
-    return None
-
-
-# ---------------------------------------------------------------------------
-# Heading ID parity with frontend/components/MarkdownRenderer.tsx
-# ---------------------------------------------------------------------------
-
-_HEADING_STRIP_RE = re.compile(r"[^\u0000-\u007F\w\s\u4e00-\u9fa5-]")
-_LEADING_FRONTMATTER_RE = re.compile(
-    r"^\ufeff?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)"
-)
-
-
-def build_heading_id(text_input: str) -> str:
-    """Exact parity with `buildHeadingId()` in frontend/components/MarkdownRenderer.tsx."""
-    cleaned = (text_input or "").strip().lower()
-    cleaned = _HEADING_STRIP_RE.sub("", cleaned)
-    cleaned = re.sub(r"\s+", "-", cleaned)
-    cleaned = re.sub(r"-+", "-", cleaned)
-    return cleaned.strip("-")
-
-
-def _allocate_unique_heading_id(
-    base_id: str, used_ids: set[str], counts: Dict[str, int]
-) -> str:
-    """Allocate a per-document unique heading ID: base, base-2, base-3, ..."""
-    base = base_id or "section"
-    count = counts.get(base, 0) + 1
-    candidate = base if count == 1 else f"{base}-{count}"
-    while candidate in used_ids:
-        count += 1
-        candidate = f"{base}-{count}"
-    counts[base] = count
-    used_ids.add(candidate)
-    return candidate
-
-
-def strip_leading_frontmatter(value: Optional[str]) -> str:
-    """Strip leading YAML frontmatter (`---\\n...\\n---`) so metadata never leaks into HTML/TOC."""
-    if not value:
-        return ""
-    return _LEADING_FRONTMATTER_RE.sub("", value, count=1)
-
-
-def normalize_markdown_payload(value: Optional[str]) -> str:
-    """Unescape double-encoded newline payloads and strip leading YAML frontmatter."""
-    if not value:
-        return ""
-    text_val = value
-    if ("\n" not in text_val and "\r" not in text_val) and ("\\n" in text_val or "\\r" in text_val):
-        text_val = text_val.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n")
-    return strip_leading_frontmatter(text_val)
-
-
-def compute_content_hash(md: Optional[str]) -> str:
-    normalized = normalize_markdown_payload(md)
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
-
-# ---------------------------------------------------------------------------
-# Strict XSS Allowlist HTML Sanitizer (stdlib HTMLParser, defense in depth)
-# ---------------------------------------------------------------------------
-
-_DROP_CONTENT_TAGS = frozenset({
-    "script", "style", "iframe", "object", "embed", "applet",
-    "form", "input", "textarea", "select", "option",
-    "meta", "link", "base", "foreignobject", "noscript", "template",
-})
-
-_VOID_TAGS = frozenset({
-    "br", "hr", "img", "source", "col", "wbr", "area", "track",
-})
-
-_ALLOWED_TAGS = frozenset({
-    # Standard prose HTML
-    "div", "span", "p", "br", "hr", "wbr",
-    "h1", "h2", "h3", "h4", "h5", "h6",
-    "ul", "ol", "li", "dl", "dt", "dd",
-    "blockquote", "pre", "code", "kbd", "samp", "var",
-    "strong", "b", "em", "i", "u", "s", "del", "ins", "mark", "sub", "sup", "small", "abbr", "cite", "q",
-    "table", "thead", "tbody", "tfoot", "tr", "th", "td", "caption", "colgroup", "col",
-    "figure", "figcaption", "img", "picture", "source", "video", "audio",
-    "a", "details", "summary", "section", "article", "header", "footer", "aside", "nav", "time",
-    "button",  # strictly constrained to code-copy buttons in sanitizer
-    # KaTeX MathML
-    "math", "semantics", "mrow", "mi", "mo", "mn", "ms", "mtext", "mspace",
-    "msqrt", "mroot", "mfrac", "msup", "msub", "msubsup",
-    "mover", "munder", "munderover", "mtable", "mtr", "mtd",
-    "mpadded", "mphantom", "menclose", "mstyle", "merror", "annotation", "mmultiscripts", "mprescripts", "none",
-    # Inline SVG (Mermaid + KaTeX)
-    "svg", "g", "defs", "marker", "path", "rect", "circle", "ellipse",
-    "line", "polyline", "polygon", "text", "tspan", "title", "desc",
-    "clippath", "lineargradient", "radialgradient", "stop", "use",
-})
-
-_SAFE_GLOBAL_ATTRS = frozenset({
-    "id", "class", "title", "dir", "lang", "role", "tabindex",
-    "aria-hidden", "aria-label", "aria-labelledby", "aria-describedby",
-})
-
-_SAFE_TAG_ATTRS: Dict[str, frozenset[str]] = {
-    "a": frozenset({"href", "target", "rel", "data-xmind"}),
-    "img": frozenset({"src", "alt", "width", "height", "loading", "decoding"}),
-    "video": frozenset({"src", "poster", "controls", "preload", "width", "height", "playsinline", "muted", "loop"}),
-    "audio": frozenset({"src", "controls", "preload", "muted", "loop"}),
-    "source": frozenset({"src", "type", "media", "srcset"}),
-    "ol": frozenset({"start", "reversed", "type"}),
-    "th": frozenset({"colspan", "rowspan", "scope", "align"}),
-    "td": frozenset({"colspan", "rowspan", "align"}),
-    "col": frozenset({"span"}),
-    "colgroup": frozenset({"span"}),
-    "details": frozenset({"open"}),
-    "button": frozenset({"type", "data-code-copy"}),
-    "div": frozenset({"data-mermaid"}),
-    "time": frozenset({"datetime"}),
-    # KaTeX / MathML attributes
-    "math": frozenset({"xmlns", "display"}),
-    "annotation": frozenset({"encoding"}),
-    "mo": frozenset({"stretchy", "fence", "separator", "lspace", "rspace", "symmetric", "maxsize", "minsize", "movablelimits"}),
-    "mspace": frozenset({"width", "height", "depth"}),
-    "mpadded": frozenset({"width", "height", "depth", "lspace", "voffset"}),
-    "mtable": frozenset({"columnalign", "rowalign", "columnspacing", "rowspacing", "displaystyle"}),
-    "mtd": frozenset({"columnalign", "rowalign", "columnspan", "rowspan"}),
-    "mstyle": frozenset({"displaystyle", "scriptlevel", "mathvariant"}),
-    "mi": frozenset({"mathvariant"}),
-    "mtext": frozenset({"mathvariant"}),
-    "mfrac": frozenset({"linethickness"}),
-    # SVG attributes
-    "svg": frozenset({"xmlns", "viewbox", "width", "height", "preserveaspectratio", "focusable"}),
-    "g": frozenset({"transform", "fill", "stroke", "opacity", "clip-path", "data-id", "data-label", "data-shape"}),
-    "marker": frozenset({"markerwidth", "markerheight", "refx", "refy", "orient", "markerunits", "viewbox"}),
-    "path": frozenset({"d", "fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "transform", "marker-start", "marker-end", "fill-rule", "clip-rule"}),
-    "rect": frozenset({"x", "y", "width", "height", "rx", "ry", "fill", "stroke", "stroke-width", "stroke-dasharray", "opacity", "transform"}),
-    "circle": frozenset({"cx", "cy", "r", "fill", "stroke", "stroke-width", "opacity", "transform"}),
-    "ellipse": frozenset({"cx", "cy", "rx", "ry", "fill", "stroke", "stroke-width", "opacity", "transform"}),
-    "line": frozenset({"x1", "y1", "x2", "y2", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "opacity", "marker-start", "marker-end"}),
-    "polyline": frozenset({"points", "fill", "stroke", "stroke-width", "stroke-dasharray", "stroke-linecap", "stroke-linejoin", "opacity", "marker-start", "marker-end", "data-from", "data-to", "data-style", "data-arrow-start", "data-arrow-end"}),
-    "polygon": frozenset({"points", "fill", "stroke", "stroke-width", "stroke-linejoin", "opacity"}),
-    "text": frozenset({"x", "y", "dx", "dy", "text-anchor", "dominant-baseline", "font-size", "font-weight", "font-style", "font-family", "fill", "stroke", "opacity", "transform", "letter-spacing"}),
-    "tspan": frozenset({"x", "y", "dx", "dy", "fill", "font-size", "font-weight", "font-style", "text-anchor"}),
-    "clippath": frozenset({"clippathunits"}),
-    "lineargradient": frozenset({"x1", "y1", "x2", "y2", "gradientunits", "gradienttransform"}),
-    "radialgradient": frozenset({"cx", "cy", "r", "fx", "fy", "gradientunits"}),
-    "stop": frozenset({"offset", "stop-color", "stop-opacity"}),
-    "use": frozenset({"href", "x", "y", "width", "height", "transform"}),
-}
-
-_SVG_ATTR_CASE_MAP = {
-    "viewbox": "viewBox",
-    "preserveaspectratio": "preserveAspectRatio",
-    "markerwidth": "markerWidth",
-    "markerheight": "markerHeight",
-    "refx": "refX",
-    "refy": "refY",
-    "markerunits": "markerUnits",
-    "clippathunits": "clipPathUnits",
-    "gradientunits": "gradientUnits",
-    "gradienttransform": "gradientTransform",
-}
-
-_SVG_TAG_CASE_MAP = {
-    "clippath": "clipPath",
-    "lineargradient": "linearGradient",
-    "radialgradient": "radialGradient",
-}
-
-_DANGEROUS_STYLE_RE = re.compile(
-    r"(expression\s*\(|javascript\s*:|vbscript\s*:|@import|behavior\s*:|-moz-binding|url\s*\(\s*['\"]?\s*(?!#))",
-    re.IGNORECASE,
-)
-
-
-def _is_safe_url(value: str, *, local_fragment_only: bool = False) -> bool:
-    if not value:
-        return False
-    trimmed = value.strip()
-    if not trimmed:
-        return False
-    if local_fragment_only:
-        return trimmed.startswith("#")
-    if trimmed.startswith(("/", "#", "./", "../")):
-        return not re.match(r"^//\s*javascript:", trimmed, re.IGNORECASE)
-    normalized = re.sub(r"[\x00-\x1f\s]+", "", trimmed).lower()
-    if normalized.startswith(("javascript:", "vbscript:", "file:")):
-        return False
-    if normalized.startswith("data:"):
-        return bool(re.match(r"^data:image/(png|jpeg|jpg|gif|webp);base64,", normalized))
-    if ":" in normalized:
-        return normalized.startswith(("http://", "https://", "mailto:", "tel:"))
-    return True
-
-
-def _sanitize_style(style_val: str) -> Optional[str]:
-    if not style_val:
-        return None
-    if _DANGEROUS_STYLE_RE.search(style_val):
-        return None
-    return style_val.strip()
-
-
-class _StrictHtmlSanitizer(HTMLParser):
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=False)
-        self._out: List[str] = []
-        self._drop_depth = 0
-        self._drop_stack: List[str] = []
-
-    def _emit_tag(self, tag: str, attrs: List[Tuple[str, Optional[str]]], self_closing: bool) -> None:
-        lower_tag = tag.lower()
-        if self._drop_depth > 0:
-            if lower_tag in _DROP_CONTENT_TAGS and not self_closing:
-                self._drop_depth += 1
-                self._drop_stack.append(lower_tag)
-            return
-
-        if lower_tag in _DROP_CONTENT_TAGS:
-            if not self_closing and lower_tag not in _VOID_TAGS:
-                self._drop_depth += 1
-                self._drop_stack.append(lower_tag)
-            return
-
-        if lower_tag not in _ALLOWED_TAGS:
-            return
-
-        # Only allow code-copy <button> elements (block arbitrary interactive buttons)
-        attr_map = {k.lower(): v for k, v in attrs if k}
-        if lower_tag == "button" and attr_map.get("data-code-copy") != "1":
-            if not self_closing:
-                self._drop_depth += 1
-                self._drop_stack.append("button")
-            return
-
-        allowed_for_tag = _SAFE_TAG_ATTRS.get(lower_tag, frozenset())
-        rendered_attrs: List[str] = []
-
-        for raw_k, raw_v in attrs:
-            if not raw_k:
-                continue
-            k = raw_k.lower()
-            if k.startswith("on") or k in ("srcdoc", "formaction"):
-                continue
-
-            if k == "style":
-                if lower_tag in ("span", "div", "svg", "g", "path", "rect", "circle", "line", "text", "p", "td", "th", "table", "math", "mstyle", "mspace", "mpadded"):
-                    safe_style = _sanitize_style(raw_v or "")
-                    if safe_style:
-                        rendered_attrs.append(f'style="{html_mod.escape(safe_style, quote=True)}"')
-                continue
-
-            if k not in _SAFE_GLOBAL_ATTRS and k not in allowed_for_tag:
-                continue
-
-            val = "" if raw_v is None else raw_v
-
-            if k in ("href", "src", "poster"):
-                if not _is_safe_url(val, local_fragment_only=(lower_tag == "use")):
-                    continue
-            elif k in ("marker-start", "marker-end", "clip-path"):
-                if val and not re.match(r"^url\(#[A-Za-z0-9_:-]+\)$", val.strip()):
-                    continue
-            elif lower_tag == "button" and k == "type":
-                val = "button"
-
-            out_k = _SVG_ATTR_CASE_MAP.get(k, k)
-            if raw_v is None and k in ("controls", "open", "muted", "loop", "playsinline", "reversed"):
-                rendered_attrs.append(out_k)
-            else:
-                rendered_attrs.append(f'{out_k}="{html_mod.escape(val, quote=True)}"')
-
-        out_tag = _SVG_TAG_CASE_MAP.get(lower_tag, lower_tag)
-        attr_str = (" " + " ".join(rendered_attrs)) if rendered_attrs else ""
-        if self_closing or lower_tag in _VOID_TAGS:
-            self._out.append(f"<{out_tag}{attr_str} />")
-        else:
-            self._out.append(f"<{out_tag}{attr_str}>")
-
-    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        self._emit_tag(tag, attrs, self_closing=False)
-
-    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
-        self._emit_tag(tag, attrs, self_closing=True)
-
-    def handle_endtag(self, tag: str) -> None:
-        lower_tag = tag.lower()
-        if self._drop_depth > 0:
-            if self._drop_stack and self._drop_stack[-1] == lower_tag:
-                self._drop_stack.pop()
-                self._drop_depth -= 1
-            return
-        if lower_tag in _VOID_TAGS or lower_tag not in _ALLOWED_TAGS:
-            return
-        out_tag = _SVG_TAG_CASE_MAP.get(lower_tag, lower_tag)
-        self._out.append(f"</{out_tag}>")
-
-    def handle_data(self, data: str) -> None:
-        if self._drop_depth > 0:
-            return
-        self._out.append(data)
-
-    def handle_entityref(self, name: str) -> None:
-        if self._drop_depth > 0:
-            return
-        self._out.append(f"&{name};")
-
-    def handle_charref(self, name: str) -> None:
-        if self._drop_depth > 0:
-            return
-        self._out.append(f"&#{name};")
-
-    def get_html(self) -> str:
-        return "".join(self._out)
-
-
-def sanitize_rendered_html(html_str: str) -> str:
-    """Strictly sanitize pre-rendered HTML while preserving KaTeX, hljs, and Mermaid SVGs."""
-    if not html_str:
-        return ""
-    parser = _StrictHtmlSanitizer()
-    parser.feed(html_str)
-    parser.close()
-    return parser.get_html()
+def build_seo_html(
+    *,
+    base_dir: Path,
+    title: str,
+    description: str,
+    canonical_path: str,
+    rendered_html: str,
+    published_iso: Optional[str] = None,
+    updated_iso: Optional[str] = None,
+    author_name: str = "千禧",
+    image_url: Optional[str] = None,
+    category: Optional[str] = None,
+    tags: Optional[Iterable[str]] = None,
+    article_type: str = "TechArticle",
+    site_origin: Optional[str] = None,
+) -> bytes:
+    """Build a hardened static SEO HTML shell around the live SPA index.html template."""
+    return _build_seo_html_impl(
+        base_dir=base_dir,
+        title=title,
+        description=description,
+        canonical_path=canonical_path,
+        rendered_html=rendered_html,
+        published_iso=published_iso,
+        updated_iso=updated_iso,
+        author_name=author_name,
+        image_url=image_url,
+        category=category,
+        tags=tags,
+        article_type=article_type,
+        site_origin=site_origin or SITE_ORIGIN,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -576,206 +312,6 @@ def render_markdown_full(md: str, *, allow_html: bool = False) -> Tuple[str, Lis
 
 
 # ---------------------------------------------------------------------------
-# Atomic Disk Materialization (.json/.html + pre-compressed .gz)
-# ---------------------------------------------------------------------------
-
-
-def atomic_write_with_gzip(path: Path, data: bytes, *, compress_level: int = 6) -> None:
-    """Atomically write `path` and its pre-compressed `.gz` sibling via os.replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    gz_path = path.with_name(path.name + ".gz")
-    gz_bytes = gzip.compress(data, compresslevel=compress_level, mtime=0)
-
-    def _write_one(target: Path, payload: bytes) -> None:
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "wb") as fp:
-                fp.write(payload)
-            os.chmod(tmp_name, 0o644)
-            os.replace(tmp_name, target)
-        except Exception:
-            try:
-                os.unlink(tmp_name)
-            except OSError:
-                pass
-            raise
-
-    _write_one(path, data)
-    _write_one(gz_path, gz_bytes)
-
-
-def remove_materialized_file(path: Path) -> None:
-    """Remove a materialized file and its `.gz` sibling if present."""
-    for candidate in (path, path.with_name(path.name + ".gz")):
-        try:
-            candidate.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            logger.warning("Failed removing stale materialized file %s: %s", candidate, exc)
-
-
-def _json_default(obj: Any) -> Any:
-    if isinstance(obj, (dt.datetime, dt.date)):
-        return obj.isoformat()
-    if isinstance(obj, Decimal):
-        return float(obj)
-    raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
-
-
-def _dump_json_bytes(payload: Any) -> bytes:
-    return json.dumps(
-        payload,
-        ensure_ascii=False,
-        separators=(",", ":"),
-        default=_json_default,
-    ).encode("utf-8")
-
-
-# ---------------------------------------------------------------------------
-# Phase 3: Static SEO HTML Shell Generator
-# ---------------------------------------------------------------------------
-
-_FALLBACK_SEO_TEMPLATE = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>千禧的个人博客 — AI 与大模型实战笔记</title>
-  <meta name="description" content="千禧的 AI / 大模型学习笔记" />
-  <meta property="og:title" content="千禧的个人博客" />
-  <meta property="og:description" content="千禧的 AI / 大模型学习笔记" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://blog.qianxi7988.me" />
-  <meta property="og:image" content="https://blog.qianxi7988.me/logo.png" />
-  <link rel="icon" href="/logo.png" type="image/png" />
-</head>
-<body>
-  <div id="root"></div>
-</body>
-</html>
-"""
-
-
-def _safe_json_ld(data: Dict[str, Any]) -> str:
-    raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    return raw.replace("</", "<\\/")
-
-
-def build_seo_html(
-    *,
-    base_dir: Path,
-    title: str,
-    description: str,
-    canonical_path: str,
-    rendered_html: str,
-    published_iso: Optional[str] = None,
-    updated_iso: Optional[str] = None,
-    author_name: str = "千禧",
-    image_url: Optional[str] = None,
-    category: Optional[str] = None,
-    tags: Optional[Iterable[str]] = None,
-) -> bytes:
-    """Build a static SEO HTML shell around the live SPA index.html template."""
-    tpl_path = _get_seo_template_path(base_dir)
-    template = tpl_path.read_text(encoding="utf-8") if tpl_path else _FALLBACK_SEO_TEMPLATE
-
-    page_title = f"{title} — 千禧的个人博客"
-    desc_clean = re.sub(r"\s+", " ", (description or title or "")).strip()[:200]
-    canonical_url = f"{SITE_ORIGIN}{canonical_path}"
-    og_image = image_url or f"{SITE_ORIGIN}/logo.png"
-    if og_image.startswith("/"):
-        og_image = f"{SITE_ORIGIN}{og_image}"
-
-    esc_title = html_mod.escape(page_title, quote=True)
-    esc_desc = html_mod.escape(desc_clean, quote=True)
-    esc_url = html_mod.escape(canonical_url, quote=True)
-    esc_img = html_mod.escape(og_image, quote=True)
-
-    html_out = re.sub(r"<title>[\s\S]*?</title>", f"<title>{esc_title}</title>", template, count=1)
-    html_out = re.sub(
-        r'<meta\s+name="description"\s+content="[^"]*"\s*/?>',
-        f'<meta name="description" content="{esc_desc}" />',
-        html_out,
-        count=1,
-    )
-    html_out = re.sub(
-        r'<meta\s+property="og:title"\s+content="[^"]*"\s*/?>',
-        f'<meta property="og:title" content="{esc_title}" />',
-        html_out,
-        count=1,
-    )
-    html_out = re.sub(
-        r'<meta\s+property="og:description"\s+content="[^"]*"\s*/?>',
-        f'<meta property="og:description" content="{esc_desc}" />',
-        html_out,
-        count=1,
-    )
-    html_out = re.sub(
-        r'<meta\s+property="og:type"\s+content="[^"]*"\s*/?>',
-        '<meta property="og:type" content="article" />',
-        html_out,
-        count=1,
-    )
-    html_out = re.sub(
-        r'<meta\s+property="og:url"\s+content="[^"]*"\s*/?>',
-        f'<meta property="og:url" content="{esc_url}" />',
-        html_out,
-        count=1,
-    )
-    html_out = re.sub(
-        r'<meta\s+property="og:image"\s+content="[^"]*"\s*/?>',
-        f'<meta property="og:image" content="{esc_img}" />',
-        html_out,
-        count=1,
-    )
-
-    ld_payload: Dict[str, Any] = {
-        "@context": "https://schema.org",
-        "@type": "Article",
-        "headline": title,
-        "description": desc_clean,
-        "url": canonical_url,
-        "image": og_image,
-        "author": {"@type": "Person", "name": author_name},
-    }
-    if published_iso:
-        ld_payload["datePublished"] = published_iso
-    if updated_iso:
-        ld_payload["dateModified"] = updated_iso
-    if category:
-        ld_payload["articleSection"] = category
-    clean_tags = _dedup_preserve_order(tags or [])
-    if clean_tags:
-        ld_payload["keywords"] = clean_tags
-
-    keywords_meta = (
-        f'  <meta name="keywords" content="{html_mod.escape(", ".join(clean_tags), quote=True)}" />\n'
-        if clean_tags
-        else ""
-    )
-    head_extra = (
-        f'  <link rel="canonical" href="{esc_url}" />\n'
-        f"{keywords_meta}"
-        f'  <script type="application/ld+json">{_safe_json_ld(ld_payload)}</script>\n'
-        f"</head>"
-    )
-    html_out = html_out.replace("</head>", head_extra, 1)
-
-    seo_article = (
-        '<div id="root">'
-        '<article id="seo-prerendered-content" class="max-w-4xl mx-auto px-4 py-8 prose">'
-        f"<h1>{html_mod.escape(title)}</h1>"
-        + (f"<p>{esc_desc}</p>" if desc_clean else "")
-        + rendered_html
-        + "</article>"
-        "</div>"
-    )
-    html_out = html_out.replace('<div id="root"></div>', seo_article, 1)
-    return html_out.encode("utf-8")
-
-
-# ---------------------------------------------------------------------------
 # Database Helpers & Materializers
 # ---------------------------------------------------------------------------
 
@@ -857,19 +393,6 @@ async def _load_hotspot_sources_map(
         for src in rows:
             sources_map.setdefault(int(src.topic_id), []).append(src)
     return sources_map
-
-
-def _dedup_preserve_order(values: Iterable[Optional[str]]) -> List[str]:
-    seen = set()
-    out: List[str] = []
-    for v in values or []:
-        if not v:
-            continue
-        cleaned = str(v).strip()
-        if cleaned and cleaned not in seen:
-            seen.add(cleaned)
-            out.append(cleaned)
-    return out
 
 
 def _resolve_canonical_hotspot_tags(
@@ -1398,7 +921,6 @@ async def materialize_hotspot(
     atomic_write_with_gzip(json_path, _dump_json_bytes(payload))
 
     # Extract first image URL for og:image if present
-    img_match = re.search(r'<img\b[^>]*\bsrc="([^"]+)"', rendered_html)
     seo_bytes = build_seo_html(
         base_dir=base_dir,
         title=topic.title,
@@ -1407,7 +929,7 @@ async def materialize_hotspot(
         rendered_html=rendered_html,
         published_iso=topic.published_at.isoformat() if topic.published_at else None,
         updated_iso=topic.updated_at.isoformat() if topic.updated_at else None,
-        image_url=img_match.group(1) if img_match else None,
+        image_url=extract_first_image_url(rendered_html),
         category=topic.primary_category,
         tags=canonical_tags,
     )
@@ -2178,7 +1700,6 @@ async def refresh_static_hotspot_metadata(
 
             if refresh_seo_html and payload.get("rendered_html"):
                 rendered_html = str(payload["rendered_html"])
-                img_match = re.search(r'<img\b[^>]*\bsrc="([^"]+)"', rendered_html)
                 seo_bytes = build_seo_html(
                     base_dir=base_dir,
                     title=topic.title,
@@ -2187,7 +1708,7 @@ async def refresh_static_hotspot_metadata(
                     rendered_html=rendered_html,
                     published_iso=topic.published_at.isoformat() if topic.published_at else None,
                     updated_iso=topic.updated_at.isoformat() if topic.updated_at else None,
-                    image_url=img_match.group(1) if img_match else None,
+                    image_url=extract_first_image_url(rendered_html),
                     category=topic.primary_category,
                     tags=canonical_tags,
                 )
