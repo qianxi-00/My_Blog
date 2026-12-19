@@ -4,10 +4,12 @@
 核心路径：
 1. 优先以严格只读方式（`?mode=ro` + `PRAGMA query_only = ON`）直查 `sag2_corpus.db` 的
    `sag2_passages_fts` 倒排索引，按 BM25 排序并按 `(doc_type, doc_id)` 去重，输出各领域
-   Top-N 命中记录与上下文摘要片段（`engine="sag2_fts5"`）；
+   Top-N 命中记录与安全转义高亮上下文摘要片段（`engine="sag2_fts5"`）；
 2. 若 `sag2_corpus.db` 尚未构建、不可读或倒排检索返回为空，自动优雅回退至主库只读查询
    （`articles` / `hot_topics` / `prompts` / `forum_threads`，`engine="db_fallback"`）；
-3. 响应通过 `build_public_json_response` 走 30s 公共缓存（ETag + 304）。
+3. 进程内 256 桶 LRU 响应缓存（TTL 30s）按 `sag2_corpus.db` 文件指纹（`mtime_ns + size + ino +
+   SQLite change_counter`）自动失效，并通过 `build_public_json_response` 返回 Weak `ETag` 与
+   `304 Not Modified`（零 SQLite I/O）。
 """
 
 from __future__ import annotations
@@ -15,11 +17,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import heapq
+import html
 import logging
 import re
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -29,9 +33,8 @@ from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from ...core.cache import build_public_json_response
+from ...core.cache import build_public_json_response, dumps_bytes, local_cache
 from ...core.database import get_db
-from ...core.redis import cache_get_bytes, cache_set_bytes
 from ...models.article import Article
 from ...models.forum import ForumThread
 from ...models.hot_topic import HotTopic
@@ -49,17 +52,146 @@ _TYPE_TO_KEY: Dict[str, str] = {
     "forum": "threads",
 }
 
-_MD_NOISE_RE = re.compile(r"```[\s\S]*?```|!\[[^\]]*\]\([^)]+\)|\[([^\]]+)\]\([^)]+\)|[#>*`_~]+")
+_MD_NOISE_RE = re.compile(
+    r"```[\s\S]*?```|!\[[^\]]*\]\([^)]+\)|\[([^\]]+)\]\([^)]+\)|(?:^|\n)\s*>+|[#*`_~]+"
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
+_HAS_SEARCHABLE_CHAR_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff]")
 _WS_RE = re.compile(r"\s+")
 _COMPACT_STRIP_RE = re.compile(r"[\s\-_.+/]+")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _ASCII_WORD_SPLIT_RE = re.compile(r"[\s\-_.+/]+")
 
-# 只读文档标题映射缓存：key = (resolved_path_str, st_mtime_ns, st_size, st_ino)
+CorpusSignature = Tuple[str, int, int, int, int]
+SearchCacheKey = Tuple[str, str, str, int, str]
+
+_SEARCH_CACHE_MAX_ENTRIES = 256
+_SEARCH_CACHE_TTL_SECONDS = 30.0
+
+# 只读文档标题映射缓存：key = (resolved_path_str, st_mtime_ns, st_size, st_ino, change_counter)
 # value = {(doc_type, doc_id): (raw_title, norm_title, compact_title)}
 _DOC_TITLE_CACHE_LOCK = threading.Lock()
-_DOC_TITLE_CACHE: Dict[Tuple[str, int, int, int], Dict[Tuple[str, int], Tuple[str, str, str]]] = {}
+_DOC_TITLE_CACHE: Dict[CorpusSignature, Dict[Tuple[str, int], Tuple[str, str, str]]] = {}
 _DOC_TITLE_CACHE_MAX = 4
+
+
+def _get_corpus_signature(db_path: Path) -> CorpusSignature:
+    """轻量只读语料文件指纹：(resolved_path, mtime_ns, size, ino, sqlite_change_counter)。
+
+    仅执行 stat() 与 4 字节只读头读取（SQLite 偏移 24..28 变更计数器）：
+    - 零 sqlite3.connect / 零锁 / 绝不产生 -wal 或 -shm 文件；
+    - 当 sag2_corpus.db 发生任意增量写入、重建或 mtime/size 变更时立即变化。
+    """
+    try:
+        resolved = db_path.resolve()
+        st = resolved.stat()
+    except OSError:
+        return (str(db_path), 0, 0, 0, 0)
+
+    change_counter = 0
+    if st.st_size >= 28:
+        try:
+            with open(resolved, "rb") as fh:
+                fh.seek(24)
+                raw = fh.read(4)
+                if len(raw) == 4:
+                    change_counter = int.from_bytes(raw, "big")
+        except OSError:
+            change_counter = 0
+
+    return (str(resolved), int(st.st_mtime_ns), int(st.st_size), int(st.st_ino), change_counter)
+
+
+def _compute_search_etag(payload_bytes: bytes, corpus_sig: CorpusSignature) -> str:
+    """生成融合语料指纹的 RFC 7232 Weak ETag（W/"..."）。"""
+    h = hashlib.blake2b(digest_size=8)
+    h.update(payload_bytes)
+    h.update(b"|")
+    h.update(f"{corpus_sig[1]}:{corpus_sig[2]}:{corpus_sig[3]}:{corpus_sig[4]}".encode("ascii"))
+    return f'W/"{h.hexdigest()}"'
+
+
+class _SearchResponseLRUCache:
+    """基于 sag2_corpus.db 文件指纹（mtime_ns + size + ino + change_counter）自动失效的 256 桶 LRU 缓存。"""
+
+    def __init__(
+        self,
+        max_entries: int = _SEARCH_CACHE_MAX_ENTRIES,
+        ttl_seconds: float = _SEARCH_CACHE_TTL_SECONDS,
+    ) -> None:
+        self._max_entries = max_entries
+        self._ttl_seconds = ttl_seconds
+        self._lock = threading.Lock()
+        self._store: OrderedDict[SearchCacheKey, Tuple[CorpusSignature, int, bytes, str, float]] = OrderedDict()
+        self._path_sigs: Dict[str, CorpusSignature] = {}
+
+    def _evict_path_if_changed_locked(self, db_path_str: str, corpus_sig: CorpusSignature) -> None:
+        prev_sig = self._path_sigs.get(db_path_str)
+        if prev_sig is not None and prev_sig != corpus_sig:
+            stale_keys = [k for k in self._store.keys() if k[4] == db_path_str]
+            for k in stale_keys:
+                self._store.pop(k, None)
+        self._path_sigs[db_path_str] = corpus_sig
+
+    def get(
+        self,
+        key: SearchCacheKey,
+        corpus_sig: CorpusSignature,
+        local_epoch: int,
+    ) -> Optional[Tuple[bytes, str]]:
+        now = time.monotonic()
+        with self._lock:
+            self._evict_path_if_changed_locked(key[4], corpus_sig)
+            entry = self._store.get(key)
+            if entry is None:
+                return None
+            sig, epoch, payload_bytes, etag, expires_at = entry
+            if expires_at <= now or sig != corpus_sig or epoch != local_epoch:
+                self._store.pop(key, None)
+                return None
+            self._store.move_to_end(key)
+            return payload_bytes, etag
+
+    def set(
+        self,
+        key: SearchCacheKey,
+        corpus_sig: CorpusSignature,
+        local_epoch: int,
+        payload_bytes: bytes,
+        etag: str,
+        ttl_seconds: Optional[float] = None,
+    ) -> None:
+        ttl = self._ttl_seconds if ttl_seconds is None else float(ttl_seconds)
+        if ttl <= 0:
+            return
+        expires_at = time.monotonic() + ttl
+        with self._lock:
+            self._evict_path_if_changed_locked(key[4], corpus_sig)
+            self._store[key] = (corpus_sig, local_epoch, payload_bytes, etag, expires_at)
+            self._store.move_to_end(key)
+            while len(self._store) > self._max_entries:
+                self._store.popitem(last=False)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._store.clear()
+            self._path_sigs.clear()
+
+
+_SEARCH_LRU_CACHE = _SearchResponseLRUCache()
+
+
+def _sanitize_query_input(raw: Optional[str]) -> str:
+    """剥离 NUL 字节与不可见控制字符并规范空白。"""
+    if not raw:
+        return ""
+    cleaned = _CONTROL_CHARS_RE.sub(" ", str(raw))
+    return _WS_RE.sub(" ", cleaned).strip()
+
+
+def _escape_sql_like(text: str) -> str:
+    """转义 SQL LIKE 通配符，防止 db_fallback 路径 `%` / `_` 触发全表通配匹配。"""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _empty_facets() -> Dict[str, int]:
@@ -215,9 +347,8 @@ def _get_doc_title_map(
     conn: sqlite3.Connection,
     db_path: Path,
 ) -> Dict[Tuple[str, int], Tuple[str, str, str]]:
-    """从只读 sag2_documents 加载 (doc_type, doc_id) -> (title, norm, compact)（按文件 stat 缓存）。"""
-    st = db_path.stat()
-    cache_key = (str(db_path), int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+    """从只读 sag2_documents 加载 (doc_type, doc_id) -> (title, norm, compact)（按文件指纹缓存）。"""
+    cache_key = _get_corpus_signature(db_path)
     with _DOC_TITLE_CACHE_LOCK:
         cached = _DOC_TITLE_CACHE.get(cache_key)
         if cached is not None:
@@ -272,8 +403,65 @@ def _resolve_doc_type_filter(
 def _clean_plain_text(raw: Optional[str]) -> str:
     if not raw:
         return ""
-    cleaned = _MD_NOISE_RE.sub(lambda m: m.group(1) or " ", str(raw))
+    no_ctrl = _CONTROL_CHARS_RE.sub(" ", str(raw))
+    cleaned = _MD_NOISE_RE.sub(lambda m: m.group(1) or " ", no_ctrl)
     return _WS_RE.sub(" ", cleaned).strip()
+
+
+def _highlight_and_escape_snippet(
+    piece: str,
+    query: str,
+    terms: Sequence[str],
+) -> str:
+    """对摘要文本做 100% HTML 转义，并仅对命中的安全词元包裹 `<mark>...</mark>`。
+
+    先在原始纯文本上定位非重叠匹配区间，再对每一段（包含命中词元内部）执行
+    `html.escape(..., quote=True)`，确保除合法 `<mark>` / `</mark>` 外不存在任何
+    未转义 `<` 或 `>`，同时避免误匹配 HTML 实体（如 `&amp;`）。
+    """
+    if not piece:
+        return ""
+
+    hl_tokens: List[str] = []
+    seen_low: set[str] = set()
+    q_clean = _sanitize_query_input(query)
+    candidates: List[str] = []
+    if q_clean and len(q_clean) <= 64 and _HAS_SEARCHABLE_CHAR_RE.search(q_clean):
+        candidates.append(q_clean)
+    for raw_t in terms:
+        t = _sanitize_query_input(raw_t)
+        if not t or len(t) > 64 or not _HAS_SEARCHABLE_CHAR_RE.search(t):
+            continue
+        if not _CJK_RE.search(t) and len(t) < 2:
+            continue
+        candidates.append(t)
+
+    for tok in candidates:
+        low = tok.lower()
+        if low in seen_low:
+            continue
+        seen_low.add(low)
+        hl_tokens.append(tok)
+        if len(hl_tokens) >= 12:
+            break
+
+    if not hl_tokens:
+        return html.escape(piece, quote=True)
+
+    hl_tokens.sort(key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(tok) for tok in hl_tokens), re.IGNORECASE)
+
+    parts: List[str] = []
+    last = 0
+    for match in pattern.finditer(piece):
+        start, end = match.span()
+        if start > last:
+            parts.append(html.escape(piece[last:start], quote=True))
+        parts.append(f"<mark>{html.escape(piece[start:end], quote=True)}</mark>")
+        last = end
+    if last < len(piece):
+        parts.append(html.escape(piece[last:], quote=True))
+    return "".join(parts)
 
 
 def _build_snippet(
@@ -286,7 +474,7 @@ def _build_snippet(
     if not plain:
         return ""
     if len(plain) <= max_len:
-        return plain
+        return _highlight_and_escape_snippet(plain, query, terms)
 
     lower = plain.lower()
     hit_pos = -1
@@ -303,7 +491,8 @@ def _build_snippet(
                 hit_pos = pos
 
     if hit_pos < 0:
-        return plain[:max_len].rstrip() + "…"
+        piece = plain[:max_len].rstrip() + "…"
+        return _highlight_and_escape_snippet(piece, query, terms)
 
     start = max(0, hit_pos - 42)
     end = min(len(plain), start + max_len)
@@ -314,7 +503,7 @@ def _build_snippet(
         piece = "…" + piece
     if end < len(plain):
         piece = piece + "…"
-    return piece
+    return _highlight_and_escape_snippet(piece, query, terms)
 
 
 def _query_sag2_fts5_sync(
@@ -334,8 +523,12 @@ def _query_sag2_fts5_sync(
     fts_tokens_str = sag2_retriever.tokenize_for_fts(query)
     terms = [t for t in fts_tokens_str.split() if t]
     if not terms:
-        # 极短或纯停用词兜底切分，供 FTS5 尝试检索
-        terms = [t.lower() for t in re.findall(r"[a-zA-Z0-9\-_.+]{2,}|[\u4e00-\u9fff]+", query)]
+        # 极短或纯停用词兜底切分，供 FTS5 尝试检索（过滤纯标点噪声）
+        terms = [
+            t.lower()
+            for t in re.findall(r"[a-zA-Z0-9\-_.+]{2,}|[\u4e00-\u9fff]+", query)
+            if _HAS_SEARCHABLE_CHAR_RE.search(t)
+        ]
 
     ctx = _build_query_match_context(query, terms)
     fts_terms = list(terms)
@@ -491,7 +684,7 @@ def _query_sag2_fts5_sync(
             category = row["category"]
             topic_tag = row["topic_tag"]
             doc_summary = str(row["doc_summary"] or "").strip()
-            snippet = _build_snippet(row["body"] or doc_summary, query, terms)
+            snippet = _build_snippet(row["body"] or doc_summary or title, query, terms)
             published_at = row["published_at"]
 
             if dtype == "article":
@@ -561,8 +754,11 @@ def _query_sag2_fts5_sync(
 def _title_match_predicate(column: Any, like: str, compact_like: Optional[str]) -> Any:
     if compact_like:
         normalized_col = func.replace(func.replace(column, " ", ""), "-", "")
-        return or_(column.ilike(like), normalized_col.ilike(compact_like))
-    return column.ilike(like)
+        return or_(
+            column.ilike(like, escape="\\"),
+            normalized_col.ilike(compact_like, escape="\\"),
+        )
+    return column.ilike(like, escape="\\")
 
 
 async def _query_main_db_fallback(
@@ -571,10 +767,14 @@ async def _query_main_db_fallback(
     requested_types: Sequence[str],
     limit: int,
 ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, int]]:
-    like = f"%{query}%"
+    like = f"%{_escape_sql_like(query)}%"
     terms = [t for t in re.split(r"\s+", query) if t]
     ctx = _build_query_match_context(query, terms)
-    compact_like = f"%{ctx.q_compact}%" if len(ctx.q_compact) >= 3 and ctx.q_compact != ctx.q_norm else None
+    compact_like = (
+        f"%{_escape_sql_like(ctx.q_compact)}%"
+        if len(ctx.q_compact) >= 3 and ctx.q_compact != ctx.q_norm
+        else None
+    )
     candidate_limit = max(limit * 4, 24)
     active_set = set(requested_types)
 
@@ -592,8 +792,8 @@ async def _query_main_db_fallback(
         Article.status == "published",
         or_(
             art_title_pred,
-            func.coalesce(Article.summary, "").ilike(like),
-            Article.content_md.ilike(like),
+            func.coalesce(Article.summary, "").ilike(like, escape="\\"),
+            Article.content_md.ilike(like, escape="\\"),
         ),
     )
     facets["article"] = int((await db.execute(select(func.count(Article.id)).where(*art_where))).scalar() or 0)
@@ -615,7 +815,7 @@ async def _query_main_db_fallback(
         for a in rows:
             t_norm = _normalize_match_text(a.title)
             score, title_hit, _ = _score_title_and_domain(t_norm, _compact_match_text(t_norm), "article", 1.0, ctx)
-            snippet = _build_snippet(a.summary or a.content_md, query, terms)
+            snippet = _build_snippet(a.summary or a.content_md or a.title, query, terms)
             scored_articles.append((
                 score,
                 int(a.id),
@@ -643,8 +843,8 @@ async def _query_main_db_fallback(
         HotTopic.status == "published",
         or_(
             hot_title_pred,
-            func.coalesce(HotTopic.summary, "").ilike(like),
-            func.coalesce(HotTopic.analysis_md, "").ilike(like),
+            func.coalesce(HotTopic.summary, "").ilike(like, escape="\\"),
+            func.coalesce(HotTopic.analysis_md, "").ilike(like, escape="\\"),
         ),
     )
     facets["hotspot"] = int((await db.execute(select(func.count(HotTopic.id)).where(*hot_where))).scalar() or 0)
@@ -666,7 +866,7 @@ async def _query_main_db_fallback(
         for h in rows:
             t_norm = _normalize_match_text(h.title)
             score, title_hit, _ = _score_title_and_domain(t_norm, _compact_match_text(t_norm), "hotspot", 1.0, ctx)
-            snippet = _build_snippet(h.summary or h.analysis_md, query, terms)
+            snippet = _build_snippet(h.summary or h.analysis_md or h.title, query, terms)
             scored_hotspots.append((
                 score,
                 int(h.id),
@@ -697,8 +897,8 @@ async def _query_main_db_fallback(
         Prompt.status == "approved",
         or_(
             prm_title_pred,
-            func.coalesce(Prompt.description, "").ilike(like),
-            Prompt.content.ilike(like),
+            func.coalesce(Prompt.description, "").ilike(like, escape="\\"),
+            Prompt.content.ilike(like, escape="\\"),
         ),
     )
     facets["prompt"] = int((await db.execute(select(func.count(Prompt.id)).where(*prm_where))).scalar() or 0)
@@ -720,7 +920,7 @@ async def _query_main_db_fallback(
         for p in rows:
             t_norm = _normalize_match_text(p.title)
             score, title_hit, _ = _score_title_and_domain(t_norm, _compact_match_text(t_norm), "prompt", 1.0, ctx)
-            snippet = _build_snippet(p.description or p.content, query, terms)
+            snippet = _build_snippet(p.description or p.content or p.title, query, terms)
             scored_prompts.append((
                 score,
                 int(p.id),
@@ -762,6 +962,7 @@ async def _query_main_db_fallback(
         for t in rows:
             t_norm = _normalize_match_text(t.title)
             score, title_hit, _ = _score_title_and_domain(t_norm, _compact_match_text(t_norm), "forum", 1.0, ctx)
+            snippet = _build_snippet(t.title, query, terms)
             scored_threads.append((
                 score,
                 int(t.id),
@@ -769,7 +970,7 @@ async def _query_main_db_fallback(
                     "id": int(t.id),
                     "title": t.title,
                     "url": sag2_retriever.build_doc_url("forum", int(t.id)),
-                    "snippet": t.title,
+                    "snippet": snippet,
                     "category_name": t.category.name if t.category else None,
                     "reply_count": int(t.reply_count or 0),
                     "published_at": t.created_at.isoformat() if t.created_at else None,
@@ -795,15 +996,29 @@ async def unified_search(
     limit: int = Query(6, ge=1, le=20, description="每个领域最大返回条数"),
     db: AsyncSession = Depends(get_db),
 ):
-    """全站统一极速 BM25 倒排检索（标题精确匹配 + 原创深文优先提权 + 四域 Facets 分面计数）。"""
-    q_clean = (q or "").strip()
+    """全站统一极速 BM25 倒排检索（mtime 感知 256 桶 LRU + Weak ETag 304 + 四域 Facets）。"""
+    q_clean = _sanitize_query_input(q)
+    q_norm = q_clean.lower()
     active_doc_type, requested_types = _resolve_doc_type_filter(types, doc_type)
     types_key = ",".join(sorted(requested_types))
 
-    if not q_clean:
-        engine_label = "sag2_fts5" if sag2_retriever.get_sag2_db_path().is_file() else "db_fallback"
+    db_path = sag2_retriever.get_sag2_db_path()
+    corpus_sig = _get_corpus_signature(db_path)
+    corpus_exists = corpus_sig[2] > 0
+    if not corpus_exists:
+        # db_fallback 路径同步检查主库 PRAGMA data_version，保障主库写入后缓存一致
+        local_cache.get_bytes("__search_db_ver_probe__")
+    local_epoch = local_cache._local_epoch
+
+    cache_key: SearchCacheKey = (q_norm, types_key, active_doc_type, limit, corpus_sig[0])
+    hit = _SEARCH_LRU_CACHE.get(cache_key, corpus_sig, local_epoch)
+    if hit is not None:
+        return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=180, swr=300)
+
+    if not q_clean or not _HAS_SEARCHABLE_CHAR_RE.search(q_clean):
+        engine_label = "sag2_fts5" if corpus_exists else "db_fallback"
         empty_payload = {
-            "query": "",
+            "query": q_clean,
             "engine": engine_label,
             "took_ms": 0.0,
             "doc_type": active_doc_type,
@@ -813,18 +1028,10 @@ async def unified_search(
             "prompts": [],
             "threads": [],
         }
-        cache_key = f"search:v2:empty:{engine_label}:{types_key}:{active_doc_type}:{limit}"
-        raw_bytes, etag = await cache_set_bytes(cache_key, empty_payload, ttl=30)
+        raw_bytes = dumps_bytes(empty_payload)
+        etag = _compute_search_etag(raw_bytes, corpus_sig)
+        _SEARCH_LRU_CACHE.set(cache_key, corpus_sig, local_epoch, raw_bytes, etag)
         return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=180, swr=300)
-
-    db_path_str = str(sag2_retriever.get_sag2_db_path())
-    cache_hash = hashlib.md5(
-        f"{q_clean.lower()}|{types_key}|{active_doc_type}|{limit}|{db_path_str}".encode("utf-8")
-    ).hexdigest()[:16]
-    cache_key = f"search:v2:{cache_hash}"
-    hit = await cache_get_bytes(cache_key)
-    if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=180, swr=300)
 
     t0 = time.perf_counter()
     fts_outcome = await asyncio.to_thread(_query_sag2_fts5_sync, q_clean, requested_types, limit)
@@ -847,5 +1054,7 @@ async def unified_search(
         "prompts": grouped["prompts"],
         "threads": grouped["threads"],
     }
-    raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=30)
+    raw_bytes = dumps_bytes(payload)
+    etag = _compute_search_etag(raw_bytes, corpus_sig)
+    _SEARCH_LRU_CACHE.set(cache_key, corpus_sig, local_epoch, raw_bytes, etag)
     return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=180, swr=300)
