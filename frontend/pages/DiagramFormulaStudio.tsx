@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
   Bot,
   Check,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Copy,
   Download,
   FileCode2,
+  FlaskConical,
   Grid3X3,
   Image as ImageIcon,
   Layers,
@@ -18,6 +21,7 @@ import {
   Sigma,
   Sparkles,
   Sun,
+  Terminal,
   Workflow,
   ZoomIn,
   ZoomOut,
@@ -38,6 +42,7 @@ import {
   MERMAID_TEMPLATES,
   MermaidTemplate,
   StudioMode,
+  buildFormulaLabUrl,
   buildPoroDiagramPrompt,
   buildPoroFormulaPrompt,
   buildStudioShareUrl,
@@ -83,10 +88,9 @@ function loadMermaidEngine(): Promise<MermaidModule> {
 let cachedKatexPromise: Promise<KatexModule> | null = null;
 function loadKatexEngine(): Promise<KatexModule> {
   if (!cachedKatexPromise) {
-    cachedKatexPromise = Promise.all([
-      import('katex'),
-      import('katex/dist/katex.min.css'),
-    ]).then(([mod]) => {
+    // 样式表并行异步注入，不阻塞 KaTeX 核心 JS 引擎首帧渲染
+    void import('katex/dist/katex.min.css').catch(() => {});
+    cachedKatexPromise = import('katex').then((mod) => {
       const api = (mod.default ?? mod) as unknown as KatexModule;
       return api;
     });
@@ -129,7 +133,7 @@ const DiagramFormulaStudio: React.FC = () => {
   usePageMeta({
     title: '架构图与公式工坊 · DevLog',
     description:
-      '科研架构图与数学公式实时工坊：10 套 AI 系统工程 Mermaid 架构模板支持无损 SVG 与 2x Retina PNG 导出，内置 KaTeX 公式推导画板与 URL 一键分享。',
+      '科研架构图与数学公式实时工坊：12 套 AI 系统工程 Mermaid 架构模板（3×4 对称矩阵）支持无损 SVG 与 2x Retina PNG 导出，内置 12 套 KaTeX 核心公式与 PyTorch 张量实现双栏对照，一键送入 /lab 沙箱实跑。',
   });
 
   // 从 URL 初始化工坊模式、预设或分享源码
@@ -195,6 +199,9 @@ const DiagramFormulaStudio: React.FC = () => {
 
   // ==================== 工坊 B：KaTeX 状态 ====================
   const [activeFormulaId, setActiveFormulaId] = useState<string>(initialState.formulaId);
+  const [lastMatchedFormulaId, setLastMatchedFormulaId] = useState<string>(
+    initialState.formulaId || FORMULA_PRESETS[0].id,
+  );
   const [formulaCode, setFormulaCode] = useState<string>(initialState.formulaCode);
   const [activeSnippetGroup, setActiveSnippetGroup] = useState<FormulaSnippetGroup>('rl');
   const [formulaDisplayMode, setFormulaDisplayMode] = useState<boolean>(true);
@@ -204,6 +211,8 @@ const DiagramFormulaStudio: React.FC = () => {
   const [lastValidFormulaHtml, setLastValidFormulaHtml] = useState<string>('');
   const [lastValidMathMl, setLastValidMathMl] = useState<string>('');
   const [formulaError, setFormulaError] = useState<string | null>(null);
+  const [showPytorchCompare, setShowPytorchCompare] = useState<boolean>(false);
+  const [codeCompareTab, setCodeCompareTab] = useState<'pytorch' | 'python'>('pytorch');
 
   // 通用复制反馈状态
   const [copiedAction, setCopiedAction] = useState<string | null>(null);
@@ -221,6 +230,14 @@ const DiagramFormulaStudio: React.FC = () => {
   const activeFormulaPreset = useMemo(
     () => getFormulaPresetById(activeFormulaId),
     [activeFormulaId],
+  );
+  const compareTargetPreset = useMemo(
+    () => activeFormulaPreset ?? getFormulaPresetById(lastMatchedFormulaId) ?? FORMULA_PRESETS[0],
+    [activeFormulaPreset, lastMatchedFormulaId],
+  );
+  const formulaLabUrl = useMemo(
+    () => buildFormulaLabUrl(compareTargetPreset),
+    [compareTargetPreset],
   );
 
   const markCopied = useCallback((actionKey: string, toastMessage: string) => {
@@ -413,12 +430,29 @@ const DiagramFormulaStudio: React.FC = () => {
   const handleSelectFormulaPreset = useCallback(
     (preset: FormulaPreset) => {
       setActiveFormulaId(preset.id);
+      setLastMatchedFormulaId(preset.id);
       setFormulaCode(preset.latex);
       setFormulaError(null);
       showToast(`已载入公式「${preset.title}」`, 'info');
     },
     [showToast],
   );
+
+  const handleCopyFormulaCode = useCallback(async () => {
+    const code =
+      codeCompareTab === 'pytorch'
+        ? compareTargetPreset.pytorchCode
+        : compareTargetPreset.labPythonCode;
+    const ok = await copyToClipboard(code);
+    if (ok) {
+      markCopied(
+        `formula-code-${codeCompareTab}`,
+        codeCompareTab === 'pytorch'
+          ? '已复制 PyTorch 张量注释参考实现'
+          : '已复制纯 Python 沙箱可执行脚本',
+      );
+    }
+  }, [codeCompareTab, compareTargetPreset, markCopied]);
 
   // ==================== 插入 LaTeX 快捷符号到光标处 ====================
   const handleInsertSnippet = useCallback((snippet: FormulaSnippet) => {
@@ -640,10 +674,10 @@ const DiagramFormulaStudio: React.FC = () => {
               科研架构图与数学公式实时工坊
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-              内置 <strong className="text-slate-900 dark:text-slate-200">10 套 AI 系统工程 Mermaid 架构模板</strong>
+              内置 <strong className="text-slate-900 dark:text-slate-200">{MERMAID_TEMPLATES.length} 套 AI 系统工程 Mermaid 架构模板</strong>
               （支持无损 <code className="font-mono text-xs">.svg</code> / <code className="font-mono text-xs">2× PNG</code> 导出）与{' '}
-              <strong className="text-slate-900 dark:text-slate-200">KaTeX 数学公式推导画板</strong>
-              ，编辑报错保留上一帧不闪烁，支持 URL 编码分享与小魄罗 AI 一键生成架构图。
+              <strong className="text-slate-900 dark:text-slate-200">{FORMULA_PRESETS.length} 套 KaTeX 核心数学公式</strong>
+              （支持 LaTeX ⇄ PyTorch 张量实现双栏对照与一键送入 <code className="font-mono text-xs">/lab</code> 沙箱实跑），编辑报错保留上一帧不闪烁。
             </p>
           </div>
 
@@ -705,13 +739,13 @@ const DiagramFormulaStudio: React.FC = () => {
       {/* ==================== 工坊 A：Mermaid 系统架构图工坊 ==================== */}
       {mode === 'mermaid' && (
         <div className="space-y-5" data-testid="mermaid-studio-panel">
-          {/* 10 套 2026 AI 系统工程精品模板栏 */}
+          {/* 12 套 2026 AI 系统工程精品模板栏（3×4 满格对称矩阵） */}
           <section className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-primary-500" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  2026 AI 系统工程精品模板（{MERMAID_TEMPLATES.length} 套）
+                  2026 AI 系统工程精品模板（{MERMAID_TEMPLATES.length} 套 · 3×4 满格）
                 </h2>
               </div>
               {activeMermaidTemplate && (
@@ -721,7 +755,10 @@ const DiagramFormulaStudio: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div
+              data-testid="mermaid-template-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
+            >
               {MERMAID_TEMPLATES.map((tpl) => {
                 const isActive = activeMermaidId === tpl.id;
                 const cat = MERMAID_CATEGORY_META[tpl.category];
@@ -1003,19 +1040,206 @@ const DiagramFormulaStudio: React.FC = () => {
               </div>
             </section>
           </div>
+
+          {/* 数学公式 ⇄ PyTorch/Python 张量注释参考代码双栏对照与一键送入 /lab 实跑 */}
+          <section className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden shadow-sm">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-4 sm:px-5 py-3.5 bg-gradient-to-r from-slate-50 via-white to-primary-50/40 dark:from-slate-950/70 dark:via-slate-900 dark:to-primary-950/25">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Terminal className="w-4 h-4 text-primary-500 shrink-0" />
+                  <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                    数学公式 ⇄ PyTorch / Python 张量维度双生对照
+                  </h3>
+                  <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    {compareTargetPreset.title}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {compareTargetPreset.tensorShapes.map((shape) => (
+                    <span
+                      key={shape}
+                      className="inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                    >
+                      {shape}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="toggle-pytorch-compare-btn"
+                  aria-expanded={showPytorchCompare}
+                  onClick={() => setShowPytorchCompare((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                >
+                  <span>💻 对照 PyTorch/Python 张量实现</span>
+                  {showPytorchCompare ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+
+                <Link
+                  to={formulaLabUrl}
+                  data-testid="studio-send-to-lab-btn"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition-colors"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                  <span>🧪 一键将此算法送入 /lab 沙箱运行</span>
+                </Link>
+              </div>
+            </div>
+
+            {showPytorchCompare && (
+              <div
+                data-testid="formula-pytorch-compare-panel"
+                className="border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800"
+              >
+                {/* 左栏：数学公式精排 + 维度锚点 */}
+                <div className="p-4 sm:p-5 flex flex-col justify-between gap-4 bg-slate-50/40 dark:bg-slate-950/40 min-w-0">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        LaTeX 数学定义 · {compareTargetPreset.subtitle}
+                      </span>
+                      {!activeFormulaPreset && (
+                        <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                          自定义公式编辑中 · 右侧参考关联模板
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {compareTargetPreset.intuition}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto flex items-center justify-center min-h-[160px]">
+                    {lastValidFormulaHtml ? (
+                      <div
+                        className="max-w-full overflow-x-auto text-slate-900 dark:text-slate-100"
+                        dangerouslySetInnerHTML={renderedFormulaMarkup}
+                      />
+                    ) : (
+                      <pre className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-pre-wrap">
+                        {compareTargetPreset.latex}
+                      </pre>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      张量维度映射表（Shape Contract）
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {compareTargetPreset.tensorShapes.map((shape) => (
+                        <span
+                          key={shape}
+                          className="inline-flex items-center rounded-md border border-primary-200/70 dark:border-primary-500/25 bg-primary-50/70 dark:bg-primary-500/10 px-2 py-1 text-[11px] font-mono font-medium text-primary-700 dark:text-primary-300"
+                        >
+                          {shape}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 右栏：PyTorch 张量实现 / 纯 Python 沙箱脚本 */}
+                <div className="p-4 sm:p-5 flex flex-col gap-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      role="tablist"
+                      aria-label="代码实现语言切换"
+                      className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 p-0.5"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeCompareTab === 'pytorch'}
+                        data-testid="code-tab-pytorch"
+                        onClick={() => setCodeCompareTab('pytorch')}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          codeCompareTab === 'pytorch'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        PyTorch 张量参考
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeCompareTab === 'python'}
+                        data-testid="code-tab-python"
+                        onClick={() => setCodeCompareTab('python')}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          codeCompareTab === 'python'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        纯 Python（/lab 实跑脚本）
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="copy-formula-code-btn"
+                      onClick={handleCopyFormulaCode}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      {copiedAction === `formula-code-${codeCompareTab}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>复制代码</span>
+                    </button>
+                  </div>
+
+                  <pre
+                    data-testid="formula-code-preview"
+                    className="flex-1 rounded-xl border border-slate-800/90 bg-slate-950 text-slate-100 p-4 font-mono text-xs leading-relaxed overflow-x-auto max-h-[360px]"
+                  >
+                    <code>
+                      {codeCompareTab === 'pytorch'
+                        ? compareTargetPreset.pytorchCode
+                        : compareTargetPreset.labPythonCode}
+                    </code>
+                  </pre>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {codeCompareTab === 'pytorch'
+                        ? '逐行标注 Tensor Shape（如 # [B, H, L, D]），便于直接核对广播与维度变换'
+                        : '零第三方依赖纯 Python 3 脚本，点击按钮即刻在浏览器 Pyodide WASM 沙箱运行'}
+                    </span>
+                    <Link
+                      to={formulaLabUrl}
+                      className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
+                    >
+                      在 /lab 沙箱中运行 →
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
 
       {/* ==================== 工坊 B：KaTeX 数学公式推导画板 ==================== */}
       {mode === 'formula' && (
         <div className="space-y-5" data-testid="formula-studio-panel">
-          {/* 8 个经典机器学习 / RL 公式模板 */}
+          {/* 12 套经典机器学习 / RL 公式模板（3×4 满格对称矩阵） */}
           <section className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Sigma className="w-4 h-4 text-primary-500" />
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                  经典科研公式推导模板（{FORMULA_PRESETS.length} 个）
+                  经典科研公式推导模板（{FORMULA_PRESETS.length} 套 · 3×4 满格）
                 </h2>
               </div>
               {activeFormulaPreset && (
@@ -1025,7 +1249,10 @@ const DiagramFormulaStudio: React.FC = () => {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div
+              data-testid="formula-preset-grid"
+              className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
+            >
               {FORMULA_PRESETS.map((preset) => {
                 const isActive = activeFormulaId === preset.id;
                 const cat = FORMULA_CATEGORY_META[preset.category];
@@ -1056,6 +1283,12 @@ const DiagramFormulaStudio: React.FC = () => {
                     </div>
                     <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {preset.subtitle}
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                      <span className="truncate">{preset.tensorShapes[0]}</span>
+                      <span className="shrink-0 text-primary-600 dark:text-primary-400 font-semibold">
+                        PyTorch ⇄ /lab
+                      </span>
                     </div>
                   </button>
                 );
@@ -1309,6 +1542,193 @@ const DiagramFormulaStudio: React.FC = () => {
               </div>
             </section>
           </div>
+
+          {/* 数学公式 ⇄ PyTorch/Python 张量注释参考代码双栏对照与一键送入 /lab 实跑 */}
+          <section className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/90 overflow-hidden shadow-sm">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 px-4 sm:px-5 py-3.5 bg-gradient-to-r from-slate-50 via-white to-primary-50/40 dark:from-slate-950/70 dark:via-slate-900 dark:to-primary-950/25">
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Terminal className="w-4 h-4 text-primary-500 shrink-0" />
+                  <h3 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                    数学公式 ⇄ PyTorch / Python 张量维度双生对照
+                  </h3>
+                  <span className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    {compareTargetPreset.title}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {compareTargetPreset.tensorShapes.map((shape) => (
+                    <span
+                      key={shape}
+                      className="inline-flex items-center rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                    >
+                      {shape}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="toggle-pytorch-compare-btn"
+                  aria-expanded={showPytorchCompare}
+                  onClick={() => setShowPytorchCompare((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-3.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors"
+                >
+                  <span>💻 对照 PyTorch/Python 张量实现</span>
+                  {showPytorchCompare ? (
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+
+                <Link
+                  to={formulaLabUrl}
+                  data-testid="studio-send-to-lab-btn"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition-colors"
+                >
+                  <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                  <span>🧪 一键将此算法送入 /lab 沙箱运行</span>
+                </Link>
+              </div>
+            </div>
+
+            {showPytorchCompare && (
+              <div
+                data-testid="formula-pytorch-compare-panel"
+                className="border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800"
+              >
+                {/* 左栏：数学公式精排 + 维度锚点 */}
+                <div className="p-4 sm:p-5 flex flex-col justify-between gap-4 bg-slate-50/40 dark:bg-slate-950/40 min-w-0">
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        LaTeX 数学定义 · {compareTargetPreset.subtitle}
+                      </span>
+                      {!activeFormulaPreset && (
+                        <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                          自定义公式编辑中 · 右侧参考关联模板
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                      {compareTargetPreset.intuition}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto flex items-center justify-center min-h-[160px]">
+                    {lastValidFormulaHtml ? (
+                      <div
+                        className="max-w-full overflow-x-auto text-slate-900 dark:text-slate-100"
+                        dangerouslySetInnerHTML={renderedFormulaMarkup}
+                      />
+                    ) : (
+                      <pre className="text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-pre-wrap">
+                        {compareTargetPreset.latex}
+                      </pre>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      张量维度映射表（Shape Contract）
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {compareTargetPreset.tensorShapes.map((shape) => (
+                        <span
+                          key={shape}
+                          className="inline-flex items-center rounded-md border border-primary-200/70 dark:border-primary-500/25 bg-primary-50/70 dark:bg-primary-500/10 px-2 py-1 text-[11px] font-mono font-medium text-primary-700 dark:text-primary-300"
+                        >
+                          {shape}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 右栏：PyTorch 张量实现 / 纯 Python 沙箱脚本 */}
+                <div className="p-4 sm:p-5 flex flex-col gap-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      role="tablist"
+                      aria-label="代码实现语言切换"
+                      className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 p-0.5"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeCompareTab === 'pytorch'}
+                        data-testid="code-tab-pytorch"
+                        onClick={() => setCodeCompareTab('pytorch')}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          codeCompareTab === 'pytorch'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        PyTorch 张量参考
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={codeCompareTab === 'python'}
+                        data-testid="code-tab-python"
+                        onClick={() => setCodeCompareTab('python')}
+                        className={`rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                          codeCompareTab === 'python'
+                            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        纯 Python（/lab 实跑脚本）
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="copy-formula-code-btn"
+                      onClick={handleCopyFormulaCode}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
+                    >
+                      {copiedAction === `formula-code-${codeCompareTab}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>复制代码</span>
+                    </button>
+                  </div>
+
+                  <pre
+                    data-testid="formula-code-preview"
+                    className="flex-1 rounded-xl border border-slate-800/90 bg-slate-950 text-slate-100 p-4 font-mono text-xs leading-relaxed overflow-x-auto max-h-[360px]"
+                  >
+                    <code>
+                      {codeCompareTab === 'pytorch'
+                        ? compareTargetPreset.pytorchCode
+                        : compareTargetPreset.labPythonCode}
+                    </code>
+                  </pre>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>
+                      {codeCompareTab === 'pytorch'
+                        ? '逐行标注 Tensor Shape（如 # [B, H, L, D]），便于直接核对广播与维度变换'
+                        : '零第三方依赖纯 Python 3 脚本，点击按钮即刻在浏览器 Pyodide WASM 沙箱运行'}
+                    </span>
+                    <Link
+                      to={formulaLabUrl}
+                      className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline shrink-0"
+                    >
+                      在 /lab 沙箱中运行 →
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </div>
