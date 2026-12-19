@@ -81,6 +81,28 @@ export interface CommandPaletteProps {
   onClose: () => void;
 }
 
+export type SearchFacetKey = 'all' | 'article' | 'hotspot' | 'prompt' | 'forum';
+
+export interface SearchFacets {
+  all: number;
+  article: number;
+  hotspot: number;
+  prompt: number;
+  forum: number;
+}
+
+export const SEARCH_FACET_TABS: ReadonlyArray<{
+  key: SearchFacetKey;
+  label: string;
+  isOriginal?: boolean;
+}> = [
+  { key: 'all', label: '全部' },
+  { key: 'article', label: '★ 原创长文', isOriginal: true },
+  { key: 'hotspot', label: '论文精读' },
+  { key: 'prompt', label: 'Prompt' },
+  { key: 'forum', label: '极客论坛' },
+];
+
 interface AiFeedEntry {
   id: string;
   title: string;
@@ -99,6 +121,8 @@ interface PaletteItem {
   title: string;
   subtitle?: string;
   badge?: string;
+  isOriginal?: boolean;
+  titleHit?: boolean;
   keywords?: string;
   external?: boolean;
   icon: React.ReactNode;
@@ -106,17 +130,88 @@ interface PaletteItem {
 }
 
 interface RemoteResults {
-  articles: Array<{ id: number; title: string; summary?: string; snippet?: string; category?: string }>;
-  hotspots: Array<{ id: number; title: string; summary?: string; snippet?: string; primary_category?: string; category?: string; heat_score?: number }>;
-  prompts: Array<{ id: number; title: string; description?: string; snippet?: string; category?: string }>;
-  threads: Array<{ id: number; title: string; snippet?: string; category_name?: string | null; reply_count?: number }>;
+  articles: Array<{
+    id: number;
+    title: string;
+    slug?: string | null;
+    url?: string;
+    summary?: string;
+    snippet?: string;
+    category?: string;
+    score?: number;
+    title_hit?: boolean;
+    is_original?: boolean;
+  }>;
+  hotspots: Array<{
+    id: number;
+    title: string;
+    slug?: string | null;
+    url?: string;
+    summary?: string;
+    snippet?: string;
+    primary_category?: string;
+    category?: string;
+    heat_score?: number;
+    score?: number;
+    title_hit?: boolean;
+  }>;
+  prompts: Array<{
+    id: number;
+    title: string;
+    url?: string;
+    description?: string;
+    snippet?: string;
+    category?: string;
+    score?: number;
+    title_hit?: boolean;
+  }>;
+  threads: Array<{
+    id: number;
+    title: string;
+    url?: string;
+    snippet?: string;
+    category_name?: string | null;
+    reply_count?: number;
+    score?: number;
+    title_hit?: boolean;
+  }>;
+  facets?: SearchFacets;
 }
+
+const EMPTY_FACETS: SearchFacets = {
+  all: 0,
+  article: 0,
+  hotspot: 0,
+  prompt: 0,
+  forum: 0,
+};
 
 const EMPTY_REMOTE: RemoteResults = {
   articles: [],
   hotspots: [],
   prompts: [],
   threads: [],
+  facets: EMPTY_FACETS,
+};
+
+const parseFacets = (
+  raw: any,
+  fallbackCounts: { article: number; hotspot: number; prompt: number; forum: number },
+): SearchFacets => {
+  if (raw && typeof raw === 'object' && typeof raw.all === 'number') {
+    const article = Math.max(0, Number(raw.article) || 0);
+    const hotspot = Math.max(0, Number(raw.hotspot) || 0);
+    const prompt = Math.max(0, Number(raw.prompt) || 0);
+    const forum = Math.max(0, Number(raw.forum) || 0);
+    const all = Math.max(0, Number(raw.all) || article + hotspot + prompt + forum);
+    return { all, article, hotspot, prompt, forum };
+  }
+  const all =
+    fallbackCounts.article +
+    fallbackCounts.hotspot +
+    fallbackCounts.prompt +
+    fallbackCounts.forum;
+  return { all, ...fallbackCounts };
 };
 
 const cleanSnippet = (raw?: string | null): string | undefined => {
@@ -228,9 +323,11 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const reqSeqRef = useRef(0);
+  const facetReqSeqRef = useRef(0);
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [activeFacet, setActiveFacet] = useState<SearchFacetKey>('all');
   const [searching, setSearching] = useState(false);
   const [randomBusy, setRandomBusy] = useState(false);
   const [remote, setRemote] = useState<RemoteResults>(EMPTY_REMOTE);
@@ -307,6 +404,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     if (!open) return;
     setQuery('');
     setRemote(EMPTY_REMOTE);
+    setActiveFacet('all');
     setActiveIndex(0);
     setRecentVisits(readRecentVisits());
     setRecentSearches(readRecentSearches());
@@ -330,13 +428,16 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     const trimmed = query.trim();
     if (!trimmed) {
       reqSeqRef.current += 1;
+      facetReqSeqRef.current += 1;
       setRemote(EMPTY_REMOTE);
+      setActiveFacet('all');
       setSearching(false);
       return;
     }
 
     setSearching(true);
     const seq = ++reqSeqRef.current;
+    facetReqSeqRef.current += 1;
     const controller = new AbortController();
 
     const timer = window.setTimeout(async () => {
@@ -347,11 +448,21 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         });
         if (seq !== reqSeqRef.current) return;
         const payload = res.data?.data ?? res.data ?? {};
+        const articles = Array.isArray(payload.articles) ? payload.articles : [];
+        const hotspots = Array.isArray(payload.hotspots) ? payload.hotspots : [];
+        const prompts = Array.isArray(payload.prompts) ? payload.prompts : [];
+        const threads = Array.isArray(payload.threads) ? payload.threads : [];
         setRemote({
-          articles: Array.isArray(payload.articles) ? payload.articles : [],
-          hotspots: Array.isArray(payload.hotspots) ? payload.hotspots : [],
-          prompts: Array.isArray(payload.prompts) ? payload.prompts : [],
-          threads: Array.isArray(payload.threads) ? payload.threads : [],
+          articles,
+          hotspots,
+          prompts,
+          threads,
+          facets: parseFacets(payload.facets, {
+            article: articles.length,
+            hotspot: hotspots.length,
+            prompt: prompts.length,
+            forum: threads.length,
+          }),
         });
       } catch (err: any) {
         if (controller.signal.aborted || seq !== reqSeqRef.current) return;
@@ -372,11 +483,21 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
             return [];
           };
 
+          const articles = pickList(articlesRes);
+          const hotspots = pickList(hotspotsRes);
+          const prompts = pickList(promptsRes);
+          const threads = pickList(threadsRes);
           setRemote({
-            articles: pickList(articlesRes),
-            hotspots: pickList(hotspotsRes),
-            prompts: pickList(promptsRes),
-            threads: pickList(threadsRes),
+            articles,
+            hotspots,
+            prompts,
+            threads,
+            facets: parseFacets(null, {
+              article: articles.length,
+              hotspot: hotspots.length,
+              prompt: prompts.length,
+              forum: threads.length,
+            }),
           });
         } else {
           setRemote(EMPTY_REMOTE);
@@ -393,6 +514,85 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       controller.abort();
     };
   }, [open, query]);
+
+  const effectiveFacets = useMemo<SearchFacets>(() => {
+    return parseFacets(remote.facets, {
+      article: remote.articles.length,
+      hotspot: remote.hotspots.length,
+      prompt: remote.prompts.length,
+      forum: remote.threads.length,
+    });
+  }, [remote]);
+
+  const hasFacetResults = query.trim().length > 0 && effectiveFacets.all > 0;
+
+  // 切到单域分面且该域全库命中数 > 初始已加载条数时，按需用 doc_type 扩展拉取至最多 12 条（不影响 0ms 即时切换）
+  useEffect(() => {
+    if (!open || activeFacet === 'all') return;
+    const trimmed = query.trim();
+    if (!trimmed) return;
+
+    const loadedCount =
+      activeFacet === 'article'
+        ? remote.articles.length
+        : activeFacet === 'hotspot'
+          ? remote.hotspots.length
+          : activeFacet === 'prompt'
+            ? remote.prompts.length
+            : remote.threads.length;
+    const totalCount = effectiveFacets[activeFacet];
+    if (totalCount <= loadedCount || loadedCount >= 12) return;
+
+    const fSeq = ++facetReqSeqRef.current;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await api.get('/search', {
+          params: { q: trimmed, doc_type: activeFacet, limit: 12 },
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted || fSeq !== facetReqSeqRef.current) return;
+        const payload = res.data?.data ?? res.data ?? {};
+        setRemote((prev) => {
+          const next: RemoteResults = { ...prev };
+          if (activeFacet === 'article' && Array.isArray(payload.articles)) {
+            next.articles = payload.articles;
+          } else if (activeFacet === 'hotspot' && Array.isArray(payload.hotspots)) {
+            next.hotspots = payload.hotspots;
+          } else if (activeFacet === 'prompt' && Array.isArray(payload.prompts)) {
+            next.prompts = payload.prompts;
+          } else if (activeFacet === 'forum' && Array.isArray(payload.threads)) {
+            next.threads = payload.threads;
+          }
+          if (payload.facets && typeof payload.facets === 'object') {
+            next.facets = parseFacets(payload.facets, {
+              article: next.articles.length,
+              hotspot: next.hotspots.length,
+              prompt: next.prompts.length,
+              forum: next.threads.length,
+            });
+          }
+          return next;
+        });
+      } catch {
+        // 已有初始分域结果，扩展拉取失败静默保留当前已加载列表
+      }
+    }, 120);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    activeFacet,
+    effectiveFacets,
+    open,
+    query,
+    remote.articles.length,
+    remote.hotspots.length,
+    remote.prompts.length,
+    remote.threads.length,
+  ]);
 
   // 极客快捷指令流 + 导航命令
   const quickActions = useMemo<PaletteItem[]>(() => {
@@ -870,6 +1070,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         icon: <History className="w-4 h-4" />,
         onSelect: () => {
           setQuery(term);
+          setActiveFacet('all');
           setActiveIndex(0);
           inputRef.current?.focus();
         },
@@ -884,27 +1085,31 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
 
     const articleItems: PaletteItem[] = remote.articles.map((a) => ({
       id: `article-${a.id}`,
-      group: '文章',
+      group: '★ 原创长文',
       title: a.title,
       subtitle: cleanSnippet(a.snippet) || a.summary,
-      badge: a.category || '文章',
+      badge: a.category || '原创',
+      isOriginal: true,
+      titleHit: Boolean(a.title_hit),
       icon: <FileText className="w-4 h-4" />,
       onSelect: () => {
         rememberSearch();
-        go(`/articles/${a.id}`, { title: a.title, type: 'article', category: a.category });
+        const target = a.url || `/articles/${a.slug || a.id}`;
+        go(target, { title: a.title, type: 'article', category: a.category });
       },
     }));
 
     const hotspotItems: PaletteItem[] = remote.hotspots.map((h) => ({
       id: `hotspot-${h.id}`,
-      group: 'AI 热点',
+      group: '论文精读',
       title: h.title,
       subtitle: cleanSnippet(h.snippet) || h.summary,
       badge: h.primary_category || h.category || '热点',
+      titleHit: Boolean(h.title_hit),
       icon: <TrendingUp className="w-4 h-4" />,
       onSelect: () => {
         rememberSearch();
-        go(`/hotspots/${h.id}`, {
+        go(h.url || `/hotspots/${h.id}`, {
           title: h.title,
           type: 'hotspot',
           category: h.primary_category || h.category,
@@ -914,14 +1119,15 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
 
     const promptItems: PaletteItem[] = remote.prompts.map((p) => ({
       id: `prompt-${p.id}`,
-      group: '提示词',
+      group: 'Prompt',
       title: p.title,
       subtitle: cleanSnippet(p.snippet) || p.description,
       badge: p.category,
+      titleHit: Boolean(p.title_hit),
       icon: <Sparkles className="w-4 h-4" />,
       onSelect: () => {
         rememberSearch();
-        go(`/prompts/${p.id}`, { title: p.title, type: 'prompt', category: p.category });
+        go(p.url || `/prompts/${p.id}`, { title: p.title, type: 'prompt', category: p.category });
       },
     }));
 
@@ -930,17 +1136,23 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       const distinctSnippet = cleaned && cleaned !== t.title.trim() ? cleaned : undefined;
       return {
         id: `thread-${t.id}`,
-        group: '论坛讨论',
+        group: '极客论坛',
         title: t.title,
         subtitle: distinctSnippet || (t.category_name ? `版块：${t.category_name}` : undefined),
         badge: t.reply_count != null ? `${t.reply_count} 回复` : t.category_name || undefined,
+        titleHit: Boolean(t.title_hit),
         icon: <MessageSquare className="w-4 h-4" />,
         onSelect: () => {
           rememberSearch();
-          go(`/forum/threads/${t.id}`, { title: t.title, type: 'page', category: '论坛' });
+          go(t.url || `/forum/threads/${t.id}`, { title: t.title, type: 'page', category: '论坛' });
         },
       };
     });
+
+    if (activeFacet === 'article') return articleItems;
+    if (activeFacet === 'hotspot') return hotspotItems;
+    if (activeFacet === 'prompt') return promptItems;
+    if (activeFacet === 'forum') return threadItems;
 
     const aiFeedMatches: PaletteItem[] = aiFeed
       .filter((entry) =>
@@ -991,7 +1203,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
       ...matchedQuick,
       askPoroItem,
     ];
-  }, [aiFeed, go, handleOpenPoro, navigate, onClose, query, quickActions, recentSearches, recentVisits, remote]);
+  }, [activeFacet, aiFeed, go, handleOpenPoro, navigate, onClose, query, quickActions, recentSearches, recentVisits, remote]);
 
   // 分组渲染结构，同时记录扁平索引供键盘导航使用
   const grouped = useMemo(() => {
@@ -1033,6 +1245,17 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
         onClose();
         return;
       }
+      if (event.key === 'Tab' && hasFacetResults) {
+        event.preventDefault();
+        setActiveFacet((prev) => {
+          const idx = SEARCH_FACET_TABS.findIndex((t) => t.key === prev);
+          const step = event.shiftKey ? -1 : 1;
+          const nextIdx = (idx + step + SEARCH_FACET_TABS.length) % SEARCH_FACET_TABS.length;
+          return SEARCH_FACET_TABS[nextIdx].key;
+        });
+        setActiveIndex(0);
+        return;
+      }
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         if (allItems.length > 0) {
@@ -1057,7 +1280,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeIndex, allItems, onClose, open]);
+  }, [activeIndex, allItems, hasFacetResults, onClose, open]);
 
   if (!open) return null;
 
@@ -1090,6 +1313,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
+              setActiveFacet('all');
               setActiveIndex(0);
             }}
             placeholder="搜索文章、概念公式（如 Muon / GRPO）、热点、提示词，或极客指令…"
@@ -1102,6 +1326,7 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
               type="button"
               onClick={() => {
                 setQuery('');
+                setActiveFacet('all');
                 setActiveIndex(0);
                 inputRef.current?.focus();
               }}
@@ -1123,6 +1348,65 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
             ESC
           </kbd>
         </div>
+
+        {/* 四域分面即时筛选胶囊栏（有远程搜索命中时展示，支持点击或 Tab 秒切） */}
+        {hasFacetResults && (
+          <div
+            data-testid="search-facets-bar"
+            role="tablist"
+            aria-label="搜索结果分域筛选"
+            className="flex items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-950/50"
+          >
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0 py-0.5">
+              {SEARCH_FACET_TABS.map((tab) => {
+                const count = effectiveFacets[tab.key];
+                const isSelected = activeFacet === tab.key;
+                const activeClasses = tab.isOriginal
+                  ? 'border-amber-300 dark:border-cyan-500/60 bg-gradient-to-r from-amber-50 via-amber-100/80 to-cyan-50 dark:from-amber-500/20 dark:via-cyan-500/20 dark:to-cyan-500/25 text-amber-900 dark:text-cyan-200 shadow-xs'
+                  : 'border-slate-900 dark:border-primary-500/60 bg-slate-900 dark:bg-primary-500/20 text-white dark:text-primary-200 shadow-xs';
+                const idleClasses = tab.isOriginal
+                  ? 'border-amber-200/80 dark:border-amber-500/25 bg-amber-50/50 dark:bg-amber-500/5 text-amber-800 dark:text-amber-300 hover:border-amber-300 dark:hover:border-cyan-500/40'
+                  : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-100';
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    data-testid={`search-facet-${tab.key}`}
+                    onClick={() => {
+                      setActiveFacet(tab.key);
+                      setActiveIndex(0);
+                      inputRef.current?.focus();
+                    }}
+                    className={`inline-flex items-center gap-1 shrink-0 px-2.5 py-1 rounded-full border text-[11.5px] font-medium transition-colors whitespace-nowrap ${
+                      isSelected ? activeClasses : idleClasses
+                    } ${count === 0 && !isSelected ? 'opacity-60' : ''}`}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={`tabular-nums text-[10.5px] ${
+                        isSelected
+                          ? tab.isOriginal
+                            ? 'text-amber-700 dark:text-cyan-300'
+                            : 'text-white/80 dark:text-primary-300'
+                          : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      ({count})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <span className="hidden sm:inline-flex items-center gap-1 shrink-0 text-[10.5px] text-slate-400 dark:text-slate-500">
+              <kbd className="px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono">
+                Tab
+              </kbd>
+              切流
+            </span>
+          </div>
+        )}
 
         {/* Results */}
         <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden py-2 px-1.5 sm:px-2 space-y-3">
@@ -1217,10 +1501,28 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
           {grouped.length === 0 ? (
             <div className="py-12 px-4 text-center">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                {searching ? '正在检索全站内容...' : `未找到与「${query.trim()}」匹配的结果`}
+                {searching
+                  ? '正在检索全站内容...'
+                  : activeFacet !== 'all' && hasFacetResults
+                    ? `当前分域下暂无与「${query.trim()}」匹配的结果`
+                    : `未找到与「${query.trim()}」匹配的结果`}
               </p>
               <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-                尝试输入关键词如 DeepSeek、Agent、RAG、模型榜或切换主题
+                {activeFacet !== 'all' && hasFacetResults ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveFacet('all');
+                      setActiveIndex(0);
+                      inputRef.current?.focus();
+                    }}
+                    className="text-primary-600 dark:text-primary-400 hover:underline font-medium"
+                  >
+                    按 Tab 切换其他分域，或返回「全部 ({effectiveFacets.all})」
+                  </button>
+                ) : (
+                  '尝试输入关键词如 DeepSeek、Agent、RAG、模型榜或切换主题'
+                )}
               </p>
             </div>
           ) : (
@@ -1288,8 +1590,16 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                           {item.icon}
                         </span>
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 sm:gap-2">
+                          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
                             <span className="text-sm font-medium truncate">{item.title}</span>
+                            {item.isOriginal && (
+                              <span
+                                data-testid="original-article-badge"
+                                className="inline-flex items-center gap-0.5 shrink-0 px-1.5 py-0.5 rounded-md border border-amber-300/85 dark:border-cyan-500/45 bg-gradient-to-r from-amber-50 via-amber-100/80 to-cyan-50 dark:from-amber-500/15 dark:via-cyan-500/15 dark:to-cyan-500/20 text-amber-800 dark:text-cyan-300 text-[10.5px] font-semibold tracking-tight whitespace-nowrap"
+                              >
+                                ★ 原创深文
+                              </span>
+                            )}
                             {item.external && (
                               <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
                             )}
@@ -1339,6 +1649,12 @@ const CommandPalette: React.FC<CommandPaletteProps> = ({ open, onClose }) => {
                 <CornerDownLeft className="w-2.5 h-2.5 inline" />
               </kbd>
               打开
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono">
+                Tab
+              </kbd>
+              分域
             </span>
             <span className="inline-flex items-center gap-1">
               <kbd className="px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-mono">
