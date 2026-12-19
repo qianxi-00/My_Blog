@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom';
 import {
   CheckCircle2,
   Clock,
+  Download,
   ExternalLink,
   Flag,
   MessageCircle,
@@ -51,9 +52,195 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { errorText } from '../utils/errors';
+import { sanitizeCsvCell } from '../utils/aihotTools';
 
 type TabType = 'reported' | 'pending' | 'approved';
 type TargetFilter = 'all' | 'article' | 'hotspot';
+
+export type CommentAuditSignal = 'all' | 'deep' | 'brief' | 'code_math';
+
+export interface CommentAuditClassification {
+  deep: boolean;
+  brief: boolean;
+  codeMath: boolean;
+  charLength: number;
+  tags: string[];
+}
+
+export const COMMENT_AUDIT_SIGNALS: ReadonlyArray<{ id: CommentAuditSignal; label: string }> = [
+  { id: 'all', label: '全部' },
+  { id: 'deep', label: '🔥 高赞/长评深度讨论 (>=40字)' },
+  { id: 'brief', label: '⚡ 简短互动 (<15字)' },
+  { id: 'code_math', label: '💻 含代码/公式探讨' },
+];
+
+const CODE_BLOCK_OR_INLINE_RE = /```[\s\S]*?```|`[^`\n]+`/;
+const LATEX_FORMULA_RE =
+  /\$\$[\s\S]+?\$\$|\$(?!\d+(?:\.\d+)?(?:\s|$))[^$\n]+\$|\\(?:frac|sum|int|alpha|beta|gamma|theta|lambda|sigma|sqrt|mathbb|mathcal|text|begin|left|right|approx|le|ge|times|cdot|nabla|partial)\b|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/;
+const CODE_CONSTRUCT_RE =
+  /\b(?:function|const|let|def|class|import|return|SELECT|FROM|WHERE)\s+\w+|=>|torch\.\w+|cuda\.\w+/;
+
+export function hasCodeOrFormulaSignal(content: string): boolean {
+  if (!content) return false;
+  return (
+    CODE_BLOCK_OR_INLINE_RE.test(content) ||
+    LATEX_FORMULA_RE.test(content) ||
+    CODE_CONSTRUCT_RE.test(content)
+  );
+}
+
+export function classifyCommentAuditSignals(
+  comment: Pick<Comment, 'content' | 'like_count'>,
+): CommentAuditClassification {
+  const trimmed = (comment.content || '').trim();
+  const charLength = trimmed.length;
+  const likes = Number(comment.like_count) || 0;
+  const deep = charLength >= 40 || likes >= 5;
+  const brief = charLength < 15;
+  const codeMath = hasCodeOrFormulaSignal(trimmed);
+  const tags: string[] = [];
+  if (deep) tags.push('深度讨论');
+  if (brief) tags.push('简短互动');
+  if (codeMath) tags.push('代码/公式');
+  return { deep, brief, codeMath, charLength, tags };
+}
+
+export function filterCommentsByAuditSignal<T extends Comment>(
+  items: ReadonlyArray<T>,
+  signal: CommentAuditSignal,
+): T[] {
+  if (signal === 'all') return [...items];
+  return items.filter((comment) => {
+    const info = classifyCommentAuditSignals(comment);
+    if (signal === 'deep') return info.deep;
+    if (signal === 'brief') return info.brief;
+    if (signal === 'code_math') return info.codeMath;
+    return true;
+  });
+}
+
+export function buildCommentsAuditCsv(
+  rows: ReadonlyArray<Comment>,
+  context?: { tab?: TabType; reportCounts?: Record<number, number> },
+): string {
+  const headers = [
+    'ID',
+    '队列/状态',
+    '目标类型',
+    '目标标题',
+    '目标链接',
+    '评论者昵称',
+    '邮箱',
+    '字数',
+    '点赞数',
+    '审计信号',
+    '举报次数',
+    '是否管理员回复',
+    '评论内容',
+    '发布时间',
+  ];
+  const lines = [headers.map(sanitizeCsvCell).join(',')];
+  for (const comment of rows) {
+    const targetType = getTargetType(comment);
+    const sig = classifyCommentAuditSignals(comment);
+    const reportCount = context?.reportCounts?.[comment.id] ?? (comment.is_reported ? 1 : 0);
+    const cells = [
+      comment.id,
+      context?.tab || comment.status,
+      targetType === 'hotspot' ? '热点' : '文章',
+      getTargetTitle(comment),
+      getTargetUrl(comment) || '',
+      comment.nickname,
+      comment.email || '',
+      sig.charLength,
+      comment.like_count ?? 0,
+      sig.tags.join(' | ') || '常规互动',
+      reportCount,
+      comment.is_admin_reply ? '是' : '否',
+      comment.content,
+      comment.created_at || '',
+    ];
+    lines.push(cells.map(sanitizeCsvCell).join(','));
+  }
+  return `\uFEFF${lines.join('\r\n')}\r\n`;
+}
+
+export function buildCommentsAuditJson(
+  rows: ReadonlyArray<Comment>,
+  meta?: {
+    tab?: TabType;
+    signal?: CommentAuditSignal;
+    targetFilter?: TargetFilter;
+    keyword?: string;
+    exportedAt?: string;
+    reportCounts?: Record<number, number>;
+  },
+): string {
+  let deepCount = 0;
+  let briefCount = 0;
+  let codeMathCount = 0;
+  let totalLikes = 0;
+  let totalChars = 0;
+
+  const items = rows.map((comment) => {
+    const sig = classifyCommentAuditSignals(comment);
+    if (sig.deep) deepCount += 1;
+    if (sig.brief) briefCount += 1;
+    if (sig.codeMath) codeMathCount += 1;
+    totalLikes += Number(comment.like_count) || 0;
+    totalChars += sig.charLength;
+    return {
+      id: comment.id,
+      status: comment.status,
+      target_type: getTargetType(comment),
+      target_id: comment.target_id ?? comment.article_id ?? null,
+      target_title: getTargetTitle(comment),
+      target_url: getTargetUrl(comment),
+      nickname: comment.nickname,
+      email: comment.email || null,
+      char_length: sig.charLength,
+      like_count: comment.like_count ?? 0,
+      audit_signals: sig.tags,
+      report_count: meta?.reportCounts?.[comment.id] ?? (comment.is_reported ? 1 : 0),
+      is_admin_reply: Boolean(comment.is_admin_reply),
+      content: comment.content,
+      created_at: comment.created_at,
+    };
+  });
+
+  return JSON.stringify(
+    {
+      exported_at: meta?.exportedAt || new Date().toISOString(),
+      tab: meta?.tab || 'all',
+      audit_signal: meta?.signal || 'all',
+      target_filter: meta?.targetFilter || 'all',
+      keyword: (meta?.keyword || '').trim() || null,
+      total: rows.length,
+      summary: {
+        deep_count: deepCount,
+        brief_count: briefCount,
+        code_math_count: codeMathCount,
+        total_likes: totalLikes,
+        avg_length: rows.length > 0 ? Math.round(totalChars / rows.length) : 0,
+      },
+      items,
+    },
+    null,
+    2,
+  );
+}
+
+function triggerCommentDownload(content: string, filename: string, mimeType: string) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 const PAGE_SIZE = 20;
 
@@ -122,6 +309,16 @@ const CommentBody: React.FC<{
             管理员
           </AdminBadge>
         )}
+        {(comment.like_count ?? 0) > 0 && (
+          <AdminBadge tone="amber" size="xs">
+            👍 {comment.like_count}
+          </AdminBadge>
+        )}
+        {hasCodeOrFormulaSignal(comment.content) && (
+          <AdminBadge tone="sky" size="xs">
+            代码/公式
+          </AdminBadge>
+        )}
         <span className="tabular-nums text-[11px] text-slate-400 dark:text-slate-500">
           · {new Date(comment.created_at).toLocaleString('zh-CN')}
           {comment.email ? ` · ${comment.email}` : ''}
@@ -169,6 +366,7 @@ const CommentManager: React.FC = () => {
   // Filters & Pagination
   const [searchTerm, setSearchTerm] = useState('');
   const [targetFilter, setTargetFilter] = useState<TargetFilter>('all');
+  const [auditSignal, setAuditSignal] = useState<CommentAuditSignal>('all');
   const [page, setPage] = useState(1);
 
   // Expanded & Multi-select
@@ -241,9 +439,9 @@ const CommentManager: React.FC = () => {
   useEffect(() => {
     setPage(1);
     setSelectedIds([]);
-  }, [searchTerm, targetFilter]);
+  }, [searchTerm, targetFilter, auditSignal]);
 
-  const matchesFilter = useCallback(
+  const matchesBaseFilter = useCallback(
     (comment: Comment) => {
       if (targetFilter !== 'all' && getTargetType(comment) !== targetFilter) {
         return false;
@@ -260,15 +458,73 @@ const CommentManager: React.FC = () => {
     [searchTerm, targetFilter],
   );
 
+  const matchesAuditSignal = useCallback(
+    (comment: Comment) => {
+      if (auditSignal === 'all') return true;
+      const sig = classifyCommentAuditSignals(comment);
+      if (auditSignal === 'deep') return sig.deep;
+      if (auditSignal === 'brief') return sig.brief;
+      if (auditSignal === 'code_math') return sig.codeMath;
+      return true;
+    },
+    [auditSignal],
+  );
+
+  const baseReported = useMemo(
+    () => reportedComments.filter((item) => matchesBaseFilter(item.comment)),
+    [reportedComments, matchesBaseFilter],
+  );
+
+  const baseComments = useMemo(
+    () => comments.filter(matchesBaseFilter),
+    [comments, matchesBaseFilter],
+  );
+
+  const signalCounts = useMemo(() => {
+    const sourceList =
+      activeTab === 'reported' ? baseReported.map((item) => item.comment) : baseComments;
+    let deep = 0;
+    let brief = 0;
+    let codeMath = 0;
+    for (const c of sourceList) {
+      const sig = classifyCommentAuditSignals(c);
+      if (sig.deep) deep += 1;
+      if (sig.brief) brief += 1;
+      if (sig.codeMath) codeMath += 1;
+    }
+    return {
+      all: sourceList.length,
+      deep,
+      brief,
+      code_math: codeMath,
+    };
+  }, [activeTab, baseReported, baseComments]);
+
   const filteredReported = useMemo(
-    () => reportedComments.filter((item) => matchesFilter(item.comment)),
-    [reportedComments, matchesFilter],
+    () => baseReported.filter((item) => matchesAuditSignal(item.comment)),
+    [baseReported, matchesAuditSignal],
   );
 
   const filteredComments = useMemo(
-    () => comments.filter(matchesFilter),
-    [comments, matchesFilter],
+    () => baseComments.filter(matchesAuditSignal),
+    [baseComments, matchesAuditSignal],
   );
+
+  const exportableComments = useMemo(
+    () =>
+      activeTab === 'reported'
+        ? filteredReported.map((item) => item.comment)
+        : filteredComments,
+    [activeTab, filteredReported, filteredComments],
+  );
+
+  const reportCountMap = useMemo(() => {
+    const map: Record<number, number> = {};
+    for (const item of reportedComments) {
+      map[item.comment.id] = item.reports.length;
+    }
+    return map;
+  }, [reportedComments]);
 
   const currentTotal =
     activeTab === 'reported' ? filteredReported.length : filteredComments.length;
@@ -445,6 +701,38 @@ const CommentManager: React.FC = () => {
     }
   };
 
+  const handleExportAudit = (format: 'csv' | 'json') => {
+    if (exportableComments.length === 0) {
+      showToast('当前筛选视图下没有可导出的评论记录', 'info');
+      return;
+    }
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    if (format === 'csv') {
+      triggerCommentDownload(
+        buildCommentsAuditCsv(exportableComments, {
+          tab: activeTab,
+          reportCounts: reportCountMap,
+        }),
+        `comment-audit-${activeTab}-${dateStamp}.csv`,
+        'text/csv;charset=utf-8;',
+      );
+      showToast(`已导出 ${exportableComments.length} 条评论审计台账 (.csv)`, 'success');
+    } else {
+      triggerCommentDownload(
+        buildCommentsAuditJson(exportableComments, {
+          tab: activeTab,
+          signal: auditSignal,
+          targetFilter,
+          keyword: searchTerm,
+          reportCounts: reportCountMap,
+        }),
+        `comment-audit-${activeTab}-${dateStamp}.json`,
+        'application/json;charset=utf-8;',
+      );
+      showToast(`已导出 ${exportableComments.length} 条评论审计台账 (.json)`, 'success');
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto space-y-6">
       <AdminPageHeader
@@ -458,15 +746,39 @@ const CommentManager: React.FC = () => {
           ) : undefined
         }
         actions={
-          <button
-            type="button"
-            onClick={() => void refreshAll()}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            刷新
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExportAudit('csv')}
+              disabled={exportableComments.length === 0 || loading}
+              title="导出评论审计台账 (.csv)"
+              data-testid="comment-export-csv-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出审计 CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportAudit('json')}
+              disabled={exportableComments.length === 0 || loading}
+              title="导出评论审计台账 (.json)"
+              data-testid="comment-export-json-btn"
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              导出 JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+              刷新
+            </button>
+          </div>
         }
       />
 
@@ -559,7 +871,7 @@ const CommentManager: React.FC = () => {
           />
         }
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={targetFilter}
               onChange={(e) => setTargetFilter(e.target.value as TargetFilter)}
@@ -572,7 +884,47 @@ const CommentManager: React.FC = () => {
             </select>
           </div>
         }
-      />
+      >
+        {/* Multi-dimensional Comment Audit Signal Quick-Filters */}
+        <div
+          data-testid="comment-audit-signal-bar"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            {COMMENT_AUDIT_SIGNALS.map((sig) => {
+              const active = auditSignal === sig.id;
+              const count = signalCounts[sig.id];
+              return (
+                <button
+                  key={sig.id}
+                  type="button"
+                  data-testid={`comment-signal-${sig.id}`}
+                  onClick={() => setAuditSignal(sig.id)}
+                  className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-xs font-medium border transition-colors ${
+                    active
+                      ? 'bg-slate-900 dark:bg-sky-500 text-white border-slate-900 dark:border-sky-500'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200/90 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <span>{sig.label}</span>
+                  <span
+                    className={`text-[11px] tabular-nums ${
+                      active ? 'text-white/80' : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+            <span>深度 {signalCounts.deep}</span>
+            <span>·</span>
+            <span>代码/公式 {signalCounts.code_math}</span>
+          </div>
+        </div>
+      </AdminToolbar>
 
       {/* Comments List Card */}
       <AdminCard padding="none" className="overflow-hidden">
@@ -603,7 +955,7 @@ const CommentManager: React.FC = () => {
               icon={<ShieldCheck className="w-5 h-5 text-emerald-500" />}
               title="没有被举报的评论"
               description={
-                searchTerm || targetFilter !== 'all'
+                searchTerm || targetFilter !== 'all' || auditSignal !== 'all'
                   ? '当前筛选条件下没有匹配的被举报评论'
                   : '社区氛围良好，举报队列已清空'
               }
@@ -704,8 +1056,8 @@ const CommentManager: React.FC = () => {
             }
             title={activeTab === 'pending' ? '待审队列已清空' : '暂无符合条件的已通过评论'}
             description={
-              searchTerm || targetFilter !== 'all'
-                ? '请尝试调整关键词或切换目标类型筛选'
+              searchTerm || targetFilter !== 'all' || auditSignal !== 'all'
+                ? '请尝试调整关键词、审计信号或切换目标类型筛选'
                 : activeTab === 'pending'
                   ? '新的待审评论会实时出现在这里'
                   : '文章与热点下的已审核评论会在此统一展示'
