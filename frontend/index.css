@@ -999,3 +999,360 @@ em {
     height: auto;
   }
 }
+
+/* ===== Wave 7: WCAG 2.2 AA 键盘无障碍聚焦 & Skip-to-Content ===== */
+
+.skip-to-content {
+  position: fixed;
+  top: 0.75rem;
+  left: 0.75rem;
+  z-index: 9999;
+  padding: 0.625rem 1rem;
+  border-radius: 0.5rem;
+  background-color: #0f172a;
+  color: #f8fafc;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-decoration: none;
+  border: 2px solid #38bdf8;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.35);
+  transform: translateY(-200%);
+  opacity: 0;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.skip-to-content:focus,
+.skip-to-content:focus-visible {
+  transform: translateY(0);
+  opacity: 1;
+  outline: 2px solid #0284c7;
+  outline-offset: 2px;
+}
+
+.dark .skip-to-content {
+  background-color: #f8fafc;
+  color: #0f172a;
+  border-color: #0284c7;
+}
+
+/* 克制清晰的全局键盘焦点指示环（仅键盘导航触发，不干扰鼠标点击） */
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="menuitem"]:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid #0284c7;
+  outline-offset: 2px;
+}
+
+.dark a:focus-visible,
+.dark button:focus-visible,
+.dark summary:focus-visible,
+.dark input:focus-visible,
+.dark select:focus-visible,
+.dark textarea:focus-visible,
+.dark [role="button"]:focus-visible,
+.dark [role="tab"]:focus-visible,
+.dark [role="menuitem"]:focus-visible,
+.dark [tabindex]:not([tabindex="-1"]):focus-visible {
+  outline-color: #38bdf8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skip-to-content {
+    transition: none !important;
+  }
+}
+
+/* ===== Wave 7: 出版级 @media print 科研长文 PDF 导出样式 ===== */
+
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 14mm;
+  }
+
+  /* 强制白底黑墨高对比学术排版 */
+  html,
+  body,
+  #root,
+  main,
+  article,
+  section,
+  .dark,
+  .dark body,
+  .dark #root,
+  .dark main,
+  .dark article,
+  .dark section {
+    background: #ffffff !important;
+    background-image: none !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  body {
+    font-size: 10.5pt !important;
+    line-height: 1.68 !important;
+    overflow: visible !important;
+  }
+
+  /* 隐藏全站顶栏、底栏、移动端导航、桌宠、阅读工作室浮条、评论输入框、侧栏与交互按钮 */
+  header:not(article header):not(main article header),
+  nav,
+  footer,
+  aside,
+  form,
+  [aria-label="移动端底部导航"],
+  [aria-label="沉浸式科研阅读工作室"],
+  [aria-label="划词伴读工具条"],
+  [aria-label="小魄罗 AI 助手"],
+  [data-testid="pet-detail-capsule"],
+  [data-quote-ignore="true"],
+  [role="dialog"],
+  .skip-to-content,
+  .route-beam-wrap,
+  .reading-progress-bar,
+  .media-zoom-btn,
+  [data-code-copy],
+  [data-code-lab],
+  [data-media-zoom],
+  #comments-section,
+  #hotspot-comments,
+  .fixed,
+  .no-print,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  /* 移除主容器留白与宽度约束，铺满 A4 版心 */
+  main,
+  #main-content,
+  article {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  /* 关闭长列表视口外跳过绘制，确保整页列表/文章完整导出 */
+  .cv-auto,
+  .cv-auto-compact {
+    content-visibility: visible !important;
+    contain-intrinsic-size: auto !important;
+  }
+
+  /* 关闭动画、阴影、背景渐变与悬停位移 */
+  *,
+  *::before,
+  *::after {
+    box-shadow: none !important;
+    text-shadow: none !important;
+    animation: none !important;
+    transition: none !important;
+  }
+
+  /* 学术正文排版与孤行/寡行控制 */
+  .prose,
+  .prerendered-article {
+    max-width: 100% !important;
+    color: #0f172a !important;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    color: #020617 !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  p,
+  li {
+    color: #0f172a !important;
+    orphans: 3;
+    widows: 3;
+  }
+
+  a {
+    color: #0f172a !important;
+    text-decoration: underline !important;
+    text-underline-offset: 2px;
+  }
+
+  strong {
+    color: #020617 !important;
+  }
+
+  blockquote {
+    background: #f8fafc !important;
+    border-left: 3px solid #334155 !important;
+    color: #1e293b !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 自动展开被折叠或限高滚动的长代码块，防止导出 PDF 截断代码 */
+  pre,
+  pre code,
+  .code-block-wrapper,
+  .prerender-code-block,
+  .code-collapsed,
+  [data-collapsed="true"],
+  [data-code-collapsed="true"],
+  .prose pre,
+  .prerendered-article pre,
+  .max-h-64,
+  .max-h-80,
+  .max-h-96,
+  .overflow-y-auto,
+  .overflow-x-auto {
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+
+  details::details-content {
+    display: block !important;
+    content-visibility: visible !important;
+  }
+
+  /* 代码块、表格、图片、Mermaid 图与 KaTeX 公式防分页截断 */
+  pre,
+  .code-block-wrapper,
+  .prerender-code-block,
+  table,
+  tr,
+  figure,
+  img,
+  .mermaid-chart-container,
+  .katex-display,
+  .katex-display-wrapper,
+  .table-wrapper {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  /* 打印期代码块采用浅底深墨高对比学术配色，节省墨水且清晰可读 */
+  pre,
+  .hljs,
+  .prerendered-article .code-block-wrapper pre,
+  .prerendered-article .prerender-code-block pre,
+  .dark .prerendered-article .code-block-wrapper pre,
+  .dark .prerendered-article .prerender-code-block pre {
+    background: #f8fafc !important;
+    color: #0f172a !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 4px !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    font-size: 8.5pt !important;
+    line-height: 1.5 !important;
+    padding: 8px 10px !important;
+  }
+
+  .hljs-comment {
+    color: #475569 !important;
+  }
+
+  .hljs-keyword,
+  .hljs-variable,
+  .hljs-tag {
+    color: #9d174d !important;
+  }
+
+  .hljs-string,
+  .hljs-literal,
+  .hljs-number {
+    color: #166534 !important;
+  }
+
+  .hljs-title,
+  .hljs-attr,
+  .hljs-built_in,
+  .hljs-type,
+  .hljs-params {
+    color: #0369a1 !important;
+  }
+
+  .hljs-function {
+    color: #92400e !important;
+  }
+
+  .prerendered-article :not(pre) > code,
+  .dark .prerendered-article :not(pre) > code {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+  }
+
+  /* 学术表格分页保留表头，边框清晰 */
+  thead {
+    display: table-header-group;
+  }
+
+  table,
+  .prose table,
+  .dark .prose table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    border: 1px solid #94a3b8 !important;
+    background: #ffffff !important;
+    font-size: 9pt !important;
+  }
+
+  th,
+  td,
+  .prose table th,
+  .prose table td,
+  .dark .prose table th,
+  .dark .prose table td {
+    border: 1px solid #cbd5e1 !important;
+    color: #0f172a !important;
+    background: #ffffff !important;
+    padding: 5px 8px !important;
+  }
+
+  th,
+  .prose table thead,
+  .prose table th,
+  .dark .prose table thead,
+  .dark .prose table th {
+    background: #f1f5f9 !important;
+    font-weight: 700 !important;
+  }
+
+  img,
+  svg {
+    max-width: 100% !important;
+    height: auto !important;
+  }
+
+  .prerendered-article .mermaid-chart-container,
+  .dark .prerendered-article .mermaid-chart-container {
+    background: #ffffff !important;
+    border-color: #cbd5e1 !important;
+    padding: 12px !important;
+  }
+
+  /* 公式容器居中且不被裁切 */
+  .prerendered-article .katex-display-wrapper,
+  .prose .katex-display-wrapper,
+  .katex-display-wrapper {
+    overflow: visible !important;
+    color: #0f172a !important;
+  }
+}
