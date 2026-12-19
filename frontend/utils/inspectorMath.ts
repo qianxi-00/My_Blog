@@ -6,12 +6,21 @@
  * 2. RoPE / Linear PI / NTK-Aware / YaRN 旋转位置编码波长谱与长距离衰减包络
  * 3. DeepSeek 无辅助损失（Auxiliary-Loss-Free）MoE 专家负载均衡仿真与 CV 收敛曲线
  * 4. 解码采样截断分布仪（Temperature × Top-K × Top-P × Min-P × 香农熵）
+ * 5. 注意力掩码拓扑与 DeepSeek MLA 低秩潜空间压缩显微镜（Causal / SWA / Attention Sink / Prefix-LM + MHA/GQA/MLA）
+ * 6. 大模型低精度数值格式位级解剖仪（FP32 / BF16 / FP16 / FP8-E4M3 / FP8-E5M2 / NF4 位翻转与误差诊断）
  */
 
-export type InspectorTabId = 'bpe' | 'rope' | 'moe' | 'sampling';
+export type InspectorTabId = 'bpe' | 'rope' | 'moe' | 'sampling' | 'attention' | 'precision';
 
 export function normalizeInspectorTab(raw?: string | null): InspectorTabId {
-  if (raw === 'bpe' || raw === 'rope' || raw === 'moe' || raw === 'sampling') {
+  if (
+    raw === 'bpe' ||
+    raw === 'rope' ||
+    raw === 'moe' ||
+    raw === 'sampling' ||
+    raw === 'attention' ||
+    raw === 'precision'
+  ) {
     return raw;
   }
   return 'bpe';
@@ -1473,6 +1482,1185 @@ export function analyzeSamplingDistribution(input: SamplingInput): SamplingAnaly
 }
 
 // ============================================================================
+// 透镜 5：注意力掩码拓扑与 DeepSeek MLA 低秩潜空间压缩显微镜
+// ============================================================================
+
+export type AttentionMaskMode = 'causal' | 'swa' | 'streaming-sink' | 'prefix-lm';
+
+export interface AttentionMaskModeMeta {
+  id: AttentionMaskMode;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+  kvComplexity: string;
+}
+
+export const ATTENTION_MASK_MODES: AttentionMaskModeMeta[] = [
+  {
+    id: 'causal',
+    label: '标准全因果 (Causal Mask)',
+    shortLabel: 'Causal',
+    badge: 'O(L²) 全下三角',
+    description: '每个 Query 关注全部历史 Key（k ≤ q），KV Cache 随序列长度线性膨胀。',
+    kvComplexity: 'O(L)',
+  },
+  {
+    id: 'swa',
+    label: '局部滑窗 (Sliding Window SWA)',
+    shortLabel: 'SWA',
+    badge: '固定窗口 W',
+    description: 'Mistral / Gemma 风格：仅保留最近 W 个历史槽位，丢弃早期 Token 与首词锚点。',
+    kvComplexity: 'O(W)',
+  },
+  {
+    id: 'streaming-sink',
+    label: 'StreamingLLM Attention Sink',
+    shortLabel: 'Attention Sink',
+    badge: '首词锚点 S + 滑窗 W',
+    description: '永久锁定前 S 个起始 Token（如 <bos>）承接 Softmax 溢出权重，配合滑窗实现无限流式稳定推理。',
+    kvComplexity: 'O(S + W)',
+  },
+  {
+    id: 'prefix-lm',
+    label: 'Prefix-LM 双向前缀',
+    shortLabel: 'Prefix-LM',
+    badge: '前 P 双向 + 后缀因果',
+    description: '前 P 个提示词/视觉 Token 内部双向全互见，生成区后缀保持标准因果掩码。',
+    kvComplexity: 'O(L) · 双向前缀',
+  },
+];
+
+export const ATTENTION_SAMPLE_TOKENS: string[] = [
+  '<bos>',
+  'DeepSeek',
+  'MLA',
+  '将',
+  'KV',
+  '压缩',
+  '至',
+  '低秩',
+  '潜空间',
+  '并',
+  '解耦',
+  'RoPE',
+];
+
+// 每个样板词元的低维语义方向向量，用于生成逼真且确定性的 Query→Key 语义亲和峰
+const TOKEN_SEMANTIC_VECS: number[][] = [
+  [0.2, 0.2, 0.2, 0.2], // <bos>
+  [0.95, 0.45, 0.1, 0.2], // DeepSeek
+  [0.9, 0.85, 0.2, 0.3], // MLA
+  [0.15, 0.35, 0.55, 0.2], // 将
+  [0.45, 0.95, 0.3, 0.25], // KV
+  [0.35, 0.85, 0.8, 0.15], // 压缩
+  [0.15, 0.3, 0.65, 0.25], // 至
+  [0.5, 0.75, 0.9, 0.2], // 低秩
+  [0.55, 0.8, 0.95, 0.3], // 潜空间
+  [0.2, 0.25, 0.4, 0.6], // 并
+  [0.35, 0.3, 0.45, 0.95], // 解耦
+  [0.55, 0.35, 0.3, 0.98], // RoPE
+];
+
+export interface AttentionMaskInput {
+  mode: AttentionMaskMode;
+  /** 局部滑窗宽度 W（2 ~ 8，应用于 swa 与 streaming-sink） */
+  windowSize: number;
+  /** Attention Sink 锚定首词数 S（1 ~ 4，应用于 streaming-sink） */
+  sinkTokens: number;
+  /** Prefix-LM 双向前缀长度 P（2 ~ 8，应用于 prefix-lm） */
+  prefixLength: number;
+}
+
+export interface AttentionCell {
+  q: number;
+  k: number;
+  queryToken: string;
+  keyToken: string;
+  allowed: boolean;
+  /** 归一化后的注意力权重 ∈ [0, 1]，掩码屏蔽处恒为 0 */
+  weight: number;
+  /** 是否属于 Attention Sink 首词锚点槽位 */
+  isSinkSlot: boolean;
+  /** 是否属于 Prefix-LM 上三角双向额外可见槽位（k > q 且都在前缀内） */
+  isPrefixBidirectional: boolean;
+}
+
+export interface AttentionRowStat {
+  q: number;
+  token: string;
+  visibleKvSlots: number;
+  sinkMass: number;
+  entropyBits: number;
+  topKeyIndex: number;
+  topKeyToken: string;
+  topKeyWeight: number;
+}
+
+export interface AttentionMaskAnalysis {
+  mode: AttentionMaskMode;
+  modeMeta: AttentionMaskModeMeta;
+  seqLen: number;
+  tokens: string[];
+  windowSize: number;
+  sinkTokens: number;
+  prefixLength: number;
+  cells: AttentionCell[][];
+  rowStats: AttentionRowStat[];
+  activeEdges: number;
+  causalEdges: number;
+  totalPairs: number;
+  densityPct: number;
+  /** 相比标准全因果掩码节省的 KV 注意力计算边占比（Prefix-LM 因上三角双向会为负值） */
+  kvEdgeSavingsVsCausalPct: number;
+  /** 最后一个生成步（q = seqLen - 1）实际需读取的有效 KV 槽位数 */
+  lastTokenKvSlots: number;
+  /** 长序列渐近单步 KV 缓存上限说明 */
+  asymptoticKvSlotsLabel: string;
+  /** 全体 Query 分配给前 S 个首词锚点的平均注意力质量（%） */
+  avgSinkMassPct: number;
+}
+
+function semanticDot(q: number, k: number): number {
+  const a = TOKEN_SEMANTIC_VECS[q] ?? [0.25, 0.25, 0.25, 0.25];
+  const b = TOKEN_SEMANTIC_VECS[k] ?? [0.25, 0.25, 0.25, 0.25];
+  let sum = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    sum += a[i] * b[i];
+  }
+  return sum;
+}
+
+export function analyzeAttentionMask(input: AttentionMaskInput): AttentionMaskAnalysis {
+  const tokens = ATTENTION_SAMPLE_TOKENS;
+  const seqLen = tokens.length;
+  const windowSize = Math.max(2, Math.min(8, Math.round(input.windowSize)));
+  const sinkTokens = Math.max(1, Math.min(4, Math.round(input.sinkTokens)));
+  const prefixLength = Math.max(2, Math.min(8, Math.round(input.prefixLength)));
+  const modeMeta =
+    ATTENTION_MASK_MODES.find((m) => m.id === input.mode) ?? ATTENTION_MASK_MODES[0];
+
+  const cells: AttentionCell[][] = [];
+  const rowStats: AttentionRowStat[] = [];
+  let activeEdges = 0;
+  let sinkMassSum = 0;
+
+  for (let q = 0; q < seqLen; q += 1) {
+    const allowedFlags: boolean[] = [];
+    const rawLogits: number[] = [];
+
+    for (let k = 0; k < seqLen; k += 1) {
+      let allowed = false;
+      if (input.mode === 'causal') {
+        allowed = k <= q;
+      } else if (input.mode === 'swa') {
+        allowed = k <= q && q - k < windowSize;
+      } else if (input.mode === 'streaming-sink') {
+        allowed = k <= q && (k < sinkTokens || q - k < windowSize);
+      } else {
+        // prefix-lm：前缀内部双向全互见，后缀全因果可见前缀及历史后缀
+        allowed = (q < prefixLength && k < prefixLength) || k <= q;
+      }
+      allowedFlags.push(allowed);
+
+      if (!allowed) {
+        rawLogits.push(Number.NEGATIVE_INFINITY);
+      } else {
+        const dist = Math.abs(q - k);
+        // 局部近距衰减 + 语义亲和 + 真实 Transformer 的 Attention Sink 首词吸引峰
+        let logit = -0.3 * dist + 0.92 * semanticDot(q, k);
+        if (k === 0) {
+          logit += 1.45;
+        } else if (k < sinkTokens && input.mode === 'streaming-sink') {
+          logit += 0.55;
+        }
+        if (q === k) {
+          logit += 0.45;
+        }
+        if (input.mode === 'prefix-lm' && q < prefixLength && k < prefixLength && k > q) {
+          logit += 0.35;
+        }
+        rawLogits.push(logit);
+      }
+    }
+
+    // 数值稳定行 Softmax（严格保证每行允许槽位权重和为 1.0）
+    let maxLogit = Number.NEGATIVE_INFINITY;
+    for (let k = 0; k < seqLen; k += 1) {
+      if (allowedFlags[k] && rawLogits[k] > maxLogit) {
+        maxLogit = rawLogits[k];
+      }
+    }
+    const exps: number[] = new Array(seqLen).fill(0);
+    let expSum = 0;
+    for (let k = 0; k < seqLen; k += 1) {
+      if (allowedFlags[k]) {
+        const e = Math.exp(rawLogits[k] - maxLogit);
+        exps[k] = e;
+        expSum += e;
+      }
+    }
+
+    const rowCells: AttentionCell[] = [];
+    const rowProbs: number[] = [];
+    let visibleKvSlots = 0;
+    let sinkMass = 0;
+    let topKeyIndex = 0;
+    let topKeyWeight = -1;
+
+    for (let k = 0; k < seqLen; k += 1) {
+      const allowed = allowedFlags[k];
+      const weight = allowed && expSum > 0 ? exps[k] / expSum : 0;
+      if (allowed) {
+        visibleKvSlots += 1;
+        activeEdges += 1;
+      }
+      const isSinkSlot = allowed && k < sinkTokens;
+      if (isSinkSlot) {
+        sinkMass += weight;
+      }
+      const isPrefixBidirectional =
+        input.mode === 'prefix-lm' && q < prefixLength && k < prefixLength && k > q;
+
+      if (weight > topKeyWeight) {
+        topKeyWeight = weight;
+        topKeyIndex = k;
+      }
+      rowProbs.push(weight);
+      rowCells.push({
+        q,
+        k,
+        queryToken: tokens[q],
+        keyToken: tokens[k],
+        allowed,
+        weight,
+        isSinkSlot,
+        isPrefixBidirectional,
+      });
+    }
+
+    sinkMassSum += sinkMass;
+    cells.push(rowCells);
+    rowStats.push({
+      q,
+      token: tokens[q],
+      visibleKvSlots,
+      sinkMass,
+      entropyBits: shannonEntropyBits(rowProbs),
+      topKeyIndex,
+      topKeyToken: tokens[topKeyIndex] ?? tokens[0],
+      topKeyWeight: Math.max(0, topKeyWeight),
+    });
+  }
+
+  const totalPairs = seqLen * seqLen;
+  const causalEdges = (seqLen * (seqLen + 1)) / 2;
+  const densityPct = (activeEdges / totalPairs) * 100;
+  const kvEdgeSavingsVsCausalPct = ((causalEdges - activeEdges) / causalEdges) * 100;
+  const lastTokenKvSlots = rowStats[seqLen - 1]?.visibleKvSlots ?? 0;
+
+  const asymptoticKvSlotsLabel =
+    input.mode === 'swa'
+      ? `恒定 ${windowSize} 槽（O(W)）`
+      : input.mode === 'streaming-sink'
+      ? `恒定 ${sinkTokens + windowSize} 槽（S=${sinkTokens} + W=${windowSize}）`
+      : input.mode === 'prefix-lm'
+      ? `全序列 L 槽（含 P=${prefixLength} 双向前缀）`
+      : '全序列 L 槽（随长度线性增长）';
+
+  return {
+    mode: input.mode,
+    modeMeta,
+    seqLen,
+    tokens,
+    windowSize,
+    sinkTokens,
+    prefixLength,
+    cells,
+    rowStats,
+    activeEdges,
+    causalEdges,
+    totalPairs,
+    densityPct,
+    kvEdgeSavingsVsCausalPct,
+    lastTokenKvSlots,
+    asymptoticKvSlotsLabel,
+    avgSinkMassPct: (sinkMassSum / seqLen) * 100,
+  };
+}
+
+export type MlaPresetId = 'deepseek-v3' | 'deepseek-v2-lite' | 'llama3-70b-ref';
+
+export interface MlaCompareInput {
+  /** 注意力总头数 n_h（16 ~ 128） */
+  numHeads: number;
+  /** 单头维度 d_h（64 ~ 128） */
+  headDim: number;
+  /** GQA 键值头数 n_kv（1 ~ 32，不超过 numHeads） */
+  gqaKvHeads: number;
+  /** DeepSeek MLA 联合低秩潜空间维度 d_c（128 ~ 1024，默认 512） */
+  kvLoraRank: number;
+  /** 解耦 RoPE 共享 Key 维度 d_h^R（32 ~ 128，默认 64） */
+  ropeHeadDim: number;
+  /** Transformer 层数（用于估算整模型上下文 KV 显存） */
+  numLayers: number;
+  /** 上下文长度（Token 数） */
+  contextLength: number;
+}
+
+export interface MlaPreset {
+  id: MlaPresetId;
+  label: string;
+  badge: string;
+  config: MlaCompareInput;
+}
+
+export const MLA_PRESETS: MlaPreset[] = [
+  {
+    id: 'deepseek-v3',
+    label: 'DeepSeek-V3 / V4 (671B)',
+    badge: '128头 · d_c=512 + d_R=64',
+    config: {
+      numHeads: 128,
+      headDim: 128,
+      gqaKvHeads: 8,
+      kvLoraRank: 512,
+      ropeHeadDim: 64,
+      numLayers: 61,
+      contextLength: 131072,
+    },
+  },
+  {
+    id: 'deepseek-v2-lite',
+    label: 'DeepSeek-V2-Lite (16B)',
+    badge: '16头 · 轻量潜空间验证',
+    config: {
+      numHeads: 16,
+      headDim: 128,
+      gqaKvHeads: 4,
+      kvLoraRank: 512,
+      ropeHeadDim: 64,
+      numLayers: 27,
+      contextLength: 32768,
+    },
+  },
+  {
+    id: 'llama3-70b-ref',
+    label: 'Llama-3 70B 对比参照',
+    badge: '64头 GQA-8 vs MLA 改造',
+    config: {
+      numHeads: 64,
+      headDim: 128,
+      gqaKvHeads: 8,
+      kvLoraRank: 512,
+      ropeHeadDim: 64,
+      numLayers: 80,
+      contextLength: 131072,
+    },
+  },
+];
+
+export interface MlaArchComparison {
+  id: 'mha' | 'gqa' | 'mla';
+  label: string;
+  formula: string;
+  elementsPerTokenPerLayer: number;
+  /** 单并发在当前层数与上下文长度下的 BF16（2B）总 KV 显存（GB） */
+  kvCacheBf16Gb: number;
+  /** FP8（1B）量化后总 KV 显存（GB） */
+  kvCacheFp8Gb: number;
+  /** 相比 MHA 的压缩倍率（MHA = 1.0×） */
+  compressionVsMha: number;
+  /** 相比 MHA 节省的 KV 显存比例（%） */
+  savingsVsMhaPct: number;
+  accentColor: string;
+  absorptionNote: string;
+}
+
+export interface MlaCompressionAnalysis {
+  input: MlaCompareInput;
+  architectures: MlaArchComparison[];
+  mha: MlaArchComparison;
+  gqa: MlaArchComparison;
+  mla: MlaArchComparison;
+  /** MLA 相比 MHA 的每 Token 缓存压缩倍率 */
+  mlaVsMhaRatio: number;
+  /** MLA 相比 GQA 的每 Token 缓存压缩倍率 */
+  mlaVsGqaRatio: number;
+  /** MLA 等效于多少个传统 GQA KV 头（(d_c + d_h^R) / (2 * d_h)） */
+  equivalentGqaKvHeads: number;
+  /** 矩阵吸收（Matrix Absorption）推理阶段避免物化完整 K/V 的 HBM 读带宽减免倍率 */
+  matrixAbsorptionHbmReductionRatio: number;
+}
+
+export function analyzeMlaCompression(raw: MlaCompareInput): MlaCompressionAnalysis {
+  const numHeads = Math.max(4, Math.min(128, Math.round(raw.numHeads)));
+  const headDim = Math.max(32, Math.min(256, Math.round(raw.headDim)));
+  const gqaKvHeads = Math.max(1, Math.min(numHeads, Math.round(raw.gqaKvHeads)));
+  const kvLoraRank = Math.max(64, Math.min(2048, Math.round(raw.kvLoraRank)));
+  const ropeHeadDim = Math.max(16, Math.min(128, Math.round(raw.ropeHeadDim)));
+  const numLayers = Math.max(1, Math.min(160, Math.round(raw.numLayers)));
+  const contextLength = Math.max(1024, Math.min(1048576, Math.round(raw.contextLength)));
+
+  const input: MlaCompareInput = {
+    numHeads,
+    headDim,
+    gqaKvHeads,
+    kvLoraRank,
+    ropeHeadDim,
+    numLayers,
+    contextLength,
+  };
+
+  const mhaElems = 2 * numHeads * headDim;
+  const gqaElems = 2 * gqaKvHeads * headDim;
+  const mlaElems = kvLoraRank + ropeHeadDim;
+
+  const toGb = (elems: number, bytesPerElem: number) =>
+    (elems * numLayers * contextLength * bytesPerElem) / (1024 * 1024 * 1024);
+
+  const mha: MlaArchComparison = {
+    id: 'mha',
+    label: '标准多头注意力 (MHA)',
+    formula: `2 × n_h(${numHeads}) × d_h(${headDim})`,
+    elementsPerTokenPerLayer: mhaElems,
+    kvCacheBf16Gb: toGb(mhaElems, 2),
+    kvCacheFp8Gb: toGb(mhaElems, 1),
+    compressionVsMha: 1,
+    savingsVsMhaPct: 0,
+    accentColor: '#e11d48',
+    absorptionNote: '每头独立缓存完整 K/V，表达力强但长上下文 HBM 带宽与容量双爆炸。',
+  };
+
+  const gqa: MlaArchComparison = {
+    id: 'gqa',
+    label: `分组查询注意力 (GQA-${gqaKvHeads})`,
+    formula: `2 × n_kv(${gqaKvHeads}) × d_h(${headDim})`,
+    elementsPerTokenPerLayer: gqaElems,
+    kvCacheBf16Gb: toGb(gqaElems, 2),
+    kvCacheFp8Gb: toGb(gqaElems, 1),
+    compressionVsMha: mhaElems / gqaElems,
+    savingsVsMhaPct: ((mhaElems - gqaElems) / mhaElems) * 100,
+    accentColor: '#f59e0b',
+    absorptionNote: '多 Query 头硬共享同一组 K/V 头，压缩率受限于头数分组且损失低秩跨头表达。',
+  };
+
+  const mla: MlaArchComparison = {
+    id: 'mla',
+    label: 'DeepSeek MLA 低秩潜空间',
+    formula: `d_c(${kvLoraRank}) + d_h^R(${ropeHeadDim})`,
+    elementsPerTokenPerLayer: mlaElems,
+    kvCacheBf16Gb: toGb(mlaElems, 2),
+    kvCacheFp8Gb: toGb(mlaElems, 1),
+    compressionVsMha: mhaElems / mlaElems,
+    savingsVsMhaPct: ((mhaElems - mlaElems) / mhaElems) * 100,
+    accentColor: '#0284c7',
+    absorptionNote:
+      '缓存联合潜向量 c_t^{KV} 与解耦 RoPE 键 k_t^R；Decode 时把 W^{UK} 吸收进 Q 投影、W^{UV} 吸收进 W^O，免解压直算！',
+  };
+
+  return {
+    input,
+    architectures: [mha, gqa, mla],
+    mha,
+    gqa,
+    mla,
+    mlaVsMhaRatio: mhaElems / mlaElems,
+    mlaVsGqaRatio: gqaElems / mlaElems,
+    equivalentGqaKvHeads: mlaElems / (2 * headDim),
+    matrixAbsorptionHbmReductionRatio: mhaElems / mlaElems,
+  };
+}
+
+// ============================================================================
+// 透镜 6：大模型低精度数值格式位级解剖仪（FP32 / BF16 / FP16 / FP8-E4M3 / E5M2 / NF4）
+// ============================================================================
+
+export type FloatFormatId = 'fp32' | 'bf16' | 'fp16' | 'fp8-e4m3' | 'fp8-e5m2' | 'nf4';
+export type FloatQuantStatus = 'normal' | 'subnormal' | 'zero' | 'underflow' | 'overflow' | 'nan';
+export type PrecisionPresetId =
+  | 'fp16-max'
+  | 'e4m3-max'
+  | 'e5m2-max'
+  | 'grad-underflow'
+  | 'pi'
+  | 'fp16-overflow';
+
+export interface PrecisionPreset {
+  id: PrecisionPresetId;
+  label: string;
+  valueLabel: string;
+  value: number;
+  highlight: string;
+}
+
+export const PRECISION_PRESETS: PrecisionPreset[] = [
+  {
+    id: 'fp16-max',
+    label: 'FP16 上溢临界',
+    valueLabel: '65504',
+    value: 65504,
+    highlight: 'FP16 精确最大有限值；E5M2 直接上溢 +Inf，E4M3 严重超限，BF16 舍入至 65536 不溢出。',
+  },
+  {
+    id: 'e4m3-max',
+    label: 'E4M3 最大值',
+    valueLabel: '448',
+    value: 448,
+    highlight: 'OCP FP8 E4M3FN 最大有限值（0 1111 110），因取消 Inf 位将 e=15,m=0..6 全部让给数值动态范围。',
+  },
+  {
+    id: 'e5m2-max',
+    label: 'E5M2 最大值',
+    valueLabel: '57344',
+    value: 57344,
+    highlight: 'OCP FP8 E5M2 最大有限值（0 11110 11），动态范围对齐 FP16，适合承接大跨度反向梯度。',
+  },
+  {
+    id: 'grad-underflow',
+    label: '梯度下溢值',
+    valueLabel: '1e-5',
+    value: 1e-5,
+    highlight: '反向传播小梯度典型量级：E4M3 直接归零下溢（100% 误差），FP16/E5M2 退化为次正规数，BF16 仍处正规区。',
+  },
+  {
+    id: 'pi',
+    label: '圆周率 π',
+    valueLabel: '3.14159',
+    value: Math.PI,
+    highlight: '观察尾数位宽对前向激活精度的影响：E4M3（3 位尾数→3.25）误差显著低于 E5M2（2 位尾数→3.00）。',
+  },
+  {
+    id: 'fp16-overflow',
+    label: 'FP16 上溢触发',
+    valueLabel: '70000',
+    value: 70000,
+    highlight: '超过 65504 立即击穿 FP16 与 FP8 形成 +Inf 梯度爆炸，仅 FP32/BF16 的 8 位指数稳稳接住。',
+  },
+];
+
+// 官方 QLoRA (Dettmers et al., 2023) 16 档标准正态分位点 NF4 码表（精确包含 0.0）
+export const NF4_QUANT_TABLE: readonly number[] = [
+  -1.0,
+  -0.6961928009986877,
+  -0.5250730514526367,
+  -0.39491748809814453,
+  -0.28444138169288635,
+  -0.18477343022823334,
+  -0.09105003625154495,
+  0.0,
+  0.07958029955625534,
+  0.16093020141124725,
+  0.24611230194568634,
+  0.33791524171829224,
+  0.44070982933044434,
+  0.5626170039176941,
+  0.7229568362236023,
+  1.0,
+];
+
+interface FormatSpec {
+  id: FloatFormatId;
+  name: string;
+  shortName: string;
+  totalBits: number;
+  signBits: number;
+  expBits: number;
+  mantBits: number;
+  expBias: number;
+  maxFinite: number;
+  minNormal: number;
+  minSubnormal: number;
+  hasInf: boolean;
+  engineeringRole: string;
+}
+
+const FLOAT_FORMAT_SPECS: Record<FloatFormatId, FormatSpec> = {
+  fp32: {
+    id: 'fp32',
+    name: 'FP32 (IEEE binary32)',
+    shortName: 'FP32',
+    totalBits: 32,
+    signBits: 1,
+    expBits: 8,
+    mantBits: 23,
+    expBias: 127,
+    maxFinite: 3.4028234663852886e38,
+    minNormal: Math.pow(2, -126),
+    minSubnormal: Math.pow(2, -149),
+    hasInf: true,
+    engineeringRole: '主权重 Master Weight 与优化器状态金标准（1+8+23）',
+  },
+  bf16: {
+    id: 'bf16',
+    name: 'BF16 (bfloat16)',
+    shortName: 'BF16',
+    totalBits: 16,
+    signBits: 1,
+    expBits: 8,
+    mantBits: 7,
+    expBias: 127,
+    maxFinite: 3.3895313892515355e38,
+    minNormal: Math.pow(2, -126),
+    minSubnormal: Math.pow(2, -133),
+    hasInf: true,
+    engineeringRole: '与 FP32 同指数范围，免 Loss Scaling 的现代 LLM 训练主力（1+8+7）',
+  },
+  fp16: {
+    id: 'fp16',
+    name: 'FP16 (IEEE binary16)',
+    shortName: 'FP16',
+    totalBits: 16,
+    signBits: 1,
+    expBits: 5,
+    mantBits: 10,
+    expBias: 15,
+    maxFinite: 65504,
+    minNormal: Math.pow(2, -14),
+    minSubnormal: Math.pow(2, -24),
+    hasInf: true,
+    engineeringRole: '尾数精度高于 BF16，但 >65504 即上溢 Inf、小梯度易进次正规区（1+5+10）',
+  },
+  'fp8-e4m3': {
+    id: 'fp8-e4m3',
+    name: 'FP8 (OCP E4M3FN)',
+    shortName: 'FP8-E4M3',
+    totalBits: 8,
+    signBits: 1,
+    expBits: 4,
+    mantBits: 3,
+    expBias: 7,
+    maxFinite: 448,
+    minNormal: Math.pow(2, -6),
+    minSubnormal: Math.pow(2, -9),
+    hasInf: false,
+    engineeringRole: 'DeepSeek-V3/V4 前向激活与权重首选：3 位尾数精度更高，配合 1×128 / 128×128 分块缩放（1+4+3）',
+  },
+  'fp8-e5m2': {
+    id: 'fp8-e5m2',
+    name: 'FP8 (OCP E5M2)',
+    shortName: 'FP8-E5M2',
+    totalBits: 8,
+    signBits: 1,
+    expBits: 5,
+    mantBits: 2,
+    expBias: 15,
+    maxFinite: 57344,
+    minNormal: Math.pow(2, -14),
+    minSubnormal: Math.pow(2, -16),
+    hasInf: true,
+    engineeringRole: '传统 FP8 反向梯度格式：5 位指数对齐 FP16 动态范围（±57344），但仅 2 位尾数（1+5+2）',
+  },
+  nf4: {
+    id: 'nf4',
+    name: 'NF4 (4-bit NormalFloat)',
+    shortName: 'NF4',
+    totalBits: 4,
+    signBits: 0,
+    expBits: 0,
+    mantBits: 4,
+    expBias: 0,
+    maxFinite: 1.0,
+    minNormal: 0.07958029955625534,
+    minSubnormal: 0.07958029955625534,
+    hasInf: false,
+    engineeringRole: 'QLoRA 信息论最优 4-bit 权重量化：按 N(0,1) 分位点非均匀布点，需绑定 Block Absmax 缩放',
+  },
+};
+
+export interface FloatBitCell {
+  /** 从最高位 MSB 开始的位序号（0 .. totalBits - 1） */
+  index: number;
+  bit: 0 | 1;
+  role: 'sign' | 'exponent' | 'mantissa' | 'nf4-code';
+  label: string;
+}
+
+export interface FormatDissection {
+  formatId: FloatFormatId;
+  name: string;
+  shortName: string;
+  totalBits: number;
+  signBits: number;
+  expBits: number;
+  mantBits: number;
+  expBias: number;
+  maxFinite: number;
+  minNormal: number;
+  minSubnormal: number;
+  hasInf: boolean;
+  /** 无符号整数位表示 */
+  rawBits: number;
+  bitCells: FloatBitCell[];
+  bitStringGrouped: string;
+  hexString: string;
+  decodedValue: number;
+  absError: number;
+  /** 相对量化误差（%，Overflow/Inf 为 Infinity） */
+  relErrorPct: number;
+  status: FloatQuantStatus;
+  alertMessage: string;
+  engineeringRole: string;
+  /** 指数段无符号值（NF4 为码表索引） */
+  expRaw: number;
+  /** 尾数段无符号值（NF4 为码表索引） */
+  mantRaw: number;
+  signBit: 0 | 1;
+}
+
+export interface PrecisionAnalysisResult {
+  inputValue: number;
+  nf4BlockScale: number;
+  fp32: FormatDissection;
+  /** 并排对比的 5 种大模型低精度格式：BF16 / FP16 / FP8-E4M3 / FP8-E5M2 / NF4 */
+  lowPrecisionFormats: FormatDissection[];
+  /** 含 FP32 在内的全部 6 种格式 */
+  allFormats: FormatDissection[];
+  deepseekInsight: string;
+}
+
+const f32Buf = new ArrayBuffer(4);
+const f32View = new DataView(f32Buf);
+
+function float32ToBits(value: number): number {
+  f32View.setFloat32(0, value, false);
+  return f32View.getUint32(0, false);
+}
+
+function bitsToFloat32(bits: number): number {
+  f32View.setUint32(0, bits >>> 0, false);
+  return f32View.getFloat32(0, false);
+}
+
+function roundToNearestEven(x: number): number {
+  const floored = Math.floor(x);
+  const frac = x - floored;
+  if (frac > 0.5) return floored + 1;
+  if (frac < 0.5) return floored;
+  return floored % 2 === 1 ? floored + 1 : floored;
+}
+
+function buildBitCells(spec: FormatSpec, rawBits: number): {
+  bitCells: FloatBitCell[];
+  bitStringGrouped: string;
+  hexString: string;
+  signBit: 0 | 1;
+  expRaw: number;
+  mantRaw: number;
+} {
+  const bitCells: FloatBitCell[] = [];
+  const total = spec.totalBits;
+  const uBits = rawBits >>> 0;
+
+  if (spec.id === 'nf4') {
+    let str = '';
+    for (let i = 0; i < 4; i += 1) {
+      const bit = ((uBits >>> (3 - i)) & 1) as 0 | 1;
+      str += String(bit);
+      bitCells.push({
+        index: i,
+        bit,
+        role: 'nf4-code',
+        label: `NF4[${3 - i}]`,
+      });
+    }
+    return {
+      bitCells,
+      bitStringGrouped: str,
+      hexString: `0x${(uBits & 0xf).toString(16).toUpperCase()}`,
+      signBit: ((uBits >>> 3) & 1) as 0 | 1,
+      expRaw: uBits & 0xf,
+      mantRaw: uBits & 0xf,
+    };
+  }
+
+  let sStr = '';
+  let eStr = '';
+  let mStr = '';
+  for (let i = 0; i < total; i += 1) {
+    const shift = total - 1 - i;
+    const bit = ((uBits >>> shift) & 1) as 0 | 1;
+    if (i < spec.signBits) {
+      sStr += String(bit);
+      bitCells.push({ index: i, bit, role: 'sign', label: 'Sign' });
+    } else if (i < spec.signBits + spec.expBits) {
+      const eIdx = spec.expBits - 1 - (i - spec.signBits);
+      eStr += String(bit);
+      bitCells.push({ index: i, bit, role: 'exponent', label: `E${eIdx}` });
+    } else {
+      const mIdx = spec.mantBits - 1 - (i - spec.signBits - spec.expBits);
+      mStr += String(bit);
+      bitCells.push({ index: i, bit, role: 'mantissa', label: `M${mIdx}` });
+    }
+  }
+
+  const signBit = ((uBits >>> (total - 1)) & 1) as 0 | 1;
+  const expMask = (1 << spec.expBits) - 1;
+  const mantMask = (1 << spec.mantBits) - 1;
+  const expRaw = (uBits >>> spec.mantBits) & expMask;
+  const mantRaw = uBits & mantMask;
+  const hexWidth = Math.ceil(total / 4);
+
+  return {
+    bitCells,
+    bitStringGrouped: `${sStr} ${eStr} ${mStr}`,
+    hexString: `0x${uBits.toString(16).toUpperCase().padStart(hexWidth, '0')}`,
+    signBit,
+    expRaw,
+    mantRaw,
+  };
+}
+
+export function decodeFormatBits(
+  formatId: FloatFormatId,
+  rawBits: number,
+  nf4BlockScale = 1.0,
+): number {
+  const uBits = rawBits >>> 0;
+  if (formatId === 'fp32') {
+    return bitsToFloat32(uBits);
+  }
+  if (formatId === 'bf16') {
+    return bitsToFloat32(((uBits & 0xffff) << 16) >>> 0);
+  }
+  if (formatId === 'nf4') {
+    const scale = Math.max(1e-6, Math.abs(nf4BlockScale));
+    return NF4_QUANT_TABLE[uBits & 0xf] * scale;
+  }
+
+  const spec = FLOAT_FORMAT_SPECS[formatId];
+  const sign = (uBits >>> (spec.totalBits - 1)) & 1;
+  const expMask = (1 << spec.expBits) - 1;
+  const mantMask = (1 << spec.mantBits) - 1;
+  const exp = (uBits >>> spec.mantBits) & expMask;
+  const mant = uBits & mantMask;
+  const signFactor = sign ? -1 : 1;
+
+  if (formatId === 'fp8-e4m3') {
+    // OCP E4M3FN：无 Infinity，仅 e=15, m=7 为 NaN
+    if (exp === expMask && mant === mantMask) return Number.NaN;
+    if (exp === 0) {
+      if (mant === 0) return sign ? -0 : 0;
+      return signFactor * Math.pow(2, 1 - spec.expBias) * (mant / (1 << spec.mantBits));
+    }
+    return signFactor * Math.pow(2, exp - spec.expBias) * (1 + mant / (1 << spec.mantBits));
+  }
+
+  // IEEE 风格（FP16 与 FP8-E5M2）
+  if (exp === expMask) {
+    return mant === 0 ? (sign ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY) : Number.NaN;
+  }
+  if (exp === 0) {
+    if (mant === 0) return sign ? -0 : 0;
+    return signFactor * Math.pow(2, 1 - spec.expBias) * (mant / (1 << spec.mantBits));
+  }
+  return signFactor * Math.pow(2, exp - spec.expBias) * (1 + mant / (1 << spec.mantBits));
+}
+
+function computeRelErrorPct(inputValue: number, decodedValue: number): {
+  absError: number;
+  relErrorPct: number;
+} {
+  if (Number.isNaN(inputValue) && Number.isNaN(decodedValue)) {
+    return { absError: 0, relErrorPct: 0 };
+  }
+  if (Number.isNaN(inputValue) || Number.isNaN(decodedValue)) {
+    return { absError: Number.POSITIVE_INFINITY, relErrorPct: Number.POSITIVE_INFINITY };
+  }
+  if (!Number.isFinite(inputValue) || !Number.isFinite(decodedValue)) {
+    if (inputValue === decodedValue) {
+      return { absError: 0, relErrorPct: 0 };
+    }
+    return { absError: Number.POSITIVE_INFINITY, relErrorPct: Number.POSITIVE_INFINITY };
+  }
+  const absError = Math.abs(decodedValue - inputValue);
+  if (inputValue === 0) {
+    return { absError, relErrorPct: absError === 0 ? 0 : Number.POSITIVE_INFINITY };
+  }
+  return {
+    absError,
+    relErrorPct: (absError / Math.abs(inputValue)) * 100,
+  };
+}
+
+export function encodeFloatFormat(
+  value: number,
+  formatId: FloatFormatId,
+  nf4BlockScale = 1.0,
+): FormatDissection {
+  const spec = FLOAT_FORMAT_SPECS[formatId];
+  const scale = Math.max(1e-6, Math.abs(nf4BlockScale));
+  let rawBits = 0;
+  let status: FloatQuantStatus = 'normal';
+  let alertMessage = '正规精度区间内（Normal）';
+
+  if (formatId === 'nf4') {
+    if (Number.isNaN(value)) {
+      rawBits = 7; // 0.0
+      status = 'nan';
+      alertMessage = 'NF4 码表无 NaN 位，映射回零档 0111';
+    } else {
+      const normalized = value / scale;
+      const clipped = Math.max(-1, Math.min(1, normalized));
+      let bestIdx = 0;
+      let bestDiff = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < NF4_QUANT_TABLE.length; i += 1) {
+        const diff = Math.abs(NF4_QUANT_TABLE[i] - clipped);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestIdx = i;
+        }
+      }
+      rawBits = bestIdx;
+      const qVal = NF4_QUANT_TABLE[bestIdx] * scale;
+      if (Math.abs(value) > scale * 1.000001 || !Number.isFinite(value)) {
+        status = 'overflow';
+        alertMessage = `超出 NF4 块上限 ±${scale.toFixed(scale >= 10 ? 0 : 2)}，饱和截断至边界码 ${bestIdx === 15 ? '1111' : '0000'}`;
+      } else if (value === 0) {
+        status = 'zero';
+        alertMessage = '精确命中 NF4 零档（0111 → 0.0）';
+      } else if (qVal === 0) {
+        status = 'underflow';
+        alertMessage = `绝对值过小（< ${(0.04 * scale).toExponential(2)}），量化坍缩至零档 0111`;
+      } else {
+        status = 'normal';
+        alertMessage = `命中分位点 #${bestIdx}（表值 ${NF4_QUANT_TABLE[bestIdx].toFixed(4)} × scale ${scale}）`;
+      }
+    }
+  } else if (formatId === 'fp32') {
+    rawBits = float32ToBits(value);
+    const decoded = bitsToFloat32(rawBits);
+    if (Number.isNaN(decoded)) {
+      status = 'nan';
+      alertMessage = 'IEEE NaN（非数值）';
+    } else if (!Number.isFinite(decoded)) {
+      status = 'overflow';
+      alertMessage = '上溢至 IEEE ±Inf';
+    } else if (decoded === 0) {
+      status = value === 0 ? 'zero' : 'underflow';
+      alertMessage = value === 0 ? '精确零值' : '下溢归零';
+    } else if (Math.abs(decoded) < spec.minNormal) {
+      status = 'subnormal';
+      alertMessage = '进入次正规数区（Subnormal，尾数有效位衰减）';
+    } else {
+      status = 'normal';
+      alertMessage = 'FP32 标准全精度基准（Normal）';
+    }
+  } else if (formatId === 'bf16') {
+    const u32 = float32ToBits(value);
+    const sign = (u32 >>> 31) & 1;
+    const exp = (u32 >>> 23) & 0xff;
+    const mant = u32 & 0x7fffff;
+    if (exp === 0xff) {
+      if (mant !== 0) {
+        rawBits = (sign << 15) | 0x7fc0;
+        status = 'nan';
+        alertMessage = 'IEEE NaN（非数值）';
+      } else {
+        rawBits = (sign << 15) | 0x7f80;
+        status = 'overflow';
+        alertMessage = '上溢至 BF16 ±Inf';
+      }
+    } else {
+      // 标准 Round-to-Nearest-Even 截断 FP32 低 16 位
+      const lsb = (u32 >>> 16) & 1;
+      const roundingBias = 0x7fff + lsb;
+      const rounded = ((u32 + roundingBias) >>> 16) & 0xffff;
+      rawBits = rounded;
+      const decoded = decodeFormatBits('bf16', rawBits);
+      if (!Number.isFinite(decoded)) {
+        status = 'overflow';
+        alertMessage = '舍入后上溢至 BF16 ±Inf';
+      } else if (decoded === 0) {
+        status = value === 0 ? 'zero' : 'underflow';
+        alertMessage = value === 0 ? '精确零值' : '下溢归零（低于 2^-133）';
+      } else if (Math.abs(decoded) < spec.minNormal) {
+        status = 'subnormal';
+        alertMessage = '进入 BF16 次正规区（Subnormal）';
+      } else {
+        status = 'normal';
+        alertMessage = '8 位指数对齐 FP32，稳态正规区间（Normal）';
+      }
+    }
+  } else {
+    // 通用精确 RNE 编码：FP16 (1+5+10)、FP8-E4M3FN (1+4+3)、FP8-E5M2 (1+5+2)
+    const sign = Object.is(value, -0) || value < 0 ? 1 : 0;
+    const expMask = (1 << spec.expBits) - 1;
+    const mantMask = (1 << spec.mantBits) - 1;
+    const mantLevels = 1 << spec.mantBits;
+
+    if (Number.isNaN(value)) {
+      rawBits =
+        formatId === 'fp8-e4m3'
+          ? (sign << 7) | (expMask << spec.mantBits) | mantMask
+          : (sign << (spec.totalBits - 1)) | (expMask << spec.mantBits) | (1 << (spec.mantBits - 1));
+      status = 'nan';
+      alertMessage = `${spec.shortName} NaN（非数值）`;
+    } else if (!Number.isFinite(value)) {
+      if (spec.hasInf) {
+        rawBits = (sign << (spec.totalBits - 1)) | (expMask << spec.mantBits);
+        status = 'overflow';
+        alertMessage = `上溢至 ${spec.shortName} ${sign ? '-Inf' : '+Inf'}`;
+      } else {
+        // E4M3FN 无 Inf，饱和至 maxFinite（±448）并告警
+        rawBits = (sign << 7) | (expMask << spec.mantBits) | (mantMask - 1);
+        status = 'overflow';
+        alertMessage = 'E4M3FN 无 Inf 位：硬件饱和截断至 ±448（非饱和模式为 NaN）';
+      }
+    } else if (value === 0) {
+      rawBits = sign << (spec.totalBits - 1);
+      status = 'zero';
+      alertMessage = '精确零值';
+    } else {
+      const absVal = Math.abs(value);
+      const minNormalExp = 1 - spec.expBias;
+      const minNormal = Math.pow(2, minNormalExp);
+      const subnormalStep = Math.pow(2, minNormalExp - spec.mantBits);
+      const maxNormalExpBiased = spec.hasInf ? expMask - 1 : expMask;
+
+      if (absVal < minNormal) {
+        const rounded = roundToNearestEven(absVal / subnormalStep);
+        if (rounded <= 0) {
+          rawBits = sign << (spec.totalBits - 1);
+          status = 'underflow';
+          alertMessage = `严重下溢归零（|x| < 半最小次正规步长 ${(subnormalStep / 2).toExponential(2)}）`;
+        } else if (rounded >= mantLevels) {
+          rawBits = (sign << (spec.totalBits - 1)) | (1 << spec.mantBits);
+          status = 'normal';
+          alertMessage = '次正规边界上舍入进入最小正规数';
+        } else {
+          rawBits = (sign << (spec.totalBits - 1)) | rounded;
+          status = 'subnormal';
+          alertMessage = `次正规数告警（Subnormal，有效尾数衰减，梯度易失真）`;
+        }
+      } else {
+        let eUnbiased = Math.floor(Math.log2(absVal));
+        while (Math.pow(2, eUnbiased + 1) <= absVal) eUnbiased += 1;
+        while (Math.pow(2, eUnbiased) > absVal) eUnbiased -= 1;
+
+        let mantRounded = roundToNearestEven(
+          (absVal / Math.pow(2, eUnbiased) - 1) * mantLevels,
+        );
+        if (mantRounded >= mantLevels) {
+          mantRounded = 0;
+          eUnbiased += 1;
+        }
+        const eBiased = eUnbiased + spec.expBias;
+
+        const isOverflow = spec.hasInf
+          ? eBiased > maxNormalExpBiased
+          : eBiased > maxNormalExpBiased ||
+            (eBiased === maxNormalExpBiased && mantRounded > mantMask - 1);
+
+        if (isOverflow) {
+          if (spec.hasInf) {
+            rawBits = (sign << (spec.totalBits - 1)) | (expMask << spec.mantBits);
+            status = 'overflow';
+            alertMessage = `上溢告警：超出 ${spec.maxFinite}，坍缩为 ${sign ? '-Inf' : '+Inf'}`;
+          } else {
+            rawBits = (sign << 7) | (expMask << spec.mantBits) | (mantMask - 1);
+            status = 'overflow';
+            alertMessage = `上溢告警：超出 E4M3FN 上限 ±448（无 Inf 位，饱和至 ${sign ? '-448' : '+448'} / NaN）`;
+          }
+        } else {
+          rawBits =
+            (sign << (spec.totalBits - 1)) |
+            (eBiased << spec.mantBits) |
+            mantRounded;
+          status = 'normal';
+          alertMessage =
+            absVal === spec.maxFinite
+              ? `精准踩在 ${spec.shortName} 最大有限边界（±${spec.maxFinite}）`
+              : '正规精度区间内（Normal）';
+        }
+      }
+    }
+  }
+
+  const decodedValue = decodeFormatBits(formatId, rawBits, scale);
+  const { absError, relErrorPct } = computeRelErrorPct(value, decodedValue);
+  const bitsInfo = buildBitCells(spec, rawBits);
+
+  return {
+    formatId,
+    name: spec.name,
+    shortName: spec.shortName,
+    totalBits: spec.totalBits,
+    signBits: spec.signBits,
+    expBits: spec.expBits,
+    mantBits: spec.mantBits,
+    expBias: spec.expBias,
+    maxFinite: formatId === 'nf4' ? scale : spec.maxFinite,
+    minNormal: spec.minNormal,
+    minSubnormal: spec.minSubnormal,
+    hasInf: spec.hasInf,
+    rawBits: rawBits >>> 0,
+    ...bitsInfo,
+    decodedValue,
+    absError,
+    relErrorPct,
+    status,
+    alertMessage,
+    engineeringRole: spec.engineeringRole,
+  };
+}
+
+export function flipFormatBit(
+  formatId: FloatFormatId,
+  rawBits: number,
+  bitIndexFromMsb: number,
+  nf4BlockScale = 1.0,
+): { nextBits: number; nextValue: number; dissection: FormatDissection } {
+  const spec = FLOAT_FORMAT_SPECS[formatId];
+  const clampedIdx = Math.max(0, Math.min(spec.totalBits - 1, Math.round(bitIndexFromMsb)));
+  const shift = spec.totalBits - 1 - clampedIdx;
+  const mask = (1 << shift) >>> 0;
+  const nextBits = ((rawBits >>> 0) ^ mask) >>> 0;
+  const nextValue = decodeFormatBits(formatId, nextBits, nf4BlockScale);
+  const dissection = encodeFloatFormat(nextValue, formatId, nf4BlockScale);
+  return { nextBits, nextValue, dissection };
+}
+
+export function analyzePrecisionFormats(
+  value: number,
+  nf4BlockScale = 1.0,
+): PrecisionAnalysisResult {
+  const scale = Math.max(1e-6, Math.abs(nf4BlockScale));
+  const fp32 = encodeFloatFormat(value, 'fp32', scale);
+  const bf16 = encodeFloatFormat(value, 'bf16', scale);
+  const fp16 = encodeFloatFormat(value, 'fp16', scale);
+  const e4m3 = encodeFloatFormat(value, 'fp8-e4m3', scale);
+  const e5m2 = encodeFloatFormat(value, 'fp8-e5m2', scale);
+  const nf4 = encodeFloatFormat(value, 'nf4', scale);
+
+  let deepseekInsight: string;
+  if (e4m3.status === 'overflow' && e5m2.status === 'normal') {
+    deepseekInsight =
+      '当前数值击穿了 E4M3（上限 448）但仍在 E5M2（上限 57344）内：这就是传统 FP8 训练在反向梯度用 E5M2，而 DeepSeek-V3/V4 采用细粒度 1×128 / 128×128 动态分块缩放将张量整体压回 E4M3 高精度区的核心原因。';
+  } else if (e4m3.status === 'underflow' || e4m3.status === 'subnormal') {
+    deepseekInsight =
+      '当前小量级数值在 E4M3 下已发生下溢归零/次正规失真，而 BF16（8 位指数）仍稳处正规区：若反向梯度不做动态缩放直接落入 E4M3，小梯度会成批抹零导致训练不收敛！';
+  } else if (fp16.status === 'overflow') {
+    deepseekInsight =
+      '超过 65504 即触发 FP16/E5M2 上溢为 ±Inf（经典混合精度 NaN 爆炸源头），而 BF16 凭与 FP32 一致的 8 位指数（±3.39×10³⁸）完全免疫此上溢。';
+  } else if (Number.isFinite(e4m3.relErrorPct) && Number.isFinite(e5m2.relErrorPct) && e4m3.relErrorPct < e5m2.relErrorPct) {
+    deepseekInsight = `在正规量级下，E4M3 量化误差（${e4m3.relErrorPct.toFixed(2)}%）显著优于 E5M2（${e5m2.relErrorPct.toFixed(2)}%）：多出的 1 位尾数让 DeepSeek-V3/V4 前向激活与权重在动态分块缩放后既省 50% 显存带宽又保住模型精度。`;
+  } else {
+    deepseekInsight =
+      'DeepSeek-V3/V4 工程范式：前向权重/激活与细粒度分块缩放后的梯度全程优先 FP8-E4M3 榨取 3 位尾数精度，主权重与优化器状态保留 FP32/BF16 防累积误差。';
+  }
+
+  return {
+    inputValue: value,
+    nf4BlockScale: scale,
+    fp32,
+    lowPrecisionFormats: [bf16, fp16, e4m3, e5m2, nf4],
+    allFormats: [fp32, bf16, fp16, e4m3, e5m2, nf4],
+    deepseekInsight,
+  };
+}
+
+// ============================================================================
 // Markdown 诊断报告与小魄罗联动提示词构造
 // ============================================================================
 
@@ -1484,12 +2672,26 @@ export function buildInspectorReportMarkdown(params: {
   moe: MoeSimResult;
   samplingInput: SamplingInput;
   sampling: SamplingAnalysisResult;
+  attention?: AttentionMaskAnalysis;
+  mla?: MlaCompressionAnalysis;
+  precision?: PrecisionAnalysisResult;
 }): string {
-  const { bpe, ropeInput, rope, moeInput, moe, samplingInput, sampling } = params;
+  const {
+    bpe,
+    ropeInput,
+    rope,
+    moeInput,
+    moe,
+    samplingInput,
+    sampling,
+    attention,
+    mla,
+    precision,
+  } = params;
   const dsMoe = moe.strategies['aux-free'];
   const unMoe = moe.strategies.unconstrained;
 
-  return [
+  const lines = [
     '# 大模型内部机制显微镜 · 实时诊断报告',
     '',
     '## 1. BPE 分词与多语种/代码 Token 税',
@@ -1516,10 +2718,38 @@ export function buildInspectorReportMarkdown(params: {
     `- 保留词数：**${sampling.keptCount}/${sampling.rows.length}**（剪枝长尾概率 ${(sampling.prunedTailMass * 100).toFixed(1)}%）`,
     `- 香农熵：**${sampling.rawEntropyBits.toFixed(2)} → ${sampling.finalEntropyBits.toFixed(2)} bits**（有效困惑度 PPL = ${sampling.effectivePerplexity.toFixed(2)}）`,
     `- 长尾幻觉词概率：**${(sampling.rawHallucinationProb * 100).toFixed(1)}% → ${(sampling.finalHallucinationProb * 100).toFixed(1)}%**`,
+  ];
+
+  if (attention && mla) {
+    lines.push(
+      '',
+      '## 5. 注意力掩码拓扑与 DeepSeek MLA 低秩潜空间压缩',
+      `- 掩码模式：**${attention.modeMeta.label}** | 有效注意力边 ${attention.activeEdges}/${attention.totalPairs}（密度 ${attention.densityPct.toFixed(1)}%，末词可见 KV 槽位 ${attention.lastTokenKvSlots}，首词 Sink 权重均值 ${attention.avgSinkMassPct.toFixed(1)}%）`,
+      `- 每 Token 每层 KV 缓存元素数：MHA **${mla.mha.elementsPerTokenPerLayer.toLocaleString('en-US')}** vs GQA-${mla.input.gqaKvHeads} **${mla.gqa.elementsPerTokenPerLayer.toLocaleString('en-US')}** vs DeepSeek MLA **${mla.mla.elementsPerTokenPerLayer.toLocaleString('en-US')}**（$d_c=${mla.input.kvLoraRank} + d_h^R=${mla.input.ropeHeadDim}$）`,
+      `- MLA 压缩优势：相比 MHA 压缩 **${mla.mlaVsMhaRatio.toFixed(1)}×**（节省 **${mla.mla.savingsVsMhaPct.toFixed(2)}%**），相比 GQA-${mla.input.gqaKvHeads} 再省 **${mla.mlaVsGqaRatio.toFixed(2)}×**，等效仅 ${mla.equivalentGqaKvHeads.toFixed(2)} 个 KV 头。`,
+    );
+  }
+
+  if (precision) {
+    lines.push(
+      '',
+      '## 6. 低精度浮点与 NF4 位级解剖',
+      `- 目标输入值：**${precision.inputValue}**（NF4 Block Absmax = ${precision.nf4BlockScale}）`,
+      ...precision.lowPrecisionFormats.map(
+        (f) =>
+          `  - ${f.shortName}：\`${f.bitStringGrouped}\` → 还原值 **${Number.isFinite(f.decodedValue) ? f.decodedValue : String(f.decodedValue)}** | 相对误差 ${Number.isFinite(f.relErrorPct) ? `${f.relErrorPct.toFixed(3)}%` : '∞ (Overflow)'} | 状态 **${f.status}**`,
+      ),
+      `- 工程结论：${precision.deepseekInsight}`,
+    );
+  }
+
+  lines.push(
     '',
     '---',
     '参考站内深文：`/articles/136`（DeepSeek-V4）、`/articles/139`（DeepSeek-V4.1-Flash）、`/hotspots/1370`（FWEM 快权重记忆）',
-  ].join('\n');
+  );
+
+  return lines.join('\n');
 }
 
 export function buildInspectorPoroPrompt(
@@ -1532,9 +2762,23 @@ export function buildInspectorPoroPrompt(
     moe: MoeSimResult;
     samplingInput: SamplingInput;
     sampling: SamplingAnalysisResult;
+    attention?: AttentionMaskAnalysis;
+    mla?: MlaCompressionAnalysis;
+    precision?: PrecisionAnalysisResult;
   },
 ): string {
-  const { bpe, ropeInput, rope, moeInput, moe, samplingInput, sampling } = params;
+  const {
+    bpe,
+    ropeInput,
+    rope,
+    moeInput,
+    moe,
+    samplingInput,
+    sampling,
+    attention,
+    mla,
+    precision,
+  } = params;
   if (activeTab === 'bpe') {
     return `我在 DevLog 大模型显微镜里用 ${bpe.model.name} 分词测试了一段 ${bpe.charCount} 字符文本，得到 ${bpe.tokenCount} Tokens（压缩比 ${bpe.bytesPerToken.toFixed(2)} Bytes/Token，1M 调用成本对比见页面）。请结合站内 /articles/139 分析中文、LaTeX 与 JSON Schema 产生高 Token 税的根因及工程省流策略。`;
   }
@@ -1545,6 +2789,14 @@ export function buildInspectorPoroPrompt(
     const ds = moe.strategies['aux-free'];
     const un = moe.strategies.unconstrained;
     return `我在 MoE 负载均衡仿真中配置 N=${moeInput.numExperts} 专家、Top-K=${moeInput.topK}、偏斜度=${moeInput.skewness.toFixed(2)}、γ=${moeInput.biasUpdateRate.toFixed(3)}，无约束 CV=${un.finalCv.toFixed(3)} 而 DeepSeek 动态偏置 CV=${ds.finalCv.toFixed(3)} 且梯度干扰为 0%。请结合 /articles/136 拆解为何 b_i 只参与 Top-K 选路却不进门控权重就能避开辅助损失冲突？`;
+  }
+  if (activeTab === 'attention' && attention && mla) {
+    return `我在 DevLog 显微镜中对比了「${attention.modeMeta.label}」注意力掩码（有效边 ${attention.activeEdges}/${attention.totalPairs}，首词 Sink 平均权重 ${attention.avgSinkMassPct.toFixed(1)}%）与 DeepSeek MLA 低秩压缩（d_c=${mla.input.kvLoraRank}, d_h^R=${mla.input.ropeHeadDim}，每 Token 每层仅 ${mla.mla.elementsPerTokenPerLayer} 元素，相比 MHA 压缩 ${mla.mlaVsMhaRatio.toFixed(1)}×）。请结合 /articles/136 拆解 MLA 为何必须解耦 RoPE，以及矩阵吸收（Matrix Absorption）如何在 Decode 阶段省下 HBM 带宽？`;
+  }
+  if (activeTab === 'precision' && precision) {
+    const e4m3 = precision.lowPrecisionFormats.find((f) => f.formatId === 'fp8-e4m3');
+    const e5m2 = precision.lowPrecisionFormats.find((f) => f.formatId === 'fp8-e5m2');
+    return `我在低精度浮点位级解剖仪中输入 ${precision.inputValue}，测得 FP8-E4M3 还原值=${e4m3?.decodedValue}（状态 ${e4m3?.status}）、FP8-E5M2 还原值=${e5m2?.decodedValue}（状态 ${e5m2?.status}）。请结合 /articles/139 与 DeepSeek-V3/V4 细粒度 FP8 混合精度训练，讲清楚为什么前向偏爱 E4M3、反向梯度容易下溢/上溢以及 1×128 分块缩放如何化解动态范围矛盾。`;
   }
   return `我在 Logits 采样显微镜里测试「${sampling.preset.label}」（T=${samplingInput.temperature.toFixed(2)}, Top-K=${samplingInput.topK}, Top-P=${samplingInput.topP.toFixed(2)}, Min-P=${samplingInput.minP.toFixed(2)}），香农熵从 ${sampling.rawEntropyBits.toFixed(2)} 降到 ${sampling.finalEntropyBits.toFixed(2)} bits，幻觉概率降到 ${(sampling.finalHallucinationProb * 100).toFixed(1)}%。请分析在高温创意与代码生成场景下 Min-P 相比固定 Top-P 的优势。`;
 }
