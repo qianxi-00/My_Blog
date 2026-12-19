@@ -107,6 +107,16 @@ try:
 except ImportError:
     pass
 
+# Wave 9 可选路由零冲突挂载（briefings 自带 /briefings 前缀或自动补全前缀）
+try:
+    from . import briefings as _briefings_api
+    if getattr(_briefings_api.router, "prefix", ""):
+        api_router.include_router(_briefings_api.router)
+    else:
+        api_router.include_router(_briefings_api.router, prefix="/briefings", tags=["Briefings"])
+except ImportError:
+    pass
+
 
 @api_router.get("/health", tags=["Health"])
 async def api_v1_health(response: Response):

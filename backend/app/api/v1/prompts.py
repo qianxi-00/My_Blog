@@ -8,7 +8,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import and_, case, func, or_, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, load_only, noload, selectinload
 
 from ...core.cache import build_public_json_response, set_private_no_store
 from ...core.database import get_db
@@ -41,6 +41,39 @@ from ...services.cache_purge import purge_prompts, schedule_purge
 from ...services.notification_service import create_notification
 
 router = APIRouter()
+
+PROMPT_PUBLIC_MAX_AGE = 30
+PROMPT_PUBLIC_S_MAXAGE = 180
+PROMPT_PUBLIC_SWR = 300
+PROMPT_LIST_CACHE_TTL = 120
+PROMPT_DETAIL_CACHE_TTL = 180
+
+def _prompt_list_options():
+    """延迟构建 Prompt 列表列投影与关联选项，避免模块导入期提前触发 SQLAlchemy mapper 配置。"""
+    return (
+        load_only(
+            Prompt.id,
+            Prompt.title,
+            Prompt.description,
+            Prompt.content,
+            Prompt.category,
+            Prompt.use_count,
+            Prompt.like_count,
+            Prompt.created_at,
+        ),
+        noload(Prompt.author),
+    )
+
+
+def _prompt_author_options():
+    """延迟构建 Prompt 详情作者单次 joinedload 选项（仅取公开展示字段）。"""
+    return (
+        joinedload(Prompt.author).load_only(
+            User.id,
+            User.username,
+            User.display_name,
+        ),
+    )
 
 _PROMPT_CODE_SEGMENT_RE = re.compile(r"(```[\s\S]*?```|`[^`\r\n]+`)")
 _UNESCAPED_CRLF_RE = re.compile(r"(?<!\\)\\r\\n")
@@ -136,14 +169,14 @@ def _to_admin_prompt_response(prompt: Prompt) -> AdminPromptResponse:
 async def get_prompts(
     request: Request,
     page: int = Query(1, ge=1),
-    page_size: int = Query(10, ge=1, le=50),
+    page_size: int = Query(10, ge=1, le=100),
     category: Optional[str] = None,
     search: Optional[str] = Query(None, description="搜索关键字（标题/描述/内容）"),
     sort: Literal["popular", "latest", "likes"] = Query("popular", description="排序方式: popular / latest / likes"),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    获取 Prompt 列表（仅已审核，支持搜索与排序）
+    获取 Prompt 列表（仅已审核，支持搜索与排序；公开列表走 LocalVersionedBytesCache + 弱 ETag 304）
     """
     norm_search = (search or "").strip()
     norm_cat = (category or "").strip() or None
@@ -160,7 +193,14 @@ async def get_prompts(
         )
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
-            return build_public_json_response(request, hit[0], hit[1])
+            return build_public_json_response(
+                request,
+                hit[0],
+                hit[1],
+                max_age=PROMPT_PUBLIC_MAX_AGE,
+                s_maxage=PROMPT_PUBLIC_S_MAXAGE,
+                swr=PROMPT_PUBLIC_SWR,
+            )
 
     conditions = [Prompt.status == "approved"]
     if norm_cat:
@@ -177,22 +217,26 @@ async def get_prompts(
 
     total = (await db.execute(select(func.count(Prompt.id)).where(*conditions))).scalar() or 0
 
-    if sort == "latest":
-        order_cols = (Prompt.created_at.desc(), Prompt.id.desc())
-    elif sort == "likes":
-        order_cols = (Prompt.like_count.desc(), Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+    if int(total) == 0:
+        prompts = []
     else:
-        order_cols = (Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+        if sort == "latest":
+            order_cols = (Prompt.created_at.desc(), Prompt.id.desc())
+        elif sort == "likes":
+            order_cols = (Prompt.like_count.desc(), Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
+        else:
+            order_cols = (Prompt.use_count.desc(), Prompt.created_at.desc(), Prompt.id.desc())
 
-    offset = (page - 1) * page_size
-    result = await db.execute(
-        select(Prompt)
-        .where(*conditions)
-        .order_by(*order_cols)
-        .offset(offset)
-        .limit(page_size)
-    )
-    prompts = result.scalars().all()
+        offset = (page - 1) * page_size
+        result = await db.execute(
+            select(Prompt)
+            .options(*_prompt_list_options())
+            .where(*conditions)
+            .order_by(*order_cols)
+            .offset(offset)
+            .limit(page_size)
+        )
+        prompts = result.scalars().all()
 
     resp = PaginatedResponse(
         data=[_to_prompt_list_response(p) for p in prompts],
@@ -202,8 +246,19 @@ async def get_prompts(
         total_pages=(int(total) + page_size - 1) // page_size,
     )
     if cache_key is not None:
-        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=120)
-        return build_public_json_response(request, raw_bytes, etag)
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            resp.model_dump(mode="json"),
+            ttl=PROMPT_LIST_CACHE_TTL,
+        )
+        return build_public_json_response(
+            request,
+            raw_bytes,
+            etag,
+            max_age=PROMPT_PUBLIC_MAX_AGE,
+            s_maxage=PROMPT_PUBLIC_S_MAXAGE,
+            swr=PROMPT_PUBLIC_SWR,
+        )
     return resp
 
 
@@ -541,7 +596,14 @@ async def get_prompt(
         cache_key = CacheKeys.prompt_detail(prompt_id)
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
-            return build_public_json_response(request, hit[0], hit[1])
+            return build_public_json_response(
+                request,
+                hit[0],
+                hit[1],
+                max_age=PROMPT_PUBLIC_MAX_AGE,
+                s_maxage=PROMPT_PUBLIC_S_MAXAGE,
+                swr=PROMPT_PUBLIC_SWR,
+            )
 
     conditions = [Prompt.id == prompt_id]
     if not is_admin:
@@ -549,7 +611,7 @@ async def get_prompt(
 
     result = await db.execute(
         select(Prompt)
-        .options(selectinload(Prompt.author))
+        .options(*_prompt_author_options())
         .where(*conditions)
     )
     prompt = result.scalar_one_or_none()
@@ -562,8 +624,19 @@ async def get_prompt(
 
     resp = _to_prompt_response(prompt)
     if cache_key:
-        raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
-        return build_public_json_response(request, raw_bytes, etag)
+        raw_bytes, etag = await cache_set_bytes(
+            cache_key,
+            resp.model_dump(mode="json"),
+            ttl=PROMPT_DETAIL_CACHE_TTL,
+        )
+        return build_public_json_response(
+            request,
+            raw_bytes,
+            etag,
+            max_age=PROMPT_PUBLIC_MAX_AGE,
+            s_maxage=PROMPT_PUBLIC_S_MAXAGE,
+            swr=PROMPT_PUBLIC_SWR,
+        )
     return resp
 
 
