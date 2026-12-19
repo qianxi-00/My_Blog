@@ -82,58 +82,74 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
 
   return (
     <>
-      {/* Mobile / Tablet (<1024px): compact bottom bar positioned cleanly above MobileBottomNav on <768px */}
-      <div className="lg:hidden fixed inset-x-2.5 sm:inset-x-3 bottom-20 md:bottom-4 z-40">
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-1.5 sm:px-2 py-1.5 sm:py-2">
+      {/* Mobile / Tablet (<1024px): compact bottom bar positioned cleanly above MobileBottomNav + safe area on <768px */}
+      <div
+        role="toolbar"
+        aria-label="热点阅读快捷工具栏"
+        className="lg:hidden fixed inset-x-2.5 sm:inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-4 z-40 max-w-full no-print print:hidden"
+      >
+        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-lg px-1.5 sm:px-2 py-1.5 sm:py-2 overflow-x-hidden">
           <div className="grid grid-cols-6 gap-0.5 sm:gap-1">
             <button
               type="button"
               onClick={onBackToList}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              title="返回热点列表"
+              aria-label="返回热点列表"
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 whitespace-nowrap"
             >
-              <Icons.ArrowLeft className="w-4 h-4" />
+              <Icons.ArrowLeft className="w-4 h-4" aria-hidden="true" />
               列表
             </button>
             <button
               type="button"
               onClick={previousItem?.onClick}
               disabled={!previousItem}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
+              title={previousItem?.title ? `上一篇：${previousItem.title}` : '没有上一篇'}
+              aria-label={previousItem?.title ? `上一篇：${previousItem.title}` : '上一篇'}
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
             >
-              <Icons.ChevronLeft className="w-4 h-4" />
+              <Icons.ChevronLeft className="w-4 h-4" aria-hidden="true" />
               上一篇
             </button>
             <button
               type="button"
               onClick={nextItem?.onClick}
               disabled={!nextItem}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
+              title={nextItem?.title ? `下一篇：${nextItem.title}` : '没有下一篇'}
+              aria-label={nextItem?.title ? `下一篇：${nextItem.title}` : '下一篇'}
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 disabled:opacity-35 disabled:pointer-events-none whitespace-nowrap"
             >
-              <Icons.ChevronRight className="w-4 h-4" />
+              <Icons.ChevronRight className="w-4 h-4" aria-hidden="true" />
               下一篇
             </button>
             <button
               type="button"
               onClick={onScrollToComments}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              title="跳转到评论区"
+              aria-label="跳转到评论区"
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 whitespace-nowrap"
             >
-              <Icons.MessageSquare className="w-4 h-4" />
+              <Icons.MessageSquare className="w-4 h-4" aria-hidden="true" />
               评论
             </button>
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              title={copied ? '链接已复制' : '复制当前链接'}
+              aria-label={copied ? '链接已复制' : '复制当前链接'}
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 whitespace-nowrap"
             >
-              {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" /> : <Icons.Copy className="w-4 h-4" />}
+              {copied ? <Icons.Check className="w-4 h-4 text-emerald-500" aria-hidden="true" /> : <Icons.Copy className="w-4 h-4" aria-hidden="true" />}
               {copied ? '已复制' : '链接'}
             </button>
             <button
               type="button"
               onClick={onScrollToTop}
-              className="inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              title="回到顶部"
+              aria-label="回到顶部"
+              className="min-w-0 inline-flex flex-col items-center justify-center gap-0.5 rounded-lg py-1.5 text-[10px] sm:text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 whitespace-nowrap"
             >
-              <Icons.ChevronUp className="w-4 h-4" />
+              <Icons.ChevronUp className="w-4 h-4" aria-hidden="true" />
               顶部
             </button>
           </div>
@@ -141,7 +157,11 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
       </div>
 
       {/* Desktop 1024px–1719px (covers 1280 / 1440 / 1536): unobtrusive bottom-center dock, zero overlap with right sidebar cards */}
-      <div className="hidden lg:flex min-[1720px]:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-40">
+      <div
+        role="toolbar"
+        aria-label="热点阅读快捷工具栏"
+        className="hidden lg:flex min-[1720px]:hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-40 no-print print:hidden"
+      >
         {collapsed ? (
           <button
             type="button"
@@ -222,7 +242,11 @@ const HotspotFloatingToolbar: React.FC<HotspotFloatingToolbarProps> = ({
       </div>
 
       {/* Ultra-wide (>=1720px): clean exterior right-edge rail well outside max-w-screen-2xl */}
-      <div className="hidden min-[1720px]:flex fixed right-4 top-1/2 -translate-y-1/2 z-40">
+      <div
+        role="toolbar"
+        aria-label="热点阅读快捷工具栏"
+        className="hidden min-[1720px]:flex fixed right-4 top-1/2 -translate-y-1/2 z-40 no-print print:hidden"
+      >
         {collapsed ? (
           <button
             type="button"
