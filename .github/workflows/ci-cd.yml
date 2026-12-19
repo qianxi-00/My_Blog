@@ -47,9 +47,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: 安装后端依赖
-        run: pip install -r backend/requirements.txt --quiet
-      - name: 技能契约自检（26 用例：路径/参数名/必填校验/安全底线）
+        run: pip install -r backend/requirements.txt pytest --quiet
+      - name: 技能契约自检（零写库与只读沙箱红线）
         run: python backend/scripts/selfcheck_skills.py
+      - name: 核心后端单元测试（搜索性能 / API 减脂 / SEO Feed / 安全基线 / SAG2 增量）
+        run: pytest backend/tests/test_search_and_perf.py backend/tests/test_v5_prompt_search_sync.py backend/tests/test_v5_sag2_incremental.py -q
 
   frontend-checks:
     runs-on: ubuntu-latest

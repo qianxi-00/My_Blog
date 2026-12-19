@@ -2,7 +2,7 @@
 API v1 路由聚合
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Response
 
 from .auth import router as auth_router
 from .admins import router as admins_router
@@ -43,3 +43,10 @@ api_router.include_router(hotspots_router, prefix="/hotspots", tags=["每日热�
 api_router.include_router(hotspot_pipeline_router)
 api_router.include_router(admin_ops_router, prefix="/admin/ops", tags=["运维监控"])
 api_router.include_router(search_router, prefix="/search", tags=["统一搜索"])
+
+
+@api_router.get("/health", tags=["Health"])
+async def api_v1_health(response: Response):
+    """轻量级公开健康探针（零写库、零外部依赖）。"""
+    response.headers["Cache-Control"] = "no-store"
+    return {"status": "ok"}

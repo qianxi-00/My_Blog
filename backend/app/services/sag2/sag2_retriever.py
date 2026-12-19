@@ -20,12 +20,14 @@ Design constraints:
 from __future__ import annotations
 
 import asyncio
+import heapq
 import json
 import logging
 import math
 import os
 import re
 import sqlite3
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -150,6 +152,8 @@ _COMPOUND_TECH_RE = re.compile(
 _SUBWORD_SPLIT_RE = re.compile(r"[-_.+/]+")
 _CLEAN_TOKEN_RE = re.compile(r"^[a-z0-9\u4e00-\u9fff][a-z0-9\u4e00-\u9fff\-_.+]*$")
 _HAS_ALNUM_OR_CJK_RE = re.compile(r"[a-z0-9\u4e00-\u9fff]")
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
 _ASCII_ONLY_RE = re.compile(r"^[a-z0-9\-_.+]+$")
 _BARE_DECIMAL_RE = re.compile(r"^\d+(?:\.\d+)+$")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff\"'(])|\n+")
@@ -228,7 +232,11 @@ def tokenize_text(text: str) -> List[str]:
 
     residual = _COMPOUND_TECH_RE.sub(_capture_compound, cleaned)
 
-    if jieba is not None:
+    if not _CJK_CHAR_RE.search(residual):
+        # Fast ASCII path: exact parity with jieba on non-CJK text without triggering
+        # a 0.4s-1.5s cold jieba dictionary load on English queries (e.g. "RAG", "Agent").
+        raw_cuts = _ASCII_WORD_RE.findall(residual)
+    elif jieba is not None:
         raw_cuts = jieba.cut_for_search(residual)
     else:  # pragma: no cover - fallback when jieba is unavailable
         raw_cuts = re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]{2,}|[\u4e00-\u9fff]", residual)
@@ -246,6 +254,29 @@ def tokenize_text(text: str) -> List[str]:
 def tokenize_for_fts(text: str) -> str:
     """Return space-joined tokenized string ready for SQLite FTS5 indexing."""
     return " ".join(tokenize_text(text))
+
+
+_TOKENIZER_WARM_STARTED = False
+_TOKENIZER_WARM_LOCK = threading.Lock()
+
+
+def warm_tokenizer_async() -> None:
+    """Pre-initialize jieba dictionary in a background daemon thread so first CJK query stays <50ms."""
+    global _TOKENIZER_WARM_STARTED
+    if jieba is None:
+        return
+    with _TOKENIZER_WARM_LOCK:
+        if _TOKENIZER_WARM_STARTED:
+            return
+        _TOKENIZER_WARM_STARTED = True
+
+    def _init() -> None:
+        try:
+            jieba.initialize()
+        except Exception:
+            pass
+
+    threading.Thread(target=_init, name="sag2-jieba-warmup", daemon=True).start()
 
 
 def extract_sentences(text: str) -> List[str]:
@@ -342,8 +373,146 @@ def build_doc_url(doc_type: str, doc_id: int, slug: Optional[str] = None) -> str
 
 
 def _fts_quote_term(term: str) -> str:
-    escaped = term.replace('"', '""')
+    cleaned = str(term).replace("\x00", "").strip()
+    escaped = cleaned.replace('"', '""')
     return f'"{escaped}"'
+
+
+# ---------------------------------------------------------------------------
+# Fast Read-Only Grouped FTS5 Search (Unified /api/v1/search Fast Path)
+# ---------------------------------------------------------------------------
+
+_PASSAGE_META_CACHE_LOCK = threading.Lock()
+# Cache key: (resolved_path_str, st_mtime_ns, st_size, st_ino) -> {rowid: (doc_type, doc_id)}
+_PASSAGE_META_CACHE: Dict[Tuple[str, int, int, int], Dict[int, Tuple[str, int]]] = {}
+_PASSAGE_META_CACHE_MAX = 4
+
+
+def _get_passage_meta_map(
+    conn: sqlite3.Connection,
+    db_path: Path,
+) -> Dict[int, Tuple[str, int]]:
+    """Load `rowid -> (doc_type, doc_id)` via covering index `ix_sag2_passages_type_id` (cached by file stat)."""
+    st = db_path.stat()
+    cache_key = (str(db_path), int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+    with _PASSAGE_META_CACHE_LOCK:
+        cached = _PASSAGE_META_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    cur = conn.cursor()
+    cur.row_factory = None
+    meta_map: Dict[int, Tuple[str, int]] = {}
+    for rowid, doc_type, doc_id in cur.execute(
+        "SELECT rowid, doc_type, doc_id FROM sag2_passages"
+    ):
+        meta_map[int(rowid)] = (str(doc_type), int(doc_id))
+
+    with _PASSAGE_META_CACHE_LOCK:
+        if len(_PASSAGE_META_CACHE) >= _PASSAGE_META_CACHE_MAX:
+            _PASSAGE_META_CACHE.clear()
+        _PASSAGE_META_CACHE[cache_key] = meta_map
+    return meta_map
+
+
+def search_passages_grouped_fast(
+    db_path: str | Path,
+    fts_query: str,
+    requested_types: Sequence[str],
+    limit: int,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Single-scan strict read-only FTS5 BM25 search grouped by doc_type.
+
+    Avoids the O(4 * N_matches) random B-tree JOINs of per-type queries:
+      1. Opens `sag2_corpus.db` with `?mode=ro` + `PRAGMA query_only = ON`.
+      2. Maps `(rowid -> (doc_type, doc_id))` via cached covering-index lookup.
+      3. Runs ONE pure FTS5 postings scan (zero table JOIN, zero temp sort).
+      4. Deduplicates to best BM25 passage per `(doc_type, doc_id)` and selects
+         exact top-`limit` per requested `doc_type`.
+      5. Hydrates ONLY the final `<= len(types) * limit` winning rowids via PK lookup.
+    """
+    resolved = Path(db_path).resolve()
+    norm_types = [t for t in requested_types if t]
+    grouped: Dict[str, List[Dict[str, Any]]] = {t: [] for t in norm_types}
+    if not fts_query or not norm_types or limit <= 0:
+        return grouped
+
+    requested_set = set(norm_types)
+    w_title, w_heading, w_body = FTS_BM25_WEIGHTS
+
+    conn = _open_readonly_db(resolved)
+    try:
+        conn.execute("PRAGMA cache_size = -16384")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        try:
+            conn.execute("PRAGMA mmap_size = 134217728")
+        except sqlite3.DatabaseError:
+            pass
+
+        meta_map = _get_passage_meta_map(conn, resolved)
+
+        # Single FTS5 scan with plain tuple cursor (no sqlite3.Row allocation per posting)
+        cur = conn.cursor()
+        cur.row_factory = None
+        fts_sql = (
+            f"SELECT rowid, bm25(sag2_passages_fts, {w_title}, {w_heading}, {w_body}) "
+            f"FROM sag2_passages_fts "
+            f"WHERE sag2_passages_fts MATCH ?"
+        )
+        best_per_doc: Dict[Tuple[str, int], Tuple[float, int]] = {}
+        for rowid, score in cur.execute(fts_sql, (fts_query,)):
+            info = meta_map.get(int(rowid))
+            if info is None or info[0] not in requested_set:
+                continue
+            sc = float(score or 0.0)
+            prev = best_per_doc.get(info)
+            if prev is None or sc < prev[0]:
+                best_per_doc[info] = (sc, int(rowid))
+
+        if not best_per_doc:
+            return grouped
+
+        candidates_by_type: Dict[str, List[Tuple[float, int]]] = {t: [] for t in norm_types}
+        for (dtype, _doc_id), (sc, rid) in best_per_doc.items():
+            candidates_by_type[dtype].append((sc, rid))
+
+        ordered_picks: Dict[str, List[Tuple[float, int]]] = {}
+        chosen_rowids: List[int] = []
+        for dtype in norm_types:
+            cands = candidates_by_type[dtype]
+            top_cands = heapq.nsmallest(limit, cands, key=lambda item: (item[0], item[1]))
+            ordered_picks[dtype] = top_cands
+            chosen_rowids.extend(rid for _sc, rid in top_cands)
+
+        if not chosen_rowids:
+            return grouped
+
+        placeholders = ",".join("?" for _ in chosen_rowids)
+        detail_sql = (
+            "SELECT p.rowid, p.doc_type, p.doc_id, p.slug, p.url, p.title, p.heading, "
+            "p.category, p.topic_tag, p.published_at, p.body, p.is_comment, "
+            "d.summary AS doc_summary, d.heat_score AS doc_heat_score, "
+            "d.comment_count AS doc_comment_count "
+            "FROM sag2_passages p "
+            "LEFT JOIN sag2_documents d ON d.doc_key = p.doc_key "
+            f"WHERE p.rowid IN ({placeholders})"
+        )
+        rows_by_rowid: Dict[int, Dict[str, Any]] = {}
+        for row in conn.execute(detail_sql, chosen_rowids):
+            rows_by_rowid[int(row["rowid"])] = dict(row)
+
+        for dtype in norm_types:
+            bucket = grouped[dtype]
+            for sc, rid in ordered_picks[dtype]:
+                rec = rows_by_rowid.get(rid)
+                if rec is None:
+                    continue
+                rec["bm25_score"] = sc
+                bucket.append(rec)
+
+        return grouped
+    finally:
+        conn.close()
 
 
 def _build_fts_or_query(terms: Sequence[str], max_terms: int = 24) -> str:

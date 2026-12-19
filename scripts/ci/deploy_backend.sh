@@ -278,12 +278,17 @@ fi
 chmod +x /data/blog/scripts/*.py
 echo "  宿主脚本已同步至 /data/blog/scripts/"
 
-# 更新稳定标签 qianxi-blog:current，供独立低优容器 qianxi-hotspot-worker.service 使用
+# 更新稳定标签 qianxi-blog:current，供独立低优容器 qianxi-hotspot-worker.service / blog-hotspot-worker.service 使用
 docker tag "$IMAGE" qianxi-blog:current
 docker tag "$SANDBOX_IMAGE" qianxi-agent-sandbox:current
-if [ "$RESTART_WORKER" = "1" ] && systemctl is-enabled qianxi-hotspot-worker.service >/dev/null 2>&1; then
-  echo "  RESTART_WORKER=1：滚动重启 qianxi-hotspot-worker.service"
-  systemctl restart qianxi-hotspot-worker.service
+if [ "$RESTART_WORKER" = "1" ]; then
+  for worker_svc in qianxi-hotspot-worker.service blog-hotspot-worker.service; do
+    if systemctl is-active --quiet "$worker_svc" 2>/dev/null || systemctl is-enabled --quiet "$worker_svc" 2>/dev/null; then
+      echo "  RESTART_WORKER=1：滚动重启 $worker_svc"
+      systemctl restart "$worker_svc"
+      break
+    fi
+  done
 fi
 
 echo "DEPLOY_BACKEND_OK image=$IMAGE sandbox_image=$SANDBOX_IMAGE prev=$PREV"

@@ -70,9 +70,9 @@ class Settings(BaseSettings):
     LLM_MODEL_CHAIN: Optional[str] = None
     ZHAIYAO_MODEL: str = "mynewapi/grok-4.5"  # 摘要默认跟随主模型链；可单独指定
 
-    # CPA 备用 provider（OpenClaw cpa/grok-4.5）
+    # CPA 备用 provider（严禁在公开仓库硬编码 IP，统一由环境变量 / runtime.env 注入）
     CPA_API_KEY: Optional[str] = None
-    CPA_API_BASE: str = "http://43.160.202.101:8317/v1"
+    CPA_API_BASE: str = ""
 
     # ====================================
     # 热点文章流水线（十九期：写作模型；二十期：cron 触发口）
@@ -98,8 +98,8 @@ class Settings(BaseSettings):
     # ====================================
     # Agent AI 配置（管理后台 AI 助手）
     # ====================================
-    # Redis
-    REDIS_ENABLED: bool = True
+    # Redis（默认关闭，改走进程内 LocalVersionedBytesCache；按需通过环境变量开启）
+    REDIS_ENABLED: bool = False
     REDIS_HOST: str = "127.0.0.1"
     REDIS_PORT: int = 63791
     REDIS_PASSWORD: Optional[str] = None
@@ -163,6 +163,15 @@ class Settings(BaseSettings):
     
     # 站点 URL（用于邮件中的链接）
     SITE_URL: str = "http://localhost:8000"
+
+    # CORS 允许来源白名单（逗号分隔，生产严禁裸配 "*" + allow_credentials=True）
+    CORS_ORIGINS: str = (
+        "https://blog.qianxi7988.me,"
+        "http://localhost:5173,"
+        "http://localhost:3000,"
+        "http://127.0.0.1:5173,"
+        "http://127.0.0.1:3000"
+    )
     
     # Pydantic Settings 配置
     model_config = ConfigDict(
@@ -192,6 +201,12 @@ class Settings(BaseSettings):
     def max_upload_size_bytes(self) -> int:
         """最大上传文件大小（字节）"""
         return self.MAX_UPLOAD_SIZE_MB * 1024 * 1024
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """解析逗号分隔的 CORS 白名单来源列表"""
+        origins = [item.strip().rstrip("/") for item in (self.CORS_ORIGINS or "").split(",") if item.strip()]
+        return origins or ["https://blog.qianxi7988.me"]
 
 
 # 全局配置实例

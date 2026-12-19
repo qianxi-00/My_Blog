@@ -3,6 +3,7 @@ FastAPI 应用入口
 """
 
 from contextlib import asynccontextmanager
+import logging
 import os
 
 from fastapi import FastAPI
@@ -25,7 +26,36 @@ from .services.chat_media_service import (
     start_ephemeral_purge_worker,
     stop_ephemeral_purge_worker,
 )
+from .services.sag2.sag2_retriever import warm_tokenizer_async
 from .services.storage_service import ensure_upload_dirs, resolve_upload_root
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_WEAK_JWT_SECRETS = frozenset({
+    "",
+    "your-super-secret-jwt-key-change-in-production",
+    "secret",
+    "changeme",
+    "dev-secret",
+})
+
+
+def validate_runtime_security(strict: bool = False) -> list[str]:
+    """非 DEBUG 模式下检查 JWT_SECRET_KEY 安全基线，输出显式告警并在严格模式下阻断启动。"""
+    warnings: list[str] = []
+    if not settings.DEBUG:
+        secret = (settings.JWT_SECRET_KEY or "").strip()
+        if secret in _DEFAULT_WEAK_JWT_SECRETS or len(secret) < 32:
+            msg = (
+                "SECURITY WARNING: JWT_SECRET_KEY is using a weak/default value "
+                "(or length < 32) while DEBUG=False. Set a strong secret in runtime.env!"
+            )
+            warnings.append(msg)
+            logger.critical(msg)
+            print(f"🚨 {msg}")
+    if strict and warnings:
+        raise RuntimeError("; ".join(warnings))
+    return warnings
 
 
 @asynccontextmanager
@@ -35,6 +65,13 @@ async def lifespan(app: FastAPI):
     启动时初始化数据库与默认配置，关闭时清理连接
     """
     print("🚀 正在启动应用...")
+
+    # 非 DEBUG 模式下执行密钥安全守卫（STRICT_SECURITY_CHECKS=1 时强拦截）
+    strict_sec = os.getenv("STRICT_SECURITY_CHECKS", "").strip().lower() in ("1", "true", "yes")
+    validate_runtime_security(strict=strict_sec)
+
+    # 后台预热中文分词字典，避免首个中文统一搜索冷查询受 jieba 词典加载拖慢
+    warm_tokenizer_async()
 
     # 创建持久化上传目录（images / avatars / forum）
     ensure_upload_dirs()
@@ -67,7 +104,8 @@ async def lifespan(app: FastAPI):
         print(f"⚠️ 初始化默认数据出错: {e}")
 
     print("✅ 应用启动完成")
-    print(f"📖 API 文档地址: http://{settings.APP_HOST}:{settings.APP_PORT}/docs")
+    if settings.DEBUG:
+        print(f"📖 API 文档地址: http://{settings.APP_HOST}:{settings.APP_PORT}/docs")
 
     # 初始化缓存、异步批量浏览量落盘任务与匿名 24h 临时对话/附件物理清理任务
     await init_redis()
@@ -84,28 +122,28 @@ async def lifespan(app: FastAPI):
     print("✅ 应用已关闭")
 
 
-# 创建 FastAPI 应用（默认启用 ORJSONResponse 提速序列化）
+# 创建 FastAPI 应用（默认启用 ORJSONResponse 提速序列化；非 DEBUG 关闭公开 Swagger/ReDoc）
 app = FastAPI(
     title="DevLog API",
     description="个人技术博客后端 API",
     version="1.0.0",
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.DEBUG else None,
+    redoc_url="/redoc" if settings.DEBUG else None,
     lifespan=lifespan,
     redirect_slashes=False,  # 禁用自动斜杠重定向，避免 307
     default_response_class=DefaultJSONResponse,
 )
 
-# 配置 CORS
+# 配置 CORS（显式白名单收敛，杜绝 allow_origins=["*"] + allow_credentials=True）
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# 注册 API 路由与根路径开放订阅/发现路由（/feed.xml, /sitemap.xml, /llms.txt）
+# 注册 API 路由与根路径开放订阅/发现路由（/feed.xml, /rss.xml, /atom.xml, /feed.json, /sitemap.xml, /llms.txt）
 app.include_router(api_router, prefix="/api/v1")
 app.include_router(feeds_router)
 
@@ -118,11 +156,13 @@ if os.path.exists(upload_path):
 @app.get("/", tags=["Root"])
 async def root():
     """根路径"""
-    return {
+    payload = {
         "message": "欢迎访问 DevLog API",
-        "docs": "/docs",
-        "version": "1.0.0"
+        "version": "1.0.0",
     }
+    if settings.DEBUG:
+        payload["docs"] = "/docs"
+    return payload
 
 
 @app.get("/health", tags=["Health"])

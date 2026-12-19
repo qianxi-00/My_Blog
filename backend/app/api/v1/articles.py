@@ -165,8 +165,10 @@ async def _invalidate_article_caches(article_id: int = None, slug: Optional[str]
     await cache_delete(CacheKeys.STATS_PUBLIC_OVERVIEW)
     if article_id:
         await cache_delete(CacheKeys.article_detail(article_id))
+        await cache_delete(f"{CacheKeys.article_detail(article_id)}:md")
     if slug:
         await cache_delete(CacheKeys.article_slug(slug))
+        await cache_delete(f"{CacheKeys.article_slug(slug)}:md")
 
 
 async def _best_effort_materialize_article(db: AsyncSession, article_id: Optional[int] = None) -> None:
@@ -720,11 +722,13 @@ def _article_response(
     body: Optional[ArticleBody] = None,
     prev_item: Optional[Dict[str, Any]] = None,
     next_item: Optional[Dict[str, Any]] = None,
+    include_md: bool = False,
 ) -> ArticleResponse:
     """构造文章详情响应。
 
     公开访客不下发遗留的 content_html / toc_html（改为由预渲染表提供 rendered_html / toc）。
-    管理员保留遗留字段便于后台排查。
+    当公开请求已具备非空预渲染 rendered_html 且未显式传 include_md=true 时，精简省略重复的
+    原始 content_md，大幅降低详情包体积；管理员与 include_md=true 始终返回完整 Markdown。
     """
     resp = ArticleResponse.model_validate(article)
     if body is not None:
@@ -732,11 +736,15 @@ def _article_response(
             resp.content_md = body.content_md
         resp.rendered_html = body.rendered_html
         resp.toc = _parse_toc_json(body.toc_json)
+    if not resp.read_time_minutes and resp.content_md:
+        resp.read_time_minutes = estimate_read_time(resp.content_md)
     resp.prev = prev_item
     resp.next = next_item
     if admin is None:
         resp.content_html = None
         resp.toc_html = None
+        if not include_md and resp.rendered_html and resp.rendered_html.strip():
+            resp.content_md = ""
     return resp
 
 
@@ -745,6 +753,7 @@ async def get_article_by_slug(
     slug: str,
     request: Request,
     response: Response,
+    include_md: bool = Query(False, description="是否包含原始 Markdown（默认在存在预渲染 HTML 时精简省略）"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[User] = Depends(get_current_admin_optional)
 ):
@@ -755,7 +764,8 @@ async def get_article_by_slug(
     if admin is not None:
         set_private_no_store(response)
     else:
-        cache_key = CacheKeys.article_slug(slug)
+        base_key = CacheKeys.article_slug(slug)
+        cache_key = f"{base_key}:md" if include_md else base_key
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])
@@ -781,7 +791,14 @@ async def get_article_by_slug(
 
     body = await _get_article_body(db, article.id)
     prev_item, next_item = await _get_adjacent_articles(db, article)
-    resp = _article_response(article, admin, body=body, prev_item=prev_item, next_item=next_item)
+    resp = _article_response(
+        article,
+        admin,
+        body=body,
+        prev_item=prev_item,
+        next_item=next_item,
+        include_md=include_md,
+    )
     if cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
         return build_public_json_response(request, raw_bytes, etag)
@@ -793,6 +810,7 @@ async def get_article(
     article_id: int,
     request: Request,
     response: Response,
+    include_md: bool = Query(False, description="是否包含原始 Markdown（默认在存在预渲染 HTML 时精简省略）"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[User] = Depends(get_current_admin_optional)
 ):
@@ -803,7 +821,8 @@ async def get_article(
     if admin is not None:
         set_private_no_store(response)
     else:
-        cache_key = CacheKeys.article_detail(article_id)
+        base_key = CacheKeys.article_detail(article_id)
+        cache_key = f"{base_key}:md" if include_md else base_key
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])
@@ -830,7 +849,14 @@ async def get_article(
 
     body = await _get_article_body(db, article.id)
     prev_item, next_item = await _get_adjacent_articles(db, article)
-    resp = _article_response(article, admin, body=body, prev_item=prev_item, next_item=next_item)
+    resp = _article_response(
+        article,
+        admin,
+        body=body,
+        prev_item=prev_item,
+        next_item=next_item,
+        include_md=include_md,
+    )
     if cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
         return build_public_json_response(request, raw_bytes, etag)

@@ -2,6 +2,7 @@
 Prompt API
 """
 
+import re
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -40,6 +41,45 @@ from ...services.cache_purge import purge_prompts, schedule_purge
 from ...services.notification_service import create_notification
 
 router = APIRouter()
+
+_PROMPT_CODE_SEGMENT_RE = re.compile(r"(```[\s\S]*?```|`[^`\r\n]+`)")
+_UNESCAPED_CRLF_RE = re.compile(r"(?<!\\)\\r\\n")
+_UNESCAPED_LF_RE = re.compile(r"(?<!\\)\\n")
+_UNESCAPED_CR_RE = re.compile(r"(?<!\\)\\r")
+
+
+def _unescape_prose_newlines(text: str) -> str:
+    text = _UNESCAPED_CRLF_RE.sub("\n", text)
+    text = _UNESCAPED_LF_RE.sub("\n", text)
+    text = _UNESCAPED_CR_RE.sub("\n", text)
+    return text
+
+
+def _normalize_prompt_text(value: Optional[str]) -> Optional[str]:
+    """安全归一化库内双重转义的字面量 \\n / \\r\\n，同时保护代码块与行内代码中的合法转义。"""
+    if not value or ("\\n" not in value and "\\r" not in value):
+        return value
+    if "\n" not in value and "\r" not in value:
+        return _unescape_prose_newlines(value)
+    parts = _PROMPT_CODE_SEGMENT_RE.split(value)
+    for i in range(0, len(parts), 2):
+        if "\\n" in parts[i] or "\\r" in parts[i]:
+            parts[i] = _unescape_prose_newlines(parts[i])
+    return "".join(parts)
+
+
+def _to_prompt_list_response(prompt: Prompt) -> PromptListResponse:
+    item = PromptListResponse.model_validate(prompt)
+    item.description = _normalize_prompt_text(item.description)
+    item.content = _normalize_prompt_text(item.content) or ""
+    return item
+
+
+def _to_prompt_response(prompt: Prompt) -> PromptResponse:
+    item = PromptResponse.model_validate(prompt)
+    item.description = _normalize_prompt_text(item.description)
+    item.content = _normalize_prompt_text(item.content) or ""
+    return item
 
 
 async def _invalidate_prompt_caches(prompt_id: Optional[int] = None) -> None:
@@ -84,7 +124,7 @@ def _infer_prompt_source(prompt: Prompt) -> str:
 
 
 def _to_admin_prompt_response(prompt: Prompt) -> AdminPromptResponse:
-    base = PromptResponse.model_validate(prompt).model_dump()
+    base = _to_prompt_response(prompt).model_dump()
     return AdminPromptResponse(
         **base,
         source=_infer_prompt_source(prompt),
@@ -155,7 +195,7 @@ async def get_prompts(
     prompts = result.scalars().all()
 
     resp = PaginatedResponse(
-        data=[PromptListResponse.model_validate(p) for p in prompts],
+        data=[_to_prompt_list_response(p) for p in prompts],
         total=int(total),
         page=page,
         page_size=page_size,
@@ -470,7 +510,7 @@ async def get_pending_prompts(
     prompts = result.scalars().all()
 
     return PaginatedResponse(
-        data=[PromptResponse.model_validate(p) for p in prompts],
+        data=[_to_prompt_response(p) for p in prompts],
         total=int(total),
         page=page,
         page_size=page_size,
@@ -520,7 +560,7 @@ async def get_prompt(
             detail="Prompt 不存在"
         )
 
-    resp = PromptResponse.model_validate(prompt)
+    resp = _to_prompt_response(prompt)
     if cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=300)
         return build_public_json_response(request, raw_bytes, etag)

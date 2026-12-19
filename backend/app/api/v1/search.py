@@ -114,7 +114,7 @@ def _query_sag2_fts5_sync(
     requested_types: Sequence[str],
     limit: int,
 ) -> Optional[Dict[str, List[Dict[str, Any]]]]:
-    """严格只读查询 sag2_corpus.db 的 sag2_passages_fts（BM25 排序 + 按文档去重）。"""
+    """严格只读单次扫描查询 sag2_corpus.db 的 sag2_passages_fts（BM25 排序 + 按文档去重，零外部网络调用）。"""
     db_path = sag2_retriever.get_sag2_db_path()
     if not db_path.is_file():
         return None
@@ -128,7 +128,6 @@ def _query_sag2_fts5_sync(
     if not fts_query:
         return None
 
-    w_title, w_heading, w_body = sag2_retriever.FTS_BM25_WEIGHTS
     results: Dict[str, List[Dict[str, Any]]] = {
         "articles": [],
         "hotspots": [],
@@ -136,108 +135,81 @@ def _query_sag2_fts5_sync(
         "threads": [],
     }
 
-    conn = None
     try:
-        conn = sag2_retriever._open_readonly_db(db_path)
-        fetch_limit = max(limit * 5, 25)
-
-        for dtype in requested_types:
-            sql = (
-                f"SELECT p.doc_type, p.doc_id, p.slug, p.url, p.title, p.heading, "
-                f"p.category, p.topic_tag, p.published_at, p.body, p.is_comment, "
-                f"d.summary AS doc_summary, d.heat_score AS doc_heat_score, "
-                f"d.comment_count AS doc_comment_count, "
-                f"bm25(sag2_passages_fts, {w_title}, {w_heading}, {w_body}) AS bm25_score "
-                f"FROM sag2_passages_fts "
-                f"JOIN sag2_passages p ON p.rowid = sag2_passages_fts.rowid "
-                f"LEFT JOIN sag2_documents d ON d.doc_key = p.doc_key "
-                f"WHERE sag2_passages_fts MATCH ? AND p.doc_type = ? "
-                f"ORDER BY bm25_score ASC "
-                f"LIMIT ?"
-            )
-            rows = conn.execute(sql, (fts_query, dtype, fetch_limit)).fetchall()
-
-            seen_doc_ids: set[int] = set()
-            bucket_key = _TYPE_TO_KEY[dtype]
-            bucket = results[bucket_key]
-
-            for row in rows:
-                doc_id = int(row["doc_id"])
-                if doc_id in seen_doc_ids:
-                    continue
-                seen_doc_ids.add(doc_id)
-
-                title = str(row["title"] or "")
-                slug = row["slug"]
-                url = str(row["url"] or sag2_retriever.build_doc_url(dtype, doc_id, slug))
-                category = row["category"]
-                topic_tag = row["topic_tag"]
-                doc_summary = str(row["doc_summary"] or "").strip()
-                snippet = _build_snippet(row["body"] or doc_summary, query, terms)
-                bm25_raw = float(row["bm25_score"] or 0.0)
-                score = round(abs(bm25_raw), 4)
-                published_at = row["published_at"]
-
-                if dtype == "article":
-                    bucket.append({
-                        "id": doc_id,
-                        "title": title,
-                        "slug": slug,
-                        "url": url,
-                        "summary": doc_summary or snippet,
-                        "snippet": snippet,
-                        "category": category,
-                        "published_at": published_at,
-                        "score": score,
-                    })
-                elif dtype == "hotspot":
-                    bucket.append({
-                        "id": doc_id,
-                        "title": title,
-                        "slug": slug,
-                        "url": url,
-                        "summary": doc_summary or snippet,
-                        "snippet": snippet,
-                        "category": category,
-                        "primary_category": category,
-                        "topic_tag": topic_tag,
-                        "heat_score": float(row["doc_heat_score"] or 0.0),
-                        "published_at": published_at,
-                        "score": score,
-                    })
-                elif dtype == "prompt":
-                    bucket.append({
-                        "id": doc_id,
-                        "title": title,
-                        "url": url,
-                        "description": doc_summary or snippet,
-                        "snippet": snippet,
-                        "category": category,
-                        "score": score,
-                    })
-                elif dtype == "forum":
-                    bucket.append({
-                        "id": doc_id,
-                        "title": title,
-                        "url": url,
-                        "snippet": snippet,
-                        "category_name": category,
-                        "reply_count": int(row["doc_comment_count"] or 0),
-                        "published_at": published_at,
-                        "score": score,
-                    })
-
-                if len(bucket) >= limit:
-                    break
+        grouped_rows = sag2_retriever.search_passages_grouped_fast(
+            db_path=db_path,
+            fts_query=fts_query,
+            requested_types=requested_types,
+            limit=limit,
+        )
     except Exception as exc:
         logger.warning("SAG2 FTS5 统一检索降级至主库: %s", exc)
         return None
-    finally:
-        if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+
+    for dtype in requested_types:
+        bucket_key = _TYPE_TO_KEY[dtype]
+        bucket = results[bucket_key]
+        for row in grouped_rows.get(dtype, []):
+            doc_id = int(row["doc_id"])
+            title = str(row["title"] or "")
+            slug = row["slug"]
+            url = str(row["url"] or sag2_retriever.build_doc_url(dtype, doc_id, slug))
+            category = row["category"]
+            topic_tag = row["topic_tag"]
+            doc_summary = str(row["doc_summary"] or "").strip()
+            snippet = _build_snippet(row["body"] or doc_summary, query, terms)
+            bm25_raw = float(row.get("bm25_score") or 0.0)
+            score = round(abs(bm25_raw), 4)
+            published_at = row["published_at"]
+
+            if dtype == "article":
+                bucket.append({
+                    "id": doc_id,
+                    "title": title,
+                    "slug": slug,
+                    "url": url,
+                    "summary": doc_summary or snippet,
+                    "snippet": snippet,
+                    "category": category,
+                    "published_at": published_at,
+                    "score": score,
+                })
+            elif dtype == "hotspot":
+                bucket.append({
+                    "id": doc_id,
+                    "title": title,
+                    "slug": slug,
+                    "url": url,
+                    "summary": doc_summary or snippet,
+                    "snippet": snippet,
+                    "category": category,
+                    "primary_category": category,
+                    "topic_tag": topic_tag,
+                    "heat_score": float(row["doc_heat_score"] or 0.0),
+                    "published_at": published_at,
+                    "score": score,
+                })
+            elif dtype == "prompt":
+                bucket.append({
+                    "id": doc_id,
+                    "title": title,
+                    "url": url,
+                    "description": doc_summary or snippet,
+                    "snippet": snippet,
+                    "category": category,
+                    "score": score,
+                })
+            elif dtype == "forum":
+                bucket.append({
+                    "id": doc_id,
+                    "title": title,
+                    "url": url,
+                    "snippet": snippet,
+                    "category_name": category,
+                    "reply_count": int(row["doc_comment_count"] or 0),
+                    "published_at": published_at,
+                    "score": score,
+                })
 
     total_hits = sum(len(v) for v in results.values())
     if total_hits == 0:
@@ -402,7 +374,7 @@ async def unified_search(
         }
         cache_key = f"search:v1:empty:{engine_label}:{types_key}:{limit}"
         raw_bytes, etag = await cache_set_bytes(cache_key, empty_payload, ttl=30)
-        return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=60, swr=120)
+        return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=180, swr=300)
 
     db_path_str = str(sag2_retriever.get_sag2_db_path())
     cache_hash = hashlib.md5(
@@ -411,7 +383,7 @@ async def unified_search(
     cache_key = f"search:v1:{cache_hash}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:
-        return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=60, swr=120)
+        return build_public_json_response(request, hit[0], hit[1], max_age=30, s_maxage=180, swr=300)
 
     t0 = time.perf_counter()
     fts_results = await asyncio.to_thread(_query_sag2_fts5_sync, q_clean, requested_types, limit)
@@ -433,4 +405,4 @@ async def unified_search(
         "threads": grouped["threads"],
     }
     raw_bytes, etag = await cache_set_bytes(cache_key, payload, ttl=30)
-    return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=60, swr=120)
+    return build_public_json_response(request, raw_bytes, etag, max_age=30, s_maxage=180, swr=300)

@@ -10,7 +10,7 @@ COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY . /app/
 COPY --from=prerender-builder /prerender/node_modules /app/scripts/node_modules
-RUN node --version && python3 scripts/seed_db.py
+RUN node --version
 ENV DB_TYPE=sqlite
 ENV DB_PATH=/data/blog.db
 ENV MATERIALIZE_DIR=/data/static-cache

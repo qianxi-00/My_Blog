@@ -35,7 +35,7 @@ ExecStart=/usr/bin/docker run --rm \
     --cpu-shares 256 \
     --memory 768m \
     --env-file /data/blog/runtime.env \
-    -e HOTSPOT_WORKERS=4 \
+    -e HOTSPOT_WORKERS=2 \
     -e HOTSPOT_IDLE_SLEEP=15 \
     -e MATERIALIZE_DIR=/data/static-cache \
     -v /data/blog/data:/data \

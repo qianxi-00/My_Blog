@@ -331,12 +331,18 @@ def _to_detail(
     next_item: Optional[dict[str, Any]] = None,
     series_info: Optional[dict[str, Any]] = None,
     related_hotspots: Optional[list[dict[str, Any]]] = None,
+    omit_md_if_rendered: bool = False,
 ) -> HotTopicDetailResponse:
     sources = topic.sources or []
     source_domains = _normalized_source_domains(sources)
     source_types = _normalized_source_types(sources, domains=source_domains)
-    analysis_md = (body.analysis_md if body and body.analysis_md else None) or topic.analysis_md
     rendered_html = body.rendered_html if body else None
+    has_rendered_html = bool(rendered_html and rendered_html.strip())
+    if omit_md_if_rendered and has_rendered_html:
+        normalized_analysis_md: Optional[str] = ""
+    else:
+        analysis_md = (body.analysis_md if body and body.analysis_md else None) or topic.analysis_md
+        normalized_analysis_md = _normalize_markdown_payload(analysis_md)
     toc = _parse_toc_json(body.toc_json) if body else []
     return HotTopicDetailResponse(
         id=topic.id,
@@ -344,7 +350,7 @@ def _to_detail(
         title=topic.title,
         slug=topic.slug,
         summary=topic.summary,
-        analysis_md=_normalize_markdown_payload(analysis_md),
+        analysis_md=normalized_analysis_md,
         key_points_json=topic.key_points_json,
         heat_score=topic.heat_score,
         status=topic.status,
@@ -958,6 +964,7 @@ async def get_hotspot_detail(
     topic_id: int,
     request: Request,
     response: Response,
+    include_md: bool = Query(False, description="是否包含原始 Markdown（默认在存在预渲染 HTML 时精简省略）"),
     db: AsyncSession = Depends(get_db),
     admin: Optional[Admin] = Depends(get_current_admin_optional),
 ):
@@ -966,7 +973,7 @@ async def get_hotspot_detail(
     if admin_mode:
         set_private_no_store(response)
     else:
-        cache_key = _cache_key("detail", topic_id=topic_id)
+        cache_key = _cache_key("detail", topic_id=topic_id, include_md=include_md or None)
         hit = await cache_get_bytes(cache_key)
         if hit is not None:
             return build_public_json_response(request, hit[0], hit[1])
@@ -988,6 +995,7 @@ async def get_hotspot_detail(
         next_item=next_item,
         series_info=series_info,
         related_hotspots=related_hotspots,
+        omit_md_if_rendered=(not admin_mode and not include_md),
     )
     if not admin_mode and cache_key:
         raw_bytes, etag = await cache_set_bytes(cache_key, resp.model_dump(mode="json"), ttl=HOTSPOT_DETAIL_CACHE_TTL)
