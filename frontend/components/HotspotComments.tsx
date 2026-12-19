@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
   Check,
-  Clock,
   Code,
   Code2,
   Eye,
+  Filter,
   Flame,
   Link2,
   PencilLine,
   Quote,
+  RotateCcw,
   ShieldCheck,
   Sigma,
+  Sparkles,
 } from 'lucide-react';
 import { Icons } from './Icons';
 import MarkdownContent from './MarkdownContent';
+import { useToast } from './Toast';
 import { copyToClipboard } from '../utils/helpers';
 import {
   Comment,
@@ -29,8 +34,20 @@ export interface HotspotCommentsProps {
 }
 
 export type CommentIntentId = 'perspective' | 'repro' | 'boundary' | 'formula';
-export type CommentSortMode = 'latest' | 'hot';
+export type PeerReviewIntentId = 'repro' | 'derivation' | 'baseline' | 'engineering';
+export type CommentSortMode = 'latest' | 'oldest' | 'hot';
+export type CommentIntentFilter = 'all' | PeerReviewIntentId;
 export type MarkdownSnippetKind = 'inline-code' | 'code-block' | 'quote' | 'formula';
+
+const NOOP_TOAST = (_message: string, _type?: 'success' | 'error' | 'info') => {};
+
+function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') => void {
+  try {
+    return useToast().showToast;
+  } catch {
+    return NOOP_TOAST;
+  }
+}
 
 export interface CommentIntentTag {
   id: CommentIntentId;
@@ -40,6 +57,26 @@ export interface CommentIntentTag {
   hint: string;
   pillActiveClass: string;
   badgeClass: string;
+}
+
+export interface PeerReviewIntentPill {
+  id: PeerReviewIntentId;
+  canonicalId: CommentIntentId;
+  emoji: string;
+  label: string;
+  marker: string;
+  hint: string;
+  pillActiveClass: string;
+  badgeClass: string;
+}
+
+export interface FeynmanIcebreakerTemplate {
+  id: 'challenge-assumption' | 'vram-bottleneck' | 'deployment-boundary';
+  title: string;
+  subtitle: string;
+  emoji: string;
+  intentId: PeerReviewIntentId;
+  buildContent: (hotspotTitle: string) => string;
 }
 
 export const COMMENT_INTENT_TAGS: readonly CommentIntentTag[] = [
@@ -89,16 +126,120 @@ export const COMMENT_INTENT_TAGS: readonly CommentIntentTag[] = [
   },
 ] as const;
 
+export const PEER_REVIEW_INTENT_PILLS: readonly PeerReviewIntentPill[] = [
+  {
+    id: 'repro',
+    canonicalId: 'repro',
+    emoji: '🧪',
+    label: '复现反馈',
+    marker: '[🧪 复现反馈]',
+    hint: '分享复现环境、显存/吞吐实测指标或踩坑记录',
+    pillActiveClass:
+      'border-emerald-400 bg-emerald-50 text-emerald-800 shadow-xs dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-200',
+    badgeClass:
+      'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-200',
+  },
+  {
+    id: 'derivation',
+    canonicalId: 'formula',
+    emoji: '❓',
+    label: '推导追问',
+    marker: '[❓ 推导追问]',
+    hint: '追问公式推导步骤、符号假设或理论边界（支持 $LaTeX$）',
+    pillActiveClass:
+      'border-indigo-400 bg-indigo-50 text-indigo-800 shadow-xs dark:border-indigo-500/60 dark:bg-indigo-500/15 dark:text-indigo-200',
+    badgeClass:
+      'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-200',
+  },
+  {
+    id: 'baseline',
+    canonicalId: 'boundary',
+    emoji: '⚖️',
+    label: '基线对比',
+    marker: '[⚖️ 基线对比]',
+    hint: '质疑实验公平性、对比主流基线或补充反例边界',
+    pillActiveClass:
+      'border-rose-400 bg-rose-50 text-rose-800 shadow-xs dark:border-rose-500/60 dark:bg-rose-500/15 dark:text-rose-200',
+    badgeClass:
+      'border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-500/35 dark:bg-rose-500/15 dark:text-rose-200',
+  },
+  {
+    id: 'engineering',
+    canonicalId: 'perspective',
+    emoji: '💡',
+    label: '工程补充',
+    marker: '[💡 工程补充]',
+    hint: '补充生产落地经验、算子优化思路或延伸论文视角',
+    pillActiveClass:
+      'border-amber-400 bg-amber-50 text-amber-800 shadow-xs dark:border-amber-500/60 dark:bg-amber-500/15 dark:text-amber-200',
+    badgeClass:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-500/35 dark:bg-amber-500/15 dark:text-amber-200',
+  },
+] as const;
+
+export const FEYNMAN_ICEBREAKER_TEMPLATES: readonly FeynmanIcebreakerTemplate[] = [
+  {
+    id: 'challenge-assumption',
+    title: '质疑实验假设',
+    subtitle: '核查基线公平性与消融变量',
+    emoji: '⚖️',
+    intentId: 'baseline',
+    buildContent: (hotspotTitle: string) =>
+      `针对《${hotspotTitle}》的实验假设，有两点想与大家探讨：\n- **基线对齐**：对比方案是否在相同的算力预算与上下文长度下评测？\n- **增益归因**：核心指标提升主要来自架构创新，还是数据配比/超参调优？`,
+  },
+  {
+    id: 'vram-bottleneck',
+    title: '探讨显存瓶颈',
+    subtitle: '评估长序列 KV Cache 与量化开销',
+    emoji: '🧪',
+    intentId: 'repro',
+    buildContent: (hotspotTitle: string) =>
+      `关于《${hotspotTitle}》在真实硬件上的显存与吞吐表现：\n- **显存峰值**：在 \`batch_size=8\`、长上下文场景下，KV Cache 与激活值占用是否成为瓶颈？\n- **精度权衡**：启用 \`BF16\` / \`FP8\` 后，实测吞吐提升与精度回落大概在什么区间？`,
+  },
+  {
+    id: 'deployment-boundary',
+    title: '追问落地边界',
+    subtitle: '讨论分布偏移与工程维护权衡',
+    emoji: '❓',
+    intentId: 'derivation',
+    buildContent: (hotspotTitle: string) =>
+      `想进一步追问《${hotspotTitle}》在生产落地中的边界条件：\n- **失效前提**：在分布偏移或低资源条件下，文中的关键结论（如复杂度 $O(N)$）是否依然成立？\n- **工程取舍**：相比当前成熟基线，落地该方案引入的额外推理延迟或维护成本在哪？`,
+  },
+] as const;
+
 const INTENT_BY_ID = new Map<CommentIntentId, CommentIntentTag>(
   COMMENT_INTENT_TAGS.map((tag) => [tag.id, tag]),
 );
 
-const INTENT_BY_LABEL = new Map<string, CommentIntentTag>(
-  COMMENT_INTENT_TAGS.map((tag) => [tag.label, tag]),
+const PEER_PILL_BY_ID = new Map<PeerReviewIntentId, PeerReviewIntentPill>(
+  PEER_REVIEW_INTENT_PILLS.map((pill) => [pill.id, pill]),
 );
 
+const CANONICAL_TO_PEER_ID: Record<CommentIntentId, PeerReviewIntentId> = {
+  repro: 'repro',
+  formula: 'derivation',
+  boundary: 'baseline',
+  perspective: 'engineering',
+};
+
+const INTENT_BY_LABEL = new Map<string, CommentIntentTag>([
+  ...COMMENT_INTENT_TAGS.map((tag): [string, CommentIntentTag] => [tag.label, tag]),
+  ...PEER_REVIEW_INTENT_PILLS.map((pill): [string, CommentIntentTag] => [
+    pill.label,
+    {
+      id: pill.canonicalId,
+      emoji: pill.emoji,
+      label: pill.label,
+      marker: pill.marker,
+      hint: pill.hint,
+      pillActiveClass: pill.pillActiveClass,
+      badgeClass: pill.badgeClass,
+    },
+  ]),
+]);
+
 const INTENT_PREFIX_RE =
-  /^\s*\[(?:(?:💡|🧪|🔍|❓)\s*)?(补充视角|复现反馈|边界\/勘误探讨|公式\/细节追问)\](?:[ \t]*\r?\n|[ \t]+|$)/;
+  /^\s*\[(?:(?:💡|🧪|🔍|❓|⚖️)\s*)?(补充视角|复现反馈|边界\/勘误探讨|公式\/细节追问|推导追问|基线对比|工程补充)\](?:[ \t]*\r?\n|[ \t]+|$)/;
 
 /**
  * 解析评论正文头部的极客探讨意图标记，返回命中的规范徽章对象与剥离标记后的正文。
@@ -139,6 +280,92 @@ export const composeCommentWithIntent = (
 };
 
 /**
+ * 将 Wave 20 同行评议意图胶囊规范拼接到提交正文头部（自动去重避免重复前缀）。
+ */
+export const composeCommentWithPeerIntent = (
+  rawContent: string,
+  peerIntentId: PeerReviewIntentId | null,
+): string => {
+  const trimmed = rawContent.trim();
+  if (!trimmed) return '';
+  if (!peerIntentId) return trimmed;
+  const pill = PEER_PILL_BY_ID.get(peerIntentId);
+  if (!pill) return trimmed;
+  const { body } = parseCommentIntent(trimmed);
+  const cleanBody = body.trim();
+  return cleanBody ? `${pill.marker}\n${cleanBody}` : pill.marker;
+};
+
+/**
+ * 向评论草稿头部插入或替换规范同行评议意图前缀（纯函数，防止重复前缀）。
+ */
+export const insertIntentPrefix = (
+  rawContent: string,
+  peerIntentId: PeerReviewIntentId,
+): string => {
+  const pill = PEER_PILL_BY_ID.get(peerIntentId);
+  if (!pill) return rawContent;
+  const { body } = parseCommentIntent(rawContent || '');
+  const cleanBody = body.trim();
+  return cleanBody ? `${pill.marker}\n${cleanBody}` : `${pill.marker} `;
+};
+
+/**
+ * 将解析后的意图对象映射至 Wave 20 筛选桶 ID。
+ */
+export const getCommentPeerIntentId = (
+  comment: Pick<Comment, 'content'>,
+): PeerReviewIntentId | null => {
+  const { intent } = parseCommentIntent(comment.content);
+  if (!intent) return null;
+  return CANONICAL_TO_PEER_ID[intent.id] ?? null;
+};
+
+const CODE_OR_FORMULA_RE =
+  /```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]+?\$\$|\$(?!\s)(?!\d+(?:\.\d+)?\b)(?:[^$\n\u4e00-\u9fff]*[A-Za-z\\_=^<>+*()[\]{}][^$\n\u4e00-\u9fff]*)(?<!\s)\$/;
+
+/**
+ * 判断单条评论正文是否包含代码块、行内代码或 LaTeX 公式。
+ */
+export const commentHasCodeOrFormula = (comment: Pick<Comment, 'content'>): boolean =>
+  CODE_OR_FORMULA_RE.test(comment.content || '');
+
+const commentTreeMatches = (
+  comment: Comment,
+  predicate: (node: Comment) => boolean,
+): boolean => {
+  if (predicate(comment)) return true;
+  if (!comment.replies?.length) return false;
+  return comment.replies.some((reply) => commentTreeMatches(reply, predicate));
+};
+
+/**
+ * 按同行评议意图与「含代码/公式」条件筛选主讨论列表（纯函数，不修改原数组）。
+ */
+export const filterComments = (
+  items: Comment[],
+  options: {
+    intent?: CommentIntentFilter;
+    onlyCodeOrFormula?: boolean;
+  },
+): Comment[] => {
+  const targetIntent = options.intent ?? 'all';
+  const onlyTech = Boolean(options.onlyCodeOrFormula);
+
+  if (targetIntent === 'all' && !onlyTech) {
+    return [...items];
+  }
+
+  return items.filter((item) => {
+    const matchesIntent =
+      targetIntent === 'all' ||
+      commentTreeMatches(item, (node) => getCommentPeerIntentId(node) === targetIntent);
+    const matchesTech = !onlyTech || commentTreeMatches(item, commentHasCodeOrFormula);
+    return matchesIntent && matchesTech;
+  });
+};
+
+/**
  * 判断评论是否为站长/管理员官方认证回复。
  */
 export const isCommentSiteAuthor = (comment: Pick<Comment, 'is_admin_reply'>): boolean =>
@@ -154,6 +381,7 @@ const toTimestamp = (value?: string): number => {
  * 评论列表前端即时排序（纯函数，不修改原数组）：
  * - hot: 按点赞数降序，同赞按发布时间降序、ID 降序
  * - latest: 按发布时间降序，同时刻按 ID 降序
+ * - oldest: 按发布时间升序，同时刻按 ID 升序
  */
 export const sortComments = (items: Comment[], mode: CommentSortMode): Comment[] => {
   const copy = [...items];
@@ -163,6 +391,10 @@ export const sortComments = (items: Comment[], mode: CommentSortMode): Comment[]
       if (likeDiff !== 0) return likeDiff;
     }
     const timeDiff = toTimestamp(b.created_at) - toTimestamp(a.created_at);
+    if (mode === 'oldest') {
+      if (timeDiff !== 0) return -timeDiff;
+      return a.id - b.id;
+    }
     if (timeDiff !== 0) return timeDiff;
     return b.id - a.id;
   });
@@ -275,15 +507,18 @@ interface FeedbackBanner {
 }
 
 const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTitle }) => {
+  const showToast = useSafeToast();
   const [comments, setComments] = useState<Comment[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [nickname, setNickname] = useState('');
   const [email, setEmail] = useState('');
   const [content, setContent] = useState('');
-  const [selectedIntent, setSelectedIntent] = useState<CommentIntentId | null>(null);
+  const [selectedIntent, setSelectedIntent] = useState<PeerReviewIntentId | null>(null);
   const [editorTab, setEditorTab] = useState<'edit' | 'preview'>('edit');
   const [sortMode, setSortMode] = useState<CommentSortMode>('latest');
+  const [intentFilter, setIntentFilter] = useState<CommentIntentFilter>('all');
+  const [onlyCodeOrFormula, setOnlyCodeOrFormula] = useState(false);
   const [replyingTo, setReplyingTo] = useState<number | null>(null);
   const [replyNickname, setReplyNickname] = useState('');
   const [replyEmail, setReplyEmail] = useState('');
@@ -303,25 +538,63 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
   const anchorTimerRef = useRef<number | null>(null);
 
   const totalComments = useMemo(() => countAllComments(comments), [comments]);
-  const sortedComments = useMemo(() => sortComments(comments, sortMode), [comments, sortMode]);
+  const intentCounts = useMemo(() => {
+    const counts: Record<PeerReviewIntentId, number> = {
+      repro: 0,
+      derivation: 0,
+      baseline: 0,
+      engineering: 0,
+    };
+    let techCount = 0;
+    for (const item of comments) {
+      for (const pill of PEER_REVIEW_INTENT_PILLS) {
+        if (commentTreeMatches(item, (node) => getCommentPeerIntentId(node) === pill.id)) {
+          counts[pill.id] += 1;
+        }
+      }
+      if (commentTreeMatches(item, commentHasCodeOrFormula)) {
+        techCount += 1;
+      }
+    }
+    return { byIntent: counts, techCount };
+  }, [comments]);
+
+  const filteredComments = useMemo(
+    () =>
+      filterComments(comments, {
+        intent: intentFilter,
+        onlyCodeOrFormula,
+      }),
+    [comments, intentFilter, onlyCodeOrFormula],
+  );
+  const sortedComments = useMemo(
+    () => sortComments(filteredComments, sortMode),
+    [filteredComments, sortMode],
+  );
   const activeIntentTag = useMemo(
-    () => (selectedIntent ? INTENT_BY_ID.get(selectedIntent) ?? null : null),
+    () => (selectedIntent ? PEER_PILL_BY_ID.get(selectedIntent) ?? null : null),
     [selectedIntent],
   );
   const previewModel = useMemo(() => {
-    const composed = composeCommentWithIntent(content, selectedIntent);
+    const composed = composeCommentWithPeerIntent(content, selectedIntent);
     return parseCommentIntent(composed);
   }, [content, selectedIntent]);
 
-  const showFeedback = useCallback((message: string, type: FeedbackBanner['type'] = 'info') => {
-    setFeedback({ message, type });
-    if (feedbackTimerRef.current !== null) {
-      window.clearTimeout(feedbackTimerRef.current);
-    }
-    feedbackTimerRef.current = window.setTimeout(() => {
-      setFeedback(null);
-    }, 3200);
-  }, []);
+  const hasActiveFilters = intentFilter !== 'all' || onlyCodeOrFormula;
+
+  const showFeedback = useCallback(
+    (message: string, type: FeedbackBanner['type'] = 'info') => {
+      showToast(message, type);
+      setFeedback({ message, type });
+      if (feedbackTimerRef.current !== null) {
+        window.clearTimeout(feedbackTimerRef.current);
+      }
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setFeedback(null);
+      }, 3200);
+    },
+    [showToast],
+  );
 
   const loadComments = useCallback(async () => {
     setLoading(true);
@@ -403,8 +676,30 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
     [editorTab],
   );
 
+  const handleApplyIcebreaker = useCallback(
+    (template: FeynmanIcebreakerTemplate) => {
+      const generated = template.buildContent(hotspotTitle);
+      setSelectedIntent(template.intentId);
+      setContent(generated);
+      setEditorTab('edit');
+      showFeedback(`已填入「${template.title}」费曼研讨模板，可按需修改后发布`, 'info');
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          const target = rootTextareaRef.current;
+          if (!target) return;
+          target.focus();
+          if (typeof target.scrollIntoView === 'function') {
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          target.setSelectionRange(generated.length, generated.length);
+        });
+      }
+    },
+    [hotspotTitle, showFeedback],
+  );
+
   const handleSubmitRoot = async () => {
-    const composed = composeCommentWithIntent(content, selectedIntent);
+    const composed = composeCommentWithPeerIntent(content, selectedIntent);
     const { body } = parseCommentIntent(composed);
     if (!content.trim() || !body.trim()) {
       showFeedback('请填写评论内容后再发布', 'error');
@@ -743,7 +1038,7 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
                     )}
                   </div>
 
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => {
@@ -781,7 +1076,7 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
                     placeholder="补充说明（可选）"
                     className="w-full h-20 rounded-2xl border border-amber-200 dark:border-amber-800 bg-white dark:bg-slate-800 px-4 py-3 text-sm text-slate-900 dark:text-white resize-none focus:outline-none focus:ring-2 focus:ring-amber-500"
                   />
-                  <div className="flex justify-end gap-2">
+                  <div className="flex flex-wrap justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setReportingComment(null)}
@@ -887,13 +1182,13 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
           </div>
         )}
 
-        {/* 极客结构化评论输入框 */}
+        {/* 极客结构化同行评议输入框 */}
         <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/50 p-4 sm:p-5 space-y-3.5">
-          {/* 四大极客探讨意图胶囊 */}
+          {/* 4 大同行评议意图快捷标签 */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                探讨意图标签（可选）
+                同行评议意图标签（可选）
               </span>
               {activeIntentTag && (
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -903,26 +1198,27 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
             </div>
             <div
               role="group"
-              aria-label="极客探讨意图标签"
+              aria-label="同行评议意图快捷标签"
               className="flex flex-wrap items-center gap-2"
             >
-              {COMMENT_INTENT_TAGS.map((tag) => {
-                const isSelected = selectedIntent === tag.id;
+              {PEER_REVIEW_INTENT_PILLS.map((pill) => {
+                const isSelected = selectedIntent === pill.id;
                 return (
                   <button
-                    key={tag.id}
+                    key={pill.id}
                     type="button"
-                    data-intent-pill={tag.id}
+                    data-intent-pill={pill.canonicalId}
+                    data-peer-intent-pill={pill.id}
                     aria-pressed={isSelected}
-                    onClick={() => setSelectedIntent(isSelected ? null : tag.id)}
+                    onClick={() => setSelectedIntent(isSelected ? null : pill.id)}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all ${
                       isSelected
-                        ? tag.pillActiveClass
+                        ? pill.pillActiveClass
                         : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300 dark:hover:border-slate-600 dark:hover:text-white'
                     }`}
                   >
-                    <span aria-hidden="true">{tag.emoji}</span>
-                    <span>{tag.label}</span>
+                    <span aria-hidden="true">{pill.emoji}</span>
+                    <span>{pill.label}</span>
                   </button>
                 );
               })}
@@ -1110,45 +1406,142 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
           </div>
         </div>
 
-        {/* 排序切换栏 */}
+        {/* 意图快筛 + 含代码公式筛选 + 排序切换栏 */}
         {!loading && !error && comments.length > 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
-              共 {comments.length} 条主讨论（含回复 {totalComments} 条）
+          <div className="space-y-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                {hasActiveFilters
+                  ? `已筛选 ${sortedComments.length} / ${comments.length} 条主讨论`
+                  : `共 ${comments.length} 条主讨论（含回复 ${totalComments} 条）`}
+              </div>
+              <div
+                role="group"
+                aria-label="评论排序方式"
+                className="flex flex-wrap items-center rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-0.5"
+              >
+                <button
+                  type="button"
+                  data-sort-mode="hot"
+                  aria-pressed={sortMode === 'hot'}
+                  onClick={() => setSortMode('hot')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    sortMode === 'hot'
+                      ? 'bg-white text-rose-600 shadow-xs dark:bg-slate-800 dark:text-rose-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  🔥 高赞优先
+                </button>
+                <button
+                  type="button"
+                  data-sort-mode="latest"
+                  aria-pressed={sortMode === 'latest'}
+                  onClick={() => setSortMode('latest')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    sortMode === 'latest'
+                      ? 'bg-white text-primary-600 shadow-xs dark:bg-slate-800 dark:text-primary-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <ArrowDownWideNarrow className="w-3.5 h-3.5" />
+                  🕒 最新优先
+                </button>
+                <button
+                  type="button"
+                  data-sort-mode="oldest"
+                  aria-pressed={sortMode === 'oldest'}
+                  onClick={() => setSortMode('oldest')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                    sortMode === 'oldest'
+                      ? 'bg-white text-primary-600 shadow-xs dark:bg-slate-800 dark:text-primary-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <ArrowUpNarrowWide className="w-3.5 h-3.5" />
+                  📜 最早优先
+                </button>
+              </div>
             </div>
+
             <div
               role="group"
-              aria-label="评论排序方式"
-              className="inline-flex items-center rounded-xl border border-slate-200/90 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-900/60 p-0.5"
+              aria-label="评论意图与内容快筛"
+              className="flex flex-wrap items-center gap-2"
             >
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                <Filter className="w-3 h-3" />
+                筛选
+              </span>
               <button
                 type="button"
-                data-sort-mode="hot"
-                aria-pressed={sortMode === 'hot'}
-                onClick={() => setSortMode('hot')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
-                  sortMode === 'hot'
-                    ? 'bg-white text-rose-600 shadow-xs dark:bg-slate-800 dark:text-rose-400'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                data-filter-intent="all"
+                aria-pressed={intentFilter === 'all'}
+                onClick={() => setIntentFilter('all')}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  intentFilter === 'all'
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
                 }`}
               >
-                <Flame className="w-3.5 h-3.5" />
-                🔥 高赞优先
+                全部
+                <span className="font-mono text-[11px] opacity-75">{comments.length}</span>
               </button>
+
+              {PEER_REVIEW_INTENT_PILLS.map((pill) => {
+                const active = intentFilter === pill.id;
+                const count = intentCounts.byIntent[pill.id];
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    data-filter-intent={pill.id}
+                    aria-pressed={active}
+                    onClick={() => setIntentFilter(active ? 'all' : pill.id)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                      active
+                        ? pill.pillActiveClass
+                        : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
+                    }`}
+                  >
+                    <span aria-hidden="true">{pill.emoji}</span>
+                    <span>{pill.label}</span>
+                    <span className="font-mono text-[11px] opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+
               <button
                 type="button"
-                data-sort-mode="latest"
-                aria-pressed={sortMode === 'latest'}
-                onClick={() => setSortMode('latest')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
-                  sortMode === 'latest'
-                    ? 'bg-white text-primary-600 shadow-xs dark:bg-slate-800 dark:text-primary-400'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                data-filter-code-formula="true"
+                aria-pressed={onlyCodeOrFormula}
+                onClick={() => setOnlyCodeOrFormula((prev) => !prev)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  onlyCodeOrFormula
+                    ? 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500/60 dark:bg-sky-500/15 dark:text-sky-200'
+                    : 'border-slate-200/90 bg-white text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300'
                 }`}
               >
-                <Clock className="w-3.5 h-3.5" />
-                🕒 最新优先
+                <Code2 className="w-3.5 h-3.5" />
+                <span>含代码/公式</span>
+                <span className="font-mono text-[11px] opacity-75">{intentCounts.techCount}</span>
               </button>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  data-filter-reset="true"
+                  onClick={() => {
+                    setIntentFilter('all');
+                    setOnlyCodeOrFormula(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  重置
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1161,10 +1554,68 @@ const HotspotComments: React.FC<HotspotCommentsProps> = ({ hotspotId, hotspotTit
           <div className="rounded-2xl border border-red-200 dark:border-red-900 bg-red-50/70 dark:bg-red-500/10 p-5 text-sm text-red-600 dark:text-red-300">
             {error}
           </div>
+        ) : comments.length === 0 ? (
+          <div
+            data-testid="empty-comments-icebreaker"
+            className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900/40 p-6 sm:p-8 text-center space-y-4"
+          >
+            <div>
+              <div className="text-3xl mb-2 opacity-75">💬</div>
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                还没有评论，选一枚费曼研讨破冰模板开启第一条硬核同行评议
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                点击下方模板可一键带入意图标签与结构化讨论框架，发布前支持 Markdown 实时预览
+              </p>
+            </div>
+            <div
+              role="group"
+              aria-label="费曼研讨破冰模板"
+              className="flex flex-wrap items-center justify-center gap-2.5"
+            >
+              {FEYNMAN_ICEBREAKER_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  data-icebreaker-template={tpl.id}
+                  onClick={() => handleApplyIcebreaker(tpl)}
+                  className="inline-flex items-center gap-2 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-2 text-left text-xs transition-all hover:border-primary-400 hover:shadow-xs dark:hover:border-primary-500/60"
+                >
+                  <span aria-hidden="true" className="text-base leading-none">
+                    {tpl.emoji}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block font-semibold text-slate-800 dark:text-slate-100">
+                      {tpl.title}
+                    </span>
+                    <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                      {tpl.subtitle}
+                    </span>
+                  </span>
+                  <Sparkles className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                </button>
+              ))}
+            </div>
+          </div>
         ) : sortedComments.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900/40 p-8 text-center text-slate-500 dark:text-slate-400">
-            <div className="text-4xl mb-3 opacity-60">💬</div>
-            还没有评论，欢迎选择一个探讨意图开启第一条高质量讨论。
+          <div
+            data-testid="filtered-empty-comments"
+            className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-600 bg-slate-50/70 dark:bg-slate-900/40 p-7 text-center space-y-3"
+          >
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              当前筛选条件下暂无匹配的同行评议记录
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setIntentFilter('all');
+                setOnlyCodeOrFormula(false);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              显示全部讨论
+            </button>
           </div>
         ) : (
           <div className="space-y-4" data-testid="comment-list">
