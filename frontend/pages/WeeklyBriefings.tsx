@@ -301,6 +301,297 @@ export function formatBriefingMarkdown(
   return lines.join('\n');
 }
 
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+};
+
+/**
+ * 严格转义 HTML 文本与属性特殊字符，杜绝独立 HTML 邮件周刊中的 XSS 注入。
+ */
+export function escapeBriefingHtml(raw: string | null | undefined): string {
+  return String(raw ?? '').replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
+}
+
+function sanitizeBriefingUrl(raw: string | null | undefined, siteOrigin: string): string {
+  const cleanOrigin = (siteOrigin || 'https://blog.qianxi7988.me').replace(/\/+$/, '');
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return cleanOrigin;
+  try {
+    const candidate = trimmed.startsWith('/') ? `${cleanOrigin}${trimmed}` : trimmed;
+    const parsed = new URL(candidate, cleanOrigin);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    // 非法 URL 一律回退站点根地址
+  }
+  return cleanOrigin;
+}
+
+function truncateCompactText(raw: string | null | undefined, maxLen = 72): string {
+  const cleaned = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1).trimEnd()}…` : cleaned;
+}
+
+function collectTopBriefingHighlights(issue: BriefingIssue, limit = 5): BriefingItem[] {
+  const picked: BriefingItem[] = [];
+  const seen = new Set<string>();
+
+  const makeKey = (item: BriefingItem) => item.item_key || `${item.kind}:${item.id}:${item.title}`;
+
+  // 1) 镇刊深读置顶
+  if (issue.lead_story) {
+    seen.add(makeKey(issue.lead_story));
+    picked.push(issue.lead_story);
+  }
+
+  // 2) 汇总其余候选并按审稿分 / 热度 / 原创优先级统一排序，保证 Top 5 始终为最高质量看点
+  const candidates: BriefingItem[] = [];
+  const pushCandidate = (item: BriefingItem | null | undefined) => {
+    if (!item) return;
+    const key = makeKey(item);
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(item);
+  };
+
+  for (const item of issue.frontier_picks || []) pushCandidate(item);
+  for (const item of issue.originals || []) pushCandidate(item);
+  for (const group of issue.domain_highlights || []) {
+    for (const item of group.items || []) pushCandidate(item);
+  }
+
+  candidates.sort(
+    (a, b) =>
+      (b.review_score ?? -1) - (a.review_score ?? -1) ||
+      (b.heat_score ?? -1) - (a.heat_score ?? -1) ||
+      (b.kind === 'article' ? 1 : 0) - (a.kind === 'article' ? 1 : 0),
+  );
+
+  for (const item of candidates) {
+    if (picked.length >= limit) break;
+    picked.push(item);
+  }
+
+  return picked;
+}
+
+/**
+ * 将单期周刊编排为适配飞书 / 企业微信 / Slack 群聊直发的精简 IM 晨报（Top 5 核心看点 + 评分 + 直达链接）。
+ */
+export function formatBriefingImMessage(
+  issue: BriefingIssue,
+  siteOrigin = 'https://blog.qianxi7988.me',
+): string {
+  const cleanOrigin = (siteOrigin || 'https://blog.qianxi7988.me').replace(/\/+$/, '');
+  const highlights = collectTopBriefingHighlights(issue, 5);
+  const scoreSummary =
+    issue.stats.avg_review_score !== null && issue.stats.avg_review_score !== undefined
+      ? ` · 均分 ${issue.stats.avg_review_score}`
+      : '';
+
+  const lines: string[] = [
+    `☀️ DevLog AI 团队晨报 | ${issue.issue_code}（${issue.date_range_label}）`,
+    `严选 ${issue.stats.curated_count} 篇 · 90+ 殿堂 ${issue.stats.hall_of_fame_count} 篇${scoreSummary} · ${issue.stats.estimated_word_label}`,
+    '',
+  ];
+
+  highlights.forEach((item, idx) => {
+    const scoreBadge = item.is_hall_of_fame && item.review_score
+      ? `[${item.review_score}分殿堂]`
+      : item.review_score
+        ? `[${item.review_score}分]`
+        : `[${item.editorial_badge || (item.kind === 'article' ? '原创深读' : '精选')}]`;
+    const brief = truncateCompactText(item.summary, 68);
+    const url = sanitizeBriefingUrl(item.url, cleanOrigin);
+    lines.push(`${idx + 1}. ${scoreBadge} ${item.title} (${item.domain})`);
+    if (brief) {
+      lines.push(`   ${brief}`);
+    }
+    lines.push(`   直达：${url}`);
+  });
+
+  if (highlights.length === 0) {
+    lines.push('本期精选条目正在编排中，敬请期待。');
+  }
+
+  lines.push('');
+  lines.push(
+    `完整卷宗：${cleanOrigin}/briefings?issue=${encodeURIComponent(issue.week_key)} | 定制 RSS：${cleanOrigin}/digest`,
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * 编译自包含、邮件客户端兼容的独立 HTML 邮件周刊（全字段严格 HTML 转义 + URL 协议白名单防 XSS）。
+ */
+export function formatBriefingEmailHtml(
+  issue: BriefingIssue,
+  siteOrigin = 'https://blog.qianxi7988.me',
+): string {
+  const cleanOrigin = (siteOrigin || 'https://blog.qianxi7988.me').replace(/\/+$/, '');
+  const archiveUrl = sanitizeBriefingUrl(
+    `/briefings?issue=${encodeURIComponent(issue.week_key)}`,
+    cleanOrigin,
+  );
+  const digestUrl = sanitizeBriefingUrl('/digest', cleanOrigin);
+
+  const renderBadge = (item: BriefingItem) => {
+    const label = item.is_hall_of_fame && item.review_score
+      ? `${item.review_score} 分殿堂`
+      : item.review_score
+        ? `${item.review_score} 分`
+        : item.editorial_badge;
+    const bg = item.is_hall_of_fame ? '#ecfdf5' : '#f1f5f9';
+    const color = item.is_hall_of_fame ? '#047857' : '#334155';
+    return `<span style="display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:${bg};color:${color};">${escapeBriefingHtml(label)}</span>`;
+  };
+
+  const leadSection = issue.lead_story
+    ? (() => {
+        const lead = issue.lead_story;
+        const leadUrl = sanitizeBriefingUrl(lead.url, cleanOrigin);
+        return `
+      <div style="margin:24px 0;padding:20px;border:1px solid #fde68a;border-radius:12px;background:#fffbeb;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.08em;color:#b45309;text-transform:uppercase;margin-bottom:8px;">LEAD STORY · 本期镇刊深读</div>
+        <h2 style="margin:0 0 8px 0;font-size:19px;line-height:1.4;color:#0f172a;">
+          <a href="${escapeBriefingHtml(leadUrl)}" style="color:#0f172a;text-decoration:none;">${escapeBriefingHtml(lead.title)}</a>
+        </h2>
+        <div style="margin-bottom:10px;">${renderBadge(lead)} <span style="font-size:12px;color:#64748b;margin-left:6px;">${escapeBriefingHtml(lead.category)} · ${escapeBriefingHtml(formatBriefingWordsLabel(lead.word_count))}</span></div>
+        ${lead.summary ? `<p style="margin:0 0 12px 0;font-size:14px;line-height:1.65;color:#334155;">${escapeBriefingHtml(lead.summary)}</p>` : ''}
+        <a href="${escapeBriefingHtml(leadUrl)}" style="font-size:13px;font-weight:600;color:#b45309;text-decoration:none;">阅读镇刊全文 →</a>
+      </div>`;
+      })()
+    : '';
+
+  const secondaryOriginals = (issue.originals || []).filter(
+    (item) => item.item_key !== issue.lead_story?.item_key,
+  );
+  const originalsSection =
+    secondaryOriginals.length > 0
+      ? `
+      <div style="margin:24px 0;">
+        <h3 style="margin:0 0 12px 0;padding-bottom:8px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#3730a3;">本周原创深度长文</h3>
+        ${secondaryOriginals
+          .map((art) => {
+            const url = sanitizeBriefingUrl(art.url, cleanOrigin);
+            return `<div style="padding:12px 0;border-bottom:1px solid #f1f5f9;">
+              <div style="font-size:15px;font-weight:600;line-height:1.45;"><a href="${escapeBriefingHtml(url)}" style="color:#0f172a;text-decoration:none;">${escapeBriefingHtml(art.title)}</a></div>
+              <div style="font-size:12px;color:#64748b;margin:4px 0;">${escapeBriefingHtml(art.category)} · ${escapeBriefingHtml(formatBriefingWordsLabel(art.word_count))}</div>
+              ${art.summary ? `<p style="margin:4px 0 0 0;font-size:13px;line-height:1.6;color:#475569;">${escapeBriefingHtml(art.summary)}</p>` : ''}
+            </div>`;
+          })
+          .join('')}
+      </div>`
+      : '';
+
+  const domainsSection =
+    (issue.domain_highlights || []).length > 0
+      ? `
+      <div style="margin:24px 0;">
+        <h3 style="margin:0 0 12px 0;padding-bottom:8px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#0f172a;">本周五大领域突破精选</h3>
+        ${issue.domain_highlights
+          .map(
+            (group) => `
+          <div style="margin:14px 0;">
+            <div style="font-size:12px;font-weight:700;color:#0284c7;margin-bottom:6px;">${escapeBriefingHtml(group.domain)} · ${escapeBriefingHtml(group.english_label)}（${escapeBriefingHtml(String(group.count))} 篇）</div>
+            ${(group.items || [])
+              .map((item) => {
+                const url = sanitizeBriefingUrl(item.url, cleanOrigin);
+                return `<div style="padding:10px 12px;margin-bottom:8px;border:1px solid #e2e8f0;border-radius:8px;background:#ffffff;">
+                  <div style="font-size:14px;font-weight:600;line-height:1.45;margin-bottom:4px;"><a href="${escapeBriefingHtml(url)}" style="color:#0f172a;text-decoration:none;">${escapeBriefingHtml(item.title)}</a></div>
+                  <div style="margin-bottom:4px;">${renderBadge(item)} <span style="font-size:11px;color:#64748b;margin-left:6px;">${escapeBriefingHtml(formatBriefingWordsLabel(item.word_count))}</span></div>
+                  ${item.summary ? `<p style="margin:0;font-size:13px;line-height:1.6;color:#475569;">${escapeBriefingHtml(item.summary)}</p>` : ''}
+                </div>`;
+              })
+              .join('')}
+          </div>`,
+          )
+          .join('')}
+      </div>`
+      : '';
+
+  const forumSection =
+    (issue.forum_discussions || []).length > 0
+      ? `
+      <div style="margin:24px 0;">
+        <h3 style="margin:0 0 12px 0;padding-bottom:8px;border-bottom:1px solid #e2e8f0;font-size:14px;color:#047857;">焦点思辨与社区热议</h3>
+        ${issue.forum_discussions
+          .map((th) => {
+            const url = sanitizeBriefingUrl(th.url, cleanOrigin);
+            return `<div style="padding:10px 0;border-bottom:1px solid #f1f5f9;">
+              <a href="${escapeBriefingHtml(url)}" style="font-size:14px;font-weight:600;color:#0f172a;text-decoration:none;">${escapeBriefingHtml(th.title)}</a>
+              <div style="font-size:12px;color:#64748b;margin-top:4px;">${escapeBriefingHtml(th.category)} · ${escapeBriefingHtml(th.author_nickname)} · ${escapeBriefingHtml(String(th.reply_count))} 回复 / ${escapeBriefingHtml(String(th.like_count))} 赞</div>
+            </div>`;
+          })
+          .join('')}
+      </div>`
+      : '';
+
+  const tagsSection =
+    (issue.top_tags || []).length > 0
+      ? `<div style="margin:20px 0 0 0;font-size:12px;color:#475569;">
+          <strong style="color:#0f172a;">本周研究热词：</strong>
+          ${issue.top_tags
+            .slice(0, 10)
+            .map(
+              (t) =>
+                `<span style="display:inline-block;margin:2px 4px 2px 0;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#334155;">#${escapeBriefingHtml(t.name)} (${escapeBriefingHtml(String(t.count))})</span>`,
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeBriefingHtml(issue.title)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background:#f8fafc;color:#0f172a;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="padding:20px 28px;background:#0f172a;color:#f8fafc;">
+        <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#38bdf8;font-weight:700;">DEVLOG PRESS · AI ENGINEERING BRIEFING</div>
+        <h1 style="margin:8px 0 4px 0;font-size:22px;line-height:1.35;color:#ffffff;">${escapeBriefingHtml(issue.title)}</h1>
+        <div style="font-size:12px;color:#cbd5e1;">${escapeBriefingHtml(issue.issue_code)} · ${escapeBriefingHtml(issue.week_key)} · ${escapeBriefingHtml(issue.date_range_label)}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:20px 28px 28px 28px;">
+        <div style="padding:12px 14px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#334155;">
+          严选篇目：<strong>${escapeBriefingHtml(String(issue.stats.curated_count))} 篇</strong>
+          &nbsp;|&nbsp; 90+ 殿堂：<strong>${escapeBriefingHtml(String(issue.stats.hall_of_fame_count))} 篇</strong>
+          &nbsp;|&nbsp; 总字数：<strong>${escapeBriefingHtml(issue.stats.estimated_word_label)}</strong>
+          &nbsp;|&nbsp; 预计通读：<strong>约 ${escapeBriefingHtml(String(issue.stats.estimated_read_minutes))} 分钟</strong>
+        </div>
+        ${issue.editorial_dek ? `<p style="margin:16px 0 0 0;font-size:14px;line-height:1.7;color:#334155;">${escapeBriefingHtml(issue.editorial_dek)}</p>` : ''}
+        ${leadSection}
+        ${originalsSection}
+        ${domainsSection}
+        ${forumSection}
+        ${tagsSection}
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 28px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:12px;color:#64748b;text-align:center;">
+        在线归档：<a href="${escapeBriefingHtml(archiveUrl)}" style="color:#0284c7;text-decoration:none;">${escapeBriefingHtml(archiveUrl)}</a>
+        &nbsp;·&nbsp;
+        自定义 RSS：<a href="${escapeBriefingHtml(digestUrl)}" style="color:#0284c7;text-decoration:none;">${escapeBriefingHtml(digestUrl)}</a>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 const DOMAIN_BADGE_STYLES: Record<string, string> = {
   AI模型:
     'bg-violet-50 text-violet-700 border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
@@ -521,6 +812,7 @@ const WeeklyBriefings: React.FC = () => {
   const [archiveQuery, setArchiveQuery] = useState<string>('');
   const [showMarkdownPreview, setShowMarkdownPreview] = useState<boolean>(false);
   const [copiedMd, setCopiedMd] = useState<boolean>(false);
+  const [copiedIm, setCopiedIm] = useState<boolean>(false);
 
   // 🎧 浏览器原生 speechSynthesis 语音晨报状态
   const [audioStatus, setAudioStatus] = useState<'idle' | 'playing' | 'paused'>('idle');
@@ -756,6 +1048,16 @@ const WeeklyBriefings: React.FC = () => {
     return formatBriefingMarkdown(activeIssue, siteOrigin);
   }, [activeIssue, siteOrigin]);
 
+  const imDigest = useMemo(() => {
+    if (!activeIssue) return '';
+    return formatBriefingImMessage(activeIssue, siteOrigin);
+  }, [activeIssue, siteOrigin]);
+
+  const emailHtmlDigest = useMemo(() => {
+    if (!activeIssue) return '';
+    return formatBriefingEmailHtml(activeIssue, siteOrigin);
+  }, [activeIssue, siteOrigin]);
+
   const secondaryOriginals = useMemo(() => {
     if (!activeIssue) return [];
     const leadKey = activeIssue.lead_story?.item_key;
@@ -803,6 +1105,33 @@ const WeeklyBriefings: React.FC = () => {
     URL.revokeObjectURL(url);
     showToast(`已导出 devlog-briefing-${activeIssue.week_key.toLowerCase()}.md`, 'success');
   }, [markdownDigest, activeIssue, showToast]);
+
+  const handleCopyImDigest = useCallback(async () => {
+    if (!imDigest || !activeIssue) return;
+    const ok = await copyToClipboard(imDigest);
+    if (ok) {
+      setCopiedIm(true);
+      showToast(`已复制第 #${activeIssue.issue_number} 期团队 IM 晨报（飞书/Slack）`, 'success');
+      window.setTimeout(() => setCopiedIm(false), 2000);
+    } else {
+      showToast('剪贴板复制失败，请检查浏览器权限后重试', 'error');
+    }
+  }, [imDigest, activeIssue, showToast]);
+
+  const handleDownloadHtmlEmail = useCallback(() => {
+    if (!emailHtmlDigest || !activeIssue) return;
+    const filename = `devlog-briefing-${activeIssue.week_key.toLowerCase()}.html`;
+    const blob = new Blob([emailHtmlDigest], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`已导出独立 HTML 邮件周刊 ${filename}`, 'success');
+  }, [emailHtmlDigest, activeIssue, showToast]);
 
   const handleSubscribeSubmit = useCallback(
     async (e: React.FormEvent<HTMLFormElement>) => {
@@ -1433,6 +1762,28 @@ const WeeklyBriefings: React.FC = () => {
                       >
                         <Download className="w-3.5 h-3.5" />
                         下载 .md
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="copy-briefing-im"
+                        onClick={() => void handleCopyImDigest()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-500/40 bg-sky-50/70 hover:bg-sky-100/80 dark:bg-sky-500/10 dark:hover:bg-sky-500/20 text-xs font-medium text-sky-700 dark:text-sky-300 transition-colors"
+                      >
+                        {copiedIm ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <MessageSquare className="w-3.5 h-3.5" />
+                        )}
+                        {copiedIm ? '已复制 IM 晨报' : '💬 复制团队 IM 晨报 (飞书/Slack)'}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="download-briefing-html"
+                        onClick={handleDownloadHtmlEmail}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/40 bg-emerald-50/70 hover:bg-emerald-100/80 dark:bg-emerald-500/10 dark:hover:bg-emerald-500/20 text-xs font-medium text-emerald-700 dark:text-emerald-300 transition-colors"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        📧 下载独立 HTML 邮件周刊
                       </button>
                     </div>
                     <span className="text-[11px] text-slate-400">
