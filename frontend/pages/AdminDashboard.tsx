@@ -16,9 +16,12 @@ import {
   ArrowUpRight,
   Bot,
   CheckCircle2,
+  Cpu,
+  Database,
   Eye,
   FilePlus2,
   FileText,
+  HardDrive,
   Inbox,
   Layers,
   MessageCircle,
@@ -26,6 +29,9 @@ import {
   RefreshCw,
   Server,
   Settings,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   TrendingUp,
   Upload,
   Zap,
@@ -58,6 +64,7 @@ import {
 } from '../components/admin/AdminPrimitives';
 import { Skeleton } from '../components/Skeleton';
 import { UserArticleReviewPanel } from '../components/UserAdminPanels';
+import { usePageMeta } from '../utils/pageMeta';
 import QualityRadarPanel from './admin/QualityRadarPanel';
 
 type DashboardTab = 'overview' | 'user-articles';
@@ -102,6 +109,90 @@ interface DashboardStaticRefreshResult {
   message?: string;
 }
 
+export interface DashboardSystemVitals {
+  storage: {
+    main_db: {
+      size_bytes: number;
+      size_mb: number;
+      wal_size_bytes: number;
+      wal_size_mb: number;
+      journal_mode: string;
+    };
+    sag2: {
+      available: boolean;
+      readonly_mode: boolean;
+      size_bytes: number;
+      size_mb: number;
+      journal_mode: string | null;
+      journal_mode_delete_compliant: boolean;
+      documents_count: number;
+      passages_count: number;
+      updated_at?: string | null;
+    };
+  };
+  quality: {
+    hotspot_score_buckets: {
+      hall_of_fame_90_plus: number;
+      high_85_89: number;
+      pass_80_84: number;
+      legacy_below_80: number;
+      unscored_count: number;
+      total_published: number;
+      avg_score?: number | null;
+    };
+    articles_ai_intro: {
+      total_published: number;
+      covered_count: number;
+      coverage_pct: number;
+    };
+    prompts_purity: {
+      total_approved: number;
+      other_count: number;
+      purity_pct: number;
+      zero_other_clean: boolean;
+    };
+  };
+  pipeline_24h: {
+    available: boolean;
+    jobs_24h: {
+      pending: number;
+      running: number;
+      done: number;
+      polish_pending: number;
+      failed: number;
+      total: number;
+    };
+    rework_queue_pending: number;
+    topic_bank: {
+      pending: number;
+      used: number;
+      skipped: number;
+      total: number;
+    };
+  };
+  static_cache: {
+    available: boolean;
+    seo_html_count: number;
+    seo_articles_count: number;
+    seo_hotspots_count: number;
+    static_json_count: number;
+    total_files: number;
+    home_bootstrap_exists: boolean;
+    hotspots_meta_exists: boolean;
+    latest_updated_at?: string | null;
+  };
+  generated_at: string;
+  scan_ms: number;
+}
+
+export const formatBytesCompact = (bytes?: number | null): string => {
+  const safe = Math.max(0, Number(bytes || 0));
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+};
+
 const formatCompactTime = (raw?: string | null): string => {
   if (!raw) return '未生成';
   const d = new Date(raw);
@@ -115,6 +206,11 @@ const formatCompactTime = (raw?: string | null): string => {
 };
 
 const AdminDashboard: React.FC = () => {
+  usePageMeta({
+    title: '工作台概览 · 后台管理',
+    description: 'Research OS 全栈体征遥测、内容质量分布与 SAG2 物理只读安全红线监控驾驶舱',
+  });
+
   const { admin } = useAuth();
   const { theme } = useTheme();
   const { showToast } = useToast();
@@ -131,6 +227,10 @@ const AdminDashboard: React.FC = () => {
   const [pipelineOverview, setPipelineOverview] = useState<PipelineOverview | null>(null);
   const [publicCounts, setPublicCounts] = useState<PublicOverviewCounts | null>(null);
   const [ecosystemStatus, setEcosystemStatus] = useState<DashboardEcosystemStatus | null>(null);
+  const [systemVitals, setSystemVitals] = useState<DashboardSystemVitals | null>(null);
+  const [vitalsLoading, setVitalsLoading] = useState(true);
+  const [vitalsRefreshing, setVitalsRefreshing] = useState(false);
+  const [vitalsError, setVitalsError] = useState<string | null>(null);
   const [refreshingStaticCache, setRefreshingStaticCache] = useState(false);
 
   const fetchData = useCallback(
@@ -139,18 +239,28 @@ const AdminDashboard: React.FC = () => {
         setRefreshing(true);
       } else {
         setLoading(true);
+        setVitalsLoading(true);
       }
 
-      const [overviewRes, dailyRes, popularRes, pendingRes, pipelineRes, publicRes, ecoRes] =
-        await Promise.allSettled([
-          getStatsOverview(),
-          getDailyStats(chartDays),
-          getPopularArticles(5),
-          getAdminPendingSummary(),
-          getPipelineOverview(),
-          getPublicOverviewCounts(),
-          api.get<DashboardEcosystemStatus>('/admin/ops/ecosystem-status').then((r) => r.data),
-        ]);
+      const [
+        overviewRes,
+        dailyRes,
+        popularRes,
+        pendingRes,
+        pipelineRes,
+        publicRes,
+        ecoRes,
+        vitalsRes,
+      ] = await Promise.allSettled([
+        getStatsOverview(),
+        getDailyStats(chartDays),
+        getPopularArticles(5),
+        getAdminPendingSummary(),
+        getPipelineOverview(),
+        getPublicOverviewCounts(),
+        api.get<DashboardEcosystemStatus>('/admin/ops/ecosystem-status').then((r) => r.data),
+        api.get<DashboardSystemVitals>('/admin/ops/system-vitals').then((r) => r.data),
+      ]);
 
       if (overviewRes.status === 'fulfilled') setOverview(overviewRes.value);
       if (dailyRes.status === 'fulfilled') setDailyStats(dailyRes.value);
@@ -170,12 +280,38 @@ const AdminDashboard: React.FC = () => {
       if (pipelineRes.status === 'fulfilled') setPipelineOverview(pipelineRes.value);
       if (publicRes.status === 'fulfilled') setPublicCounts(publicRes.value);
       if (ecoRes.status === 'fulfilled') setEcosystemStatus(ecoRes.value);
+      if (vitalsRes.status === 'fulfilled') {
+        setSystemVitals(vitalsRes.value);
+        setVitalsError(null);
+      } else {
+        setVitalsError(extractApiError(vitalsRes.reason, '系统体征遥测暂时不可用'));
+      }
 
       setLoading(false);
+      setVitalsLoading(false);
       setRefreshing(false);
     },
     [chartDays]
   );
+
+  const handleRefreshVitals = useCallback(async () => {
+    setVitalsRefreshing(true);
+    try {
+      const data = await api
+        .get<DashboardSystemVitals>('/admin/ops/system-vitals')
+        .then((r) => r.data);
+      setSystemVitals(data);
+      setVitalsError(null);
+      showToast(`体征遥测已更新（耗时 ${data.scan_ms} ms）`, 'success');
+    } catch (err) {
+      const msg = extractApiError(err, '刷新系统体征遥测失败');
+      setVitalsError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setVitalsLoading(false);
+      setVitalsRefreshing(false);
+    }
+  }, [showToast]);
 
   const handleRefreshStaticCache = useCallback(async () => {
     setRefreshingStaticCache(true);
@@ -247,6 +383,50 @@ const AdminDashboard: React.FC = () => {
       })),
     [pipelineOverview]
   );
+
+  const qualityTiers = useMemo(() => {
+    const b = systemVitals?.quality?.hotspot_score_buckets;
+    const total = b?.total_published ?? 0;
+    const calcPct = (cnt: number) => (total > 0 ? Math.round((cnt / total) * 1000) / 10 : 0);
+    return [
+      {
+        key: 'hall_of_fame_90_plus',
+        label: '90+ 殿堂',
+        count: b?.hall_of_fame_90_plus ?? 0,
+        pct: calcPct(b?.hall_of_fame_90_plus ?? 0),
+        barClass: 'bg-emerald-500',
+        pillClass:
+          'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/25',
+      },
+      {
+        key: 'high_85_89',
+        label: '85-89',
+        count: b?.high_85_89 ?? 0,
+        pct: calcPct(b?.high_85_89 ?? 0),
+        barClass: 'bg-sky-500',
+        pillClass:
+          'bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/25',
+      },
+      {
+        key: 'pass_80_84',
+        label: '80-84',
+        count: b?.pass_80_84 ?? 0,
+        pct: calcPct(b?.pass_80_84 ?? 0),
+        barClass: 'bg-amber-500',
+        pillClass:
+          'bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/25',
+      },
+      {
+        key: 'legacy_below_80',
+        label: '<80',
+        count: b?.legacy_below_80 ?? 0,
+        pct: calcPct(b?.legacy_below_80 ?? 0),
+        barClass: 'bg-rose-500',
+        pillClass:
+          'bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-500/25',
+      },
+    ];
+  }, [systemVitals]);
 
   const articlesTotal = publicCounts?.articles_count ?? overview?.total_articles ?? 0;
   const hotspotsTotal = publicCounts?.hotspots_count ?? 0;
@@ -594,6 +774,325 @@ const AdminDashboard: React.FC = () => {
                 );
               })}
             </div>
+          </section>
+
+          {/* Wave 14: Research OS Full-Stack Vitals & Security Redline Telemetry Cockpit */}
+          <section
+            data-testid="system-vitals-cockpit"
+            className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0">
+                  <Cpu className="w-4 h-4" />
+                </span>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  🛰️ Research OS 全栈体征与安全红线遥测舱
+                </h3>
+                {systemVitals ? (
+                  systemVitals.storage.sag2.available ? (
+                    systemVitals.storage.sag2.journal_mode_delete_compliant ? (
+                      <span
+                        data-testid="sag2-security-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/25"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        SAG2 journal_mode=DELETE · 物理只读绿灯
+                      </span>
+                    ) : (
+                      <span
+                        data-testid="sag2-security-badge"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 border border-rose-200/80 dark:border-rose-500/25"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                        SAG2 journal_mode={systemVitals.storage.sag2.journal_mode || 'unknown'} · 需切回 DELETE
+                      </span>
+                    )
+                  ) : (
+                    <span
+                      data-testid="sag2-security-badge"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/25"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5" />
+                      SAG2 语料未生成（只读降级）
+                    </span>
+                  )
+                ) : null}
+                {systemVitals && (
+                  <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 tabular-nums">
+                    {systemVitals.scan_ms} ms
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="vitals-refresh-btn"
+                  onClick={() => void handleRefreshVitals()}
+                  disabled={vitalsRefreshing}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${vitalsRefreshing ? 'animate-spin' : ''}`} />
+                  {vitalsRefreshing ? '采集中…' : '刷新体征'}
+                </button>
+                <Link
+                  to="/admin/pipeline"
+                  data-testid="vitals-link-pipeline"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-700 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  写稿流水线
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
+                <Link
+                  to="/admin/ai-agent"
+                  data-testid="vitals-link-ai-agent"
+                  className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:border-sky-300 dark:hover:border-sky-700 hover:text-sky-600 dark:hover:text-sky-400 no-underline hover:no-underline transition-colors"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  AI 只读沙箱
+                  <ArrowUpRight className="w-3 h-3" />
+                </Link>
+              </div>
+            </div>
+
+            {vitalsLoading && !systemVitals ? (
+              <div
+                data-testid="vitals-skeleton"
+                className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3"
+              >
+                {Array.from({ length: 4 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="rounded-lg border border-slate-200/70 dark:border-slate-800 p-3 space-y-2"
+                  >
+                    <Skeleton className="h-3.5 w-24" />
+                    <Skeleton className="h-6 w-28" />
+                    <Skeleton className="h-3 w-36" />
+                  </div>
+                ))}
+              </div>
+            ) : !systemVitals ? (
+              <div
+                data-testid="vitals-fallback"
+                className="rounded-lg border border-amber-200/80 dark:border-amber-500/25 bg-amber-50/40 dark:bg-amber-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-300"
+              >
+                <span>{vitalsError || '暂无法获取系统体征遥测数据，已安全降级。'}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshVitals()}
+                  className="underline font-medium hover:text-amber-900 dark:hover:text-amber-200"
+                >
+                  重试采集
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                  {/* 1. Storage & WAL Watermark */}
+                  <div
+                    data-testid="vitals-storage-card"
+                    className="rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/35 p-3 space-y-2 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <Database className="w-3.5 h-3.5 text-sky-500" />
+                        blog.db / WAL 水位
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700/70 text-[10px] font-mono uppercase text-slate-700 dark:text-slate-200">
+                        {systemVitals.storage.main_db.journal_mode}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-2 tabular-nums">
+                      <span className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        {formatBytesCompact(systemVitals.storage.main_db.size_bytes)}
+                      </span>
+                      <span
+                        className={`text-[11px] font-mono px-1.5 py-0.5 rounded ${
+                          systemVitals.storage.main_db.wal_size_mb > 32
+                            ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            : 'bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        }`}
+                      >
+                        WAL {formatBytesCompact(systemVitals.storage.main_db.wal_size_bytes)}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      SAG2：
+                      {systemVitals.storage.sag2.available
+                        ? `${formatBytesCompact(systemVitals.storage.sag2.size_bytes)} · ${systemVitals.storage.sag2.documents_count} 文档 / ${systemVitals.storage.sag2.passages_count} 块`
+                        : '语料待构建'}
+                    </div>
+                  </div>
+
+                  {/* 2. AI Intro & Prompt Purity */}
+                  <div
+                    data-testid="vitals-coverage-card"
+                    className="rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/35 p-3 space-y-2 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <Sparkles className="w-3.5 h-3.5 text-violet-500" />
+                        导读覆盖 & Prompt 纯净
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          systemVitals.quality.prompts_purity.zero_other_clean
+                            ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-100 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {systemVitals.quality.prompts_purity.zero_other_clean
+                          ? '零 Other'
+                          : `含 ${systemVitals.quality.prompts_purity.other_count} Other`}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                      <span className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        {systemVitals.quality.articles_ai_intro.coverage_pct}%
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        30s 导读 {systemVitals.quality.articles_ai_intro.covered_count}/
+                        {systemVitals.quality.articles_ai_intro.total_published}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      Prompt 纯净率 {systemVitals.quality.prompts_purity.purity_pct}%（共{' '}
+                      {systemVitals.quality.prompts_purity.total_approved} 条）
+                    </div>
+                  </div>
+
+                  {/* 3. 24h Pipeline & Polish Pending */}
+                  <div
+                    data-testid="vitals-pipeline-card"
+                    className="rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/35 p-3 space-y-2 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <Activity className="w-3.5 h-3.5 text-emerald-500" />
+                        24h 写稿队列 & 待精修
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold tabular-nums ${
+                          systemVitals.pipeline_24h.jobs_24h.polish_pending > 0
+                            ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                            : 'bg-slate-200/70 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        polish_pending {systemVitals.pipeline_24h.jobs_24h.polish_pending}
+                      </span>
+                    </div>
+                    {systemVitals.pipeline_24h.available ? (
+                      <>
+                        <div className="flex items-baseline gap-2 tabular-nums">
+                          <span className="text-base font-bold text-slate-900 dark:text-slate-100">
+                            完成 {systemVitals.pipeline_24h.jobs_24h.done}
+                          </span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            运行 {systemVitals.pipeline_24h.jobs_24h.running} · 待跑{' '}
+                            {systemVitals.pipeline_24h.jobs_24h.pending}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                          失败 {systemVitals.pipeline_24h.jobs_24h.failed} · 选题池余量{' '}
+                          {systemVitals.pipeline_24h.topic_bank.pending.toLocaleString()}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-400 dark:text-slate-500 pt-1">
+                        流水线表未初始化（优雅降级）
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 4. Scheme A Static Cache Health */}
+                  <div
+                    data-testid="vitals-static-cache-card"
+                    className="rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/35 p-3 space-y-2 min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        <HardDrive className="w-3.5 h-3.5 text-amber-500" />
+                        Scheme A 静态缓存
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          systemVitals.static_cache.available
+                            ? 'bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-slate-200/70 dark:bg-slate-700/70 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {systemVitals.static_cache.available ? '在线' : '未物化'}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-2 tabular-nums">
+                      <span className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        {systemVitals.static_cache.total_files.toLocaleString()} 产物
+                      </span>
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        HTML {systemVitals.static_cache.seo_html_count} · JSON{' '}
+                        {systemVitals.static_cache.static_json_count}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                      最新同步：{formatCompactTime(systemVitals.static_cache.latest_updated_at)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Hotspot 4-Tier Quality Distribution Bar */}
+                <div
+                  data-testid="vitals-quality-histogram"
+                  className="rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-800/25 p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      热点内容质量四档分布直方图
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      已发布 {systemVitals.quality.hotspot_score_buckets.total_published.toLocaleString()} 篇
+                      {systemVitals.quality.hotspot_score_buckets.avg_score != null
+                        ? ` · 均分 ${systemVitals.quality.hotspot_score_buckets.avg_score}`
+                        : ''}
+                    </span>
+                  </div>
+
+                  <div
+                    role="img"
+                    aria-label="热点质量四档分布条"
+                    className="h-2.5 w-full rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden flex"
+                  >
+                    {qualityTiers.map((tier) =>
+                      tier.pct > 0 ? (
+                        <div
+                          key={tier.key}
+                          data-testid={`quality-bar-${tier.key}`}
+                          className={`${tier.barClass} h-full transition-[width] duration-300 motion-reduce:transition-none`}
+                          style={{ width: `${tier.pct}%` }}
+                          title={`${tier.label}: ${tier.count} 篇 (${tier.pct}%)`}
+                        />
+                      ) : null
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {qualityTiers.map((tier) => (
+                      <span
+                        key={tier.key}
+                        data-testid={`quality-pill-${tier.key}`}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-medium tabular-nums ${tier.pillClass}`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${tier.barClass}`} />
+                        <span>{tier.label}</span>
+                        <span className="font-semibold">{tier.count}</span>
+                        <span className="opacity-75">({tier.pct}%)</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </>
+            )}
           </section>
 
           {/* Content Quality & Anti-Slop Audit Radar */}
