@@ -122,6 +122,37 @@ async def lifespan(app: FastAPI):
     print("✅ 应用已关闭")
 
 
+_DEFAULT_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"SAMEORIGIN"),
+    (b"referrer-policy", b"strict-origin-when-cross-origin"),
+)
+
+
+class SecurityHeadersMiddleware:
+    """源站应用层纵深防御安全响应头中间件（纯 ASGI，零 SSE 缓冲，仅补齐缺失头）。"""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message) -> None:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing = {name.lower() for name, _ in headers}
+                for name, value in _DEFAULT_SECURITY_HEADERS:
+                    if name not in existing:
+                        headers.append((name, value))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
 # 创建 FastAPI 应用（默认启用 ORJSONResponse 提速序列化；非 DEBUG 关闭公开 Swagger/ReDoc）
 app = FastAPI(
     title="DevLog API",
@@ -142,6 +173,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 源站应用层纵深防御安全头（绕过 Nginx 直连时同样生效，仅补齐未设置的响应头）
+app.add_middleware(SecurityHeadersMiddleware)
 
 # 注册 API 路由与根路径开放订阅/发现路由（/feed.xml, /rss.xml, /atom.xml, /feed.json, /sitemap.xml, /llms.txt）
 app.include_router(api_router, prefix="/api/v1")
