@@ -54,35 +54,10 @@ const PaperDeconstructor = lazyWithRetry(() => import('./pages/PaperDeconstructo
 const TechGlossary = lazyWithRetry(() => import('./pages/TechGlossary'));
 const SharePosterModal = lazyOptional(() => import('./components/SharePosterModal'));
 
-// Wave 7 公共页面（import.meta.glob 零冲突注册，合流时可切换为直接 lazyWithRetry）
-const wave7PageModules = import.meta.glob<{ default: React.ComponentType<any> }>(
-  './pages/{BenchmarkArena,ResearchRoadmaps,DiagramFormulaStudio}.tsx',
-);
-const lazyWave7Page = (name: string) =>
-  lazyWithRetry(async () => {
-    const loader = wave7PageModules[`./pages/${name}.tsx`];
-    if (!loader) {
-      return {
-        default: () => (
-          <div className="min-h-[60vh] flex items-center justify-center px-4 text-center">
-            <div className="space-y-2">
-              <p className="text-base font-semibold text-slate-900 dark:text-white">
-                模块正在总装中
-              </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                ./pages/{name}.tsx
-              </p>
-            </div>
-          </div>
-        ),
-      };
-    }
-    return loader();
-  });
-
-const BenchmarkArena = lazyWave7Page('BenchmarkArena');
-const ResearchRoadmaps = lazyWave7Page('ResearchRoadmaps');
-const DiagramFormulaStudio = lazyWave7Page('DiagramFormulaStudio');
+// Wave 7 公共页面
+const BenchmarkArena = lazyWithRetry(() => import('./pages/BenchmarkArena'));
+const ResearchRoadmaps = lazyWithRetry(() => import('./pages/ResearchRoadmaps'));
+const DiagramFormulaStudio = lazyWithRetry(() => import('./pages/DiagramFormulaStudio'));
 
 // 后台页面
 const AdminDashboard = lazyWithRetry(() => import('./pages/AdminDashboard'));
