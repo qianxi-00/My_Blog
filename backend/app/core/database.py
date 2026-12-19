@@ -262,7 +262,17 @@ _COMPOSITE_INDEXES: list[tuple[str, str, str]] = [
     ("ix_chat_sessions_ephemeral_exp", "chat_sessions", "is_ephemeral, expires_at"),
     ("ix_forum_threads_public_list", "forum_threads", "status, is_hidden, is_pinned DESC, last_post_at DESC"),
     ("ix_forum_threads_ref", "forum_threads", "ref_type, ref_id, status, is_hidden"),
+    ("ix_forum_threads_status_kind_updated", "forum_threads", "status, thread_kind, updated_at DESC"),
     ("ix_content_reactions_target", "content_reactions", "target_type, target_id"),
+    # Wave 5 复合覆盖索引加固（热点质量分筛选、文章置顶排序、分类归档、评论与点赞热路径）
+    ("ix_hot_topics_status_review_pub", "hot_topics", "status, review_score DESC, published_at DESC"),
+    ("ix_articles_status_pinned_created", "articles", "status, is_pinned DESC, created_at DESC"),
+    ("ix_articles_status_cat_pub", "articles", "status, category, published_at DESC"),
+    ("ix_comments_target_lookup", "comments", "target_type, target_id, status, created_at"),
+    ("ix_comments_status_created", "comments", "status, created_at DESC"),
+    ("ix_comments_reported_created", "comments", "is_reported, created_at DESC"),
+    ("ix_article_likes_article_user", "article_likes", "article_id, user_identifier"),
+    ("ix_comment_likes_comment_user", "comment_likes", "comment_id, user_identifier"),
 ]
 
 
@@ -318,7 +328,7 @@ async def _ensure_sqlite_fts5(conn) -> None:
             await conn.execute(text("INSERT INTO hot_topics_fts(hot_topics_fts) VALUES('rebuild')"))
 
 
-async def ensure_schema_columns() -> None:
+async def ensure_schema_columns(target_engine=None) -> None:
     """
     幂等补齐"后加的可空列"、垂直正文表、复合覆盖索引与 FTS5 全文索引。
 
@@ -349,16 +359,18 @@ async def ensure_schema_columns() -> None:
         user,
     )
 
+    active_engine = target_engine or engine
+
     try:
-        async with engine.begin() as conn:
+        async with active_engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
     except Exception as e:
         print(f"❌ create_all 补建新表失败: {e}")
         raise
 
-    is_sqlite = db_url.startswith("sqlite")
+    is_sqlite = str(active_engine.url).startswith("sqlite")
 
-    async with engine.begin() as conn:
+    async with active_engine.begin() as conn:
         for table, columns in _ADDED_COLUMNS.items():
             existing = {
                 row[1]

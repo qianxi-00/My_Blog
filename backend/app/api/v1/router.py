@@ -46,6 +46,22 @@ api_router.include_router(admin_ops_router, prefix="/admin/ops", tags=["运维�
 api_router.include_router(search_router, prefix="/search", tags=["统一搜索"])
 api_router.include_router(reactions_router, prefix="/reactions", tags=["表情反应"])
 
+# Wave 5 可选路由零冲突挂载（compare 自带 /compare 前缀，deck 自带 /deck 前缀）
+# 注：feeds.py 已挂载在应用根路径 app/main.py（含 /feed.xml、/rss.xml、/atom.xml、
+# /feed.json、/sitemap.xml、/llms.txt 及 /feed/custom.* 与 /api/v1/feeds/custom.*），
+# 此处不重复挂载，避免路由冲突与重复前缀。
+try:
+    from . import compare as _compare_api
+    api_router.include_router(_compare_api.router)
+except ImportError:
+    pass
+
+try:
+    from . import deck as _deck_api
+    api_router.include_router(_deck_api.router)
+except ImportError:
+    pass
+
 
 @api_router.get("/health", tags=["Health"])
 async def api_v1_health(response: Response):
