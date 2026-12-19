@@ -3,20 +3,24 @@ import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   BookA,
+  BookMarked,
   BookOpen,
   Calculator,
   Download,
   FileCode2,
   Flame,
   FlaskConical,
+  FolderKanban,
   Gauge,
   GitCompareArrows,
   Home,
+  Info,
   Keyboard,
   Layers,
   Library,
   Map,
   MessageSquare,
+  Microscope,
   Network,
   Radar,
   Rss,
@@ -63,6 +67,10 @@ export const GEEK_NAV_SHORTCUTS: readonly GeekNavShortcut[] = [
   { key: 'e', path: '/papers', label: '论文代码库', desc: 'arXiv 论文脉冲与开源代码探索', icon: FileCode2 },
   { key: 'v', path: '/calculators', label: '系统计算器', desc: '显存/算力/吞吐/KV-Cache 工程计算', icon: Calculator },
   { key: 'z', path: '/collections', label: '技术专著书架', desc: '体系化专题合集与深度长文书架', icon: Library },
+  { key: 'y', path: '/workspace', label: '科研工作台', desc: '书签收藏、阅读记录与研究看板', icon: FolderKanban },
+  { key: 'i', path: '/inspector', label: '机制显微镜', desc: 'Token 分词与注意力权重可视化', icon: Microscope },
+  { key: 'n', path: '/briefings', label: '精读周刊', desc: '每周 AI 工程精选刊期归档', icon: BookMarked },
+  { key: 'j', path: '/about', label: '关于与架构', desc: 'DevLog 设计哲学与系统架构白皮书', icon: Info },
 ];
 
 export const G_SEQUENCE_ROUTE_MAP: Readonly<Record<string, string>> = Object.fromEntries(
@@ -305,7 +313,7 @@ const KeyboardShortcutsModal: React.FC = () => {
             g
           </kbd>
           <span className="text-slate-400">▸</span>
-          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u/e/v/z)</span>
+          <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u/e/v/z/y/i/n/j)</span>
         </div>
       )}
 

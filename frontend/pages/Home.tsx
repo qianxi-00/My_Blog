@@ -4,21 +4,31 @@ import {
   Activity,
   BarChart3,
   BookA,
+  BookMarked,
   Calculator,
+  ChevronDown,
+  ChevronUp,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Download,
   FileCode2,
   Flame,
   FlaskConical,
+  FolderKanban,
   Gauge,
   GitCompareArrows,
   Hash,
+  Info,
   Layers,
+  LayoutGrid,
   Library,
+  Microscope,
   Network,
   Radar,
   Radio,
   RefreshCw,
   Route as RouteIcon,
+  Rows3,
   Rss,
   ScanSearch,
   Search,
@@ -47,20 +57,72 @@ const AIHOT_QUICK_TABS = [
   { label: '额度重置', to: '/aihot/resets', icon: RefreshCw },
 ] as const;
 
-type EcosystemCategory = 'all' | 'sandbox' | 'research' | 'knowledge';
+type EcosystemCategory = 'all' | 'sandbox' | 'research' | 'knowledge' | 'workbench';
 
 const ECOSYSTEM_FILTER_TABS: ReadonlyArray<{ key: EcosystemCategory; label: string }> = [
   { key: 'all', label: '全部' },
-  { key: 'sandbox', label: '交互实验' },
-  { key: 'research', label: '论文评测' },
-  { key: 'knowledge', label: '体系助记' },
+  { key: 'sandbox', label: '交互沙盒与计算' },
+  { key: 'research', label: '论文评测与拆解' },
+  { key: 'knowledge', label: '图谱雷达与专著' },
+  { key: 'workbench', label: '工作台与助记订阅' },
 ];
+
+type HomeSectionKey = 'ecosystem' | 'aihot' | 'articles' | 'hotspots' | 'bottom';
+
+const HOME_SECTIONS_STORAGE_KEY = 'devlog:home-sections:v1';
+
+interface HomeSectionsState {
+  collapsed: Record<HomeSectionKey, boolean>;
+  ecosystemCompact: boolean;
+}
+
+const DEFAULT_HOME_SECTIONS_STATE: HomeSectionsState = {
+  collapsed: {
+    ecosystem: false,
+    aihot: false,
+    articles: false,
+    hotspots: false,
+    bottom: false,
+  },
+  ecosystemCompact: false,
+};
+
+function readHomeSectionsState(): HomeSectionsState {
+  if (typeof window === 'undefined') return DEFAULT_HOME_SECTIONS_STATE;
+  try {
+    const raw = window.localStorage.getItem(HOME_SECTIONS_STORAGE_KEY);
+    if (!raw) return DEFAULT_HOME_SECTIONS_STATE;
+    const parsed = JSON.parse(raw);
+    const c = parsed?.collapsed || {};
+    return {
+      collapsed: {
+        ecosystem: Boolean(c.ecosystem),
+        aihot: Boolean(c.aihot),
+        articles: Boolean(c.articles),
+        hotspots: Boolean(c.hotspots),
+        bottom: Boolean(c.bottom),
+      },
+      ecosystemCompact: Boolean(parsed?.ecosystemCompact),
+    };
+  } catch {
+    return DEFAULT_HOME_SECTIONS_STATE;
+  }
+}
+
+function writeHomeSectionsState(state: HomeSectionsState): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(HOME_SECTIONS_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota / privacy mode errors
+  }
+}
 
 interface EngineeringSuiteCard {
   key: string;
   category: Exclude<EcosystemCategory, 'all'>;
-  to?: string;
-  actionEvent?: string;
+  featuredInCompact?: boolean;
+  to: string;
   route: string;
   tag: string;
   title: string;
@@ -71,10 +133,13 @@ interface EngineeringSuiteCard {
   accentText: string;
 }
 
+// 严格 4 分类 × 4 板块 = 16 个旗舰板块（桌面端 4×4 满格方阵 / 平板 2×8 满格方阵，绝不留缺角）
 const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
+  // ① 交互沙盒与计算 (4)
   {
     key: 'lab',
     category: 'sandbox',
+    featuredInCompact: true,
     to: '/lab',
     route: '/lab',
     tag: 'WASM · WEB WORKER',
@@ -101,6 +166,21 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-sky-600 dark:text-sky-400',
   },
   {
+    key: 'inspector',
+    category: 'sandbox',
+    featuredInCompact: true,
+    to: '/inspector',
+    route: '/inspector',
+    tag: 'TOKEN · ATTENTION',
+    title: 'LLM 内部机制显微镜',
+    desc: 'Token 分词、注意力权重、RoPE 位置编码与采样参数实时可视化。',
+    icon: Microscope,
+    iconWrap:
+      'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-500/25',
+    hoverBorder: 'hover:border-cyan-300/90 dark:hover:border-cyan-500/50',
+    accentText: 'text-cyan-700 dark:text-cyan-400',
+  },
+  {
     key: 'studio',
     category: 'sandbox',
     to: '/studio',
@@ -114,23 +194,11 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     hoverBorder: 'hover:border-purple-300/90 dark:hover:border-purple-500/50',
     accentText: 'text-purple-600 dark:text-purple-400',
   },
-  {
-    key: 'prompts',
-    category: 'sandbox',
-    to: '/prompts',
-    route: '/prompts',
-    tag: 'SSE · DIFF · SDK',
-    title: 'Prompt A/B 竞技场',
-    desc: '双路流式盲测、实时词级 Diff、本地 Fork 派生仓与多语言 SDK 代码生成。',
-    icon: Swords,
-    iconWrap:
-      'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
-    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
-    accentText: 'text-amber-600 dark:text-amber-400',
-  },
+  // ② 论文评测与拆解 (4)
   {
     key: 'papers',
     category: 'research',
+    featuredInCompact: true,
     to: '/papers',
     route: '/papers',
     tag: 'ARXIV · CODE HUB',
@@ -171,20 +239,6 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-rose-600 dark:text-rose-400',
   },
   {
-    key: 'radar',
-    category: 'research',
-    to: '/radar',
-    route: '/radar',
-    tag: 'RADAR · TIMELINE',
-    title: 'AI 技术雷达与演进史',
-    desc: '采纳/试验/评估/暂缓四象限雷达图与大模型关键演进时间线。',
-    icon: Radar,
-    iconWrap:
-      'bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 border-teal-200/70 dark:border-teal-500/25',
-    hoverBorder: 'hover:border-teal-300/90 dark:hover:border-teal-500/50',
-    accentText: 'text-teal-600 dark:text-teal-400',
-  },
-  {
     key: 'deconstruct',
     category: 'research',
     to: '/deconstruct',
@@ -198,19 +252,34 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     hoverBorder: 'hover:border-fuchsia-300/90 dark:hover:border-fuchsia-500/50',
     accentText: 'text-fuchsia-600 dark:text-fuchsia-400',
   },
+  // ③ 图谱雷达与专著 (4)
   {
-    key: 'collections',
+    key: 'constellation',
     category: 'knowledge',
-    to: '/collections',
-    route: '/collections',
-    tag: 'SERIES · BOOKSHELF',
-    title: '技术专著书架',
-    desc: '将全站原创长文与系统专栏编排成可沉浸连读的技术专著与主题书架。',
-    icon: Library,
+    to: '/constellation',
+    route: '/constellation',
+    tag: 'GRAPH · 56 LECTURES',
+    title: '神经知识星图',
+    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
+    icon: Network,
     iconWrap:
-      'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
-    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
-    accentText: 'text-amber-700 dark:text-amber-400',
+      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
+    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
+    accentText: 'text-sky-600 dark:text-sky-400',
+  },
+  {
+    key: 'radar',
+    category: 'knowledge',
+    to: '/radar',
+    route: '/radar',
+    tag: 'RADAR · TIMELINE',
+    title: 'AI 技术雷达与演进史',
+    desc: '采纳/试验/评估/暂缓四象限雷达图与大模型关键演进时间线。',
+    icon: Radar,
+    iconWrap:
+      'bg-teal-50 dark:bg-teal-500/15 text-teal-600 dark:text-teal-400 border-teal-200/70 dark:border-teal-500/25',
+    hoverBorder: 'hover:border-teal-300/90 dark:hover:border-teal-500/50',
+    accentText: 'text-teal-600 dark:text-teal-400',
   },
   {
     key: 'roadmaps',
@@ -227,22 +296,52 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-blue-600 dark:text-blue-400',
   },
   {
-    key: 'constellation',
+    key: 'collections',
     category: 'knowledge',
-    to: '/constellation',
-    route: '/constellation',
-    tag: 'GRAPH · 56 LECTURES',
-    title: '神经知识星图',
-    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
-    icon: Network,
+    to: '/collections',
+    route: '/collections',
+    tag: 'SERIES · BOOKSHELF',
+    title: '技术专著书架',
+    desc: '将全站原创长文与系统专栏编排成可沉浸连读的技术专著与主题书架。',
+    icon: Library,
     iconWrap:
-      'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
-    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
-    accentText: 'text-sky-600 dark:text-sky-400',
+      'bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
+    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
+    accentText: 'text-amber-700 dark:text-amber-400',
+  },
+  // ④ 工作台与助记订阅 (4)
+  {
+    key: 'workspace',
+    category: 'workbench',
+    featuredInCompact: true,
+    to: '/workspace',
+    route: '/workspace',
+    tag: 'HUB · BOOKMARKS · NOTES',
+    title: '个人科研工作台',
+    desc: '统一管理书签收藏、论文批注、阅读历史与学习进度个人看板。',
+    icon: FolderKanban,
+    iconWrap:
+      'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-500/25',
+    hoverBorder: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/50',
+    accentText: 'text-indigo-600 dark:text-indigo-400',
+  },
+  {
+    key: 'prompts',
+    category: 'workbench',
+    to: '/prompts',
+    route: '/prompts',
+    tag: 'SSE · DIFF · SDK',
+    title: 'Prompt A/B 竞技场',
+    desc: '双路流式盲测、实时词级 Diff、本地 Fork 派生仓与多语言 SDK 代码生成。',
+    icon: Swords,
+    iconWrap:
+      'bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-500/25',
+    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
+    accentText: 'text-amber-600 dark:text-amber-400',
   },
   {
     key: 'deck',
-    category: 'knowledge',
+    category: 'workbench',
     to: '/deck',
     route: '/deck',
     tag: 'SM-2 · ACTIVE RECALL',
@@ -255,36 +354,8 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     accentText: 'text-violet-600 dark:text-violet-400',
   },
   {
-    key: 'glossary',
-    category: 'knowledge',
-    to: '/glossary',
-    route: '/glossary',
-    tag: 'WIKI · CONCEPTS',
-    title: '核心概念词典',
-    desc: '高频 AI 概念的直觉解释、关键公式与站内精读双向索引。',
-    icon: BookA,
-    iconWrap:
-      'bg-lime-50 dark:bg-lime-500/15 text-lime-700 dark:text-lime-400 border-lime-200/70 dark:border-lime-500/25',
-    hoverBorder: 'hover:border-lime-300/90 dark:hover:border-lime-500/50',
-    accentText: 'text-lime-700 dark:text-lime-400',
-  },
-  {
-    key: 'observatory',
-    category: 'knowledge',
-    to: '/observatory',
-    route: '/observatory',
-    tag: 'SAG2 · TELEMETRY',
-    title: 'AI 工程透明观测台',
-    desc: 'Agentic-SAG2 只读超图语料指标、反 Slop 质量分布与开放协议健康度。',
-    icon: Activity,
-    iconWrap:
-      'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
-    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
-    accentText: 'text-emerald-600 dark:text-emerald-400',
-  },
-  {
     key: 'digest',
-    category: 'knowledge',
+    category: 'workbench',
     to: '/digest',
     route: '/digest',
     tag: 'FEED · SIGNAL FILTER',
@@ -296,21 +367,15 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     hoverBorder: 'hover:border-orange-300/90 dark:hover:border-orange-500/50',
     accentText: 'text-orange-600 dark:text-orange-400',
   },
-  {
-    key: 'offline-vault',
-    category: 'knowledge',
-    actionEvent: 'devlog:open-offline-vault',
-    route: '快捷键 O',
-    tag: 'PWA · OFFLINE VAULT',
-    title: '离线飞行阅读仓',
-    desc: '一键缓存长文至本地存储，飞行模式与弱网环境亦可零延迟精读。',
-    icon: Download,
-    iconWrap:
-      'bg-cyan-50 dark:bg-cyan-500/15 text-cyan-600 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-500/25',
-    hoverBorder: 'hover:border-cyan-300/90 dark:hover:border-cyan-500/50',
-    accentText: 'text-cyan-600 dark:text-cyan-400',
-  },
 ];
+
+// 其余 4 大研究生态入口 + 离线仓（置于 4×4 方阵底栏胶囊条，绝不破坏满行方阵）
+const ECOSYSTEM_COMPANION_LINKS = [
+  { to: '/briefings', label: 'AI 工程精读周刊', icon: BookMarked },
+  { to: '/observatory', label: '透明观测台', icon: Activity },
+  { to: '/glossary', label: '核心概念词典', icon: BookA },
+  { to: '/about', label: '关于与系统架构', icon: Info },
+] as const;
 
 const Home: React.FC = () => {
   const {
@@ -339,14 +404,59 @@ const Home: React.FC = () => {
   const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'success' | 'error'>('idle');
   const [subscribeMessage, setSubscribeMessage] = useState('');
   const [ecosystemFilter, setEcosystemFilter] = useState<EcosystemCategory>('all');
+  const [sectionsState, setSectionsState] = useState<HomeSectionsState>(readHomeSectionsState);
 
-  const filteredEcosystemCards = useMemo(
-    () =>
-      ecosystemFilter === 'all'
-        ? ENGINEERING_SUITE_CARDS
-        : ENGINEERING_SUITE_CARDS.filter((card) => card.category === ecosystemFilter),
-    [ecosystemFilter],
-  );
+  useEffect(() => {
+    writeHomeSectionsState(sectionsState);
+  }, [sectionsState]);
+
+  const toggleSection = (key: HomeSectionKey) => {
+    setSectionsState((prev) => ({
+      ...prev,
+      collapsed: {
+        ...prev.collapsed,
+        [key]: !prev.collapsed[key],
+      },
+    }));
+  };
+
+  const toggleEcosystemCompact = () => {
+    setSectionsState((prev) => ({
+      ...prev,
+      collapsed: {
+        ...prev.collapsed,
+        ecosystem: false,
+      },
+      ecosystemCompact: !prev.ecosystemCompact,
+    }));
+  };
+
+  const allSectionsCollapsed = (Object.values(sectionsState.collapsed) as boolean[]).every(Boolean);
+  const collapsedCount = (Object.values(sectionsState.collapsed) as boolean[]).filter(Boolean).length;
+
+  const toggleAllSections = () => {
+    const nextCollapsed = !allSectionsCollapsed;
+    setSectionsState((prev) => ({
+      ...prev,
+      collapsed: {
+        ecosystem: nextCollapsed,
+        aihot: nextCollapsed,
+        articles: nextCollapsed,
+        hotspots: nextCollapsed,
+        bottom: nextCollapsed,
+      },
+    }));
+  };
+
+  const filteredEcosystemCards = useMemo(() => {
+    if (ecosystemFilter !== 'all') {
+      return ENGINEERING_SUITE_CARDS.filter((card) => card.category === ecosystemFilter);
+    }
+    if (sectionsState.ecosystemCompact) {
+      return ENGINEERING_SUITE_CARDS.filter((card) => card.featuredInCompact);
+    }
+    return ENGINEERING_SUITE_CARDS;
+  }, [ecosystemFilter, sectionsState.ecosystemCompact]);
 
   const ecosystemCounts = useMemo<Record<EcosystemCategory, number>>(
     () => ({
@@ -354,6 +464,7 @@ const Home: React.FC = () => {
       sandbox: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'sandbox').length,
       research: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'research').length,
       knowledge: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'knowledge').length,
+      workbench: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'workbench').length,
     }),
     [],
   );
@@ -689,179 +800,339 @@ const Home: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== DevLog Research OS 十七大极客研究操作系统（分类可筛选矩阵） ===== */}
-      <section aria-label="DevLog Research OS 十七大极客研究操作系统" className="space-y-3.5 min-w-0">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2.5 min-w-0">
+      {/* ===== 首页模块全局收起/展开控制条 ===== */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 shrink-0">
+            <LayoutGrid className="w-3.5 h-3.5 text-primary-500" />
+            首页视图
+          </span>
+          <span className="text-slate-300 dark:text-slate-700">·</span>
+          <span className="truncate">
+            {collapsedCount === 0
+              ? '5 大模块全部展开，可按需折叠保持清爽'
+              : `已收起 ${collapsedCount}/5 个模块（状态已自动记忆）`}
+          </span>
+        </div>
+        <button
+          type="button"
+          data-testid="toggle-all-sections-btn"
+          onClick={toggleAllSections}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+        >
+          {allSectionsCollapsed ? (
+            <>
+              <ChevronsUpDown className="w-3.5 h-3.5 text-primary-500" />
+              <span>展开全部模块</span>
+            </>
+          ) : (
+            <>
+              <ChevronsDownUp className="w-3.5 h-3.5 text-primary-500" />
+              <span>收起全部模块</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* ===== DevLog 2026 十六大极客能力生态（4×4 满格方阵 + 4×4 分类 + 可折叠） ===== */}
+      <section aria-label="DevLog 2026 十六大极客能力生态" className="space-y-3.5 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
               <Zap className="w-3.5 h-3.5" />
             </span>
             <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog Research OS 十七大极客研究操作系统
+              DevLog 2026 十六大极客能力生态
             </h2>
-            <span className="hidden md:inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              16-Module Suite + Vault
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+              {sectionsState.collapsed.ecosystem
+                ? '16 板块 · 已收起'
+                : ecosystemFilter === 'all' && sectionsState.ecosystemCompact
+                  ? '精选 1 行 · 4/16'
+                  : '4×4 满格方阵'}
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-            按 ? 唤出 20 组极客快捷键 HUD · 零服务端算力负担
-          </span>
-        </div>
 
-        <div
-          role="tablist"
-          aria-label="筛选极客研究操作系统模块"
-          className="flex flex-wrap items-center gap-1.5 min-w-0"
-        >
-          {ECOSYSTEM_FILTER_TABS.map((tab) => {
-            const active = ecosystemFilter === tab.key;
-            return (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!sectionsState.collapsed.ecosystem && ecosystemFilter === 'all' && (
               <button
-                key={tab.key}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setEcosystemFilter(tab.key)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                  active
-                    ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900 shadow-sm'
-                    : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400'
-                }`}
+                data-testid="toggle-ecosystem-compact"
+                onClick={toggleEcosystemCompact}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
               >
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-md ${
-                    active
-                      ? 'bg-white/15 dark:bg-slate-900/15 text-current'
-                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {ecosystemCounts[tab.key]}
-                </span>
+                {sectionsState.ecosystemCompact ? (
+                  <>
+                    <LayoutGrid className="w-3.5 h-3.5 text-primary-500" />
+                    <span>展开 4×4</span>
+                  </>
+                ) : (
+                  <>
+                    <Rows3 className="w-3.5 h-3.5 text-primary-500" />
+                    <span>精简 1 行</span>
+                  </>
+                )}
               </button>
-            );
-          })}
+            )}
+            <button
+              type="button"
+              data-testid="toggle-section-ecosystem"
+              aria-expanded={!sectionsState.collapsed.ecosystem}
+              onClick={() => toggleSection('ecosystem')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
+            >
+              {sectionsState.collapsed.ecosystem ? (
+                <>
+                  <span>展开</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  <span>收起</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
-          {filteredEcosystemCards.map((card) => {
-            const CardIcon = card.icon;
-            const inner = (
-              <>
-                <div className="space-y-2.5 min-w-0">
-                  <div className="flex items-center justify-between gap-2 min-w-0">
-                    <span
-                      className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${card.iconWrap}`}
+        {!sectionsState.collapsed.ecosystem && (
+          <>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+              <div
+                role="tablist"
+                aria-label="筛选极客能力生态模块"
+                className="flex flex-wrap items-center gap-1.5 min-w-0"
+              >
+                {ECOSYSTEM_FILTER_TABS.map((tab) => {
+                  const active = ecosystemFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setEcosystemFilter(tab.key)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900 shadow-sm'
+                          : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400'
+                      }`}
                     >
-                      <CardIcon className="w-4 h-4" />
-                    </span>
-                    <span className="text-[10px] font-mono tracking-wider text-slate-400 dark:text-slate-500 uppercase truncate">
-                      {card.tag}
-                    </span>
-                  </div>
-                  <div className="space-y-1 min-w-0">
-                    <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-snug break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                      {card.title}
-                    </h3>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
-                      {card.desc}
-                    </p>
-                  </div>
-                </div>
+                      <span>{tab.label}</span>
+                      <span
+                        className={`text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-md ${
+                          active
+                            ? 'bg-white/15 dark:bg-slate-900/15 text-current'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {ecosystemCounts[tab.key]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
+                按 ? 唤出 24 组极客快捷键 HUD
+              </span>
+            </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono">
-                  <span className="text-slate-400 dark:text-slate-500 truncate">{card.route}</span>
-                  <span className={`inline-flex items-center gap-1 font-semibold shrink-0 ${card.accentText}`}>
-                    {card.actionEvent ? '打开' : '进入'}
-                    <Icons.ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
-                  </span>
-                </div>
-              </>
-            );
-            const cardClassName = `group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors text-left w-full`;
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
+              {filteredEcosystemCards.map((card) => {
+                const CardIcon = card.icon;
+                const cardClassName = `group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors text-left w-full`;
 
-            if (card.actionEvent) {
-              const eventName = card.actionEvent;
-              return (
-                <button
-                  key={card.key}
-                  type="button"
-                  onClick={() => window.dispatchEvent(new CustomEvent(eventName))}
-                  className={cardClassName}
-                >
-                  {inner}
-                </button>
-              );
-            }
+                return (
+                  <Link key={card.key} to={card.to} className={cardClassName}>
+                    <div className="space-y-2.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <span
+                          className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${card.iconWrap}`}
+                        >
+                          <CardIcon className="w-4 h-4" />
+                        </span>
+                        <span className="text-[10px] font-mono tracking-wider text-slate-400 dark:text-slate-500 uppercase truncate">
+                          {card.tag}
+                        </span>
+                      </div>
+                      <div className="space-y-1 min-w-0">
+                        <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-snug break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                          {card.title}
+                        </h3>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                          {card.desc}
+                        </p>
+                      </div>
+                    </div>
 
-            return (
-              <Link key={card.key} to={card.to!} className={cardClassName}>
-                {inner}
-              </Link>
-            );
-          })}
-        </div>
+                    <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono">
+                      <span className="text-slate-400 dark:text-slate-500 truncate">{card.route}</span>
+                      <span className={`inline-flex items-center gap-1 font-semibold shrink-0 ${card.accentText}`}>
+                        进入
+                        <Icons.ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+            </div>
+
+            {/* 其余 4 大生态入口与离线飞行阅读仓胶囊条（保持上方 4×4 方阵严格零缺角） */}
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 mr-1 shrink-0">
+                  扩展工具:
+                </span>
+                {ECOSYSTEM_COMPANION_LINKS.map((item) => {
+                  const ItemIcon = item.icon;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors whitespace-nowrap"
+                    >
+                      <ItemIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('devlog:open-offline-vault'))}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-200/80 dark:border-cyan-500/30 bg-cyan-50/70 dark:bg-cyan-500/10 hover:border-cyan-400 dark:hover:border-cyan-400/50 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5 shrink-0" />
+                <span>离线飞行阅读仓</span>
+              </button>
+            </div>
+          </>
+        )}
       </section>
 
       {/* AI 情报速览 + 额度重置监控 */}
-      <section className="space-y-4 min-w-0">
-        <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full overflow-hidden">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0 w-fit">
-              <Radio className="w-3.5 h-3.5" />
-              AI 情报速览
-            </span>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words sm:truncate min-w-0">
-              多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
-            </p>
+      <section aria-label="AI 情报速览与额度重置监控" className="space-y-4 min-w-0">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Radio className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              AI 情报速览与额度重置
+            </h2>
+            {sectionsState.collapsed.aihot && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                已收起
+              </span>
+            )}
           </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0 lg:shrink-0">
-            {AIHOT_QUICK_TABS.map((item) => {
-              const TabIcon = item.icon;
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
-                >
-                  <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
-                  <span>{item.label}</span>
-                </Link>
-              );
-            })}
-            <Link
-              to="/aihot"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
-            >
-              <span>进入情报中心</span>
-              <Icons.ArrowRight className="w-3.5 h-3.5 shrink-0" />
-            </Link>
-          </div>
+          <button
+            type="button"
+            data-testid="toggle-section-aihot"
+            aria-expanded={!sectionsState.collapsed.aihot}
+            onClick={() => toggleSection('aihot')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap shrink-0"
+          >
+            {sectionsState.collapsed.aihot ? (
+              <>
+                <span>展开</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </>
+            ) : (
+              <>
+                <span>收起</span>
+                <ChevronUp className="w-3.5 h-3.5" />
+              </>
+            )}
+          </button>
         </div>
 
-        <HomeQuotaResetsSection />
+        {!sectionsState.collapsed.aihot && (
+          <>
+            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full overflow-hidden">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0 w-fit">
+                  <Radio className="w-3.5 h-3.5" />
+                  AI 情报速览
+                </span>
+                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words sm:truncate min-w-0">
+                  多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0 lg:shrink-0">
+                {AIHOT_QUICK_TABS.map((item) => {
+                  const TabIcon = item.icon;
+                  return (
+                    <Link
+                      key={item.to}
+                      to={item.to}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
+                    >
+                      <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                      <span>{item.label}</span>
+                    </Link>
+                  );
+                })}
+                <Link
+                  to="/aihot"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
+                >
+                  <span>进入情报中心</span>
+                  <Icons.ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                </Link>
+              </div>
+            </div>
+
+            <HomeQuotaResetsSection />
+          </>
+        )}
       </section>
 
       {/* Latest Articles */}
-      <section className="min-w-0">
+      <section aria-label="最新发布原创长文" className="min-w-0">
         <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-2.5 min-w-0">
             <Icons.FileText className="w-4 h-4 text-primary-500 shrink-0" />
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
               最新发布
             </h2>
+            {sectionsState.collapsed.articles && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                共 {articles.length} 篇 · 已收起
+              </span>
+            )}
           </div>
-          <Link
-            to="/articles"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
-          >
-            浏览全部文章
-            <Icons.ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/articles"
+              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
+            >
+              浏览全部文章
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <button
+              type="button"
+              data-testid="toggle-section-articles"
+              aria-expanded={!sectionsState.collapsed.articles}
+              onClick={() => toggleSection('articles')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
+            >
+              {sectionsState.collapsed.articles ? (
+                <>
+                  <span>展开</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  <span>收起</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {loading ? (
+        {sectionsState.collapsed.articles ? null : loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
             {Array.from({ length: 4 }).map((_, idx) => (
               <CardSkeleton key={idx} />
@@ -973,24 +1244,50 @@ const Home: React.FC = () => {
       </section>
 
       {/* Latest Hotspots */}
-      <section className="min-w-0">
+      <section aria-label="最新热点论文精读" className="min-w-0">
         <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
           <div className="flex items-center gap-2.5 min-w-0">
             <Icons.TrendingUp className="w-4 h-4 text-primary-500 shrink-0" />
             <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
               最新热点
             </h2>
+            {sectionsState.collapsed.hotspots && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                共 {latestHotspots.length} 篇 · 已收起
+              </span>
+            )}
           </div>
-          <Link
-            to="/hotspots"
-            className="inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
-          >
-            查看热点频道
-            <Icons.ArrowRight className="w-3.5 h-3.5" />
-          </Link>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/hotspots"
+              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
+            >
+              查看热点频道
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <button
+              type="button"
+              data-testid="toggle-section-hotspots"
+              aria-expanded={!sectionsState.collapsed.hotspots}
+              onClick={() => toggleSection('hotspots')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
+            >
+              {sectionsState.collapsed.hotspots ? (
+                <>
+                  <span>展开</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </>
+              ) : (
+                <>
+                  <span>收起</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
-        {loading ? (
+        {sectionsState.collapsed.hotspots ? null : loading ? (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
             {Array.from({ length: 4 }).map((_, idx) => (
               <CardSkeleton key={idx} />
@@ -1069,7 +1366,42 @@ const Home: React.FC = () => {
       </section>
 
       {/* Bottom Section: Newsletter + Tags & Quick Links */}
-      <section className="grid grid-cols-1 lg:grid-cols-5 gap-5 min-w-0">
+      <section aria-label="周刊订阅与频道入口" className="space-y-4 min-w-0">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Icons.Mail className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              周刊订阅与频道入口
+            </h2>
+            {sectionsState.collapsed.bottom && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                已收起
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="toggle-section-bottom"
+            aria-expanded={!sectionsState.collapsed.bottom}
+            onClick={() => toggleSection('bottom')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap shrink-0"
+          >
+            {sectionsState.collapsed.bottom ? (
+              <>
+                <span>展开</span>
+                <ChevronDown className="w-3.5 h-3.5" />
+              </>
+            ) : (
+              <>
+                <span>收起</span>
+                <ChevronUp className="w-3.5 h-3.5" />
+              </>
+            )}
+          </button>
+        </div>
+
+        {!sectionsState.collapsed.bottom && (
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 min-w-0">
         {/* Newsletter Subscription */}
         <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-7 flex flex-col justify-between gap-6 min-w-0 max-w-full overflow-hidden">
           <div className="flex items-start gap-3.5 sm:gap-4 min-w-0">
@@ -1167,6 +1499,10 @@ const Home: React.FC = () => {
               {[
                 { to: '/articles', icon: Icons.FileText, label: '全部文章' },
                 { to: '/hotspots', icon: Icons.TrendingUp, label: 'AI 热点' },
+                { to: '/workspace', icon: FolderKanban, label: '科研工作台' },
+                { to: '/inspector', icon: Microscope, label: '机制显微镜' },
+                { to: '/briefings', icon: BookMarked, label: '精读周刊' },
+                { to: '/about', icon: Info, label: '关于与架构' },
                 { to: '/constellation', icon: Network, label: '神经星图' },
                 { to: '/lab', icon: FlaskConical, label: '算法实验室' },
                 { to: '/compare', icon: GitCompareArrows, label: '架构对决' },
@@ -1193,6 +1529,8 @@ const Home: React.FC = () => {
             </div>
           </div>
         </div>
+        </div>
+        )}
       </section>
     </div>
   );
