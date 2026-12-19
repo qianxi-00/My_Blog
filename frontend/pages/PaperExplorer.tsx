@@ -22,6 +22,7 @@ import {
   GitBranch,
   Layers,
   Microscope,
+  Pin,
   Quote,
   RefreshCw,
   RotateCcw,
@@ -54,6 +55,11 @@ import {
   savePaperBasket,
   togglePaperBasketItem,
 } from '../utils/paperBasket';
+import {
+  buildPapersLatexTable,
+  downloadPapersRis,
+  pinPapersToWorkspaceMemo,
+} from '../utils/academicExport';
 
 // ============================================================================
 // 类型定义（与 GET /api/v1/papers/explorer 响应契约 1:1 对齐）
@@ -626,7 +632,7 @@ const PaperExplorer: React.FC = () => {
   const [retryToken, setRetryToken] = useState<number>(0);
   const [basket, setBasket] = useState<PaperBasketItem[]>(() => loadPaperBasket());
   const [basketExpanded, setBasketExpanded] = useState<boolean>(false);
-  const [basketCopied, setBasketCopied] = useState<'bib' | 'md' | null>(null);
+  const [basketCopied, setBasketCopied] = useState<'bib' | 'md' | 'latex' | null>(null);
 
   const requestSeqRef = useRef<number>(0);
 
@@ -935,6 +941,41 @@ const PaperExplorer: React.FC = () => {
       }, 1800);
     } else {
       showToast('复制 Markdown 表格失败，请重试', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handleCopyBasketLatex = useCallback(async () => {
+    if (basket.length === 0) return;
+    const tex = buildPapersLatexTable(basket);
+    const ok = await copyToClipboard(tex);
+    if (ok) {
+      setBasketCopied('latex');
+      showToast(`已复制 ${basket.length} 篇 Overleaf booktabs 文献对比表（含 \\cite key）`, 'success');
+      window.setTimeout(() => {
+        setBasketCopied((cur) => (cur === 'latex' ? null : cur));
+      }, 1800);
+    } else {
+      showToast('复制 LaTeX 表格失败，请重试', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handleDownloadBasketRis = useCallback(() => {
+    if (basket.length === 0) return;
+    const ok = downloadPapersRis(basket);
+    if (ok) {
+      showToast(`已导出 ${basket.length} 篇标准 .ris 文献文件，可直接导入 Zotero / EndNote`, 'success');
+    } else {
+      showToast('导出 .ris 失败，请稍后重试', 'error');
+    }
+  }, [basket, showToast]);
+
+  const handlePinBasketToWorkspace = useCallback(() => {
+    if (basket.length === 0) return;
+    const res = pinPapersToWorkspaceMemo(basket);
+    if (res.status === 'duplicate') {
+      showToast('该文献综述篮组合已存入 /workspace 备忘仓，无需重复保存', 'info');
+    } else if (res.status === 'added') {
+      showToast(`已将 ${basket.length} 篇文献摘要钉入 /workspace 第二大脑备忘仓`, 'success');
     }
   }, [basket, showToast]);
 
@@ -1887,6 +1928,40 @@ const PaperExplorer: React.FC = () => {
                   <Table2 className="w-3.5 h-3.5 text-indigo-500" />
                 )}
                 <span>Related Work 表</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleCopyBasketLatex}
+                data-basket-action="copy-latex"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200/90 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 px-3 py-1.5 text-xs font-medium transition-colors"
+              >
+                {basketCopied === 'latex' ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                ) : (
+                  <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                )}
+                <span>📄 复制 LaTeX 文献表</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadBasketRis}
+                data-basket-action="export-ris"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-sky-50/80 dark:bg-sky-500/10 hover:bg-sky-100 dark:hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 px-3 py-1.5 text-xs font-medium transition-colors"
+              >
+                <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>📚 导出 Zotero (.ris)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePinBasketToWorkspace}
+                data-basket-action="pin-workspace"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200/90 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 px-3 py-1.5 text-xs font-medium transition-colors"
+              >
+                <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>📌 存入 /workspace 备忘</span>
               </button>
 
               <Link
