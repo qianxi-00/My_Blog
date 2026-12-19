@@ -1,5 +1,18 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Circle, Library, Microscope, Printer, Swords } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  Copy,
+  ExternalLink,
+  Library,
+  Microscope,
+  Printer,
+  Swords,
+  X,
+} from 'lucide-react';
 import { DetailSkeleton } from '../components/Skeleton';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Icons } from '../components/Icons';
@@ -37,6 +50,7 @@ import { extractHeadingsFromMarkdown } from '../utils/headings';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
+import { copyToClipboard } from '../utils/helpers';
 import { recordRecentVisit } from '../utils/commandHistory';
 import {
   ROADMAP_PROGRESS_EVENT,
@@ -70,6 +84,41 @@ const LazyMarkdownContent = lazyWithRetry(() => import('../components/MarkdownCo
 interface CommentWithUser extends Comment {
   user?: { username: string; display_name?: string; avatar_url?: string };
 }
+
+interface AcademicFigureItem {
+  src: string;
+  alt: string;
+}
+
+const FIGURE_ZOOM_LEVELS = [1, 2, 2.5] as const;
+type FigureZoomLevel = (typeof FIGURE_ZOOM_LEVELS)[number];
+
+const resolveFigureCaption = (img: HTMLImageElement): string => {
+  const alt = img.getAttribute('alt')?.trim();
+  if (alt) return alt;
+  const figcaption = img.closest('figure')?.querySelector('figcaption')?.textContent?.trim();
+  return figcaption || '';
+};
+
+const getEligibleProseImages = (rootEl: HTMLElement): HTMLImageElement[] =>
+  Array.from(rootEl.querySelectorAll<HTMLImageElement>('img')).filter((img) => {
+    if (img.classList.contains('no-lightbox')) return false;
+    if (img.closest('.katex')) return false;
+    return Boolean(img.currentSrc || img.getAttribute('src') || img.src);
+  });
+
+const getFigureSrc = (img: HTMLImageElement): string =>
+  img.currentSrc || img.getAttribute('src') || img.src || '';
+
+const resolveAbsoluteFigureUrl = (src: string): string => {
+  if (!src) return '';
+  if (typeof window === 'undefined') return src;
+  try {
+    return new URL(src, window.location.href).href;
+  } catch {
+    return src;
+  }
+};
 
 const DEFAULT_SITE_TITLE = '千禧的个人博客 — AI 与大模型实战笔记';
 
@@ -229,8 +278,119 @@ const ArticleDetail: React.FC = () => {
     readRoadmapExtraKeys(),
   );
   const [resumePrompt, setResumePrompt] = useState<ReadingPositionEntry | null>(null);
+  const [lightboxFigures, setLightboxFigures] = useState<AcademicFigureItem[]>([]);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxZoom, setLightboxZoom] = useState<FigureZoomLevel>(1);
   const resumeDismissTimerRef = useRef<number | null>(null);
   const activeHeadingRef = useRef<string>('');
+
+  const activeLightboxFigure =
+    lightboxIndex !== null && lightboxIndex >= 0 && lightboxIndex < lightboxFigures.length
+      ? lightboxFigures[lightboxIndex]
+      : null;
+
+  const closeFigureLightbox = useCallback(() => {
+    setLightboxIndex(null);
+    setLightboxZoom(1);
+  }, []);
+
+  const stepFigureLightbox = useCallback((delta: number) => {
+    setLightboxIndex((prev) => {
+      if (prev === null || lightboxFigures.length <= 1) return prev;
+      return (prev + delta + lightboxFigures.length) % lightboxFigures.length;
+    });
+    setLightboxZoom(1);
+  }, [lightboxFigures.length]);
+
+  const handleCopyFigureLink = useCallback(async () => {
+    if (!activeLightboxFigure) return;
+    const url = resolveAbsoluteFigureUrl(activeLightboxFigure.src);
+    const ok = await copyToClipboard(url);
+    showToast(ok ? '原图链接已复制' : '复制链接失败，请手动复制', ok ? 'success' : 'error');
+  }, [activeLightboxFigure, showToast]);
+
+  // 学术配图灯箱：捕获阶段拦截 .prose img 与 [data-media-zoom="img"] 点击，
+  // 避免与 PreRenderedArticle / ZoomableMarkdownImage 的冒泡阶段旧灯箱重复叠层；
+  // 明确放行 KaTeX 公式放大镜与 Mermaid SVG 矢量灯箱。
+  useEffect(() => {
+    setLightboxIndex(null);
+    setLightboxFigures([]);
+    setLightboxZoom(1);
+
+    const proseEl = proseContainerRef.current;
+    if (!proseEl || loading || !article) return;
+
+    const handleCaptureClick = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('.katex') || target.closest('[data-media-zoom="svg"]')) return;
+
+      let clickedImg: HTMLImageElement | null = null;
+      const imgZoomBtn = target.closest<HTMLElement>('[data-media-zoom="img"]');
+      if (imgZoomBtn) {
+        const wrap = imgZoomBtn.closest('.media-zoom-wrap');
+        clickedImg = wrap?.querySelector<HTMLImageElement>('img') ?? null;
+      } else {
+        clickedImg = target.closest<HTMLImageElement>('img');
+      }
+
+      if (!clickedImg || !proseEl.contains(clickedImg)) return;
+      if (clickedImg.classList.contains('no-lightbox') || clickedImg.closest('.katex')) return;
+
+      const eligibleImgs = getEligibleProseImages(proseEl);
+      const clickedIdx = eligibleImgs.indexOf(clickedImg);
+      if (clickedIdx < 0) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      setLightboxFigures(
+        eligibleImgs.map((img) => ({
+          src: getFigureSrc(img),
+          alt: resolveFigureCaption(img),
+        })),
+      );
+      setLightboxIndex(clickedIdx);
+      setLightboxZoom(1);
+    };
+
+    proseEl.addEventListener('click', handleCaptureClick, true);
+    return () => {
+      proseEl.removeEventListener('click', handleCaptureClick, true);
+    };
+  }, [article?.id, article?.rendered_html, article?.content_md, loading]);
+
+  // 灯箱键盘巡航与背景滚动锁定（Esc 关闭、←/→ 切换）
+  useEffect(() => {
+    if (!activeLightboxFigure || typeof window === 'undefined') return;
+
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeFigureLightbox();
+      } else if (event.key === 'ArrowLeft') {
+        if (lightboxFigures.length > 1) {
+          event.preventDefault();
+          stepFigureLightbox(-1);
+        }
+      } else if (event.key === 'ArrowRight') {
+        if (lightboxFigures.length > 1) {
+          event.preventDefault();
+          stepFigureLightbox(1);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [activeLightboxFigure, closeFigureLightbox, lightboxFigures.length, stepFigureLightbox]);
 
   useEffect(() => {
     activeHeadingRef.current = activeHeading;
@@ -629,7 +789,7 @@ const ArticleDetail: React.FC = () => {
 
   const handleSubmitComment = async () => {
     if (!article || !commentText.trim()) {
-      alert('请填写评论内容');
+      showToast('请填写评论内容', 'info');
       return;
     }
     setSubmitting(true);
@@ -638,7 +798,7 @@ const ArticleDetail: React.FC = () => {
       setCommentText('');
       await refreshComments();
     } catch (error: any) {
-      alert(errorText(error, '提交失败'));
+      showToast(errorText(error, '提交失败'), 'error');
     } finally {
       setSubmitting(false);
     }
@@ -646,7 +806,7 @@ const ArticleDetail: React.FC = () => {
 
   const handleSubmitReply = async (parentId: number) => {
     if (!article || !replyText.trim() || (!isAuthenticated && !replyNickname.trim())) {
-      alert('请填写昵称和回复内容');
+      showToast('请填写昵称和回复内容', 'info');
       return;
     }
     try {
@@ -658,7 +818,7 @@ const ArticleDetail: React.FC = () => {
       setExpandedReplies(prev => ({ ...prev, [parentId]: true }));
       await refreshComments();
     } catch (error: any) {
-      alert(errorText(error, '回复失败'));
+      showToast(errorText(error, '回复失败'), 'error');
     }
   };
 
@@ -711,17 +871,17 @@ const ArticleDetail: React.FC = () => {
 
   const handleReport = async (commentId: number) => {
     if (!reportReason) {
-      alert('请选择举报原因');
+      showToast('请选择举报原因', 'info');
       return;
     }
     try {
       await reportComment(commentId, { reason: reportReason, description: reportDescription });
-      alert('举报成功，我们会尽快处理');
+      showToast('举报成功，我们会尽快处理', 'success');
       setReportingComment(null);
       setReportReason('');
       setReportDescription('');
     } catch (error: any) {
-      alert(errorText(error, '举报失败'));
+      showToast(errorText(error, '举报失败'), 'error');
     }
   };
 
@@ -1745,6 +1905,154 @@ const ArticleDetail: React.FC = () => {
         headings={headings}
         activeId={activeHeading}
       />
+
+      {/* 学术配图高清灯箱 2.0 */}
+      {activeLightboxFigure &&
+        lightboxIndex !== null &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="学术配图高清灯箱"
+            data-testid="academic-figure-lightbox"
+            data-quote-ignore="true"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) closeFigureLightbox();
+            }}
+            className="fixed inset-0 z-[120] flex flex-col bg-slate-950/92 backdrop-blur-md text-slate-100 select-none print:hidden"
+          >
+            {/* 顶部控制栏 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-white/10 bg-slate-950/75">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  data-testid="lightbox-counter"
+                  className="inline-flex items-center rounded-md border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-mono font-medium tabular-nums text-white"
+                >
+                  图 {lightboxIndex + 1} / {lightboxFigures.length}
+                </span>
+                <div
+                  role="group"
+                  aria-label="图片缩放倍率"
+                  className="inline-flex items-center rounded-lg border border-white/15 bg-white/5 p-0.5"
+                >
+                  {FIGURE_ZOOM_LEVELS.map((level) => {
+                    const active = lightboxZoom === level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        aria-pressed={active}
+                        data-testid={`lightbox-zoom-${level}`}
+                        onClick={() => setLightboxZoom(level)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-sky-500 text-white shadow-sm'
+                            : 'text-slate-300 hover:text-white hover:bg-white/10'
+                        }`}
+                      >
+                        {level}×
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <button
+                  type="button"
+                  data-testid="lightbox-copy-link"
+                  onClick={handleCopyFigureLink}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 text-xs font-medium text-slate-100 transition-colors cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">复制原图链接</span>
+                </button>
+                <a
+                  href={resolveAbsoluteFigureUrl(activeLightboxFigure.src)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid="lightbox-open-new-tab"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/15 px-2.5 py-1.5 text-xs font-medium text-slate-100 no-underline hover:no-underline transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">新标签打开原图</span>
+                </a>
+                <button
+                  type="button"
+                  aria-label="关闭灯箱"
+                  data-testid="lightbox-close"
+                  onClick={closeFigureLightbox}
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-white/15 bg-white/5 hover:bg-rose-500/80 hover:border-rose-400 text-slate-100 transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            {/* 中央舞台（支持 1× / 2× / 2.5× 缩放与滚动审阅） */}
+            <div
+              onClick={(e) => {
+                if (e.target === e.currentTarget) closeFigureLightbox();
+              }}
+              className="relative flex-1 min-h-0 flex items-center justify-center overflow-auto p-4 sm:p-8"
+            >
+              {lightboxFigures.length > 1 && (
+                <button
+                  type="button"
+                  aria-label="上一张配图"
+                  data-testid="lightbox-prev"
+                  onClick={() => stepFigureLightbox(-1)}
+                  className="fixed left-3 sm:left-6 top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full border border-white/20 bg-slate-900/80 hover:bg-slate-800 text-white shadow-lg transition-colors cursor-pointer"
+                >
+                  <ChevronLeft className="w-5 h-5" aria-hidden="true" />
+                </button>
+              )}
+
+              <img
+                src={activeLightboxFigure.src}
+                alt={activeLightboxFigure.alt || `图 ${lightboxIndex + 1}`}
+                data-testid="lightbox-image"
+                data-zoom={String(lightboxZoom)}
+                draggable={false}
+                style={{
+                  transform: `scale(${lightboxZoom})`,
+                  transformOrigin: 'center center',
+                }}
+                className="max-h-[calc(100vh-11rem)] max-w-[calc(100vw-4rem)] object-contain rounded-lg bg-white/95 p-1 shadow-2xl transition-transform duration-150 ease-out"
+              />
+
+              {lightboxFigures.length > 1 && (
+                <button
+                  type="button"
+                  aria-label="下一张配图"
+                  data-testid="lightbox-next"
+                  onClick={() => stepFigureLightbox(1)}
+                  className="fixed right-3 sm:right-6 top-1/2 -translate-y-1/2 z-10 inline-flex items-center justify-center w-10 h-10 rounded-full border border-white/20 bg-slate-900/80 hover:bg-slate-800 text-white shadow-lg transition-colors cursor-pointer"
+                >
+                  <ChevronRight className="w-5 h-5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {/* 底部图注与快捷键提示 */}
+            <div className="px-4 sm:px-6 py-3 border-t border-white/10 bg-slate-950/75 text-center space-y-1">
+              {activeLightboxFigure.alt && (
+                <p
+                  data-testid="lightbox-caption"
+                  className="text-xs sm:text-sm text-slate-200 max-w-4xl mx-auto break-words leading-relaxed"
+                >
+                  {activeLightboxFigure.alt}
+                </p>
+              )}
+              <p className="text-[11px] text-slate-400">
+                {lightboxFigures.length > 1 ? '方向键 ← / → 切换配图 · ' : ''}
+                点击背景或按 Esc 关闭
+              </p>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };

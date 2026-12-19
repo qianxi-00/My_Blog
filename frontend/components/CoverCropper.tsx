@@ -5,6 +5,7 @@
 import React, { useState, useCallback } from 'react';
 import Cropper, { Area } from 'react-easy-crop';
 import { Icons } from './Icons';
+import { useToast } from './Toast';
 
 interface CoverCropperProps {
   /** 原始图片的 object URL 或 base64 */
@@ -69,6 +70,7 @@ const CoverCropper: React.FC<CoverCropperProps> = ({
   onCancel,
   aspect = 16 / 9,
 }) => {
+  const { showToast } = useToast();
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<Area | null>(null);
@@ -86,7 +88,7 @@ const CoverCropper: React.FC<CoverCropperProps> = ({
       onCropComplete(blob);
     } catch (error) {
       console.error('裁剪失败:', error);
-      alert('裁剪失败，请重试');
+      showToast('裁剪失败，请重试', 'error');
     } finally {
       setProcessing(false);
     }
