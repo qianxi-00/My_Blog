@@ -33,6 +33,8 @@ import {
 import { usePetSessionHistory } from './pet/petHistory';
 import { usePetChatStream } from './pet/usePetChatStream';
 import { PetChatBubble } from './pet/PetChatBubble';
+import { PetContextStarters } from './pet/PetContextStarters';
+import { getContextStarterPrompts } from './pet/contextPrompts';
 import { PetHistoryPopover, PetSyncStatusStrip } from './pet/PetHistoryPopover';
 import { PetSkinMenu } from './pet/PetSkinMenu';
 
@@ -126,6 +128,9 @@ const DesktopPet: React.FC = () => {
   const [debugBadge, setDebugBadge] = useState(0);
   const [imageErrorTick, setImageErrorTick] = useState(0);
   const location = useLocation();
+  const [pageTitle, setPageTitle] = useState(() =>
+    typeof document !== 'undefined' ? document.title : '',
+  );
   const [drawerMode, setDrawerMode] = useState<'partial' | 'full'>('partial');
   const [drawerDrag, setDrawerDrag] = useState(0);
   const [drawerDragging, setDrawerDragging] = useState(false);
@@ -171,6 +176,25 @@ const DesktopPet: React.FC = () => {
     () => isReadingDetailRoute(location.pathname),
     [location.pathname],
   );
+  const contextStarterSet = useMemo(
+    () => getContextStarterPrompts(location.pathname, pageTitle),
+    [location.pathname, pageTitle],
+  );
+  const isEmptyConversation = messages.length <= 1;
+
+  // 打开面板或切换路由时同步 document.title（兼容文章/热点详情页异步加载标题）
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncTitle = () => setPageTitle(document.title || '');
+    syncTitle();
+    if (!isOpen) return;
+
+    const titleEl = document.querySelector('title');
+    if (!titleEl || typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(syncTitle);
+    observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+    return () => observer.disconnect();
+  }, [location.pathname, isOpen]);
   const avatarSize = isMobile ? 64 : 88;
 
   const currentVariant = useMemo(
@@ -736,6 +760,16 @@ const DesktopPet: React.FC = () => {
       onDrop={handleDrop}
       className={`p-2.5 ${currentTheme.panelBg} border-t border-slate-200/70 dark:border-slate-700/70 transition-colors space-y-2`}
     >
+      {!isEmptyConversation && (
+        <PetContextStarters
+          starterSet={contextStarterSet}
+          theme={currentTheme}
+          mode="strip"
+          disabled={loading}
+          onSelectPrompt={(prompt) => void handleSend(prompt)}
+        />
+      )}
+
       <ChatComposerExtras
         enableThinking={enableThinking}
         onToggleThinking={() => setEnableThinking((v) => !v)}
@@ -980,11 +1014,21 @@ const DesktopPet: React.FC = () => {
                     messages={messages}
                     showEscalate={msg.id === lastAssistantId}
                     onNavigate={() => setIsOpen(false)}
+                    onToast={showToast}
                     chainForceExpanded={chainForceExpanded}
                     msgForceCollapsed={msgForceCollapsed}
                     collapseVersion={collapseVersion}
                   />
                 ))}
+                {isEmptyConversation && (
+                  <PetContextStarters
+                    starterSet={contextStarterSet}
+                    theme={currentTheme}
+                    mode="empty"
+                    disabled={loading}
+                    onSelectPrompt={(prompt) => void handleSend(prompt)}
+                  />
+                )}
                 <div ref={messagesEndRef} />
               </div>
 
@@ -1166,11 +1210,21 @@ const DesktopPet: React.FC = () => {
                 onAvatarError={() => setImageErrorTick((tick) => tick + 1)}
                 messages={messages}
                 showEscalate={msg.id === lastAssistantId}
+                onToast={showToast}
                 chainForceExpanded={chainForceExpanded}
                 msgForceCollapsed={msgForceCollapsed}
                 collapseVersion={collapseVersion}
               />
             ))}
+            {isEmptyConversation && (
+              <PetContextStarters
+                starterSet={contextStarterSet}
+                theme={currentTheme}
+                mode="empty"
+                disabled={loading}
+                onSelectPrompt={(prompt) => void handleSend(prompt)}
+              />
+            )}
             <div ref={messagesEndRef} />
           </div>
 

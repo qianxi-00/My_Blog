@@ -1,13 +1,21 @@
-import React, { Suspense, useState } from 'react';
-import { Link } from 'react-router-dom';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useInRouterContext, useNavigate } from 'react-router-dom';
+import { ArrowUpRight, Check, Link2 } from 'lucide-react';
 import { ChatMessage } from '../../types';
 import { createForumThread, getForumCategories } from '../../api/forum';
+import { copyToClipboard } from '../../utils/helpers';
 import {
   AttachmentBadgeList,
   ChatReasoningChain,
   CollapsibleMessage,
 } from '../chat/ChatReasoningChain';
 import { PetChatMessage, PetTheme, splitReferences } from './petConfig';
+import {
+  InternalCitation,
+  cleanMarkdownForCopy,
+  extractInternalCitations,
+  resolveInternalSitePath,
+} from './petLinks';
 
 // 仅在真正打开桌宠聊天气泡渲染回复时才按需加载 Markdown/KaTeX/Highlight 包
 const MarkdownContent = React.lazy(() => import('../MarkdownContent'));
@@ -143,6 +151,110 @@ const EscalateToQianxi: React.FC<{ messages: ChatMessage[]; theme: PetTheme }> =
   );
 };
 
+const RouterAwareLinkInterceptor: React.FC<{
+  onNavigate?: () => void;
+  children: React.ReactNode;
+}> = ({ onNavigate, children }) => {
+  const navigate = useNavigate();
+
+  const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+    if (!anchor) return;
+    const rawHref = anchor.getAttribute('href');
+    const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const internalPath = resolveInternalSitePath(rawHref, origin);
+    if (!internalPath) return;
+
+    event.preventDefault();
+    navigate(internalPath);
+    onNavigate?.();
+  };
+
+  return <div onClick={handleClick}>{children}</div>;
+};
+
+const InternalLinkInterceptor: React.FC<{
+  onNavigate?: () => void;
+  children: React.ReactNode;
+}> = ({ onNavigate, children }) => {
+  const inRouter = useInRouterContext();
+  if (!inRouter) {
+    return <div>{children}</div>;
+  }
+  return <RouterAwareLinkInterceptor onNavigate={onNavigate}>{children}</RouterAwareLinkInterceptor>;
+};
+
+const InternalCitationCapsules: React.FC<{
+  citations: InternalCitation[];
+  onNavigate?: () => void;
+}> = ({ citations, onNavigate }) => {
+  const inRouter = useInRouterContext();
+  if (!citations.length) return null;
+
+  return (
+    <div
+      data-testid="pet-internal-citations"
+      className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-600/50 space-y-1.5"
+    >
+      <div className="flex items-center gap-1 text-[10px] font-medium text-slate-400 dark:text-slate-400">
+        <Link2 className="w-3 h-3 shrink-0" />
+        <span>站内引用直达</span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {citations.map((cite) => {
+          const pillClass =
+            'group inline-flex items-center gap-1 max-w-full rounded-full border border-slate-200/85 dark:border-slate-600/70 bg-white/85 dark:bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-700 dark:text-slate-200 hover:border-primary-400 dark:hover:border-primary-500/70 hover:text-primary-600 dark:hover:text-primary-300 transition-colors';
+          const content = (
+            <>
+              <span className="shrink-0 rounded bg-slate-100 dark:bg-slate-700/80 px-1 py-0.2 text-[9.5px] font-semibold text-slate-500 dark:text-slate-300">
+                {cite.kindLabel}
+              </span>
+              <span className="truncate max-w-[180px]">{cite.label}</span>
+              <ArrowUpRight className="w-3 h-3 shrink-0 text-slate-400 group-hover:text-primary-500 transition-colors" />
+            </>
+          );
+
+          if (inRouter) {
+            return (
+              <Link
+                key={cite.path}
+                to={cite.path}
+                onClick={() => onNavigate?.()}
+                className={pillClass}
+                title={`无刷新直达：${cite.path}`}
+              >
+                {content}
+              </Link>
+            );
+          }
+
+          return (
+            <a
+              key={cite.path}
+              href={cite.path}
+              className={pillClass}
+              title={`直达：${cite.path}`}
+            >
+              {content}
+            </a>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
 export interface PetChatBubbleProps {
   msg: PetChatMessage;
   theme: PetTheme;
@@ -153,6 +265,7 @@ export interface PetChatBubbleProps {
   messages: PetChatMessage[];
   showEscalate?: boolean;
   onNavigate?: () => void;
+  onToast?: (message: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   chainForceExpanded?: boolean | null;
   msgForceCollapsed?: boolean | null;
   collapseVersion?: number;
@@ -168,11 +281,23 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
   messages,
   showEscalate,
   onNavigate,
+  onToast,
   chainForceExpanded = null,
   msgForceCollapsed = null,
   collapseVersion = 0,
 }) => {
   const isUser = msg.role === 'user';
+  const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   const hasChain = Boolean(
     !isUser &&
       ((msg.thinking && msg.thinking.trim().length > 0) ||
@@ -180,6 +305,29 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
         (msg.sag2Traces && msg.sag2Traces.length > 0) ||
         (msg.webResults && msg.webResults.length > 0)),
   );
+
+  const internalCitations = useMemo(() => {
+    if (isUser || !msg.content) return [];
+    const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    return extractInternalCitations(msg.content, origin);
+  }, [isUser, msg.content]);
+
+  const handleCopyMarkdown = async () => {
+    const cleanText = cleanMarkdownForCopy(msg.content || '');
+    if (!cleanText) return;
+    const ok = await copyToClipboard(cleanText);
+    if (ok) {
+      setCopiedMarkdown(true);
+      onToast?.('已复制 Markdown 内容', 'success');
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMarkdown(false);
+        copyTimerRef.current = null;
+      }, 1800);
+    } else {
+      onToast?.('复制失败，请手动选中复制', 'error');
+    }
+  };
 
   return (
     <div className={`flex gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
@@ -257,47 +405,79 @@ export const PetChatBubble: React.FC<PetChatBubbleProps> = ({
             {(() => {
               const { main, refs } = splitReferences(msg.content || '');
               return (
-                <div className="space-y-2">
-                  <Suspense
-                    fallback={
-                      <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                        {main}
-                      </div>
-                    }
-                  >
-                    <MarkdownContent variant="chat" allowHtml={false}>
-                      {main}
-                    </MarkdownContent>
-                  </Suspense>
-                  {refs && (
-                    <div
-                      className={`rounded-lg ${theme.messageAssistantBorder} bg-white/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs ${theme.messageAssistantText}`}
+                <InternalLinkInterceptor onNavigate={onNavigate}>
+                  <div className="space-y-2">
+                    <Suspense
+                      fallback={
+                        <div className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                          {main}
+                        </div>
+                      }
                     >
+                      <MarkdownContent variant="chat" allowHtml={false}>
+                        {main}
+                      </MarkdownContent>
+                    </Suspense>
+                    {refs && (
                       <div
-                        className={`font-semibold ${theme.messageAssistantText} mb-0.5 flex items-center gap-1`}
+                        className={`rounded-lg ${theme.messageAssistantBorder} bg-white/70 dark:bg-slate-800/60 px-2.5 py-1.5 text-xs ${theme.messageAssistantText}`}
                       >
-                        <span aria-hidden>📚</span>参考文章
+                        <div
+                          className={`font-semibold ${theme.messageAssistantText} mb-0.5 flex items-center gap-1`}
+                        >
+                          <span aria-hidden>📚</span>参考文章
+                        </div>
+                        <Suspense
+                          fallback={
+                            <div className="whitespace-pre-wrap break-words text-xs">{refs}</div>
+                          }
+                        >
+                          <MarkdownContent variant="chat" allowHtml={false}>
+                            {refs}
+                          </MarkdownContent>
+                        </Suspense>
                       </div>
-                      <Suspense
-                        fallback={
-                          <div className="whitespace-pre-wrap break-words text-xs">{refs}</div>
-                        }
-                      >
-                        <MarkdownContent variant="chat" allowHtml={false}>
-                          {refs}
-                        </MarkdownContent>
-                      </Suspense>
-                    </div>
-                  )}
-                </div>
+                    )}
+                  </div>
+                </InternalLinkInterceptor>
               );
             })()}
           </CollapsibleMessage>
         ) : null}
 
+        {!isUser && !msg.streaming && internalCitations.length > 0 && (
+          <InternalCitationCapsules citations={internalCitations} onNavigate={onNavigate} />
+        )}
+
         {!isUser && msg.evidenceWarning && (
           <div className="mt-1.5 rounded-md bg-amber-50/80 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-800/40 px-2.5 py-1.5 text-[11px] text-amber-600 dark:text-amber-400">
             ⚠️ {msg.evidenceWarning}
+          </div>
+        )}
+
+        {!isUser && Boolean(msg.content?.trim()) && !msg.streaming && (
+          <div className="mt-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-600/40 flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyMarkdown()}
+              data-testid="pet-copy-markdown-btn"
+              aria-label={copiedMarkdown ? '已复制 Markdown' : '复制 Markdown'}
+              title="一键复制干净 Markdown 回答原文"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                copiedMarkdown
+                  ? 'border-emerald-300/80 dark:border-emerald-500/40 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                  : 'border-slate-200/80 dark:border-slate-600/60 bg-white/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-300'
+              }`}
+            >
+              {copiedMarkdown ? (
+                <>
+                  <Check className="w-3 h-3 shrink-0" />
+                  <span>已复制 Markdown</span>
+                </>
+              ) : (
+                <span>📋 复制 Markdown</span>
+              )}
+            </button>
           </div>
         )}
 
