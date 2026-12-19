@@ -21,6 +21,7 @@ import {
   Network,
   Server,
   Sparkles,
+  TrendingUp,
   Zap,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
@@ -29,6 +30,7 @@ import { usePageMeta } from '../utils/pageMeta';
 import {
   CLUSTER_GPU_SPECS,
   COLLECTIVE_PRESETS,
+  COMMERCIAL_API_PRESETS,
   CalculatorTabId,
   ClusterGpuId,
   CollectiveAlgo,
@@ -39,7 +41,14 @@ import {
   RecomputeMode,
   RetrievalTcoInput,
   RetrievalTcoResult,
+  SERVING_GPU_SPECS,
+  SERVING_MODEL_PRESETS,
   SYSTEM_ARTICLE_CITATIONS,
+  ServingGpuId,
+  ServingKvPrecision,
+  ServingRoiInput,
+  ServingRoiResult,
+  ServingWeightPrecision,
   TRAINING_MODEL_PRESETS,
   TrainingPlanInput,
   TrainingPlanResult,
@@ -52,6 +61,7 @@ import {
   buildSystemCalcPoroPrompt,
   calculateCollectiveBottleneck,
   calculateRetrievalTco,
+  calculateServingRoi,
   calculateTrainingPlan,
   normalizeCalculatorTab,
 } from '../utils/clusterFormulas';
@@ -77,6 +87,19 @@ function formatDocCountCn(n: number): string {
   if (n >= 10_000_000) return `${(n / 10_000).toFixed(0)} 万段`;
   if (n >= 1_000_000) return `${(n / 10_000).toFixed(0)} 万段`;
   return `${(n / 10_000).toFixed(n < 100_000 ? 1 : 0)} 万段`;
+}
+
+function formatTokensShort(tokens: number): string {
+  if (tokens >= 1e9) return `${(tokens / 1e9).toFixed(2)}B`;
+  if (tokens >= 1e6) return `${(tokens / 1e6).toFixed(tokens >= 1e8 ? 0 : 1)}M`;
+  if (tokens >= 1e3) return `${(tokens / 1e3).toFixed(0)}K`;
+  return `${Math.round(tokens)}`;
+}
+
+function formatReqCountShort(reqs: number): string {
+  if (reqs >= 1e6) return `${(reqs / 1e6).toFixed(reqs >= 1e7 ? 0 : 1)}M`;
+  if (reqs >= 1e3) return `${(reqs / 1e3).toFixed(reqs >= 1e5 ? 0 : 1)}K`;
+  return `${Math.round(reqs)}`;
 }
 
 // ============================================================================
@@ -459,6 +482,268 @@ const TcoComparisonSvg: React.FC<TcoComparisonSvgProps> = ({ result }) => {
 };
 
 // ============================================================================
+// 原生 SVG 4：推理服务日均 Token 量 × 月成本双曲线交叉图（精确标出盈亏平衡点）
+// ============================================================================
+
+interface ServingBreakEvenSvgProps {
+  result: ServingRoiResult;
+}
+
+const ServingBreakEvenSvg: React.FC<ServingBreakEvenSvgProps> = ({ result }) => {
+  const points = result.costCurve;
+  const svgW = 680;
+  const svgH = 278;
+  const padL = 62;
+  const padR = 24;
+  const padT = 30;
+  const padB = 42;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+
+  const maxX = Math.max(1e6, result.chartMaxDailyTokens);
+  const maxY = Math.max(100, result.chartMaxMonthlyUsd);
+
+  const mapX = (tok: number) => padL + (Math.min(Math.max(0, tok), maxX) / maxX) * plotW;
+  const mapY = (usd: number) => padT + (1 - Math.min(Math.max(0, usd), maxY) / maxY) * plotH;
+
+  const selfHostedPath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${mapX(p.dailyTokens).toFixed(1)} ${mapY(p.selfHostedMonthlyUsd).toFixed(1)}`)
+    .join(' ');
+  const apiPath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${mapX(p.dailyTokens).toFixed(1)} ${mapY(p.apiMonthlyUsd).toFixed(1)}`)
+    .join(' ');
+
+  // 构造盈亏平衡右侧「自建省钱区」填充多边形
+  const selfWinPoints = points.filter((p) => p.apiMonthlyUsd >= p.selfHostedMonthlyUsd);
+  let selfWinPolygon = '';
+  if (selfWinPoints.length >= 2) {
+    const upper = selfWinPoints.map((p) => `${mapX(p.dailyTokens).toFixed(1)},${mapY(p.apiMonthlyUsd).toFixed(1)}`);
+    const lower = [...selfWinPoints]
+      .reverse()
+      .map((p) => `${mapX(p.dailyTokens).toFixed(1)},${mapY(p.selfHostedMonthlyUsd).toFixed(1)}`);
+    selfWinPolygon = [...upper, ...lower].join(' ');
+  }
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => maxY * r);
+  const xTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => maxX * r);
+
+  const curX = mapX(result.dailyTotalTokens);
+  const curSelfY = mapY(result.selfHostedMonthlyUsd);
+  const curApiY = mapY(result.apiMonthlyUsd);
+
+  const hasBe =
+    result.breakEvenReachable &&
+    result.breakEvenDailyTokens !== null &&
+    result.breakEvenMonthlyUsd !== null &&
+    result.breakEvenDailyTokens <= maxX;
+  const beX = hasBe ? mapX(result.breakEvenDailyTokens!) : 0;
+  const beY = hasBe ? mapY(result.breakEvenMonthlyUsd!) : 0;
+
+  // 智能防裁切标签 X 坐标
+  const beLabelW = 176;
+  const beBoxX = Math.min(svgW - padR - beLabelW, Math.max(padL + 4, beX - beLabelW / 2));
+  const beBoxY = Math.max(padT + 2, beY - 40);
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      data-serving-breakeven-svg="1"
+      aria-label={
+        hasBe
+          ? `日均 Token 量与月成本双曲线交叉图：精确盈亏平衡点为 ${formatTokensShort(result.breakEvenDailyTokens!)} tokens/day`
+          : '日均 Token 量与月成本双曲线对比图：当前商业 API 全区间更具成本优势'
+      }
+    >
+      {/* 水平网格与 Y 轴刻度 */}
+      {yTicks.map((val, idx) => {
+        const y = mapY(val);
+        return (
+          <g key={idx}>
+            <line
+              x1={padL}
+              y1={y}
+              x2={svgW - padR}
+              y2={y}
+              className="stroke-slate-200/80 dark:stroke-slate-800"
+              strokeDasharray={idx === 0 ? undefined : '3 3'}
+            />
+            <text
+              x={padL - 8}
+              y={y + 3}
+              textAnchor="end"
+              className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {formatUsd(val)}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* X 轴刻度 */}
+      {xTicks.map((val, idx) => {
+        const x = mapX(val);
+        return (
+          <g key={idx}>
+            <line
+              x1={x}
+              y1={padT + plotH}
+              x2={x}
+              y2={padT + plotH + 5}
+              className="stroke-slate-300 dark:stroke-slate-700"
+            />
+            <text
+              x={x}
+              y={svgH - 18}
+              textAnchor={idx === 0 ? 'start' : idx === xTicks.length - 1 ? 'end' : 'middle'}
+              className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {val === 0 ? '0' : `${formatTokensShort(val)}/日`}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 自建省钱阴影区 */}
+      {selfWinPolygon && <polygon points={selfWinPolygon} fill="#10b981" fillOpacity={0.11} />}
+
+      {/* 曲线 1：自建 GPU 集群月成本（阶跃线） */}
+      <path d={selfHostedPath} fill="none" stroke="#0284c7" strokeWidth={2.5} strokeLinejoin="round">
+        <title>自建 GPU 集群月度总成本（含离散副本扩容阶跃）</title>
+      </path>
+
+      {/* 曲线 2：商业 API 月账单（线性斜线） */}
+      <path d={apiPath} fill="none" stroke="#e11d48" strokeWidth={2.5} strokeLinejoin="round">
+        <title>商业 API 按量计费月度总账单</title>
+      </path>
+
+      {/* 当前业务负载参考线与双端点 */}
+      <line
+        x1={curX}
+        y1={padT}
+        x2={curX}
+        y2={padT + plotH}
+        stroke="#6366f1"
+        strokeWidth={1.25}
+        strokeDasharray="4 3"
+        opacity={0.75}
+      />
+      <circle
+        cx={curX}
+        cy={curSelfY}
+        r={4.5}
+        fill="#0284c7"
+        className="stroke-white dark:stroke-slate-900"
+        strokeWidth={1.5}
+      >
+        <title>{`当前负载自建成本：${formatUsd(result.selfHostedMonthlyUsd)}/月 (${result.minGpus} 卡)`}</title>
+      </circle>
+      <circle
+        cx={curX}
+        cy={curApiY}
+        r={4.5}
+        fill="#e11d48"
+        className="stroke-white dark:stroke-slate-900"
+        strokeWidth={1.5}
+      >
+        <title>{`当前负载商业 API 账单：${formatUsd(result.apiMonthlyUsd)}/月`}</title>
+      </circle>
+      <text
+        x={Math.min(svgW - padR - 4, Math.max(padL + 4, curX))}
+        y={padT - 8}
+        textAnchor={curX > svgW - 110 ? 'end' : curX < padL + 70 ? 'start' : 'middle'}
+        className="text-[10px] font-mono font-semibold fill-indigo-600 dark:fill-indigo-400"
+      >
+        当前 {formatTokensShort(result.dailyTotalTokens)}/日
+      </text>
+
+      {/* 精确盈亏平衡交叉点标记 */}
+      {hasBe ? (
+        <g data-breakeven-marker="1">
+          <line
+            x1={beX}
+            y1={beY}
+            x2={beX}
+            y2={padT + plotH}
+            stroke="#10b981"
+            strokeWidth={1.5}
+            strokeDasharray="3 3"
+          />
+          <circle cx={beX} cy={beY} r={8.5} fill="#10b981" fillOpacity={0.2} />
+          <circle
+            cx={beX}
+            cy={beY}
+            r={4.8}
+            fill="#10b981"
+            className="stroke-white dark:stroke-slate-900"
+            strokeWidth={1.8}
+          >
+            <title>{`精确盈亏平衡点：${formatTokensShort(result.breakEvenDailyTokens!)} tokens/day（${formatUsd(result.breakEvenMonthlyUsd!)}/月）`}</title>
+          </circle>
+          <rect
+            x={beBoxX}
+            y={beBoxY}
+            width={beLabelW}
+            height={28}
+            rx={6}
+            className="fill-emerald-600 dark:fill-emerald-500"
+          />
+          <text
+            x={beBoxX + beLabelW / 2}
+            y={beBoxY + 12}
+            textAnchor="middle"
+            className="text-[9.5px] font-semibold fill-white"
+          >
+            盈亏平衡 Break-Even
+          </text>
+          <text
+            x={beBoxX + beLabelW / 2}
+            y={beBoxY + 23}
+            textAnchor="middle"
+            className="text-[9.5px] font-mono font-bold fill-emerald-50"
+          >
+            {formatTokensShort(result.breakEvenDailyTokens!)} tok/日 · {formatUsd(result.breakEvenMonthlyUsd!)}/月
+          </text>
+        </g>
+      ) : (
+        <g data-breakeven-unreachable="1">
+          <rect
+            x={svgW - padR - 210}
+            y={padT + 8}
+            width={202}
+            height={26}
+            rx={6}
+            className="fill-amber-100 dark:fill-amber-950/90 stroke-amber-400/80"
+          />
+          <text
+            x={svgW - padR - 109}
+            y={padT + 24}
+            textAnchor="middle"
+            className="text-[10px] font-semibold fill-amber-800 dark:fill-amber-300"
+          >
+            商业 API 全流量区间占优（无交叉点）
+          </text>
+        </g>
+      )}
+
+      {/* 轴单位 */}
+      <text x={padL} y={14} className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400">
+        月成本 ($/月)
+      </text>
+      <text
+        x={svgW - padR}
+        y={svgH - 4}
+        textAnchor="end"
+        className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+      >
+        日均总 Token 量 (Tokens / day)
+      </text>
+    </svg>
+  );
+};
+
+// ============================================================================
 // 主页面组件：SystemsCalculator（所有 Hook 严格位于顶层，零条件早返回）
 // ============================================================================
 
@@ -485,6 +770,12 @@ const TAB_META: ReadonlyArray<{
     shortLabel: 'SAG2 vs HNSW TCO',
     label: '检索架构 TCO 选型计算器',
     subtitle: 'Agentic-SAG2 SQLite FTS5 对比 HNSW 稠密向量库',
+  },
+  {
+    id: 'serving',
+    shortLabel: 'vLLM 推理配卡 & ROI',
+    label: '推理集群 SLA 与 API 盈亏平衡',
+    subtitle: 'Continuous Batching 配卡 · 自建 GPU vs 商业 API',
   },
 ];
 
@@ -573,14 +864,40 @@ const SystemsCalculator: React.FC = () => {
     hnswM: 16,
   });
 
+  // 6. 计算器 4：推理集群 SLA 配卡与自建 GPU vs 商业 API ROI 状态
+  const [servingModelPresetId, setServingModelPresetId] = useState<string>('llama-70b');
+  const [servingApiPresetId, setServingApiPresetId] = useState<string>('mid-tier');
+  const [servingInput, setServingInput] = useState<ServingRoiInput>({
+    totalParamsB: 70.6,
+    activeParamsB: 70.6,
+    isMoE: false,
+    numLayers: 80,
+    numKvHeads: 8,
+    headDim: 128,
+    weightPrecision: 'fp8',
+    kvPrecision: 'fp8',
+    dailyRequests: 120_000,
+    peakToAvgRatio: 3.0,
+    avgInputTokens: 1500,
+    avgOutputTokens: 500,
+    ttftSlaMs: 800,
+    itlSlaMs: 30,
+    gpuId: 'h800-sxm',
+    gpuHourlyUsd: 2.2,
+    apiInputUsdPerM: 1.0,
+    apiOutputUsdPerM: 4.0,
+    opsOverheadPct: 15,
+  });
+
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
-  // 6. 确定性物理计算引擎结果
+  // 7. 确定性物理计算引擎结果
   const trainingResult = useMemo(() => calculateTrainingPlan(trainingInput), [trainingInput]);
   const collectiveResult = useMemo(() => calculateCollectiveBottleneck(collectiveInput), [collectiveInput]);
   const tcoResult = useMemo(() => calculateRetrievalTco(tcoInput), [tcoInput]);
+  const servingResult = useMemo(() => calculateServingRoi(servingInput), [servingInput]);
 
-  // 7. 预设切换与工具动作回调
+  // 8. 预设切换与工具动作回调
   const applyTrainingPreset = useCallback((presetId: string) => {
     const p = TRAINING_MODEL_PRESETS.find((item) => item.id === presetId);
     if (!p) return;
@@ -619,6 +936,37 @@ const SystemsCalculator: React.FC = () => {
     });
   }, []);
 
+  const applyServingModelPreset = useCallback((presetId: string) => {
+    const p = SERVING_MODEL_PRESETS.find((item) => item.id === presetId);
+    if (!p) return;
+    const gpuSpec = SERVING_GPU_SPECS.find((g) => g.id === p.recommendedGpuId) ?? SERVING_GPU_SPECS[0];
+    setServingModelPresetId(p.id);
+    setServingInput((prev) => ({
+      ...prev,
+      totalParamsB: p.totalParamsB,
+      activeParamsB: p.activeParamsB,
+      isMoE: p.isMoE,
+      numLayers: p.numLayers,
+      numKvHeads: p.numKvHeads,
+      headDim: p.headDim,
+      weightPrecision: p.defaultWeightPrecision,
+      kvPrecision: p.defaultKvPrecision,
+      gpuId: gpuSpec.id,
+      gpuHourlyUsd: gpuSpec.defaultHourlyUsd,
+    }));
+  }, []);
+
+  const applyServingApiPreset = useCallback((presetId: string) => {
+    const p = COMMERCIAL_API_PRESETS.find((item) => item.id === presetId);
+    if (!p) return;
+    setServingApiPresetId(p.id);
+    setServingInput((prev) => ({
+      ...prev,
+      apiInputUsdPerM: p.inputUsdPerM,
+      apiOutputUsdPerM: p.outputUsdPerM,
+    }));
+  }, []);
+
   const handleCopyMarkdownReport = useCallback(async () => {
     const md = buildClusterReportMarkdown({
       trainingInput,
@@ -627,6 +975,8 @@ const SystemsCalculator: React.FC = () => {
       collectiveResult,
       tcoInput,
       tcoResult,
+      servingInput,
+      servingResult,
     });
     const ok = await copyToClipboard(md);
     if (ok) {
@@ -636,7 +986,17 @@ const SystemsCalculator: React.FC = () => {
     } else {
       showToast('剪贴板写入失败，请使用下载 .md 按钮', 'error');
     }
-  }, [trainingInput, trainingResult, collectiveInput, collectiveResult, tcoInput, tcoResult, showToast]);
+  }, [
+    trainingInput,
+    trainingResult,
+    collectiveInput,
+    collectiveResult,
+    tcoInput,
+    tcoResult,
+    servingInput,
+    servingResult,
+    showToast,
+  ]);
 
   const handleDownloadMarkdownReport = useCallback(() => {
     const md = buildClusterReportMarkdown({
@@ -646,6 +1006,8 @@ const SystemsCalculator: React.FC = () => {
       collectiveResult,
       tcoInput,
       tcoResult,
+      servingInput,
+      servingResult,
     });
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -657,7 +1019,17 @@ const SystemsCalculator: React.FC = () => {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast('已导出《集群容量规划评估报告.md》', 'success');
-  }, [trainingInput, trainingResult, collectiveInput, collectiveResult, tcoInput, tcoResult, showToast]);
+  }, [
+    trainingInput,
+    trainingResult,
+    collectiveInput,
+    collectiveResult,
+    tcoInput,
+    tcoResult,
+    servingInput,
+    servingResult,
+    showToast,
+  ]);
 
   const handleAskPoro = useCallback(() => {
     const question = buildSystemCalcPoroPrompt(activeTab, {
@@ -667,16 +1039,33 @@ const SystemsCalculator: React.FC = () => {
       collectiveResult,
       tcoInput,
       tcoResult,
+      servingInput,
+      servingResult,
     });
     window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
     showToast('已将当前集群瓶颈参数发送给小魄罗审查', 'success');
-  }, [activeTab, trainingInput, trainingResult, collectiveInput, collectiveResult, tcoInput, tcoResult, showToast]);
+  }, [
+    activeTab,
+    trainingInput,
+    trainingResult,
+    collectiveInput,
+    collectiveResult,
+    tcoInput,
+    tcoResult,
+    servingInput,
+    servingResult,
+    showToast,
+  ]);
 
-  // 对数滑块转换（1万 ~ 5000万）
+  // 对数滑块转换（1万 ~ 5000万 / 1K ~ 10M）
   const docLogValue = useMemo(() => Math.log10(Math.max(10_000, tcoInput.docCount)), [tcoInput.docCount]);
   const queryLogValue = useMemo(
     () => Math.log10(Math.max(1_000, tcoInput.dailyQueries)),
     [tcoInput.dailyQueries],
+  );
+  const servingReqLogValue = useMemo(
+    () => Math.log10(Math.max(1_000, servingInput.dailyRequests)),
+    [servingInput.dailyRequests],
   );
 
   return (
@@ -692,7 +1081,7 @@ const SystemsCalculator: React.FC = () => {
                   Systems Engineering Suite
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  ZeRO · Megatron-LM · Muon 8Ψ · NCCL · SAG2
+                  ZeRO · Megatron-LM · Muon 8Ψ · NCCL · SAG2 · vLLM ROI
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -701,7 +1090,8 @@ const SystemsCalculator: React.FC = () => {
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
                 纯前端确定性物理引擎（零服务器负载）：一键精确推演 0.5B~671B MoE 分布式显存五维切分与{' '}
                 <span className="font-mono text-slate-800 dark:text-slate-200">6PFLOPs·day</span> 集群工期、诊断
-                NVLink / InfiniBand 集合通信阻塞比，并对比 Agentic-SAG2 FTS5 与 HNSW 稠密向量库年度 TCO。
+                NVLink / InfiniBand 集合通信阻塞比、对比 Agentic-SAG2 与 HNSW 检索 TCO，并测算 vLLM / SGLang 推理集群
+                SLA 配卡与自建 vs 商业 API 精确盈亏平衡点。
               </p>
             </div>
 
@@ -736,11 +1126,11 @@ const SystemsCalculator: React.FC = () => {
             </div>
           </div>
 
-          {/* 三大计算器切换 Tab（联动 ?tab=...） */}
+          {/* 四大计算器 2×2 / 4 列满格对称切换 Tab（联动 ?tab=...） */}
           <div
             role="tablist"
             aria-label="系统工程计算器切换"
-            className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1"
+            className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-1"
           >
             {TAB_META.map((tab) => {
               const active = activeTab === tab.id;
@@ -769,6 +1159,7 @@ const SystemsCalculator: React.FC = () => {
                     {tab.id === 'training' && <Cpu className="w-4 h-4 text-primary-500 shrink-0" />}
                     {tab.id === 'collective' && <Network className="w-4 h-4 text-emerald-500 shrink-0" />}
                     {tab.id === 'tco' && <Database className="w-4 h-4 text-amber-500 shrink-0" />}
+                    {tab.id === 'serving' && <TrendingUp className="w-4 h-4 text-rose-500 shrink-0" />}
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">{tab.subtitle}</p>
                 </button>
@@ -1970,6 +2361,602 @@ const SystemsCalculator: React.FC = () => {
           </section>
         )}
 
+        {/* ==================== 计算器 4：推理集群 SLA 配卡与自建 vs 商业 API 盈亏平衡 ==================== */}
+        {activeTab === 'serving' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6" data-calc-panel="serving">
+            {/* 左列：模型 / 业务流量 & SLA / 自建显卡与商业 API 定价 */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* 1. 模型与部署精度 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Layers className="w-4 h-4 text-primary-500" />
+                    推理模型与量化部署（vLLM / SGLang）
+                  </h2>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    单副本 TP={servingResult.tpPerReplica}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {SERVING_MODEL_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-serving-model={p.id}
+                      onClick={() => applyServingModelPreset(p.id)}
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        servingModelPresetId === p.id
+                          ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-950/45'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">{p.label}</div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                        {p.badge} · {p.defaultWeightPrecision.toUpperCase()}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-0.5">
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-400">权重精度</span>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(['fp16', 'fp8', 'int4'] as ServingWeightPrecision[]).map((prec) => (
+                        <button
+                          key={prec}
+                          type="button"
+                          data-serving-prec={prec}
+                          onClick={() => setServingInput((prev) => ({ ...prev, weightPrecision: prec }))}
+                          className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border ${
+                            servingInput.weightPrecision === prec
+                              ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {prec.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-1.5">
+                    <span className="text-xs font-medium text-slate-600 dark:text-slate-400">KV Cache 精度</span>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(['fp16', 'fp8'] as ServingKvPrecision[]).map((kv) => (
+                        <button
+                          key={kv}
+                          type="button"
+                          onClick={() => setServingInput((prev) => ({ ...prev, kvPrecision: kv }))}
+                          className={`py-1.5 rounded-lg text-[11px] font-mono font-semibold border ${
+                            servingInput.kvPrecision === kv
+                              ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          KV {kv.toUpperCase()}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. 业务流量规模与 SLA 约束 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Activity className="w-4 h-4 text-emerald-500" />
+                  业务流量规模与延迟 SLA 目标
+                </h2>
+
+                {/* 日请求量（对数滑块 1K ~ 10M） */}
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">日请求总量（1K ~ 10M req/day）</span>
+                    <span className="font-mono font-bold text-primary-600 dark:text-primary-400">
+                      {formatReqCountShort(servingInput.dailyRequests)} 次/日
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={3}
+                    max={7}
+                    step={0.05}
+                    value={servingReqLogValue}
+                    onChange={(e) => {
+                      const raw = Math.pow(10, Number(e.target.value));
+                      const rounded = raw >= 100_000 ? Math.round(raw / 10_000) * 10_000 : Math.round(raw / 1_000) * 1_000;
+                      setServingInput((prev) => ({
+                        ...prev,
+                        dailyRequests: Math.max(1_000, Math.min(10_000_000, rounded)),
+                      }));
+                    }}
+                    className="w-full accent-primary-600"
+                  />
+                  <div className="grid grid-cols-5 gap-1">
+                    {[
+                      { v: 10_000, label: '10K' },
+                      { v: 100_000, label: '100K' },
+                      { v: 500_000, label: '500K' },
+                      { v: 2_000_000, label: '2M' },
+                      { v: 10_000_000, label: '10M' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.v}
+                        type="button"
+                        data-serving-req={preset.v}
+                        onClick={() => setServingInput((prev) => ({ ...prev, dailyRequests: preset.v }))}
+                        className={`py-1 rounded-lg text-[11px] font-mono border ${
+                          servingInput.dailyRequests === preset.v
+                            ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300 font-bold'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 峰均比 & 输入/输出 Token */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">峰均比</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {servingInput.peakToAvgRatio.toFixed(1)}×
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={8}
+                      step={0.2}
+                      value={servingInput.peakToAvgRatio}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, peakToAvgRatio: Number(e.target.value) }))
+                      }
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">均输入 Tok</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {servingInput.avgInputTokens}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={128}
+                      max={16384}
+                      step={128}
+                      value={servingInput.avgInputTokens}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, avgInputTokens: Number(e.target.value) }))
+                      }
+                      className="w-full accent-primary-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">均输出 Tok</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {servingInput.avgOutputTokens}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={64}
+                      max={4096}
+                      step={64}
+                      value={servingInput.avgOutputTokens}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, avgOutputTokens: Number(e.target.value) }))
+                      }
+                      className="w-full accent-primary-600"
+                    />
+                  </div>
+                </div>
+
+                {/* 首字延迟 TTFT SLA & 吐字间隔 ITL SLA */}
+                <div className="grid grid-cols-2 gap-3 pt-0.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">首字延迟 TTFT ≤</span>
+                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {servingInput.ttftSlaMs} ms
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={200}
+                      max={3000}
+                      step={50}
+                      value={servingInput.ttftSlaMs}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, ttftSlaMs: Number(e.target.value) }))
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">吐字间隔 ITL ≤</span>
+                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {servingInput.itlSlaMs} ms
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={80}
+                      step={2}
+                      value={servingInput.itlSlaMs}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, itlSlaMs: Number(e.target.value) }))
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. 自建显卡选型 & 商业 API 百万 Token 单价 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Server className="w-4 h-4 text-rose-500" />
+                  自建显卡租赁时薪 vs 商业 API 定价
+                </h2>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {SERVING_GPU_SPECS.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      data-serving-gpu={g.id}
+                      onClick={() =>
+                        setServingInput((prev) => ({
+                          ...prev,
+                          gpuId: g.id as ServingGpuId,
+                          gpuHourlyUsd: g.defaultHourlyUsd,
+                        }))
+                      }
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        servingInput.gpuId === g.id
+                          ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-950/45'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">{g.shortName}</span>
+                        <span className="text-[11px] font-mono font-bold text-primary-600 dark:text-primary-400">
+                          ${g.defaultHourlyUsd}/hr
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                        {g.memBwGBs} GB/s · {g.badge}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* 时薪微调 & 运维冗余 */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">单卡租赁时薪</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        ${servingInput.gpuHourlyUsd.toFixed(2)}/hr
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={6.0}
+                      step={0.05}
+                      value={servingInput.gpuHourlyUsd}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, gpuHourlyUsd: Number(e.target.value) }))
+                      }
+                      className="w-full accent-primary-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">运维/网关冗余</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        +{servingInput.opsOverheadPct ?? 15}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={40}
+                      step={5}
+                      value={servingInput.opsOverheadPct ?? 15}
+                      onChange={(e) =>
+                        setServingInput((prev) => ({ ...prev, opsOverheadPct: Number(e.target.value) }))
+                      }
+                      className="w-full accent-slate-600"
+                    />
+                  </div>
+                </div>
+
+                {/* 商业 API 快捷档位 */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                  <span className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                    对照商业 API 单价（$/1M Tokens 输入 / 输出）
+                  </span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {COMMERCIAL_API_PRESETS.map((api) => (
+                      <button
+                        key={api.id}
+                        type="button"
+                        data-serving-api={api.id}
+                        onClick={() => applyServingApiPreset(api.id)}
+                        className={`text-left px-2.5 py-2 rounded-xl border transition-colors ${
+                          servingApiPresetId === api.id
+                            ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/35'
+                            : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-[11px] font-semibold text-slate-900 dark:text-white truncate">
+                          {api.label}
+                        </div>
+                        <div className="text-[10px] font-mono text-rose-600 dark:text-rose-400">{api.tier}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 商业 API 输入/输出单价微调 */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">API 输入 ($/1M)</span>
+                      <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                        ${servingInput.apiInputUsdPerM.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={10}
+                      step={0.05}
+                      value={servingInput.apiInputUsdPerM}
+                      onChange={(e) => {
+                        setServingApiPresetId('custom');
+                        setServingInput((prev) => ({ ...prev, apiInputUsdPerM: Number(e.target.value) }));
+                      }}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">API 输出 ($/1M)</span>
+                      <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                        ${servingInput.apiOutputUsdPerM.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={30}
+                      step={0.1}
+                      value={servingInput.apiOutputUsdPerM}
+                      onChange={(e) => {
+                        setServingApiPresetId('custom');
+                        setServingInput((prev) => ({ ...prev, apiOutputUsdPerM: Number(e.target.value) }));
+                      }}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 右列：ROI 选型结论 + 4 核心指标卡 + 原生 SVG 盈亏平衡双曲线图 + Continuous Batching 诊断 */}
+            <div className="lg:col-span-7 space-y-4">
+              {/* 选型结论横幅 */}
+              <div
+                data-serving-verdict={servingResult.recommendation}
+                className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  servingResult.recommendation === 'self-hosted'
+                    ? 'border-emerald-300/80 dark:border-emerald-800/70 bg-emerald-50/75 dark:bg-emerald-950/30'
+                    : servingResult.recommendation === 'hybrid'
+                      ? 'border-amber-300/80 dark:border-amber-800/70 bg-amber-50/75 dark:bg-amber-950/30'
+                      : 'border-sky-300/80 dark:border-sky-800/70 bg-sky-50/75 dark:bg-sky-950/30'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div
+                    className={`text-sm font-bold ${
+                      servingResult.recommendation === 'self-hosted'
+                        ? 'text-emerald-800 dark:text-emerald-300'
+                        : servingResult.recommendation === 'hybrid'
+                          ? 'text-amber-800 dark:text-amber-300'
+                          : 'text-sky-800 dark:text-sky-300'
+                    }`}
+                  >
+                    {servingResult.recommendationTitle}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {servingResult.recommendationReason}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right font-mono tabular-nums">
+                  <div
+                    className={`text-xl font-bold ${
+                      servingResult.monthlyDeltaUsd >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-sky-700 dark:text-sky-400'
+                    }`}
+                  >
+                    {servingResult.monthlyDeltaUsd >= 0 ? '自建月省 ' : 'API 月省 '}
+                    {formatUsd(Math.abs(servingResult.monthlyDeltaUsd))}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    降本 {servingResult.savingsPct.toFixed(0)}% · 年差额 {formatUsd(Math.abs(servingResult.annualDeltaUsd))}
+                  </div>
+                </div>
+              </div>
+
+              {servingResult.slaWarning && (
+                <div
+                  data-serving-sla-warning="1"
+                  className="rounded-xl border border-rose-300/80 dark:border-rose-800/80 bg-rose-50/80 dark:bg-rose-950/35 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-300 flex items-start gap-2"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{servingResult.slaWarning}</span>
+                </div>
+              )}
+
+              {/* 4 大核心配卡与账单遥测卡 */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">峰值 SLA 最小配卡</div>
+                  <div
+                    data-serving-min-gpus="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-primary-600 dark:text-primary-400"
+                  >
+                    {servingResult.minGpus} 卡
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 truncate">
+                    {servingResult.minReplicas} 副本 × TP={servingResult.tpPerReplica} {servingResult.gpu.shortName}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">自建集群月总成本</div>
+                  <div
+                    data-serving-self-cost="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
+                  >
+                    {formatUsd(servingResult.selfHostedMonthlyUsd)}/月
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    等效 ${servingResult.selfHostedEffectiveUsdPerM.toFixed(2)}/1M tok
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">商业 API 月账单</div>
+                  <div
+                    data-serving-api-cost="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400"
+                  >
+                    {formatUsd(servingResult.apiMonthlyUsd)}/月
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    混合 ${servingResult.blendedApiUsdPerM.toFixed(2)}/1M tok
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">精确盈亏平衡点</div>
+                  <div
+                    data-serving-breakeven-val="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400"
+                  >
+                    {servingResult.breakEvenReachable && servingResult.breakEvenDailyTokens !== null
+                      ? `${formatTokensShort(servingResult.breakEvenDailyTokens)}/日`
+                      : 'API 占优'}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500 truncate">
+                    {servingResult.breakEvenReachable && servingResult.breakEvenDailyRequests !== null
+                      ? `≈ ${formatReqCountShort(servingResult.breakEvenDailyRequests)} req/日`
+                      : `边际 $${servingResult.marginalSelfHostedUsdPerM.toFixed(2)}/M`}
+                  </div>
+                </div>
+              </div>
+
+              {/* 核心可视化：原生 SVG 日均 Token 量 × 月成本双曲线交叉图 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                      <TrendingUp className="w-4 h-4 text-emerald-500" />
+                      日均 Token 量 × 月成本双曲线交叉图（Break-Even ROI）
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      {servingResult.breakEvenReason}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                    <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                      <span className="w-3 h-0.5 bg-sky-600 inline-block" /> 自建 GPU 集群
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400">
+                      <span className="w-3 h-0.5 bg-rose-600 inline-block" /> 商业 API 账单
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> 盈亏平衡点
+                    </span>
+                  </div>
+                </div>
+                <ServingBreakEvenSvg result={servingResult} />
+              </div>
+
+              {/* Continuous Batching 并发显存与 Roofline 吞吐诊断卡 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <Gauge className="w-4 h-4 text-primary-500" />
+                    Continuous Batching 并发上限与 Roofline 吞吐解剖
+                  </h3>
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                    瓶颈：{servingResult.bottleneckLabel}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono tabular-nums">
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 p-2.5">
+                    <div className="text-[10px] font-sans text-slate-500">KV 显存池 / 单请求</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                      {servingResult.replicaKvPoolGB.toFixed(1)}G / {(servingResult.kvPerRequestGB * 1024).toFixed(0)}MB
+                    </div>
+                    <div className="text-[10px] text-slate-500">KV 上限 {servingResult.maxConcurrentByKv} 并发</div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 p-2.5">
+                    <div className="text-[10px] font-sans text-slate-500">有效连续批大小</div>
+                    <div className="text-sm font-bold text-primary-600 dark:text-primary-400 mt-0.5">
+                      B = {servingResult.effectiveBatchSize}
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      ITL 带宽上限 {servingResult.maxConcurrentByItl} 并发
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 p-2.5">
+                    <div className="text-[10px] font-sans text-slate-500">预估 TTFT / ITL</div>
+                    <div
+                      className={`text-sm font-bold mt-0.5 ${
+                        servingResult.slaFeasible
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      {servingResult.predictedTtftMs.toFixed(0)} / {servingResult.predictedItlMs.toFixed(1)}ms
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      SLA ≤ {servingInput.ttftSlaMs} / {servingInput.itlSlaMs}ms
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 p-2.5">
+                    <div className="text-[10px] font-sans text-slate-500">峰值 QPS / 吞吐</div>
+                    <div className="text-sm font-bold text-slate-900 dark:text-white mt-0.5">
+                      {servingResult.peakQps.toFixed(1)} QPS
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      出 {Math.round(servingResult.peakOutputTokPerSec).toLocaleString('en-US')} tok/s
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* ==================== 论文公式推导与站内精读直达 ==================== */}
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -2033,6 +3020,15 @@ const SystemsCalculator: React.FC = () => {
               </div>
               <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
                 RAM_HNSW ≈ 1.25·N·(d·b_q + 8M + 64)；SAG2 倒排热工作集仅占磁盘 ~7.5%，Embedding API 费用恒为 $0。
+              </div>
+            </div>
+            <div className="md:col-span-2 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                5. vLLM / SGLang 推理集群 Continuous Batching 与盈亏平衡公式（PagedAttention arXiv:2309.06180）
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                KV/tok = 2·L·n_kv·d_head·b_kv；Decode ITL(B) = max((W_act + B·KV_read)/BW_eff, 2·N_act·B/FLOPS_eff) + t_oh ≤ SLA_ITL；
+                精确盈亏平衡日均 Token 量 D* = (M_replica × 10⁶) / (30 × P_blend_API)（当单副本满载边际成本 &lt; P_blend_API 时成立）。
               </div>
             </div>
           </div>

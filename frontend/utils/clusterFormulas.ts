@@ -15,7 +15,7 @@
 // 公共类型与站内深度文章引用
 // ============================================================================
 
-export type CalculatorTabId = 'training' | 'collective' | 'tco';
+export type CalculatorTabId = 'training' | 'collective' | 'tco' | 'serving';
 
 export interface ArticleCitation {
   id: string;
@@ -56,6 +56,16 @@ export function normalizeCalculatorTab(raw: string | null | undefined): Calculat
   }
   if (val === 'tco' || val === 'sag2' || val === 'rag' || val === 'vector') {
     return 'tco';
+  }
+  if (
+    val === 'serving' ||
+    val === 'vllm' ||
+    val === 'sglang' ||
+    val === 'roi' ||
+    val === 'breakeven' ||
+    val === 'inference'
+  ) {
+    return 'serving';
   }
   return 'training';
 }
@@ -1120,6 +1130,643 @@ export function calculateRetrievalTco(input: RetrievalTcoInput): RetrievalTcoRes
 }
 
 // ============================================================================
+// 计算器 4：推理服务 SLA 容量规划与自建 GPU 集群 vs 商业 API 盈亏平衡（ROI）
+// ============================================================================
+
+export type ServingGpuId = 'h800-sxm' | 'h100-sxm' | 'l40s-48g' | 'rtx-4090';
+export type ServingWeightPrecision = 'fp16' | 'fp8' | 'int4';
+export type ServingKvPrecision = 'fp16' | 'fp8';
+
+export interface ServingGpuSpec {
+  id: ServingGpuId;
+  name: string;
+  shortName: string;
+  vramGB: number;
+  memBwGBs: number;
+  fp16Tflops: number;
+  fp8Tflops: number;
+  supportsNativeFp8: boolean;
+  defaultHourlyUsd: number;
+  badge: string;
+}
+
+export const SERVING_GPU_SPECS: ReadonlyArray<ServingGpuSpec> = [
+  {
+    id: 'h800-sxm',
+    name: 'NVIDIA H800 80GB SXM5',
+    shortName: 'H800 80G',
+    vramGB: 80,
+    memBwGBs: 3350,
+    fp16Tflops: 989,
+    fp8Tflops: 1979,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 2.2,
+    badge: '高带宽主力推理',
+  },
+  {
+    id: 'l40s-48g',
+    name: 'NVIDIA L40S 48GB PCIe',
+    shortName: 'L40S 48G',
+    vramGB: 48,
+    memBwGBs: 864,
+    fp16Tflops: 362,
+    fp8Tflops: 733,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 1.1,
+    badge: '性价比中卡',
+  },
+  {
+    id: 'rtx-4090',
+    name: 'NVIDIA RTX 4090 24GB',
+    shortName: 'RTX 4090 24G',
+    vramGB: 24,
+    memBwGBs: 1008,
+    fp16Tflops: 165,
+    fp8Tflops: 330,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 0.45,
+    badge: '极低时薪弹性卡',
+  },
+  {
+    id: 'h100-sxm',
+    name: 'NVIDIA H100 80GB SXM5',
+    shortName: 'H100 80G',
+    vramGB: 80,
+    memBwGBs: 3350,
+    fp16Tflops: 989,
+    fp8Tflops: 1979,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 2.9,
+    badge: '旗舰 NVLink 集群',
+  },
+];
+
+export function getServingGpuSpec(id: ServingGpuId): ServingGpuSpec {
+  return SERVING_GPU_SPECS.find((g) => g.id === id) ?? SERVING_GPU_SPECS[0];
+}
+
+export interface ServingModelPreset {
+  id: string;
+  label: string;
+  badge: string;
+  totalParamsB: number;
+  activeParamsB: number;
+  isMoE: boolean;
+  numLayers: number;
+  numKvHeads: number;
+  headDim: number;
+  defaultWeightPrecision: ServingWeightPrecision;
+  defaultKvPrecision: ServingKvPrecision;
+  recommendedGpuId: ServingGpuId;
+}
+
+export const SERVING_MODEL_PRESETS: ReadonlyArray<ServingModelPreset> = [
+  {
+    id: 'qwen-8b',
+    label: '8B 高频轻量 Dense',
+    badge: 'GQA 8B',
+    totalParamsB: 8,
+    activeParamsB: 8,
+    isMoE: false,
+    numLayers: 32,
+    numKvHeads: 8,
+    headDim: 128,
+    defaultWeightPrecision: 'fp16',
+    defaultKvPrecision: 'fp16',
+    recommendedGpuId: 'rtx-4090',
+  },
+  {
+    id: 'qwen-32b',
+    label: '32B 生产主力 Dense',
+    badge: 'GQA 32B',
+    totalParamsB: 32.5,
+    activeParamsB: 32.5,
+    isMoE: false,
+    numLayers: 64,
+    numKvHeads: 8,
+    headDim: 128,
+    defaultWeightPrecision: 'fp8',
+    defaultKvPrecision: 'fp8',
+    recommendedGpuId: 'l40s-48g',
+  },
+  {
+    id: 'llama-70b',
+    label: '70B 旗舰推理 Dense',
+    badge: 'GQA 70B',
+    totalParamsB: 70.6,
+    activeParamsB: 70.6,
+    isMoE: false,
+    numLayers: 80,
+    numKvHeads: 8,
+    headDim: 128,
+    defaultWeightPrecision: 'fp8',
+    defaultKvPrecision: 'fp8',
+    recommendedGpuId: 'h800-sxm',
+  },
+  {
+    id: 'deepseek-671b-moe',
+    label: '671B MoE (激活 37B · MLA)',
+    badge: 'MoE MLA',
+    totalParamsB: 671,
+    activeParamsB: 37,
+    isMoE: true,
+    numLayers: 61,
+    numKvHeads: 4,
+    headDim: 128,
+    defaultWeightPrecision: 'fp8',
+    defaultKvPrecision: 'fp8',
+    recommendedGpuId: 'h800-sxm',
+  },
+];
+
+export interface CommercialApiPreset {
+  id: string;
+  label: string;
+  tier: string;
+  inputUsdPerM: number;
+  outputUsdPerM: number;
+}
+
+export const COMMERCIAL_API_PRESETS: ReadonlyArray<CommercialApiPreset> = [
+  {
+    id: 'deepseek-v3',
+    label: 'DeepSeek-V3 / 高性价比档',
+    tier: '$0.27 / $1.10',
+    inputUsdPerM: 0.27,
+    outputUsdPerM: 1.1,
+  },
+  {
+    id: 'mid-tier',
+    label: '主流商业模型档 (Pro)',
+    tier: '$1.00 / $4.00',
+    inputUsdPerM: 1.0,
+    outputUsdPerM: 4.0,
+  },
+  {
+    id: 'flagship-sonnet',
+    label: '旗舰商业 API (Sonnet / 4o)',
+    tier: '$2.50 / $10.00',
+    inputUsdPerM: 2.5,
+    outputUsdPerM: 10.0,
+  },
+  {
+    id: 'frontier-opus',
+    label: '顶级深度推理 API (Opus 档)',
+    tier: '$5.00 / $20.00',
+    inputUsdPerM: 5.0,
+    outputUsdPerM: 20.0,
+  },
+];
+
+export interface ServingRoiInput {
+  totalParamsB: number;
+  activeParamsB: number;
+  isMoE?: boolean;
+  numLayers: number;
+  numKvHeads: number;
+  headDim: number;
+  weightPrecision: ServingWeightPrecision;
+  kvPrecision: ServingKvPrecision;
+  dailyRequests: number; // 1_000 ~ 10_000_000
+  peakToAvgRatio: number; // 1.0 ~ 8.0
+  avgInputTokens: number; // 64 ~ 32768
+  avgOutputTokens: number; // 16 ~ 8192
+  ttftSlaMs: number; // 100 ~ 5000 (默认 800ms)
+  itlSlaMs: number; // 5 ~ 100 (默认 30ms)
+  gpuId: ServingGpuId;
+  gpuHourlyUsd: number; // $/card/hr
+  apiInputUsdPerM: number; // $/1M input tokens
+  apiOutputUsdPerM: number; // $/1M output tokens
+  opsOverheadPct?: number; // K8s/网关/监控/冗余均摊，默认 15%
+}
+
+export interface ServingBreakEvenCurvePoint {
+  dailyTokens: number;
+  dailyRequests: number;
+  replicasNeeded: number;
+  gpusNeeded: number;
+  selfHostedMonthlyUsd: number;
+  apiMonthlyUsd: number;
+}
+
+export type ServingBottleneckKind = 'kv-cache' | 'itl-bandwidth' | 'ttft-compute' | 'balanced';
+
+export interface ServingRoiResult {
+  gpu: ServingGpuSpec;
+  tpPerReplica: number;
+  weightsGB: number;
+  kvPerRequestGB: number;
+  replicaKvPoolGB: number;
+  maxConcurrentByKv: number;
+  maxConcurrentByItl: number;
+  effectiveBatchSize: number;
+  basePrefillMs: number;
+  predictedTtftMs: number;
+  baseItlMs: number;
+  predictedItlMs: number;
+  ttftSlaMet: boolean;
+  itlSlaMet: boolean;
+  slaFeasible: boolean;
+  slaWarning: string | null;
+  replicaMaxPrefillTokPerSec: number;
+  replicaMaxDecodeTokPerSec: number;
+  replicaSlaQps: number;
+  singleReplicaMaxDailyTokens: number;
+  avgQps: number;
+  peakQps: number;
+  dailyInputTokens: number;
+  dailyOutputTokens: number;
+  dailyTotalTokens: number;
+  peakInputTokPerSec: number;
+  peakOutputTokPerSec: number;
+  minReplicas: number;
+  minGpus: number;
+  peakClusterUtilizationPct: number;
+  bottleneck: ServingBottleneckKind;
+  bottleneckLabel: string;
+  replicaMonthlyUsd: number;
+  selfHostedGpuMonthlyUsd: number;
+  selfHostedOpsMonthlyUsd: number;
+  selfHostedMonthlyUsd: number;
+  apiMonthlyUsd: number;
+  blendedApiUsdPerM: number;
+  selfHostedEffectiveUsdPerM: number;
+  marginalSelfHostedUsdPerM: number;
+  monthlyDeltaUsd: number;
+  annualDeltaUsd: number;
+  savingsPct: number;
+  recommendation: 'self-hosted' | 'commercial-api' | 'hybrid';
+  recommendationTitle: string;
+  recommendationReason: string;
+  breakEvenReachable: boolean;
+  breakEvenDailyTokens: number | null;
+  breakEvenDailyRequests: number | null;
+  breakEvenMonthlyUsd: number | null;
+  breakEvenReason: string;
+  chartMaxDailyTokens: number;
+  chartMaxMonthlyUsd: number;
+  costCurve: ServingBreakEvenCurvePoint[];
+}
+
+const HOURS_PER_MONTH = 730;
+const DAYS_PER_MONTH = 30;
+const SERVING_VRAM_UTILIZATION = 0.88;
+
+function getWeightBytesPerParam(precision: ServingWeightPrecision): number {
+  if (precision === 'int4') return 0.55; // AWQ/GPTQ 4-bit 含 group scale
+  if (precision === 'fp8') return 1.0;
+  return 2.0;
+}
+
+function getTpCommEfficiency(tp: number): number {
+  if (tp <= 1) return 1.0;
+  if (tp <= 2) return 0.94;
+  if (tp <= 4) return 0.88;
+  if (tp <= 8) return 0.82;
+  return 0.74;
+}
+
+export function calculateServingRoi(input: ServingRoiInput): ServingRoiResult {
+  const gpu = getServingGpuSpec(input.gpuId);
+  const totalParamsB = clamp(input.totalParamsB, 0.5, 2000);
+  const activeParamsB = input.isMoE
+    ? clamp(input.activeParamsB, 0.5, totalParamsB)
+    : totalParamsB;
+  const numLayers = clamp(Math.round(input.numLayers), 8, 160);
+  const numKvHeads = clamp(Math.round(input.numKvHeads), 1, 128);
+  const headDim = clamp(Math.round(input.headDim), 32, 256);
+
+  const dailyRequests = clamp(Math.round(input.dailyRequests), 1_000, 10_000_000);
+  const peakToAvgRatio = clamp(input.peakToAvgRatio, 1.0, 8.0);
+  const avgInputTokens = clamp(Math.round(input.avgInputTokens), 64, 32_768);
+  const avgOutputTokens = clamp(Math.round(input.avgOutputTokens), 16, 8_192);
+  const ttftSlaMs = clamp(input.ttftSlaMs, 100, 5_000);
+  const itlSlaMs = clamp(input.itlSlaMs, 5, 100);
+  const gpuHourlyUsd = clamp(input.gpuHourlyUsd, 0.05, 30);
+  const apiInputUsdPerM = clamp(input.apiInputUsdPerM, 0.01, 100);
+  const apiOutputUsdPerM = clamp(input.apiOutputUsdPerM, 0.01, 200);
+  const opsOverheadPct = clamp(input.opsOverheadPct ?? 15, 0, 50);
+
+  // 1. 单副本最小张量并行度 TP（需放下权重并保留 ≥20% 可用显存给 KV Cache）
+  const weightBytes = getWeightBytesPerParam(input.weightPrecision);
+  const weightsGB = (totalParamsB * 1e9 * weightBytes) / BYTES_PER_GIB;
+  const activeWeightsGB = (activeParamsB * 1e9 * weightBytes) / BYTES_PER_GIB;
+
+  const tpCandidates = [1, 2, 4, 8, 16];
+  let tpPerReplica = 16;
+  for (const cand of tpCandidates) {
+    if (weightsGB / cand <= gpu.vramGB * 0.72) {
+      tpPerReplica = cand;
+      break;
+    }
+  }
+  const tpEff = getTpCommEfficiency(tpPerReplica);
+
+  // 2. PagedAttention KV Cache 并发上限（arXiv:2309.06180）
+  const kvBytesPerElement = input.kvPrecision === 'fp8' ? 1 : 2;
+  const kvBytesPerToken = 2 * numLayers * numKvHeads * headDim * kvBytesPerElement;
+  const avgSeqTokens = avgInputTokens + avgOutputTokens;
+  const kvPerRequestGB = (kvBytesPerToken * avgSeqTokens) / BYTES_PER_GIB;
+  const replicaKvPoolGB = Math.max(0.5, tpPerReplica * gpu.vramGB * SERVING_VRAM_UTILIZATION - weightsGB);
+  const maxConcurrentByKv = Math.max(
+    1,
+    Math.floor((replicaKvPoolGB * 0.92) / Math.max(1e-6, kvPerRequestGB)),
+  );
+
+  // 3. Roofline 显存带宽 & 算力模型（ITL 吐字间隔 SLA 上界）
+  const peakPerGpuTflops =
+    input.weightPrecision !== 'fp16' && gpu.supportsNativeFp8 ? gpu.fp8Tflops : gpu.fp16Tflops;
+  const effReplicaBwGBs = tpPerReplica * gpu.memBwGBs * 0.78 * tpEff;
+  const effDecodeTflops = tpPerReplica * peakPerGpuTflops * 0.5 * tpEff;
+  const effPrefillTflops = tpPerReplica * peakPerGpuTflops * 0.58 * tpEff;
+  const stepOverheadMs = 1.5 + (tpPerReplica > 1 ? 0.8 * Math.log2(tpPerReplica) : 0);
+
+  const avgDecodeKvTokens = avgInputTokens + 0.5 * avgOutputTokens;
+  const kvReadPerReqGB = (kvBytesPerToken * avgDecodeKvTokens) / BYTES_PER_GIB;
+
+  const evalItlMs = (batch: number): number => {
+    const memTrafficGB = activeWeightsGB + batch * kvReadPerReqGB;
+    const memMs = (memTrafficGB / Math.max(1, effReplicaBwGBs)) * 1000;
+    const compMs = ((2 * activeParamsB * 1e9 * batch) / Math.max(1e9, effDecodeTflops * 1e12)) * 1000;
+    return Math.max(memMs, compMs) + stepOverheadMs;
+  };
+
+  const baseItlMs = evalItlMs(1);
+  const itlSlaMet = baseItlMs <= itlSlaMs;
+
+  // 二分查找在 ITL <= itlSlaMs 下的最大连续批大小
+  let maxConcurrentByItl = 0;
+  if (itlSlaMet) {
+    let lo = 1;
+    let hi = Math.max(maxConcurrentByKv, 512);
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (evalItlMs(mid) <= itlSlaMs) {
+        maxConcurrentByItl = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+  }
+
+  const effectiveBatchSize = Math.max(1, Math.min(maxConcurrentByKv, maxConcurrentByItl || 1));
+  const predictedItlMs = evalItlMs(effectiveBatchSize);
+
+  // 4. Prefill 算力与 TTFT 首字延迟 SLA 模型（Chunked Prefill / Sarathi-Serve）
+  const attentionQuadFactor = 1 + avgInputTokens / 65_536;
+  const prefillFlopsPerReq = 2 * activeParamsB * 1e9 * avgInputTokens * attentionQuadFactor;
+  const basePrefillMs =
+    (prefillFlopsPerReq / Math.max(1e9, effPrefillTflops * 1e12)) * 1000 + stepOverheadMs * 2;
+  const ttftSlaMet = basePrefillMs <= ttftSlaMs;
+
+  const replicaMaxPrefillTokPerSec =
+    (effPrefillTflops * 1e12) / Math.max(1, 2 * activeParamsB * 1e9 * attentionQuadFactor);
+  const replicaMaxDecodeTokPerSec = (effectiveBatchSize * 1000) / Math.max(0.1, predictedItlMs);
+
+  // 排队余量因子：TTFT 越紧，单副本允许的峰值排队占空比越低
+  const ttftHeadroomRatio = ttftSlaMet
+    ? clamp((ttftSlaMs - basePrefillMs) / ttftSlaMs, 0.15, 0.88)
+    : 0.15;
+  const slaDutyFactor = ttftSlaMet ? clamp(0.5 + 0.4 * ttftHeadroomRatio, 0.55, 0.85) : 0.55;
+  const predictedTtftMs = ttftSlaMet
+    ? Math.min(ttftSlaMs, basePrefillMs / Math.max(0.25, 1 - slaDutyFactor * 0.65))
+    : basePrefillMs;
+
+  const tPrefillSec = avgInputTokens / Math.max(1, replicaMaxPrefillTokPerSec);
+  const tDecodeSec = avgOutputTokens / Math.max(1, replicaMaxDecodeTokPerSec);
+  const throughputCapQps = slaDutyFactor / Math.max(1e-6, tPrefillSec + tDecodeSec);
+
+  // Little's Law 并发槽位约束：QPS * AvgLatency <= 0.85 * effectiveBatchSize
+  const avgReqDurationSec = (predictedTtftMs + avgOutputTokens * predictedItlMs) / 1000;
+  const concurrencyCapQps = (effectiveBatchSize * 0.85) / Math.max(0.05, avgReqDurationSec);
+  const replicaSlaQps = Math.min(throughputCapQps, concurrencyCapQps);
+
+  // 单副本在峰值 SLA 约束下可承接的最大日均 Token 总量（反推自 Peak QPS <= replicaSlaQps）
+  const singleReplicaMaxDailyRequests = (replicaSlaQps * 86_400) / peakToAvgRatio;
+  const singleReplicaMaxDailyTokens = singleReplicaMaxDailyRequests * avgSeqTokens;
+
+  // 5. 当前业务流量下的最小副本数与最小 GPU 卡数
+  const avgQps = dailyRequests / 86_400;
+  const peakQps = avgQps * peakToAvgRatio;
+  const dailyInputTokens = dailyRequests * avgInputTokens;
+  const dailyOutputTokens = dailyRequests * avgOutputTokens;
+  const dailyTotalTokens = dailyInputTokens + dailyOutputTokens;
+  const peakInputTokPerSec = peakQps * avgInputTokens;
+  const peakOutputTokPerSec = peakQps * avgOutputTokens;
+
+  const calcReplicasForDailyTokens = (tokensPerDay: number): number => {
+    if (tokensPerDay <= 0) return 1;
+    return Math.max(1, Math.ceil(tokensPerDay / Math.max(1, singleReplicaMaxDailyTokens)));
+  };
+
+  const minReplicas = calcReplicasForDailyTokens(dailyTotalTokens);
+  const minGpus = minReplicas * tpPerReplica;
+  const peakClusterUtilizationPct = Math.min(
+    100,
+    (peakQps / Math.max(1e-6, minReplicas * replicaSlaQps)) * 100,
+  );
+
+  // 瓶颈归因诊断
+  let bottleneck: ServingBottleneckKind = 'balanced';
+  let bottleneckLabel = '算力与显存带宽均衡';
+  if (!ttftSlaMet || tPrefillSec > tDecodeSec * 1.4) {
+    bottleneck = 'ttft-compute';
+    bottleneckLabel = 'Prefill 算力主导（受 TTFT 首字延迟约束）';
+  } else if (!itlSlaMet || (maxConcurrentByItl > 0 && maxConcurrentByItl < maxConcurrentByKv)) {
+    bottleneck = 'itl-bandwidth';
+    bottleneckLabel = 'HBM 显存带宽主导（受 ITL 吐字间隔 SLA 限制）';
+  } else if (maxConcurrentByKv <= maxConcurrentByItl) {
+    bottleneck = 'kv-cache';
+    bottleneckLabel = 'KV Cache 显存容量主导（Continuous Batching 槽位封顶）';
+  }
+
+  const slaFeasible = ttftSlaMet && itlSlaMet;
+  let slaWarning: string | null = null;
+  if (!ttftSlaMet && !itlSlaMet) {
+    slaWarning = `单副本实测基础 TTFT (${basePrefillMs.toFixed(0)}ms) 与 ITL (${baseItlMs.toFixed(1)}ms) 均超出目标 SLA，建议换用更高带宽 GPU（如 H800）或开启 FP8/INT4 量化。`;
+  } else if (!ttftSlaMet) {
+    slaWarning = `单请求基础 Prefill (${basePrefillMs.toFixed(0)}ms) 已超 TTFT SLA (${ttftSlaMs}ms)，需采用 Prefill-Decode 分离 (PD Disaggregation) 或更强算力卡。`;
+  } else if (!itlSlaMet) {
+    slaWarning = `单请求基础 Decode 延迟 (${baseItlMs.toFixed(1)}ms) 已超 ITL SLA (${itlSlaMs}ms)，需增大 TP 切分、开启 FP8/INT4 权重压缩或换用 HBM3 高带宽显卡。`;
+  }
+
+  // 6. 月度成本对比 & 精确盈亏平衡点（Break-Even Tokens/day）
+  const replicaGpuMonthlyUsd = tpPerReplica * gpuHourlyUsd * HOURS_PER_MONTH;
+  const replicaMonthlyUsd = replicaGpuMonthlyUsd * (1 + opsOverheadPct / 100);
+
+  const selfHostedGpuMonthlyUsd = minGpus * gpuHourlyUsd * HOURS_PER_MONTH;
+  const selfHostedOpsMonthlyUsd = selfHostedGpuMonthlyUsd * (opsOverheadPct / 100);
+  const selfHostedMonthlyUsd = selfHostedGpuMonthlyUsd + selfHostedOpsMonthlyUsd;
+
+  const blendedApiUsdPerM =
+    (avgInputTokens / avgSeqTokens) * apiInputUsdPerM +
+    (avgOutputTokens / avgSeqTokens) * apiOutputUsdPerM;
+  const calcApiMonthlyUsd = (tokensPerDay: number): number =>
+    ((tokensPerDay * DAYS_PER_MONTH) / 1e6) * blendedApiUsdPerM;
+
+  const apiMonthlyUsd = calcApiMonthlyUsd(dailyTotalTokens);
+  const monthlyTotalTokensM = (dailyTotalTokens * DAYS_PER_MONTH) / 1e6;
+  const selfHostedEffectiveUsdPerM = selfHostedMonthlyUsd / Math.max(1e-6, monthlyTotalTokensM);
+
+  // 单副本满载时的边际自建单价（$/1M tokens）
+  const singleReplicaMonthlyTokensM = (singleReplicaMaxDailyTokens * DAYS_PER_MONTH) / 1e6;
+  const marginalSelfHostedUsdPerM = replicaMonthlyUsd / Math.max(1e-6, singleReplicaMonthlyTokensM);
+
+  // 盈亏平衡判定：只有当商业 API 混合单价 > 单副本满载边际成本时，才存在精确交点
+  const apiMonthlyAtOneReplicaCap = calcApiMonthlyUsd(singleReplicaMaxDailyTokens);
+  const breakEvenReachable = apiMonthlyAtOneReplicaCap >= replicaMonthlyUsd && blendedApiUsdPerM > 0;
+  const breakEvenDailyTokens = breakEvenReachable
+    ? (replicaMonthlyUsd * 1e6) / (DAYS_PER_MONTH * blendedApiUsdPerM)
+    : null;
+  const breakEvenDailyRequests =
+    breakEvenDailyTokens !== null ? breakEvenDailyTokens / avgSeqTokens : null;
+  const breakEvenMonthlyUsd = breakEvenReachable ? replicaMonthlyUsd : null;
+
+  const breakEvenReason = breakEvenReachable && breakEvenDailyTokens !== null
+    ? `当日均 Token 总量超过 ${(breakEvenDailyTokens / 1e6).toFixed(2)}M tok/day（约 ${Math.round(breakEvenDailyRequests ?? 0).toLocaleString('en-US')} req/day）时，自建 ${tpPerReplica}×${gpu.shortName} 月成本 ($${Math.round(replicaMonthlyUsd).toLocaleString('en-US')}) 低于商业 API 账单。`
+    : `当前商业 API 混合单价 ($${blendedApiUsdPerM.toFixed(2)}/M) 低于单副本满载边际成本 ($${marginalSelfHostedUsdPerM.toFixed(2)}/M)，全流量区间商业 API 更划算；可尝试降低峰均比、开启 FP8/INT4 或换用更高性价比显卡。`;
+
+  const monthlyDeltaUsd = apiMonthlyUsd - selfHostedMonthlyUsd; // > 0 代表自建省钱
+  const annualDeltaUsd = monthlyDeltaUsd * 12;
+  const savingsPct =
+    monthlyDeltaUsd >= 0
+      ? (monthlyDeltaUsd / Math.max(1e-6, apiMonthlyUsd)) * 100
+      : (Math.abs(monthlyDeltaUsd) / Math.max(1e-6, selfHostedMonthlyUsd)) * 100;
+
+  let recommendation: 'self-hosted' | 'commercial-api' | 'hybrid';
+  let recommendationTitle: string;
+  let recommendationReason: string;
+
+  if (!breakEvenReachable) {
+    recommendation = 'commercial-api';
+    recommendationTitle = '强烈推荐直接调用商业 API（全流量区间占优）';
+    recommendationReason = `当前商业 API 月账单 $${Math.round(apiMonthlyUsd).toLocaleString('en-US')} 显著低于自建集群 $${Math.round(selfHostedMonthlyUsd).toLocaleString('en-US')}，月省 $${Math.round(Math.abs(monthlyDeltaUsd)).toLocaleString('en-US')}；即使单副本满载，API 单价仍更具优势。`;
+  } else if (selfHostedMonthlyUsd < apiMonthlyUsd * 0.92) {
+    recommendation = 'self-hosted';
+    recommendationTitle = `强烈推荐自建 vLLM / SGLang 集群（${minGpus} 张 ${gpu.shortName}）`;
+    recommendationReason = `当前日均 ${(dailyTotalTokens / 1e6).toFixed(1)}M Tokens 已越过盈亏平衡点 (${((breakEvenDailyTokens ?? 0) / 1e6).toFixed(1)}M tok/day)，自建月省 $${Math.round(monthlyDeltaUsd).toLocaleString('en-US')}（年省 $${Math.round(annualDeltaUsd).toLocaleString('en-US')}，降本 ${savingsPct.toFixed(0)}%）。`;
+  } else if (selfHostedMonthlyUsd <= apiMonthlyUsd * 1.12) {
+    recommendation = 'hybrid';
+    recommendationTitle = '处于盈亏平衡临界区 · 推荐混合路由（自建保底 + API 削峰）';
+    recommendationReason = `当前自建 ($${Math.round(selfHostedMonthlyUsd).toLocaleString('en-US')}/月) 与商业 API ($${Math.round(apiMonthlyUsd).toLocaleString('en-US')}/月) 十分接近；建议自建常驻副本承接基线流量，高峰溢出路由至商业 API 消除 ${peakToAvgRatio.toFixed(1)}× 峰均比闲置损耗。`;
+  } else {
+    recommendation = 'commercial-api';
+    recommendationTitle = '当前规模推荐商业 API（尚未达盈亏平衡点）';
+    recommendationReason = `当前日均 ${(dailyTotalTokens / 1e6).toFixed(1)}M Tokens 低于自建盈亏平衡线 (${((breakEvenDailyTokens ?? 0) / 1e6).toFixed(1)}M tok/day)，直接调商业 API 每月可省 $${Math.round(Math.abs(monthlyDeltaUsd)).toLocaleString('en-US')}（节省 ${savingsPct.toFixed(0)}%）。`;
+  }
+
+  // 7. 生成「日均 Token 量 × 月成本」双曲线采样序列（精准含阶跃边界、当前点与盈亏平衡点）
+  const anchorMax = Math.max(
+    dailyTotalTokens * 1.8,
+    breakEvenDailyTokens !== null ? breakEvenDailyTokens * 2.2 : dailyTotalTokens * 2.2,
+    singleReplicaMaxDailyTokens * 2.1,
+  );
+  // 向上规整坐标轴上限，确保视觉整洁
+  const mag = Math.pow(10, Math.floor(Math.log10(Math.max(1e6, anchorMax))));
+  const chartMaxDailyTokens = Math.ceil(anchorMax / (mag * 0.5)) * (mag * 0.5);
+
+  const sampleSet = new Set<number>();
+  const STEPS = 36;
+  for (let i = 0; i <= STEPS; i++) {
+    sampleSet.add((chartMaxDailyTokens * i) / STEPS);
+  }
+  sampleSet.add(dailyTotalTokens);
+  if (breakEvenDailyTokens !== null && breakEvenDailyTokens <= chartMaxDailyTokens) {
+    sampleSet.add(breakEvenDailyTokens);
+  }
+  // 注入前 8 个副本扩容边界（左右各 0.001% 偏移形成清晰阶跃折线）
+  for (let rep = 1; rep <= 8; rep++) {
+    const boundary = rep * singleReplicaMaxDailyTokens;
+    if (boundary > 0 && boundary < chartMaxDailyTokens) {
+      sampleSet.add(boundary);
+      const after = boundary * 1.0005;
+      if (after <= chartMaxDailyTokens) {
+        sampleSet.add(after);
+      }
+    }
+  }
+
+  const sortedDailyTokens = Array.from(sampleSet)
+    .filter((v) => v >= 0 && v <= chartMaxDailyTokens)
+    .sort((a, b) => a - b);
+
+  const costCurve: ServingBreakEvenCurvePoint[] = sortedDailyTokens.map((tokPerDay) => {
+    const reps = calcReplicasForDailyTokens(tokPerDay);
+    return {
+      dailyTokens: tokPerDay,
+      dailyRequests: tokPerDay / avgSeqTokens,
+      replicasNeeded: reps,
+      gpusNeeded: reps * tpPerReplica,
+      selfHostedMonthlyUsd: reps * replicaMonthlyUsd,
+      apiMonthlyUsd: calcApiMonthlyUsd(tokPerDay),
+    };
+  });
+
+  const chartMaxMonthlyUsd = Math.max(
+    100,
+    ...costCurve.map((p) => Math.max(p.selfHostedMonthlyUsd, p.apiMonthlyUsd)),
+  ) * 1.12;
+
+  return {
+    gpu,
+    tpPerReplica,
+    weightsGB,
+    kvPerRequestGB,
+    replicaKvPoolGB,
+    maxConcurrentByKv,
+    maxConcurrentByItl,
+    effectiveBatchSize,
+    basePrefillMs,
+    predictedTtftMs,
+    baseItlMs,
+    predictedItlMs,
+    ttftSlaMet,
+    itlSlaMet,
+    slaFeasible,
+    slaWarning,
+    replicaMaxPrefillTokPerSec,
+    replicaMaxDecodeTokPerSec,
+    replicaSlaQps,
+    singleReplicaMaxDailyTokens,
+    avgQps,
+    peakQps,
+    dailyInputTokens,
+    dailyOutputTokens,
+    dailyTotalTokens,
+    peakInputTokPerSec,
+    peakOutputTokPerSec,
+    minReplicas,
+    minGpus,
+    peakClusterUtilizationPct,
+    bottleneck,
+    bottleneckLabel,
+    replicaMonthlyUsd,
+    selfHostedGpuMonthlyUsd,
+    selfHostedOpsMonthlyUsd,
+    selfHostedMonthlyUsd,
+    apiMonthlyUsd,
+    blendedApiUsdPerM,
+    selfHostedEffectiveUsdPerM,
+    marginalSelfHostedUsdPerM,
+    monthlyDeltaUsd,
+    annualDeltaUsd,
+    savingsPct,
+    recommendation,
+    recommendationTitle,
+    recommendationReason,
+    breakEvenReachable,
+    breakEvenDailyTokens,
+    breakEvenDailyRequests,
+    breakEvenMonthlyUsd,
+    breakEvenReason,
+    chartMaxDailyTokens,
+    chartMaxMonthlyUsd,
+    costCurve,
+  };
+}
+
+// ============================================================================
 // 报告导出（Markdown）与小魄罗（poro-ask）审查提示词构造
 // ============================================================================
 
@@ -1130,9 +1777,20 @@ export function buildClusterReportMarkdown(params: {
   collectiveResult: CollectiveResult;
   tcoInput: RetrievalTcoInput;
   tcoResult: RetrievalTcoResult;
+  servingInput?: ServingRoiInput;
+  servingResult?: ServingRoiResult;
   generatedDate?: string;
 }): string {
-  const { trainingInput, trainingResult, collectiveInput, collectiveResult, tcoInput, tcoResult } = params;
+  const {
+    trainingInput,
+    trainingResult,
+    collectiveInput,
+    collectiveResult,
+    tcoInput,
+    tcoResult,
+    servingInput,
+    servingResult,
+  } = params;
   const dateStr = params.generatedDate ?? new Date().toISOString().slice(0, 10);
 
   const optLabelMap: Record<OptimizerKind, string> = {
@@ -1142,7 +1800,7 @@ export function buildClusterReportMarkdown(params: {
     qlora: 'QLoRA NF4 (4-bit 基座)',
   };
 
-  return [
+  const lines: string[] = [
     `# 集群容量规划评估报告`,
     ``,
     `> 生成日期：${dateStr} · 来源：DevLog 分布式训练与系统工程计算器 (\`/calculators\`)`,
@@ -1189,11 +1847,38 @@ export function buildClusterReportMarkdown(params: {
     ``,
     `- **架构选型结论**：${tcoResult.recommendationTitle} — ${tcoResult.recommendationReason}`,
     ``,
-    `## 4. 理论依据与站内延伸阅读`,
-    ``,
-    ...SYSTEM_ARTICLE_CITATIONS.map((c) => `- [${c.title}](${c.url})（${c.paperRef}）`),
-    ``,
-  ].join('\n');
+  ];
+
+  if (servingInput && servingResult) {
+    const beLabel =
+      servingResult.breakEvenReachable && servingResult.breakEvenDailyTokens !== null
+        ? `${(servingResult.breakEvenDailyTokens / 1e6).toFixed(2)}M Tokens/day（约 ${Math.round(servingResult.breakEvenDailyRequests ?? 0).toLocaleString('en-US')} req/day，对应月费 $${Math.round(servingResult.breakEvenMonthlyUsd ?? 0).toLocaleString('en-US')}）`
+        : '全流量区间商业 API 更优（未触发盈亏平衡）';
+    lines.push(
+      `## 4. 推理服务 SLA 容量规划与自建 vs 商业 API 盈亏平衡分析（vLLM / SGLang）`,
+      ``,
+      `- **模型与部署**：${servingInput.totalParamsB}B${servingInput.isMoE ? ` MoE（激活 ${servingInput.activeParamsB}B）` : ' Dense'} · 权重 ${servingInput.weightPrecision.toUpperCase()} / KV ${servingInput.kvPrecision.toUpperCase()} · ${servingResult.gpu.name} ($${servingInput.gpuHourlyUsd.toFixed(2)}/卡·时)`,
+      `- **业务负载与 SLA**：日请求 ${servingInput.dailyRequests.toLocaleString('en-US')} 次（峰均比 ${servingInput.peakToAvgRatio.toFixed(1)}×，峰值 ${servingResult.peakQps.toFixed(1)} QPS，日均 ${(servingResult.dailyTotalTokens / 1e6).toFixed(1)}M Tokens）· 输入/输出 ${servingInput.avgInputTokens}/${servingInput.avgOutputTokens} tok · SLA: TTFT ≤ ${servingInput.ttftSlaMs}ms / ITL ≤ ${servingInput.itlSlaMs}ms`,
+      `- **Continuous Batching 配卡**：单副本 TP=${servingResult.tpPerReplica} · KV 并发上限 ${servingResult.maxConcurrentByKv} / 有效批 ${servingResult.effectiveBatchSize} · 预估 TTFT ${servingResult.predictedTtftMs.toFixed(0)}ms / ITL ${servingResult.predictedItlMs.toFixed(1)}ms · 瓶颈：${servingResult.bottleneckLabel}`,
+      ``,
+      `| 评估维度 | 自建 GPU 集群 (${servingResult.minGpus}× ${servingResult.gpu.shortName}) | 商业 API ($${servingInput.apiInputUsdPerM}/$${servingInput.apiOutputUsdPerM} per 1M) |`,
+      `|---|---:|---:|`,
+      `| 满足峰值 SLA 最小规模 | ${servingResult.minGpus} 卡（${servingResult.minReplicas} 副本 × TP=${servingResult.tpPerReplica}） | 按量弹性（无固定机位） |`,
+      `| 月度总成本 | $${Math.round(servingResult.selfHostedMonthlyUsd).toLocaleString('en-US')}/月 | $${Math.round(servingResult.apiMonthlyUsd).toLocaleString('en-US')}/月 |`,
+      `| 等效百万 Token 综合单价 | $${servingResult.selfHostedEffectiveUsdPerM.toFixed(2)}/1M | $${servingResult.blendedApiUsdPerM.toFixed(2)}/1M |`,
+      `| 精确盈亏平衡点 (Break-Even) | ${beLabel} | — |`,
+      ``,
+      `- **选型结论**：${servingResult.recommendationTitle} — ${servingResult.recommendationReason}`,
+      ``,
+      `## 5. 理论依据与站内延伸阅读`,
+      ``,
+    );
+  } else {
+    lines.push(`## 4. 理论依据与站内延伸阅读`, ``);
+  }
+
+  lines.push(...SYSTEM_ARTICLE_CITATIONS.map((c) => `- [${c.title}](${c.url})（${c.paperRef}）`), ``);
+  return lines.join('\n');
 }
 
 export function buildSystemCalcPoroPrompt(
@@ -1205,6 +1890,8 @@ export function buildSystemCalcPoroPrompt(
     collectiveResult: CollectiveResult;
     tcoInput: RetrievalTcoInput;
     tcoResult: RetrievalTcoResult;
+    servingInput?: ServingRoiInput;
+    servingResult?: ServingRoiResult;
   },
 ): string {
   if (activeTab === 'training') {
@@ -1214,6 +1901,14 @@ export function buildSystemCalcPoroPrompt(
   if (activeTab === 'collective') {
     const { collectiveInput: inp, collectiveResult: res } = ctx;
     return `请帮我诊断集合通信瓶颈：算子 ${inp.op.toUpperCase()}（当前 ${inp.algorithm.toUpperCase()}），消息体量 ${inp.messageSizeMB} MB，总卡数 ${inp.worldSize}（${res.nodeCount} 节点 × ${inp.gpusPerNode} 卡/机），机内 NVLink ${inp.nvlinkBidirGBs} GB/s、机间 IB/RoCE ${inp.ibGbps} Gb/s，计算窗口 ${inp.computeStepMs} ms。测算 busbw=${res.busBwGBs.toFixed(1)} GB/s，通信耗时 ${res.selectedTimeMs.toFixed(2)} ms，算力阻塞占比 ${res.blockingSharePct.toFixed(1)}%（${res.verdictLabel}）。该如何重构并行拓扑、Bucket 切分或 DualPipe 计算重叠来压低阻塞？`;
+  }
+  if (activeTab === 'serving' && ctx.servingInput && ctx.servingResult) {
+    const { servingInput: inp, servingResult: res } = ctx;
+    const beText =
+      res.breakEvenReachable && res.breakEvenDailyTokens !== null
+        ? `${(res.breakEvenDailyTokens / 1e6).toFixed(1)}M Tokens/day`
+        : '全区间商业 API 占优';
+    return `请作为推理引擎架构师审查我的 vLLM / SGLang 推理集群容量规划：模型 ${inp.totalParamsB}B（${inp.weightPrecision.toUpperCase()} 权重 / ${inp.kvPrecision.toUpperCase()} KV），日请求 ${inp.dailyRequests.toLocaleString('en-US')} 次（峰均比 ${inp.peakToAvgRatio.toFixed(1)}×，均输入/输出 ${inp.avgInputTokens}/${inp.avgOutputTokens} tok），SLA 要求 TTFT ≤ ${inp.ttftSlaMs}ms、ITL ≤ ${inp.itlSlaMs}ms。测算采用 ${res.gpu.shortName} ($${inp.gpuHourlyUsd}/hr) 需至少 ${res.minGpus} 卡（${res.minReplicas} 副本 × TP=${res.tpPerReplica}），月自建成本 $${Math.round(res.selfHostedMonthlyUsd)} vs 商业 API ($${inp.apiInputUsdPerM}/$${inp.apiOutputUsdPerM} per 1M) 月账单 $${Math.round(res.apiMonthlyUsd)}，盈亏平衡点 ${beText}，当前瓶颈为「${res.bottleneckLabel}」。如何通过 Prefix Caching、PD 分离、投机解码或混合削峰路由进一步降本？`;
   }
   const { tcoInput: inp, tcoResult: res } = ctx;
   return `请帮我评审检索架构 TCO 选型：文档规模 ${(inp.docCount / 1e4).toFixed(0)} 万段，日均查询 ${inp.dailyQueries.toLocaleString('en-US')} 次，对比 Agentic-SAG2 SQLite FTS5（常驻内存 ${res.sag2.residentRamGB.toFixed(2)} GB，月费 $${res.sag2.monthlyTotalUsd.toFixed(0)}）与 ${inp.vectorDim}d ${inp.quantization.toUpperCase()} HNSW 向量库（常驻内存 ${res.hnsw.residentRamGB.toFixed(2)} GB，初始 Embedding $${res.hnsw.initialEmbedApiUsd.toFixed(0)}，月费 $${res.hnsw.monthlyTotalUsd.toFixed(0)}）。在召回质量、多跳推理与成本之间应该如何权衡？`;
