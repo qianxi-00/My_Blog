@@ -12,7 +12,9 @@ import {
   Circle,
   Compass,
   Cpu,
+  Download,
   ExternalLink,
+  Focus,
   GraduationCap,
   Layers,
   LocateFixed,
@@ -23,6 +25,7 @@ import {
   Search,
   Sparkles,
   Tag as TagIcon,
+  Target,
   TrendingUp,
   Workflow,
   X,
@@ -43,6 +46,17 @@ import {
   readCompletedLessonKeys,
   toggleLessonCompleted,
 } from '../utils/learningProgress';
+import {
+  EgoFocusMode,
+  EgoSubgraphResult,
+  FrontierRecommendation,
+  buildSubgraphPlanFilename,
+  buildSubgraphReadingPlanMarkdown,
+  collectMasteredNodeIds,
+  computeEgoSubgraph,
+  recommendNextFrontierNodes,
+} from '../utils/constellationRecommender';
+import { downloadMarkdownFile } from '../utils/readerNotes';
 import { usePageMeta } from '../utils/pageMeta';
 
 export type ConstellationNodeKind = 'domain' | 'tag' | 'article' | 'curriculum' | 'hotspot';
@@ -742,6 +756,11 @@ const KnowledgeConstellation: React.FC = () => {
   const [bridgeStartId, setBridgeStartId] = useState<string>('');
   const [bridgeEndId, setBridgeEndId] = useState<string>('');
 
+  // Wave 16: 邻域子图聚焦 + 已掌握星轨着色叠加状态
+  const [egoFocusMode, setEgoFocusMode] = useState<EgoFocusMode>('all');
+  const [showMasteredOverlay, setShowMasteredOverlay] = useState<boolean>(true);
+  const [masteredSyncTick, setMasteredSyncTick] = useState<number>(0);
+
   // 课程打卡状态（localStorage 实时同步）
   const [completedKeys, setCompletedKeys] = useState<string[]>(() => readCompletedLessonKeys());
   const [activeTrackKey, setActiveTrackKey] = useState<string>(initialTrack);
@@ -794,13 +813,18 @@ const KnowledgeConstellation: React.FC = () => {
     void loadGraph();
   }, [loadGraph]);
 
-  // 跨标签/组件同步学习进度
+  // 跨标签/组件同步学习进度（含课程打卡与路线图扩展进度）
   useEffect(() => {
-    const sync = () => setCompletedKeys(readCompletedLessonKeys());
+    const sync = () => {
+      setCompletedKeys(readCompletedLessonKeys());
+      setMasteredSyncTick((t) => t + 1);
+    };
     window.addEventListener(LEARNING_PROGRESS_EVENT, sync);
+    window.addEventListener('devlog-roadmap-progress-changed', sync);
     window.addEventListener('storage', sync);
     return () => {
       window.removeEventListener(LEARNING_PROGRESS_EVENT, sync);
+      window.removeEventListener('devlog-roadmap-progress-changed', sync);
       window.removeEventListener('storage', sync);
     };
   }, []);
@@ -851,6 +875,61 @@ const KnowledgeConstellation: React.FC = () => {
       query: searchQuery,
     });
   }, [payload, domainFilter, kindFilter, searchQuery]);
+
+  // Wave 16: 只读聚合已掌握/已研读节点集合 + 图拓扑下一跳前沿推荐 Top 3
+  const masteredNodeIds = useMemo<Set<string>>(() => {
+    if (!payload) return new Set<string>();
+    return collectMasteredNodeIds(payload.nodes, completedKeys);
+  }, [payload, completedKeys, masteredSyncTick]);
+
+  const frontierRecommendations = useMemo<FrontierRecommendation[]>(() => {
+    if (!payload) return [];
+    return recommendNextFrontierNodes(payload.nodes, payload.edges, masteredNodeIds, 3);
+  }, [payload, masteredNodeIds]);
+
+  const frontierNodeIdSet = useMemo(
+    () => new Set(frontierRecommendations.map((r) => r.node.id)),
+    [frontierRecommendations],
+  );
+
+  // 当前邻域聚焦中心节点（优先选中节点，回退到首个前沿推荐或内容节点）
+  const egoCenterId = useMemo<string | null>(() => {
+    if (!payload || egoFocusMode === 'all') return null;
+    if (selectedNodeId && payload.nodes.some((n) => n.id === selectedNodeId)) {
+      return selectedNodeId;
+    }
+    return (
+      frontierRecommendations[0]?.node.id ??
+      payload.nodes.find((n) => n.kind !== 'domain' && n.kind !== 'tag')?.id ??
+      payload.nodes[0]?.id ??
+      null
+    );
+  }, [payload, egoFocusMode, selectedNodeId, frontierRecommendations]);
+
+  // 计算 1-Hop / 2-Hop 邻域子图（Ego-Network）
+  const egoSubgraph = useMemo<EgoSubgraphResult | null>(() => {
+    if (!payload || egoFocusMode === 'all' || !egoCenterId) return null;
+    return computeEgoSubgraph(
+      payload.nodes,
+      payload.edges,
+      egoCenterId,
+      egoFocusMode === '2-hop' ? 2 : 1,
+    );
+  }, [payload, egoFocusMode, egoCenterId]);
+
+  // 生效的可见子图：全图走原有 filterConstellationGraph；1-Hop/2-Hop 走邻域子图
+  const effectiveGraph = useMemo(() => {
+    if (!egoSubgraph || !egoSubgraph.centerNode) return filtered;
+    const matchedInEgo = new Set<string>();
+    filtered.matchedNodeIds.forEach((id) => {
+      if (egoSubgraph.nodeIds.has(id)) matchedInEgo.add(id);
+    });
+    return {
+      visibleNodeIds: egoSubgraph.nodeIds,
+      matchedNodeIds: matchedInEgo,
+      visibleEdges: egoSubgraph.edges,
+    };
+  }, [filtered, egoSubgraph]);
 
   // 邻接索引（悬停/选中高亮 + 抽屉关联推荐）
   const adjacencyMap = useMemo(() => {
@@ -965,10 +1044,58 @@ const KnowledgeConstellation: React.FC = () => {
     needsDrawRef.current = true;
   }, [bridgeResult]);
 
+  // 当切换或重算邻域子图时，自动框选缩放聚焦该星团
+  useEffect(() => {
+    if (!egoSubgraph || !egoSubgraph.centerNode || egoSubgraph.nodes.length === 0) return;
+    const pts = egoSubgraph.nodes
+      .map((n) => nodeMapRef.current.get(n.id))
+      .filter((n): n is PositionedNode => Boolean(n));
+    if (pts.length === 0) return;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const p of pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+    const spanX = Math.max(200, maxX - minX + 180);
+    const spanY = Math.max(200, maxY - minY + 180);
+    const rect = canvasRef.current?.getBoundingClientRect();
+    const viewW = rect?.width || 800;
+    const viewH = rect?.height || 520;
+    const fitScale = Math.min(1.65, Math.max(0.5, Math.min(viewW / spanX, viewH / spanY) * 0.85));
+
+    camRef.current = { x: -centerX, y: -centerY, scale: fitScale };
+    setZoomPercent(Math.round(fitScale * 100));
+    needsDrawRef.current = true;
+  }, [egoSubgraph]);
+
   // 标记需要重绘
   useEffect(() => {
     needsDrawRef.current = true;
-  }, [isDark, domainFilter, kindFilter, searchQuery, selectedNodeId, hoveredNodeId, activeView, completedKeys, bridgeResult]);
+  }, [
+    isDark,
+    domainFilter,
+    kindFilter,
+    searchQuery,
+    selectedNodeId,
+    hoveredNodeId,
+    activeView,
+    completedKeys,
+    bridgeResult,
+    egoFocusMode,
+    egoSubgraph,
+    showMasteredOverlay,
+    masteredNodeIds,
+    frontierNodeIdSet,
+  ]);
 
   // 居中聚焦指定节点
   const focusNode = useCallback((nodeId: string, openDrawer = true) => {
@@ -1018,7 +1145,7 @@ const KnowledgeConstellation: React.FC = () => {
       const hitPadding = 7 / Math.max(0.5, camRef.current.scale);
       for (let i = nodes.length - 1; i >= 0; i -= 1) {
         const n = nodes[i];
-        if (!filtered.visibleNodeIds.has(n.id)) continue;
+        if (!effectiveGraph.visibleNodeIds.has(n.id)) continue;
         const dx = world.x - n.x;
         const dy = world.y - n.y;
         const r = n.radius + hitPadding;
@@ -1028,7 +1155,7 @@ const KnowledgeConstellation: React.FC = () => {
       }
       return null;
     },
-    [filtered.visibleNodeIds, screenToWorld],
+    [effectiveGraph.visibleNodeIds, screenToWorld],
   );
 
   // Canvas 60fps 渲染 + 有限帧力导引收敛循环
@@ -1180,10 +1307,11 @@ const KnowledgeConstellation: React.FC = () => {
 
       const hasSearch = searchQuery.trim().length > 0;
       const map = nodeMapRef.current;
+      const isEgoActive = Boolean(egoSubgraph?.centerNode);
 
       // 领域星系背景柔光晕
       for (const n of simNodesRef.current) {
-        if (n.kind !== 'domain' || !filtered.visibleNodeIds.has(n.id)) continue;
+        if (n.kind !== 'domain' || !effectiveGraph.visibleNodeIds.has(n.id)) continue;
         const grad = ctx.createRadialGradient(n.x, n.y, 12, n.x, n.y, 185);
         const dimFactor = hasBridgePath && !bridgeNodeSet?.has(n.id) ? 0.35 : 1;
         grad.addColorStop(0, `${n.colorHex}${isDark ? (dimFactor < 1 ? '0d' : '24') : dimFactor < 1 ? '08' : '16'}`);
@@ -1195,7 +1323,7 @@ const KnowledgeConstellation: React.FC = () => {
       }
 
       // 绘制边（普通层；金色桥接光轨在独立顶层绘制以防止被遮挡）
-      for (const edge of filtered.visibleEdges) {
+      for (const edge of effectiveGraph.visibleEdges) {
         const a = map.get(edge.source);
         const b = map.get(edge.target);
         if (!a || !b) continue;
@@ -1208,19 +1336,27 @@ const KnowledgeConstellation: React.FC = () => {
           !hasBridgePath &&
           activeFocusId !== null &&
           (edge.source === activeFocusId || edge.target === activeFocusId);
+        const isMasteredTrailEdge =
+          showMasteredOverlay &&
+          !hasBridgePath &&
+          masteredNodeIds.has(edge.source) &&
+          masteredNodeIds.has(edge.target);
 
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         ctx.lineTo(b.x, b.y);
 
-        if (edge.kind === 'curriculum_seq') {
+        if (isMasteredTrailEdge) {
+          ctx.strokeStyle = isDark ? 'rgba(16, 185, 129, 0.78)' : 'rgba(5, 150, 105, 0.72)';
+          ctx.lineWidth = 2.2 / scale;
+        } else if (edge.kind === 'curriculum_seq') {
           ctx.strokeStyle = isFocusedEdge
             ? '#8b5cf6'
             : hasBridgePath
               ? isDark
                 ? 'rgba(139, 92, 246, 0.08)'
                 : 'rgba(139, 92, 246, 0.1)'
-              : activeFocusId
+              : activeFocusId && !isEgoActive
                 ? isDark
                   ? 'rgba(139, 92, 246, 0.14)'
                   : 'rgba(139, 92, 246, 0.16)'
@@ -1232,15 +1368,19 @@ const KnowledgeConstellation: React.FC = () => {
           ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.85)' : 'rgba(2, 132, 199, 0.78)';
           ctx.lineWidth = 1.9 / scale;
         } else {
-          const dimmed = hasBridgePath || activeFocusId !== null || hasSearch;
+          const dimmed = hasBridgePath || (!isEgoActive && activeFocusId !== null) || hasSearch;
           ctx.strokeStyle = isDark
             ? dimmed
               ? 'rgba(148, 163, 184, 0.045)'
-              : 'rgba(148, 163, 184, 0.17)'
+              : isEgoActive
+                ? 'rgba(56, 189, 248, 0.28)'
+                : 'rgba(148, 163, 184, 0.17)'
             : dimmed
               ? 'rgba(100, 116, 139, 0.06)'
-              : 'rgba(100, 116, 139, 0.22)';
-          ctx.lineWidth = 0.9 / scale;
+              : isEgoActive
+                ? 'rgba(2, 132, 199, 0.28)'
+                : 'rgba(100, 116, 139, 0.22)';
+          ctx.lineWidth = (isEgoActive ? 1.25 : 0.9) / scale;
         }
         ctx.stroke();
       }
@@ -1307,12 +1447,16 @@ const KnowledgeConstellation: React.FC = () => {
 
       for (const n of simNodesRef.current) {
         const isBridgeNode = hasBridgePath && Boolean(bridgeNodeSet?.has(n.id));
-        if (!filtered.visibleNodeIds.has(n.id) && !isBridgeNode) continue;
+        if (!effectiveGraph.visibleNodeIds.has(n.id) && !isBridgeNode) continue;
 
         const isSelected = n.id === selectedNodeId;
         const isHovered = n.id === hoveredNodeId;
         const isNeighbor = activeFocusId ? focusNeighborSet.has(n.id) : true;
-        const isSearchHit = hasSearch && filtered.matchedNodeIds.has(n.id);
+        const isSearchHit = hasSearch && effectiveGraph.matchedNodeIds.has(n.id);
+        const isEgoCenter = isEgoActive && egoSubgraph?.centerId === n.id;
+        const isEgoHop2 = isEgoActive && Boolean(egoSubgraph?.hop2NodeIds.has(n.id));
+        const isMasteredNode = showMasteredOverlay && masteredNodeIds.has(n.id);
+        const isFrontierTarget = !hasBridgePath && frontierNodeIdSet.has(n.id);
         const bridgeStepIdx = bridgeOrderMap.get(n.id);
         const isBridgeEndpoint =
           isBridgeNode &&
@@ -1321,13 +1465,14 @@ const KnowledgeConstellation: React.FC = () => {
 
         let alpha = 1;
         if (hasBridgePath && !isBridgeNode) alpha = 0.14;
-        else if (!hasBridgePath && activeFocusId && !isNeighbor) alpha = 0.2;
+        else if (!hasBridgePath && isEgoActive && isEgoHop2 && !isSelected && !isHovered) alpha = 0.82;
+        else if (!hasBridgePath && !isEgoActive && activeFocusId && !isNeighbor) alpha = 0.2;
         else if (!hasBridgePath && hasSearch && !isSearchHit && n.kind !== 'domain') alpha = 0.22;
 
         ctx.save();
         ctx.globalAlpha = alpha;
 
-        // 金色脉冲桥接节点光晕
+        // 金色脉冲桥接节点光晕 / 已掌握星轨翠绿光环 / 邻域中心环 / 前沿推荐虚线环
         if (isBridgeNode) {
           ctx.beginPath();
           ctx.arc(
@@ -1341,11 +1486,35 @@ const KnowledgeConstellation: React.FC = () => {
             ? `rgba(251, 191, 36, ${(isBridgeEndpoint ? 0.42 : 0.28).toFixed(2)})`
             : `rgba(245, 158, 11, ${(isBridgeEndpoint ? 0.34 : 0.24).toFixed(2)})`;
           ctx.fill();
-        } else if (n.kind === 'domain' || n.kind === 'article' || isSelected || isHovered || isSearchHit) {
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, n.radius + (isSelected || isSearchHit ? 7 : 4.5), 0, Math.PI * 2);
-          ctx.fillStyle = `${n.colorHex}${isSelected || isSearchHit ? '44' : '26'}`;
-          ctx.fill();
+        } else {
+          if (isMasteredNode) {
+            ctx.beginPath();
+            ctx.arc(n.x, n.y, n.radius + 6.5, 0, Math.PI * 2);
+            ctx.fillStyle = isDark ? 'rgba(16, 185, 129, 0.28)' : 'rgba(16, 185, 129, 0.22)';
+            ctx.fill();
+          } else if (n.kind === 'domain' || n.kind === 'article' || isSelected || isHovered || isSearchHit || isEgoCenter) {
+            ctx.beginPath();
+            ctx.arc(n.x, n.y, n.radius + (isSelected || isSearchHit || isEgoCenter ? 7 : 4.5), 0, Math.PI * 2);
+            ctx.fillStyle = `${n.colorHex}${isSelected || isSearchHit || isEgoCenter ? '44' : '26'}`;
+            ctx.fill();
+          }
+
+          if (isEgoCenter) {
+            ctx.beginPath();
+            ctx.arc(n.x, n.y, n.radius + 9, 0, Math.PI * 2);
+            ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.9)' : 'rgba(2, 132, 199, 0.85)';
+            ctx.lineWidth = 2 / scale;
+            ctx.stroke();
+          } else if (isFrontierTarget) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash([4 / scale, 3 / scale]);
+            ctx.arc(n.x, n.y, n.radius + 7, 0, Math.PI * 2);
+            ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.82)' : 'rgba(14, 165, 233, 0.78)';
+            ctx.lineWidth = 1.6 / scale;
+            ctx.stroke();
+            ctx.restore();
+          }
         }
 
         // 节点本体形状
@@ -1380,8 +1549,13 @@ const KnowledgeConstellation: React.FC = () => {
             ctx.lineWidth = 2.4;
             ctx.strokeStyle = isDark ? '#0f172a' : '#ffffff';
             ctx.stroke();
+          } else if (isMasteredNode) {
+            ctx.lineWidth = 2.6;
+            ctx.strokeStyle = '#10b981';
+            ctx.stroke();
           } else if (n.kind === 'curriculum') {
             const done =
+              showMasteredOverlay &&
               Boolean(n.series_key && (n.lesson_index || n.lesson_order)) &&
               isLessonCompleted(n.series_key!, (n.lesson_index || n.lesson_order)!, completedSet);
             ctx.lineWidth = done ? 2.4 : 1.5;
@@ -1415,13 +1589,15 @@ const KnowledgeConstellation: React.FC = () => {
           ctx.fillText(String(n.lesson_index || n.lesson_order), n.x, n.y + 0.5);
         }
 
-        // 节点文字标签（桥接路径上的所有节点强制显示标签）
+        // 节点文字标签（桥接路径与邻域中心/1-Hop 节点优先显示标签）
         const showLabel =
           isBridgeNode ||
+          isEgoCenter ||
           n.kind === 'domain' ||
           isSelected ||
           isHovered ||
           isSearchHit ||
+          (!hasBridgePath && isEgoActive && Boolean(egoSubgraph?.hop1NodeIds.has(n.id))) ||
           (!hasBridgePath && activeFocusId !== null && isNeighbor && scale >= 0.72) ||
           (!hasBridgePath && n.kind === 'tag' && scale >= 0.68) ||
           (!hasBridgePath && n.kind === 'article' && scale >= 1.05) ||
@@ -1498,7 +1674,23 @@ const KnowledgeConstellation: React.FC = () => {
       if (rafRef.current !== null) window.cancelAnimationFrame(rafRef.current);
       ro?.disconnect();
     };
-  }, [activeView, payload, filtered, adjacencyMap, isDark, hoveredNodeId, selectedNodeId, searchQuery, completedKeys, bridgeResult, bridgeActive]);
+  }, [
+    activeView,
+    payload,
+    effectiveGraph,
+    adjacencyMap,
+    isDark,
+    hoveredNodeId,
+    selectedNodeId,
+    searchQuery,
+    completedKeys,
+    bridgeResult,
+    bridgeActive,
+    egoSubgraph,
+    showMasteredOverlay,
+    masteredNodeIds,
+    frontierNodeIdSet,
+  ]);
 
   // 滚轮缩放（以指针为中心）
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -1709,9 +1901,79 @@ const KnowledgeConstellation: React.FC = () => {
   const visibleContentCount = useMemo(() => {
     if (!payload) return 0;
     return payload.nodes.filter(
-      (n) => filtered.visibleNodeIds.has(n.id) && n.kind !== 'domain' && n.kind !== 'tag',
+      (n) => effectiveGraph.visibleNodeIds.has(n.id) && n.kind !== 'domain' && n.kind !== 'tag',
     ).length;
-  }, [payload, filtered.visibleNodeIds]);
+  }, [payload, effectiveGraph.visibleNodeIds]);
+
+  const handleChangeEgoMode = useCallback(
+    (nextMode: EgoFocusMode) => {
+      setEgoFocusMode(nextMode);
+      if (nextMode === 'all') {
+        needsDrawRef.current = true;
+        return;
+      }
+      if (!selectedNodeId && payload) {
+        const fallbackId =
+          frontierRecommendations[0]?.node.id ??
+          payload.nodes.find((n) => n.kind !== 'domain' && n.kind !== 'tag')?.id ??
+          payload.nodes[0]?.id ??
+          null;
+        if (fallbackId) {
+          setSelectedNodeId(fallbackId);
+        }
+      }
+    },
+    [selectedNodeId, payload, frontierRecommendations],
+  );
+
+  const handleFocusRecommendation = useCallback(
+    (rec: FrontierRecommendation) => {
+      focusNode(rec.node.id, true);
+      showToast(`已在星图中定位：${rec.node.title.slice(0, 20)}`, 'info');
+    },
+    [focusNode, showToast],
+  );
+
+  const handleExportSubgraphPlan = useCallback(() => {
+    if (!payload) {
+      showToast('星图数据尚未加载完成，请稍后重试', 'info');
+      return;
+    }
+    const centerNode =
+      egoSubgraph?.centerNode ??
+      selectedNode ??
+      frontierRecommendations[0]?.node ??
+      null;
+    const targetNodes =
+      egoSubgraph && egoSubgraph.nodes.length > 0
+        ? egoSubgraph.nodes
+        : payload.nodes.filter((n) => effectiveGraph.visibleNodeIds.has(n.id));
+
+    const markdown = buildSubgraphReadingPlanMarkdown(
+      centerNode,
+      targetNodes,
+      frontierRecommendations,
+      {
+        hops: egoFocusMode === '1-hop' ? 1 : egoFocusMode === '2-hop' ? 2 : 'all',
+        density: egoSubgraph?.density,
+      },
+    );
+    const filename = buildSubgraphPlanFilename(centerNode, egoFocusMode);
+    const ok = downloadMarkdownFile(filename, markdown);
+    if (ok) {
+      showToast('已导出专题邻域研读清单 (.md)', 'success');
+    } else {
+      showToast('导出研读清单失败，请稍后重试', 'error');
+    }
+  }, [
+    payload,
+    egoSubgraph,
+    selectedNode,
+    frontierRecommendations,
+    effectiveGraph.visibleNodeIds,
+    egoFocusMode,
+    showToast,
+  ]);
 
   const handleExportSnapshot = useCallback(() => {
     const canvas = canvasRef.current;
@@ -2046,6 +2308,99 @@ const KnowledgeConstellation: React.FC = () => {
               </div>
             </div>
 
+            {/* Wave 16: 邻域子图聚焦（全图 / 1-Hop 核心邻域 / 2-Hop 扩展星团）+ 已掌握星轨着色叠加 */}
+            <div
+              data-ego-toolbar="1"
+              className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 min-w-0"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-700 dark:text-sky-300 shrink-0">
+                  <Focus className="w-3.5 h-3.5 text-sky-500" />
+                  <span>邻域子图聚焦</span>
+                </span>
+                <div
+                  role="group"
+                  aria-label="邻域子图聚焦模式"
+                  className="inline-flex items-center p-0.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/70"
+                >
+                  {(
+                    [
+                      { key: 'all', label: '全图' },
+                      { key: '1-hop', label: '1-Hop 核心邻域' },
+                      { key: '2-hop', label: '2-Hop 扩展星团' },
+                    ] as const
+                  ).map((item) => {
+                    const active = egoFocusMode === item.key;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        data-ego-mode={item.key}
+                        aria-pressed={active}
+                        disabled={loading || !payload}
+                        onClick={() => handleChangeEgoMode(item.key)}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                          active
+                            ? 'bg-sky-600 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {egoSubgraph && egoSubgraph.centerNode && (
+                  <span
+                    data-ego-stats="1"
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-mono bg-sky-50/90 dark:bg-sky-500/10 text-sky-800 dark:text-sky-200 border border-sky-200/80 dark:border-sky-500/30 max-w-full truncate"
+                  >
+                    <span className="truncate max-w-[140px]">
+                      中心：{egoSubgraph.centerNode.title}
+                    </span>
+                    <span className="text-sky-400">·</span>
+                    <span className="tabular-nums shrink-0">{egoSubgraph.nodes.length} 节点</span>
+                    <span className="text-sky-400">·</span>
+                    <span className="tabular-nums shrink-0">
+                      密度 {Math.round(egoSubgraph.density * 100)}%
+                    </span>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-mastered-overlay-toggle="1"
+                  aria-pressed={showMasteredOverlay}
+                  onClick={() => {
+                    setShowMasteredOverlay((prev) => {
+                      const next = !prev;
+                      showToast(
+                        next ? '已开启「已掌握星轨」翠绿着色叠加' : '已关闭「已掌握星轨」着色叠加',
+                        'info',
+                      );
+                      return next;
+                    });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                    showMasteredOverlay
+                      ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-300/80 dark:border-emerald-500/40'
+                      : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200/80 dark:border-slate-700 hover:border-emerald-400'
+                  }`}
+                >
+                  <CheckCircle2
+                    className={`w-3.5 h-3.5 ${showMasteredOverlay ? 'text-emerald-500' : 'text-slate-400'}`}
+                  />
+                  <span>已掌握星轨着色叠加</span>
+                  <span className="px-1 py-0.2 rounded text-[10px] font-mono tabular-nums bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                    {masteredNodeIds.size}
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* 第三行：知识桥接寻路仪（Shortest Knowledge Bridge BFS） */}
             <div
               data-bridge-toolbar="1"
@@ -2163,6 +2518,113 @@ const KnowledgeConstellation: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* Wave 16: 紧凑「智能下一跳前沿推荐 (Top 3)」卡片栏 + 一键导出子图研读清单 (.md) */}
+          {!loading && payload && frontierRecommendations.length > 0 && (
+            <div
+              data-frontier-panel="1"
+              className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-3 min-w-0"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-white">
+                    <Target className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    <span>智能下一跳前沿推荐 (Top {frontierRecommendations.length})</span>
+                  </span>
+                  <span
+                    data-frontier-mode={frontierRecommendations[0]?.isColdStart ? 'cold-start' : 'frontier'}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold border ${
+                      frontierRecommendations[0]?.isColdStart
+                        ? 'bg-sky-50 dark:bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-500/30'
+                        : 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-500/30'
+                    }`}
+                  >
+                    {frontierRecommendations[0]?.isColdStart
+                      ? '冷启动 · 全图奠基基石'
+                      : `已掌握 ${masteredNodeIds.size} 节点 · 知识图谱前沿`}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  data-export-subgraph-md="1"
+                  onClick={handleExportSubgraphPlan}
+                  className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-slate-200/90 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-sky-400 hover:text-sky-600 dark:hover:text-sky-400 transition-colors shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5 text-sky-500" />
+                  <span>导出当前子图研读清单 (.md)</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 min-w-0">
+                {frontierRecommendations.map((rec, idx) => (
+                  <div
+                    key={rec.node.id}
+                    data-frontier-card={rec.node.id}
+                    className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition-colors min-w-0 ${
+                      selectedNodeId === rec.node.id
+                        ? 'border-sky-400 dark:border-sky-500 bg-sky-50/50 dark:bg-sky-500/10'
+                        : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/60 hover:border-sky-300 dark:hover:border-sky-500/50'
+                    }`}
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-sky-600 text-white text-[10px] font-mono font-bold shrink-0">
+                            {idx + 1}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border truncate ${
+                              getKindMeta(rec.node.kind).badgeClass
+                            }`}
+                          >
+                            {getKindMeta(rec.node.kind).label}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-slate-400 tabular-nums shrink-0">
+                          {rec.node.review_score
+                            ? `${rec.node.review_score}分`
+                            : `度 ${rec.degree}`}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-frontier-focus={rec.node.id}
+                        onClick={() => handleFocusRecommendation(rec)}
+                        className="w-full text-left text-xs font-bold text-slate-900 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 leading-snug line-clamp-2 transition-colors"
+                      >
+                        {rec.node.title}
+                      </button>
+
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2">
+                        {rec.reason}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60 dark:border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => handleFocusRecommendation(rec)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-600 dark:text-sky-400 hover:underline"
+                      >
+                        <LocateFixed className="w-3 h-3" />
+                        <span>星图定位</span>
+                      </button>
+                      <Link
+                        to={rec.node.url}
+                        data-frontier-read={rec.node.id}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white no-underline hover:no-underline"
+                      >
+                        <span>直达阅读</span>
+                        <ArrowRight className="w-3 h-3" />
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Canvas 画布容器 + 可选桥接阶梯侧栏 */}
           <div className={bridgeResult ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-w-0' : 'min-w-0'}>
@@ -2433,6 +2895,36 @@ const KnowledgeConstellation: React.FC = () => {
 
                     {/* 底部行动按钮 */}
                     <div className="p-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-col gap-2">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEgoFocusMode(egoFocusMode === '1-hop' ? 'all' : '1-hop');
+                          }}
+                          className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            egoFocusMode === '1-hop'
+                              ? 'border-sky-500 bg-sky-600 text-white'
+                              : 'border-sky-300/80 dark:border-sky-500/35 bg-sky-50/80 dark:bg-sky-500/10 text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/20'
+                          }`}
+                        >
+                          <Focus className="w-3 h-3" />
+                          <span>{egoFocusMode === '1-hop' ? '退出 1-Hop' : '聚焦 1-Hop'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEgoFocusMode(egoFocusMode === '2-hop' ? 'all' : '2-hop');
+                          }}
+                          className={`inline-flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            egoFocusMode === '2-hop'
+                              ? 'border-sky-500 bg-sky-600 text-white'
+                              : 'border-sky-300/80 dark:border-sky-500/35 bg-sky-50/80 dark:bg-sky-500/10 text-sky-800 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-500/20'
+                          }`}
+                        >
+                          <Focus className="w-3 h-3" />
+                          <span>{egoFocusMode === '2-hop' ? '退出 2-Hop' : '聚焦 2-Hop'}</span>
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 gap-1.5">
                         <button
                           type="button"
