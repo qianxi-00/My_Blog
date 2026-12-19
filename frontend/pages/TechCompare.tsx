@@ -7,12 +7,14 @@ import {
   Bot,
   Check,
   Code2,
+  Compass,
   Copy,
   ExternalLink,
   FileText,
   FlaskConical,
   GraduationCap,
   Layers,
+  Microscope,
   Plus,
   RefreshCw,
   Scale,
@@ -30,6 +32,7 @@ import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 import {
+  ALL_COMPARE_PRESETS,
   ARTICLE_RADAR_AXES,
   COMPARE_PRESETS,
   CONTENDER_PALETTE,
@@ -318,7 +321,7 @@ const TechCompare: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
 
-  // 解析 URL 初始态：若带 ?ids=... 则直达自由 PK 台，否则展示 6 大巅峰预设
+  // 解析 URL 初始态：若带 ?ids=... 则直达自由 PK 台，否则展示 8 大巅峰预设（2×4 对称满格）
   const initialIds = useMemo(() => parseCompareIdsParam(searchParams.get('ids')), [searchParams]);
   const initialPresetId: ComparePresetId = useMemo(() => {
     const raw = searchParams.get('preset');
@@ -358,7 +361,7 @@ const TechCompare: React.FC = () => {
     description:
       mode === 'matrix'
         ? '跨站内原创长文与前沿论文的交互式多维指标横向 PK 对比矩阵与雷达图分析。'
-        : activePreset.tagline || 'AI 核心架构、优化器与推理引擎六维工程权衡雷达与选型裁决台。',
+        : activePreset.tagline || 'AI 核心架构、优化器与推理引擎五维工程权衡雷达与选型裁决台。',
   });
 
   // 同步外部 URL 变化（例如浏览器前进/后退）
@@ -626,7 +629,7 @@ const TechCompare: React.FC = () => {
                 AI 架构与论文横向对决引擎
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-                将 2026 六大核心 AI 技术路线与站内硬核原创 / 56 讲专栏 / 高分论文精读置于同一张结构化选型矩阵，
+                将 2026 八大核心 AI 技术路线（2×4 满格方阵）与站内硬核原创 / 56 讲专栏 / 高分论文精读置于同一张结构化选型矩阵，
                 以五维雷达图、工程权衡表与一手信源直击选型边界。
               </p>
             </div>
@@ -643,7 +646,7 @@ const TechCompare: React.FC = () => {
                 }`}
               >
                 <Award className="w-4 h-4 text-amber-500" />
-                <span>6 大巅峰路线对决</span>
+                <span>8 大巅峰路线对决</span>
               </button>
               <button
                 type="button"
@@ -669,13 +672,13 @@ const TechCompare: React.FC = () => {
 
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-6 space-y-6">
         {/* ================================================================ */}
-        {/* 模式 1：6 大 2026 巅峰技术路线一键对决预设                        */}
+        {/* 模式 1：8 大 2026 巅峰技术路线一键对决预设（2×4 对称满格）          */}
         {/* ================================================================ */}
         {mode === 'preset' && (
           <>
-            {/* 6 大预设导航卡片 */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-              {COMPARE_PRESETS.map((preset, idx) => {
+            {/* 2×4 = 8 大对称预设导航卡片 */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3" data-compare-preset-grid="2x4">
+              {ALL_COMPARE_PRESETS.map((preset, idx) => {
                 const active = preset.id === activePreset.id;
                 return (
                   <button
@@ -770,6 +773,20 @@ const TechCompare: React.FC = () => {
                       <span>去实验室仿真</span>
                     </Link>
                   )}
+                  {activePreset.ctaLink && (
+                    <Link
+                      to={activePreset.ctaLink.to}
+                      data-compare-cta-link="1"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-medium border border-violet-200 dark:border-violet-800/70 bg-violet-50/70 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 hover:bg-violet-100/70 dark:hover:bg-violet-950/70 transition-colors"
+                    >
+                      {activePreset.ctaLink.variant === 'inspector' ? (
+                        <Microscope className="w-4 h-4" />
+                      ) : (
+                        <Compass className="w-4 h-4" />
+                      )}
+                      <span>{activePreset.ctaLink.label}</span>
+                    </Link>
+                  )}
                 </div>
               </div>
 
@@ -785,7 +802,7 @@ const TechCompare: React.FC = () => {
               </div>
             </div>
 
-            {/* 五维 SVG 雷达图 + 3 大选手定位卡片 */}
+            {/* 五维 SVG 雷达图 + 选手定位卡片 */}
             <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
               <div className="xl:col-span-7">
                 <CompareRadarSvg
@@ -848,7 +865,11 @@ const TechCompare: React.FC = () => {
                 </span>
               </div>
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[680px] text-left border-collapse">
+                <table
+                  className={`w-full text-left border-collapse ${
+                    activePreset.contenders.length >= 4 ? 'min-w-[820px]' : 'min-w-[680px]'
+                  }`}
+                >
                   <thead>
                     <tr className="bg-slate-50/90 dark:bg-slate-800/60 border-b border-slate-200/80 dark:border-slate-800">
                       <th className="py-3 px-4 text-xs font-semibold text-slate-500 dark:text-slate-400 w-40">
