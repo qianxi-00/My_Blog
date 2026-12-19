@@ -134,3 +134,28 @@ def test_escape_mermaid_source_attr_roundtrip_and_empty_handling():
     assert "\n" not in escaped
     assert "\r" not in escaped
     assert html_mod.unescape(escaped) == 'graph TD\n  A["1 < 2 & 3 > 0 \'ok\'"] --> B'
+
+
+def test_sanitize_rendered_html_preserves_data_mermaid_source_safely():
+    from app.services.prerender_helpers import sanitize_rendered_html
+
+    source = 'flowchart LR\n  A["<script>alert(1)</script> & MLA"] --> B'
+    escaped = escape_mermaid_source_attr(source)
+    raw_html = (
+        f'<div class="mermaid-chart-container" data-mermaid-source="{escaped}" '
+        f'data-mermaid="{escaped}" onclick="alert(1)">'
+        '<svg class="bm-mermaid-svg" viewBox="0 0 100 40"><rect width="100" height="40" /></svg>'
+        '<script>alert(2)</script></div>'
+    )
+    cleaned = sanitize_rendered_html(raw_html)
+    assert "<script" not in cleaned.lower()
+    assert "onclick=" not in cleaned.lower()
+    assert "data-mermaid-source=" in cleaned
+    assert "data-mermaid=" in cleaned
+
+    soup = BeautifulSoup(cleaned, "html.parser")
+    box = soup.find("div", class_="mermaid-chart-container")
+    assert box is not None
+    assert box.get("data-mermaid-source") == source
+    assert box.get("data-mermaid") == source
+

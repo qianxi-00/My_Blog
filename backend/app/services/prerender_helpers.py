@@ -235,7 +235,7 @@ _SAFE_TAG_ATTRS: Dict[str, frozenset[str]] = {
     "colgroup": frozenset({"span"}),
     "details": frozenset({"open"}),
     "button": frozenset({"type", "data-code-copy"}),
-    "div": frozenset({"data-mermaid"}),
+    "div": frozenset({"data-mermaid", "data-mermaid-source"}),
     "time": frozenset({"datetime"}),
     # KaTeX / MathML attributes
     "math": frozenset({"xmlns", "display"}),
