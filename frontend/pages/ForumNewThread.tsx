@@ -19,6 +19,7 @@ import {
   Code2,
   Columns2,
   Eye,
+  FileText,
   ImagePlus,
   Italic,
   Link2,
@@ -48,7 +49,126 @@ const LazyMarkdownContent = React.lazy(() => import('../components/MarkdownConte
 const INPUT_CLS =
   'w-full rounded-lg border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-950/70 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 disabled:opacity-60 transition-colors motion-reduce:transition-none';
 
-type ThreadKind = '架构思辨' | '论文复现' | '性能调优' | '开源Show';
+export type ThreadKind = '架构思辨' | '论文复现' | '性能调优' | '开源Show';
+
+export interface ThreadKindTemplate {
+  label: string;
+  summary: string;
+  titleHint: string;
+  body: string;
+}
+
+export const THREAD_KIND_TEMPLATES: Record<ThreadKind, ThreadKindTemplate> = {
+  架构思辨: {
+    label: '架构思辨骨架',
+    summary: '含业务约束、方案对比表、核心权衡与反方质疑',
+    titleHint: '例如：多租户 RAG 架构选型：混合检索 + 重排还是轻量 Agentic 多跳？',
+    body: [
+      '## 1. 背景与约束条件',
+      '- **业务场景 / 规模**：（如 QPS、数据量、延迟预算 P99 < 300ms）',
+      '- **硬性约束**：（如单机显存 / 成本上限 / 一致性要求）',
+      '',
+      '## 2. 候选技术路线对比',
+      '| 维度 | 方案 A（现状 / 基线） | 方案 B（新提案） |',
+      '|---|---|---|',
+      '| 核心机制 |  |  |',
+      '| 吞吐 / 延迟预期 |  |  |',
+      '| 运维与故障半径 |  |  |',
+      '',
+      '## 3. 核心权衡与隐藏风险',
+      '- 最担心的失效边界或边界条件：',
+      '- 性能 / 复杂度的量化估算：',
+      '',
+      '## 4. 核心疑问（期待社区拍砖）',
+      '1. 在上述约束下，你会如何取舍？',
+      '2. 是否有踩过的隐性坑或更好的替代架构？',
+    ].join('\n'),
+  },
+  论文复现: {
+    label: '论文复现骨架',
+    summary: '含复现环境、超参配置、观察到的异常指标与核心疑问',
+    titleHint: '例如：复现《Paper Title》在 7B 模型上出现 KL 散度发散的排查记录',
+    body: [
+      '## 1. 论文信息与复现目标',
+      '- **论文标题 / arXiv**：',
+      '- **目标指标**：（原论文汇报结果 vs 当前复现目标）',
+      '',
+      '## 2. 复现环境',
+      '- **硬件**：（如 8x A800 80GB / 单卡 4090 24GB）',
+      '- **软件栈**：CUDA `12.x` / PyTorch `2.x` / 训练框架（如 veRL / TRL / Megatron）',
+      '- **代码基线与 Commit**：',
+      '',
+      '## 3. 超参配置',
+      '```yaml',
+      'model: Qwen2.5-7B',
+      'lr: 1.0e-6',
+      'batch_size: 128',
+      'kl_coef: 0.04',
+      'precision: bf16',
+      '```',
+      '',
+      '## 4. 观察到的异常指标',
+      '- 在第 `N` step 后损失函数 $\\mathcal{L}$ 或 Reward 曲线出现异常波动：',
+      '- **对比数据**：（附上基线 vs 复现指标差异、梯度范数或显存曲线）',
+      '',
+      '## 5. 核心疑问与已排查假设',
+      '- 已尝试排除的因素：',
+      '- 希望请教社区：',
+    ].join('\n'),
+  },
+  性能调优: {
+    label: '性能调优骨架',
+    summary: '含硬件基线、压测指标表、Profiling 瓶颈与核心疑问',
+    titleHint: '例如：vLLM 长上下文 32K 场景下 TTFT 飙升与 KV Cache 碎片优化记录',
+    body: [
+      '## 1. 优化目标与运行环境',
+      '- **硬件拓扑**：（GPU 型号、显存带宽、互联 NVLink / PCIe）',
+      '- **服务配置**：引擎版本、并行策略（TP / PP / EP）、量化精度（FP8 / INT4）',
+      '',
+      '## 2. 压测指标与异常观测',
+      '| 指标 | 优化前基线 | 异常观测值 | 目标值 |',
+      '|---|---|---|---|',
+      '| TTFT (P99) |  |  |  |',
+      '| TPOT / 吞吐 (tok/s) |  |  |  |',
+      '| 显存占用 / MFU |  |  |  |',
+      '',
+      '## 3. Profiling / 瓶颈片段',
+      '```text',
+      '# 粘贴关键火焰图、nsys 算子耗时或日志片段',
+      '```',
+      '',
+      '## 4. 已尝试手段与核心疑问',
+      '- 已验证的调参 / 算子融合手段：',
+      '- 当前卡点与核心疑问：',
+    ].join('\n'),
+  },
+  开源Show: {
+    label: '开源Show骨架',
+    summary: '含项目定位、架构亮点、最小运行示例与反馈征集',
+    titleHint: '例如：开源一个零依赖的 LLM 推理显存估算器 & 压测可视化工具',
+    body: [
+      '## 1. 项目简介与解决的痛点',
+      '- **项目地址 / Demo**：',
+      '- **为什么造这个轮子**：',
+      '',
+      '## 2. 核心设计与架构亮点',
+      '- 关键设计决策：',
+      '- 与现有方案的核心差异：',
+      '',
+      '## 3. 快速上手（最小可运行示例）',
+      '```bash',
+      '# 安装与启动命令',
+      '```',
+      '',
+      '## 4. 实测基准与效果展示',
+      '- 关键指标 / 截图说明：',
+      '',
+      '## 5. Roadmap 与希望听到的建议',
+      '- 接下来计划迭代的方向：',
+      '- 欢迎体验拍砖，尤其想听听大家对 XXX 设计的意见！',
+    ].join('\n'),
+  },
+};
 
 const THREAD_KIND_OPTIONS: Array<{
   value: ThreadKind;
@@ -144,6 +264,9 @@ const ForumNewThread: React.FC = () => {
   const [pollEnabled, setPollEnabled] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+
+  // 发帖骨架覆盖确认（正文已有自定义内容时非破坏性提示）
+  const [pendingTemplateKind, setPendingTemplateKind] = useState<ThreadKind | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -312,6 +435,42 @@ const ForumNewThread: React.FC = () => {
     setPollEnabled(true);
     setPollQuestion('2026 大模型后训练你更看好哪条路线？');
     setPollOptions(['GRPO', 'PPO', 'DPO', 'RLOO']);
+  };
+
+  const isUnmodifiedBuiltinTemplate = (text: string): boolean => {
+    const trimmed = text.trim();
+    if (!trimmed) return true;
+    return Object.values(THREAD_KIND_TEMPLATES).some((tpl) => tpl.body.trim() === trimmed);
+  };
+
+  const handleApplyKindTemplate = (kind: ThreadKind, mode?: 'replace' | 'append') => {
+    const template = THREAD_KIND_TEMPLATES[kind];
+    if (!template) return;
+
+    setThreadKind(kind);
+
+    if (!mode && !isUnmodifiedBuiltinTemplate(content)) {
+      setPendingTemplateKind(kind);
+      return;
+    }
+
+    const nextContent =
+      mode === 'append' && content.trim()
+        ? `${content.trimEnd()}\n\n---\n\n${template.body}`.slice(0, MAX_CONTENT_LEN)
+        : template.body.slice(0, MAX_CONTENT_LEN);
+
+    setContent(nextContent);
+    setPendingTemplateKind(null);
+    if (viewMode === 'preview') setViewMode('edit');
+    showToast(
+      mode === 'append'
+        ? `已将「${kind}」结构化发帖骨架追加到正文末尾`
+        : `已一键填充「${kind}」结构化发帖骨架`,
+      'success',
+    );
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -611,7 +770,10 @@ const ForumNewThread: React.FC = () => {
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setThreadKind((prev) => (prev === opt.value ? '' : opt.value))}
+                  onClick={() => {
+                    setPendingTemplateKind(null);
+                    setThreadKind((prev) => (prev === opt.value ? '' : opt.value));
+                  }}
                   className={`rounded-xl border px-3 py-2.5 text-left transition-colors motion-reduce:transition-none ${
                     active
                       ? opt.activeCls
@@ -626,6 +788,87 @@ const ForumNewThread: React.FC = () => {
                 </button>
               );
             })}
+          </div>
+
+          {/* Structured Markdown Skeleton Quick-Fill Guide */}
+          <div className="mt-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+            {threadKind ? (
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                  <FileText className="h-3.5 w-3.5 text-primary-500 shrink-0" />
+                  <span className="truncate">
+                    <strong className="font-semibold text-slate-800 dark:text-slate-100">
+                      {THREAD_KIND_TEMPLATES[threadKind].label}
+                    </strong>
+                    <span className="ml-1.5 text-slate-500 dark:text-slate-400">
+                      {THREAD_KIND_TEMPLATES[threadKind].summary}
+                    </span>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleApplyKindTemplate(threadKind)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary-300/90 dark:border-primary-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-50 dark:hover:bg-primary-950/60 transition-colors motion-reduce:transition-none shrink-0"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>一键填充「{threadKind}」发帖骨架</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                  <FileText className="h-3.5 w-3.5 text-primary-500 shrink-0" />
+                  <span>快速套用结构化 Markdown 发帖骨架：</span>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {THREAD_KIND_OPTIONS.map((opt) => (
+                    <button
+                      key={`tpl-${opt.value}`}
+                      type="button"
+                      onClick={() => handleApplyKindTemplate(opt.value)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-300 transition-colors"
+                    >
+                      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${opt.dotCls}`} />
+                      <span>{opt.value}骨架</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {pendingTemplateKind && (
+              <div
+                role="alert"
+                className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <span className="text-amber-700 dark:text-amber-300">
+                  正文已有自定义内容，如何应用「{pendingTemplateKind}」骨架？
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleApplyKindTemplate(pendingTemplateKind, 'append')}
+                    className="rounded-md border border-primary-300 dark:border-primary-700 bg-primary-50 dark:bg-primary-950/60 px-2.5 py-1 text-[11px] font-medium text-primary-700 dark:text-primary-300 hover:bg-primary-100 dark:hover:bg-primary-900/60"
+                  >
+                    追加到末尾
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyKindTemplate(pendingTemplateKind, 'replace')}
+                    className="rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50"
+                  >
+                    覆盖当前正文
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingTemplateKind(null)}
+                    className="rounded-md border border-slate-200 dark:border-slate-700 px-2.5 py-1 text-[11px] text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    取消
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -651,7 +894,9 @@ const ForumNewThread: React.FC = () => {
             placeholder={
               refBound && refTitle
                 ? `围绕《${refTitle}》提出你的核心观点、复现结果或架构疑问...`
-                : '用一句话清晰概括你的技术议题、方案对比或排查问题...'
+                : threadKind
+                  ? THREAD_KIND_TEMPLATES[threadKind].titleHint
+                  : '用一句话清晰概括你的技术议题、方案对比或排查问题...'
             }
             maxLength={200}
             required
@@ -668,7 +913,7 @@ const ForumNewThread: React.FC = () => {
               讨论正文 <span className="text-rose-500">*</span>
             </label>
             <span className="text-[11px] text-slate-400 dark:text-slate-500">
-              支持分屏实时预览 · GFM 表格与代码块
+              支持分屏实时预览 · GFM 表格、代码块与 LaTeX 公式
             </span>
           </div>
 
@@ -871,7 +1116,7 @@ const ForumNewThread: React.FC = () => {
                         </div>
                       }
                     >
-                      <article className="prose prose-slate dark:prose-invert max-w-none text-sm">
+                      <article className="prose prose-slate dark:prose-invert max-w-none text-sm [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
                         <LazyMarkdownContent allowHtml={false} className="!max-w-none">
                           {content}
                         </LazyMarkdownContent>
