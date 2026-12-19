@@ -11,6 +11,7 @@ import {
   Download,
   FileCode2,
   FlaskConical,
+  FolderOpen,
   Grid3X3,
   Image as ImageIcon,
   Layers,
@@ -18,11 +19,15 @@ import {
   Maximize2,
   Moon,
   RotateCcw,
+  Save,
   Sigma,
   Sparkles,
   Sun,
   Terminal,
+  Trash2,
+  Upload,
   Workflow,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -45,7 +50,6 @@ import {
   buildFormulaLabUrl,
   buildPoroDiagramPrompt,
   buildPoroFormulaPrompt,
-  buildStudioShareUrl,
   decodeStudioSource,
   getFormulaPresetById,
   getMermaidTemplateById,
@@ -55,6 +59,20 @@ import {
   wrapLatexMarkdown,
   wrapMermaidMarkdown,
 } from '../utils/studioTemplates';
+import {
+  StudioBlueprint,
+  VAULT_MAX_ITEMS,
+  buildStudioShareLink,
+  decodeSharePayload,
+  deleteStudioBlueprint,
+  downloadVaultJsonFile,
+  formatVaultTimestamp,
+  importVaultBundle,
+  loadStudioBlueprints,
+  saveStudioBlueprint,
+  serializeVaultBundle,
+  touchStudioBlueprint,
+} from '../utils/personalSnippets';
 
 type KatexModule = {
   renderToString: (
@@ -136,8 +154,9 @@ const DiagramFormulaStudio: React.FC = () => {
       '科研架构图与数学公式实时工坊：12 套 AI 系统工程 Mermaid 架构模板（3×4 对称矩阵）支持无损 SVG 与 2x Retina PNG 导出，内置 12 套 KaTeX 核心公式与 PyTorch 张量实现双栏对照，一键送入 /lab 沙箱实跑。',
   });
 
-  // 从 URL 初始化工坊模式、预设或分享源码
+  // 从 URL 初始化工坊模式、预设或分享源码（兼容 ?share=... 免后端蓝图直链与旧版 ?mode=...&src=...）
   const initialState = useMemo(() => {
+    const rawShare = searchParams.get('share');
     const rawMode = searchParams.get('mode');
     const rawTemplate = searchParams.get('template');
     const rawSrc = searchParams.get('src');
@@ -147,6 +166,30 @@ const DiagramFormulaStudio: React.FC = () => {
     let mermaidCode = MERMAID_TEMPLATES[0].code;
     let formulaId = FORMULA_PRESETS[0].id;
     let formulaCode = FORMULA_PRESETS[0].latex;
+    let customPytorchCode = '';
+    let blueprintTitle = '';
+
+    if (rawShare) {
+      const decodedShare = decodeSharePayload(rawShare);
+      if (decodedShare && decodedShare.kind === 'studio') {
+        mode = decodedShare.mode;
+        if (decodedShare.mermaidCode) {
+          mermaidCode = decodedShare.mermaidCode;
+          mermaidId = '';
+        }
+        if (decodedShare.formulaCode) {
+          formulaCode = decodedShare.formulaCode;
+          formulaId = '';
+        }
+        if (decodedShare.pytorchCode) {
+          customPytorchCode = decodedShare.pytorchCode;
+        }
+        if (decodedShare.title) {
+          blueprintTitle = decodedShare.title;
+        }
+      }
+      return { mode, mermaidId, mermaidCode, formulaId, formulaCode, customPytorchCode, blueprintTitle };
+    }
 
     if (rawTemplate) {
       const matchedMermaid = getMermaidTemplateById(rawTemplate);
@@ -175,13 +218,19 @@ const DiagramFormulaStudio: React.FC = () => {
       }
     }
 
-    return { mode, mermaidId, mermaidCode, formulaId, formulaCode };
+    return { mode, mermaidId, mermaidCode, formulaId, formulaCode, customPytorchCode, blueprintTitle };
     // 仅在首次挂载读取 URL 初始参数，后续用户编辑状态由本地 state 驱动
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const [mode, setMode] = useState<StudioMode>(initialState.mode);
   const [backdrop, setBackdrop] = useState<CanvasBackdrop>('grid');
+
+  // ==================== Wave 14：本地架构/公式草稿夹（devlog:studio-blueprints:v1） ====================
+  const [blueprints, setBlueprints] = useState<StudioBlueprint[]>(() => loadStudioBlueprints());
+  const [vaultOpen, setVaultOpen] = useState<boolean>(false);
+  const [blueprintTitleInput, setBlueprintTitleInput] = useState<string>(initialState.blueprintTitle);
+  const [customPytorchCode, setCustomPytorchCode] = useState<string>(initialState.customPytorchCode);
 
   // ==================== 工坊 A：Mermaid 状态 ====================
   const [activeMermaidId, setActiveMermaidId] = useState<string>(initialState.mermaidId);
@@ -222,6 +271,8 @@ const DiagramFormulaStudio: React.FC = () => {
   const dragOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const formulaTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const mermaidTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const blueprintImportInputRef = useRef<HTMLInputElement | null>(null);
+  const lastAppliedShareRef = useRef<string | null>(null);
 
   const activeMermaidTemplate = useMemo(
     () => getMermaidTemplateById(activeMermaidId),
@@ -235,10 +286,50 @@ const DiagramFormulaStudio: React.FC = () => {
     () => activeFormulaPreset ?? getFormulaPresetById(lastMatchedFormulaId) ?? FORMULA_PRESETS[0],
     [activeFormulaPreset, lastMatchedFormulaId],
   );
+  const activePytorchCode = useMemo(
+    () => customPytorchCode || compareTargetPreset.pytorchCode,
+    [customPytorchCode, compareTargetPreset.pytorchCode],
+  );
   const formulaLabUrl = useMemo(
     () => buildFormulaLabUrl(compareTargetPreset),
     [compareTargetPreset],
   );
+
+  // 响应 /studio?share=... 免后端蓝图直链并给出 Toast 回填提示
+  useEffect(() => {
+    const rawShare = searchParams.get('share');
+    if (!rawShare) {
+      lastAppliedShareRef.current = null;
+      return;
+    }
+    if (lastAppliedShareRef.current === rawShare) return;
+    lastAppliedShareRef.current = rawShare;
+
+    const decoded = decodeSharePayload(rawShare);
+    if (decoded && decoded.kind === 'studio') {
+      setMode(decoded.mode);
+      if (decoded.mermaidCode) {
+        setMermaidCode(decoded.mermaidCode);
+        setActiveMermaidId('');
+        setMermaidError(null);
+      }
+      if (decoded.formulaCode) {
+        setFormulaCode(decoded.formulaCode);
+        setActiveFormulaId('');
+        setFormulaError(null);
+      }
+      setCustomPytorchCode(decoded.pytorchCode ?? '');
+      setBlueprintTitleInput(decoded.title ?? '');
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      showToast(
+        `已从蓝图直链自动回填${decoded.title ? `「${decoded.title}」` : '工坊草稿'}`,
+        'success',
+      );
+    } else {
+      showToast('蓝图直链无效或超出安全长度上限，已保留当前模板', 'error');
+    }
+  }, [searchParams, showToast]);
 
   const markCopied = useCallback((actionKey: string, toastMessage: string) => {
     setCopiedAction(actionKey);
@@ -432,6 +523,7 @@ const DiagramFormulaStudio: React.FC = () => {
       setActiveFormulaId(preset.id);
       setLastMatchedFormulaId(preset.id);
       setFormulaCode(preset.latex);
+      setCustomPytorchCode('');
       setFormulaError(null);
       showToast(`已载入公式「${preset.title}」`, 'info');
     },
@@ -441,7 +533,7 @@ const DiagramFormulaStudio: React.FC = () => {
   const handleCopyFormulaCode = useCallback(async () => {
     const code =
       codeCompareTab === 'pytorch'
-        ? compareTargetPreset.pytorchCode
+        ? activePytorchCode
         : compareTargetPreset.labPythonCode;
     const ok = await copyToClipboard(code);
     if (ok) {
@@ -452,7 +544,7 @@ const DiagramFormulaStudio: React.FC = () => {
           : '已复制纯 Python 沙箱可执行脚本',
       );
     }
-  }, [codeCompareTab, compareTargetPreset, markCopied]);
+  }, [codeCompareTab, activePytorchCode, compareTargetPreset, markCopied]);
 
   // ==================== 插入 LaTeX 快捷符号到光标处 ====================
   const handleInsertSnippet = useCallback((snippet: FormulaSnippet) => {
@@ -580,20 +672,165 @@ const DiagramFormulaStudio: React.FC = () => {
   }, [lastValidMathMl, markCopied, showToast]);
 
   const handleShareUrl = useCallback(async () => {
-    const src = mode === 'mermaid' ? mermaidCode : formulaCode;
-    const { url, tooLong } = buildStudioShareUrl(window.location.origin, mode, src);
-    const parsed = new URL(url);
+    const defaultTitle =
+      blueprintTitleInput.trim() ||
+      (mode === 'mermaid' ? activeMermaidTemplate?.title : activeFormulaPreset?.title) ||
+      undefined;
+    const shareRes = buildStudioShareLink(window.location.origin, {
+      mode,
+      title: defaultTitle,
+      mermaidCode,
+      formulaCode,
+      pytorchCode: customPytorchCode || undefined,
+    });
+    if (!shareRes) {
+      showToast('当前蓝图为空或超出直链安全长度上限，建议使用「导出 .json」备份分享', 'error');
+      return;
+    }
+    const parsed = new URL(shareRes.url);
+    lastAppliedShareRef.current = shareRes.encoded;
     setSearchParams(parsed.searchParams, { replace: true });
-    const ok = await copyToClipboard(url);
+    const ok = await copyToClipboard(shareRes.url);
     if (ok) {
       markCopied(
         'share-url',
-        tooLong
-          ? '分享链接已复制（内容较长，部分旧浏览器可能截断 URL）'
-          : '已复制当前工坊直达分享链接',
+        shareRes.tooLong
+          ? '蓝图直链已复制（内容较长，部分旧浏览器可能截断 URL）'
+          : '已复制当前工坊免后端蓝图直链（含 Mermaid 与 KaTeX）',
       );
     }
-  }, [mode, mermaidCode, formulaCode, setSearchParams, markCopied]);
+  }, [
+    blueprintTitleInput,
+    mode,
+    activeMermaidTemplate,
+    activeFormulaPreset,
+    mermaidCode,
+    formulaCode,
+    customPytorchCode,
+    setSearchParams,
+    markCopied,
+    showToast,
+  ]);
+
+  // ==================== Wave 14：草稿夹本地持久化与 JSON 迁移 ====================
+  const handleSaveBlueprint = useCallback(() => {
+    const fallbackTitle =
+      mode === 'mermaid'
+        ? activeMermaidTemplate?.title || '自定义架构图蓝图'
+        : activeFormulaPreset?.title || '自定义公式推导草稿';
+    const { saved, items } = saveStudioBlueprint({
+      title: blueprintTitleInput.trim() || fallbackTitle,
+      mode,
+      mermaidCode,
+      formulaCode,
+      pytorchCode: activePytorchCode,
+    });
+    if (!saved) {
+      showToast('当前 Mermaid 与 LaTeX 均为空，无法存入草稿夹', 'error');
+      return;
+    }
+    setBlueprints(items);
+    setBlueprintTitleInput('');
+    setVaultOpen(true);
+    showToast(`已保存草稿「${saved.title}」（${items.length}/${VAULT_MAX_ITEMS}）`, 'success');
+  }, [
+    mode,
+    activeMermaidTemplate,
+    activeFormulaPreset,
+    blueprintTitleInput,
+    mermaidCode,
+    formulaCode,
+    activePytorchCode,
+    showToast,
+  ]);
+
+  const handleLoadBlueprint = useCallback(
+    (bp: StudioBlueprint) => {
+      const next = touchStudioBlueprint(bp.id);
+      setBlueprints(next);
+      setMode(bp.mode);
+      if (bp.mermaidCode) {
+        setMermaidCode(bp.mermaidCode);
+        setActiveMermaidId('');
+        setMermaidError(null);
+      }
+      if (bp.formulaCode) {
+        setFormulaCode(bp.formulaCode);
+        setActiveFormulaId('');
+        setFormulaError(null);
+      }
+      setCustomPytorchCode(bp.pytorchCode || '');
+      setBlueprintTitleInput(bp.title);
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      showToast(`已加载草稿「${bp.title}」`, 'info');
+    },
+    [showToast],
+  );
+
+  const handleDeleteBlueprint = useCallback(
+    (bp: StudioBlueprint) => {
+      const next = deleteStudioBlueprint(bp.id);
+      setBlueprints(next);
+      showToast(`已从草稿夹移除「${bp.title}」`, 'info');
+    },
+    [showToast],
+  );
+
+  const handleCopyBlueprintShareLink = useCallback(
+    async (bp: StudioBlueprint) => {
+      const shareRes = buildStudioShareLink(window.location.origin, {
+        mode: bp.mode,
+        title: bp.title,
+        mermaidCode: bp.mermaidCode,
+        formulaCode: bp.formulaCode,
+        pytorchCode: bp.pytorchCode || undefined,
+      });
+      if (!shareRes) {
+        showToast('该草稿超出直链安全长度上限，请使用导出 JSON 分享', 'error');
+        return;
+      }
+      const ok = await copyToClipboard(shareRes.url);
+      if (ok) {
+        showToast(`已复制「${bp.title}」的蓝图直链`, 'success');
+      }
+    },
+    [showToast],
+  );
+
+  const handleExportBlueprintsJson = useCallback(() => {
+    const jsonText = serializeVaultBundle();
+    const ok = downloadVaultJsonFile(jsonText, 'devlog-lab-studio-vault');
+    if (ok) {
+      showToast('已导出草稿夹与实验夹合并备份包（.json）', 'success');
+    } else {
+      showToast('当前环境不支持文件下载', 'error');
+    }
+  }, [showToast]);
+
+  const handleImportBlueprintsFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = importVaultBundle(text);
+        if (!res.ok) {
+          showToast(res.error || '备份文件导入失败', 'error');
+          return;
+        }
+        setBlueprints(res.studioBlueprints);
+        showToast(
+          `导入成功：合并 ${res.importedStudio} 条工坊蓝图、${res.importedLab} 条实验脚本`,
+          'success',
+        );
+      } catch {
+        showToast('读取备份文件失败，请确认文件为有效 UTF-8 JSON', 'error');
+      }
+    },
+    [showToast],
+  );
 
   // ==================== 小魄罗 AI 联动（poro-ask） ====================
   const handleAskPoroDiagram = useCallback(() => {
@@ -721,6 +958,21 @@ const DiagramFormulaStudio: React.FC = () => {
 
             <button
               type="button"
+              data-testid="studio-vault-toggle-btn"
+              aria-expanded={vaultOpen}
+              onClick={() => setVaultOpen((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs sm:text-sm font-medium transition-colors ${
+                vaultOpen
+                  ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              <FolderOpen className="w-4 h-4" />
+              <span>🗂️ 我的草稿夹 ({blueprints.length})</span>
+            </button>
+
+            <button
+              type="button"
               data-testid="studio-share-btn"
               onClick={handleShareUrl}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-3.5 py-2.5 text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 transition-colors"
@@ -730,10 +982,159 @@ const DiagramFormulaStudio: React.FC = () => {
               ) : (
                 <Link2 className="w-4 h-4" />
               )}
-              <span>分享链接</span>
+              <span>{copiedAction === 'share-url' ? '已复制蓝图直链' : '🔗 复制蓝图直链'}</span>
             </button>
           </div>
         </div>
+
+        {/* 个人架构/公式草稿夹折叠面板（零后端 localStorage LRU + JSON 迁移） */}
+        {vaultOpen && (
+          <div
+            data-testid="studio-vault-panel"
+            className="mt-5 pt-4 border-t border-slate-200/80 dark:border-slate-800 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  🗂️ 我的架构与公式草稿夹（LRU {blueprints.length} / {VAULT_MAX_ITEMS}）
+                </span>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  同时封存当前 Mermaid 架构 + KaTeX 公式 + PyTorch 对照代码
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="studio-vault-export-btn"
+                  onClick={handleExportBlueprintsJson}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出 .json
+                </button>
+                <button
+                  type="button"
+                  data-testid="studio-vault-import-btn"
+                  onClick={() => blueprintImportInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  导入 .json
+                </button>
+                <input
+                  ref={blueprintImportInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  data-testid="studio-vault-import-input"
+                  onChange={handleImportBlueprintsFile}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  aria-label="收起我的草稿夹"
+                  onClick={() => setVaultOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <input
+                type="text"
+                data-testid="studio-vault-title-input"
+                value={blueprintTitleInput}
+                onChange={(e) => setBlueprintTitleInput(e.target.value)}
+                placeholder="草稿标题（留空默认取当前模板名，如：我的 MLA + GRPO 架构草稿）"
+                className="flex-1 min-w-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-primary-500/30 focus:border-primary-500"
+              />
+              <button
+                type="button"
+                data-testid="studio-vault-save-btn"
+                onClick={handleSaveBlueprint}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary-600 hover:bg-primary-500 text-white px-4 py-2 text-xs font-semibold shadow-sm transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>保存当前草稿</span>
+              </button>
+            </div>
+
+            {blueprints.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 px-4 py-5 text-center text-xs text-slate-500 dark:text-slate-400">
+                草稿夹暂无蓝图。点击「保存当前草稿」即可把当前 Mermaid 架构图与 KaTeX 数学公式打包存入本机保险箱，支持一键回填与免后端直链分享。
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 max-h-72 overflow-y-auto pr-0.5">
+                {blueprints.map((bp) => (
+                  <div
+                    key={bp.id}
+                    data-testid="studio-vault-item"
+                    data-blueprint-id={bp.id}
+                    className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3 flex flex-col gap-2 min-w-0"
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              bp.mode === 'mermaid'
+                                ? 'bg-sky-100 dark:bg-sky-900/50 text-sky-800 dark:text-sky-300'
+                                : 'bg-violet-100 dark:bg-violet-900/50 text-violet-800 dark:text-violet-300'
+                            }`}
+                          >
+                            {bp.mode === 'mermaid' ? '架构图' : '公式板'}
+                          </span>
+                          <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {bp.title}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-400">
+                          <span>{formatVaultTimestamp(bp.updatedAt)}</span>
+                          {bp.mermaidCode.trim() && <span>Mermaid {bp.mermaidCode.split('\n').length}L</span>}
+                          {bp.formulaCode.trim() && <span>LaTeX {bp.formulaCode.split('\n').length}L</span>}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          data-testid="studio-vault-load-btn"
+                          onClick={() => handleLoadBlueprint(bp)}
+                          className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 dark:bg-primary-600 hover:opacity-90 text-white transition-opacity"
+                        >
+                          载入
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="studio-vault-share-btn"
+                          title="复制此草稿蓝图直链"
+                          onClick={() => handleCopyBlueprintShareLink(bp)}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600"
+                        >
+                          <Link2 className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="studio-vault-delete-btn"
+                          title="删除此草稿"
+                          onClick={() => handleDeleteBlueprint(bp)}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:border-rose-400 hover:text-rose-600"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                    <pre className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-white/80 dark:bg-slate-900/70 rounded-lg px-2.5 py-1.5 truncate">
+                      {(bp.mode === 'mermaid' ? bp.mermaidCode : bp.formulaCode).split('\n')[0] ||
+                        bp.mermaidCode.split('\n')[0] ||
+                        bp.formulaCode.split('\n')[0]}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       {/* ==================== 工坊 A：Mermaid 系统架构图工坊 ==================== */}
@@ -1205,7 +1606,7 @@ const DiagramFormulaStudio: React.FC = () => {
                   >
                     <code>
                       {codeCompareTab === 'pytorch'
-                        ? compareTargetPreset.pytorchCode
+                        ? activePytorchCode
                         : compareTargetPreset.labPythonCode}
                     </code>
                   </pre>
@@ -1707,7 +2108,7 @@ const DiagramFormulaStudio: React.FC = () => {
                   >
                     <code>
                       {codeCompareTab === 'pytorch'
-                        ? compareTargetPreset.pytorchCode
+                        ? activePytorchCode
                         : compareTargetPreset.labPythonCode}
                     </code>
                   </pre>
