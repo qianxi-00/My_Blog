@@ -408,6 +408,7 @@ def test_reconcile_and_optimize_catches_missed_stale_and_deleted_docs(tmp_path: 
     assert exit_code == 0
 
 
+@pytest.mark.skipif(sag2_indexer.fcntl is None, reason="fcntl.flock is POSIX-only")
 def test_cross_process_write_lock_serializes_processes(tmp_path: Path):
     """Verify `_cross_process_write_lock` creates `.sag2_write.lock` and blocks another OS process via `fcntl.flock`."""
     sag2_dir = tmp_path / "sag2"

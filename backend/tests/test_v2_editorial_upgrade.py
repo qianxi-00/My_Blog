@@ -625,7 +625,7 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
     con.commit()
     con.close()
 
-    # 2. Day 1: default 50/day (12 curriculum + 38 frontier) across 00:30–23:30
+    # 2. Day 1: v3 default 12/day (4 curriculum + 8 frontier) across 00:30–23:30
     subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-20"],
         env=env,
@@ -640,15 +640,15 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
            WHERE j.scheduled_at LIKE '2026-12-20%'
            ORDER BY j.scheduled_at ASC"""
     ).fetchall()
-    assert len(day1_rows) == 50
+    assert len(day1_rows) == 12
     assert day1_rows[0][1] == "2026-12-20 00:30:00"
     assert day1_rows[-1][1] <= "2026-12-20 23:30:00"
     assert day1_rows[-1][1] >= "2026-12-20 23:25:00"
 
     curr_rows = [r for r in day1_rows if r[2] == "curriculum"]
     frontier_rows = [r for r in day1_rows if r[2] != "curriculum"]
-    assert len(curr_rows) == 12
-    assert len(frontier_rows) == 38
+    assert len(curr_rows) == 4
+    assert len(frontier_rows) == 8
 
     # Strict within-track lesson_order ASC ordering in scheduled_at
     by_track_orders: dict[str, list[int]] = {}
@@ -657,7 +657,7 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
     for skey, orders in by_track_orders.items():
         assert orders == sorted(orders), f"Track {skey} scheduled out of order: {orders}"
 
-    # Re-running enqueue for same date is idempotent (already at quota 50 -> 0 new)
+    # Re-running enqueue for same date is idempotent (already at quota 12 -> 0 new)
     r_dup = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-20"],
         env=env,
@@ -667,13 +667,24 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
     )
     assert "无需入队" in r_dup.stdout
 
-    # 3. Exhaust all remaining Phase-1 curriculum lessons -> Day 2 must auto-rollover to 50 frontier!
+    # 3. Exhaust all remaining Phase-1 curriculum lessons -> Day 2 explicit --quota 50 auto-rollovers to 50 frontier!
     con.execute("UPDATE hotspot_topic_bank SET status='used' WHERE source='curriculum'")
     con.commit()
     con.close()
 
     subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-21"],
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"),
+            "--db",
+            str(db_path),
+            "--date",
+            "2026-12-21",
+            "--quota",
+            "50",
+            "--curriculum-quota",
+            "12",
+        ],
         env=env,
         capture_output=True,
         text=True,
@@ -769,26 +780,26 @@ def test_quality_gate_85_no_76_fallback_and_v2_media_gate():
         assert pq_res["polish_pending"] is True
         assert pq_res["failed_reason"] == ""
 
-        # Media gate check_mermaid in v2 mode: requires >=2 images, >=2 tables, >=2 mermaid, img+table>=4, >=4800 CN chars
-        cn_block = "具身智能机械臂感知规划控制闭环实例推演分析" * 260  # 5200 CN chars
+        # Anti-slop v3 media & code gate: requires >=1 diagram/mermaid, >=1 table, >=1 real code block, >=2400 CN chars
+        cn_block = "具身智能机械臂感知规划控制链路实例实验剖析。" * 160  # 3200 CN chars (avoids slop word frequency cap)
         table_md = "| 方案 | 延迟 |\n| --- | --- |\n| A | 10ms |\n| B | 20ms |\n"
         mermaid_md = "```mermaid\nflowchart LR\n  A[输入] --> B[输出]\n```\n"
+        code_md = "```python\ndef step_control(obs, kp=0.8):\n    return kp * (obs['target'] - obs['state'])\n```\n"
 
-        # Only 1 image + 2 tables (img+table=3 < 4 and img=1 < 2) -> FAIL
+        # Missing real code block -> FAIL
         bad_draft = (
             "---\ntitle: 具身智能架构深度拆解\n---\n\n"
             "![图1](/figures/a.svg)\n\n"
-            f"{table_md}\n{table_md}\n{mermaid_md}\n{mermaid_md}\n{cn_block}\n"
+            f"{table_md}\n{mermaid_md}\n{cn_block}\n"
         )
         res_bad = asyncio.run(graph.check_mermaid({"draft_md": bad_draft, "plan": {"_bulk": True}}))
-        assert any("配图只有 1 张" in e for e in res_bad["mermaid_errors"])
-        assert any("合计至少 4" in e for e in res_bad["mermaid_errors"])
+        assert any("代码" in e or "伪代码" in e for e in res_bad["mermaid_errors"])
 
-        # 2 images + 2 tables + 2 mermaid + >=4800 CN chars -> PASS
+        # >=1 diagram + >=1 table + >=1 real code block + >=2400 CN chars -> PASS
         good_draft = (
             "---\ntitle: 具身智能架构深度拆解\n---\n\n"
-            "![图1](/figures/a.svg)\n\n![图2](/figures/b.svg)\n\n"
-            f"{table_md}\n{table_md}\n{mermaid_md}\n{mermaid_md}\n{cn_block}\n"
+            "![图1](/figures/a.svg)\n\n"
+            f"{table_md}\n{mermaid_md}\n{code_md}\n{cn_block}\n"
         )
         res_good = asyncio.run(graph.check_mermaid({"draft_md": good_draft, "plan": {"_bulk": True}}))
         assert res_good["mermaid_errors"] == []

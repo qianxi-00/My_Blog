@@ -73,7 +73,7 @@ def _provider_credentials() -> Dict[str, Dict[str, str]]:
     """provider -> {base_url, api_key}。"""
     mynewapi_base = (settings.OPENAI_API_BASE or "https://qianxi7988.me/v1").rstrip("/")
     mynewapi_key = settings.OPENAI_API_KEY or ""
-    cpa_base = (getattr(settings, "CPA_API_BASE", None) or "http://43.160.202.101:8317/v1").rstrip("/")
+    cpa_base = (getattr(settings, "CPA_API_BASE", None) or "").rstrip("/")
     cpa_key = getattr(settings, "CPA_API_KEY", None) or ""
 
     creds = {
