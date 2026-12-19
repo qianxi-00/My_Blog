@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useInRouterContext, useNavigate } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import { copyToClipboard } from '../utils/helpers';
+import { buildCodeLabUrl, normalizeLabLanguage } from '../utils/codeSandboxWorker';
 import MediaLightbox, { MediaLightboxItem, serializeSvgForLightbox } from './MediaLightbox';
 
 export interface PreRenderedArticleProps {
@@ -35,16 +37,39 @@ const createZoomButton = (kind: 'img' | 'svg', label: string): HTMLButtonElement
   return btn;
 };
 
+const createLabButton = (labLang: string): HTMLButtonElement => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className =
+    'code-lab-btn px-2.5 py-1 rounded-md text-[11px] font-medium border border-sky-500/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-white transition-colors';
+  btn.setAttribute('data-code-lab', '1');
+  btn.setAttribute('data-lab-lang', labLang);
+  btn.setAttribute('aria-label', '送入交互实验室运行代码');
+  btn.setAttribute('title', '在交互实验室沙箱中编辑并运行这段代码');
+  btn.textContent = '🧪 实验';
+  return btn;
+};
+
+const RouterNavigateBridge: React.FC<{ navRef: React.MutableRefObject<((to: string) => void) | null> }> = ({
+  navRef,
+}) => {
+  const navigate = useNavigate();
+  navRef.current = navigate;
+  return null;
+};
+
 /**
  * 方案 A 零解析器阅读组件：
  * - 零依赖 react-markdown / remark-* / rehype-* / mermaid；
  * - 直接挂载发布期预渲染 HTML/SVG；
- * - 事件委托处理代码块复制、图片与 Mermaid 矢量图放大灯箱（支持滚轮缩放与拖拽平移）；
+ * - 事件委托处理代码块复制、送入交互实验室、图片与 Mermaid 矢量图放大灯箱（支持滚轮缩放与拖拽平移）；
  * - 仅当 HTML 中确实存在 `.mermaid-fallback[data-mermaid]` 兜底节点时，
  *   才按需动态 import MermaidChart 渲染该图表。
  */
 const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className = '' }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<((to: string) => void) | null>(null);
+  const inRouter = useInRouterContext();
   const [lightboxItem, setLightboxItem] = useState<MediaLightboxItem | null>(null);
 
   // 增强预渲染 DOM：图片/Mermaid 放大按钮、代码块复制条、仅在存在 fallback 节点时动态水合 Mermaid
@@ -93,29 +118,39 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       }
     });
 
-    // 3) 为未自带复制按钮的 <pre><code> 注入轻量顶部栏（复制动作走下方事件委托）
+    // 3) 为代码块注入「🧪 实验」按钮（python/js/ts）及缺失的轻量顶部栏（复制与跳转走下方事件委托）
     const preBlocks = rootEl.querySelectorAll<HTMLPreElement>('pre');
     preBlocks.forEach((pre) => {
       if (pre.dataset.codeEnhanced === '1') return;
       const codeEl = pre.querySelector('code');
       if (!codeEl) return;
 
-      // 如果服务端已经输出了带复制按钮的外壳，只需标记跳过
+      const langMatch = /language-([\w-]+)/.exec(codeEl.className || '');
+      const language = (langMatch ? langMatch[1] : 'code').toLowerCase();
+      const runnableLang = language !== 'mermaid' ? normalizeLabLanguage(language) : null;
+
+      // 如果服务端已经输出了带复制按钮的外壳，在复制按钮旁优雅插入「🧪 实验」按钮
       const existingWrapper = pre.closest('.code-block-wrapper, .prerender-code-block');
-      if (existingWrapper?.querySelector('[data-code-copy], [data-copy-code], .code-copy-btn')) {
+      const existingCopyBtn = existingWrapper?.querySelector<HTMLElement>('[data-code-copy], [data-copy-code], .code-copy-btn');
+      if (existingWrapper && existingCopyBtn) {
+        if (runnableLang && !existingWrapper.querySelector('[data-code-lab]')) {
+          const actions = document.createElement('div');
+          actions.className = 'flex items-center gap-1.5';
+          const labBtn = createLabButton(runnableLang);
+          existingCopyBtn.parentNode?.insertBefore(actions, existingCopyBtn);
+          actions.append(labBtn, existingCopyBtn);
+        }
         pre.dataset.codeEnhanced = '1';
         return;
       }
 
-      const langMatch = /language-([\w-]+)/.exec(codeEl.className || '');
-      const language = (langMatch ? langMatch[1] : 'code').toLowerCase();
       const badge = LANGUAGE_BADGES[language] || '💻';
 
       const wrapper = document.createElement('div');
       wrapper.className = 'code-block-wrapper prerender-code-block my-6 rounded-xl overflow-hidden shadow-lg border border-slate-200 dark:border-slate-700';
 
       const header = document.createElement('div');
-      header.className = 'bg-slate-800 dark:bg-slate-900 text-slate-300 px-4 py-2.5 text-xs font-mono flex items-center justify-between';
+      header.className = 'bg-slate-800 dark:bg-slate-900 text-slate-300 px-4 py-2.5 text-xs font-mono flex items-center justify-between gap-2';
 
       const left = document.createElement('div');
       left.className = 'flex items-center gap-2.5';
@@ -127,13 +162,20 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
       badgeSpan.textContent = badge;
       left.append(langSpan, badgeSpan);
 
+      const actions = document.createElement('div');
+      actions.className = 'flex items-center gap-1.5';
+      if (runnableLang) {
+        actions.append(createLabButton(runnableLang));
+      }
+
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
       copyBtn.className = 'code-copy-btn px-3 py-1 rounded text-xs font-semibold transition-all bg-slate-700 dark:bg-slate-800 text-slate-300 hover:bg-slate-600 dark:hover:bg-slate-700';
       copyBtn.setAttribute('data-code-copy', '1');
       copyBtn.textContent = '📋 复制';
+      actions.append(copyBtn);
 
-      header.append(left, copyBtn);
+      header.append(left, actions);
 
       pre.dataset.codeEnhanced = '1';
       pre.parentNode?.insertBefore(wrapper, pre);
@@ -188,6 +230,24 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
   const handleContainerClick = useCallback(async (event: React.MouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null;
     if (!target) return;
+
+    const labBtn = target.closest<HTMLButtonElement>('[data-code-lab]');
+    if (labBtn) {
+      event.preventDefault();
+      event.stopPropagation();
+      const block = labBtn.closest('.code-block-wrapper, .prerender-code-block') || labBtn.parentElement?.parentElement?.parentElement;
+      const codeEl = block?.querySelector('pre code') || block?.querySelector('code');
+      const codeText = (codeEl?.textContent || '').replace(/\n$/, '');
+      if (!codeText) return;
+      const lang = labBtn.getAttribute('data-lab-lang') || 'javascript';
+      const labUrl = buildCodeLabUrl(codeText, lang);
+      if (navRef.current) {
+        navRef.current(labUrl);
+      } else {
+        window.location.assign(labUrl);
+      }
+      return;
+    }
 
     const copyBtn = target.closest<HTMLButtonElement>('[data-code-copy], [data-copy-code], .code-copy-btn');
     if (copyBtn) {
@@ -261,6 +321,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
 
   return (
     <>
+      {inRouter && <RouterNavigateBridge navRef={navRef} />}
       <div
         ref={containerRef}
         onClick={handleContainerClick}

@@ -2,7 +2,8 @@
  * 通用 Markdown 渲染组件
  * 支持 GFM 表格、LaTeX 数学公式、代码高亮、Mermaid 图表
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Link, useInRouterContext } from 'react-router-dom';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -13,6 +14,8 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import { markdownComponents, flattenMarkdownText } from './MarkdownRenderer';
 import { remarkDisableIndentedCodeBlock } from '../utils/remark-plugins';
+import { buildCodeLabUrl, isLabRunnableLanguage } from '../utils/codeSandboxWorker';
+import { copyToClipboard } from '../utils/helpers';
 
 // 声明全局 mermaid 对象
 declare global {
@@ -133,12 +136,39 @@ const MarkdownContent: React.FC<MarkdownContentProps> = ({
         ? [rehypeRaw, [rehypeSanitize, sanitizeSchema], rehypeKatex, rehypeHighlight]
         : [rehypeKatex, rehypeHighlight];
 
-    // chat variant 自带一整套组件，不受 useCustomComponents / compact 影响
+    // chat variant 自带一整套组件，不受 useCustomComponents / compact 影响；
+    // 文章正文模式在 markdownComponents 基础上增强非 Mermaid 可运行代码块（加入「🧪 实验」入口）。
+    const enhancedArticleComponents = useMemo(() => {
+        return {
+            ...markdownComponents,
+            code: ({ className: codeClassName, children: codeChildren, node, ...props }: any) => {
+                const hasLanguage = codeClassName && /language-/.test(codeClassName);
+                const hasHljs = codeClassName && /hljs/.test(codeClassName);
+                if (!hasLanguage && !hasHljs) {
+                    return markdownComponents.code({ className: codeClassName, children: codeChildren, node, ...props });
+                }
+
+                const match = /language-([\w-]+)/.exec(codeClassName || '');
+                const language = match ? match[1].toLowerCase() : 'text';
+                if (language === 'mermaid' || !isLabRunnableLanguage(language)) {
+                    return markdownComponents.code({ className: codeClassName, children: codeChildren, node, ...props });
+                }
+
+                const codeText = flattenMarkdownText(codeChildren).replace(/\n$/, '');
+                return (
+                    <ArticleLabCodeBlock language={language} codeText={codeText}>
+                        {codeChildren}
+                    </ArticleLabCodeBlock>
+                );
+            },
+        };
+    }, []);
+
     const resolvedComponents =
         variant === 'chat'
             ? chatComponents
             : useCustomComponents && (!compact || allowCompactComponents)
-                ? markdownComponents
+                ? enhancedArticleComponents
                 : undefined;
 
     return (
@@ -257,10 +287,95 @@ const chatComponents: Record<string, any> = {
     ),
 };
 
+/** 安全跳转至 /lab 的按钮（兼容独立单测无 Router 上下文场景） */
+const SendToLabButton: React.FC<{ language: string; codeText: string; compact?: boolean }> = ({
+    language,
+    codeText,
+    compact = false,
+}) => {
+    const inRouter = useInRouterContext();
+    const labUrl = useMemo(() => buildCodeLabUrl(codeText, language), [codeText, language]);
+    const className = compact
+        ? 'px-1.5 py-0.5 rounded text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 hover:text-white transition-colors'
+        : 'inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border bg-sky-500/15 text-sky-300 border-sky-500/35 hover:bg-sky-500/25 hover:text-white';
+
+    if (inRouter) {
+        return (
+            <Link
+                to={labUrl}
+                data-code-lab="1"
+                data-lab-lang={language}
+                aria-label="送入交互实验室运行代码"
+                title="在交互实验室沙箱中编辑并运行这段代码"
+                className={className}
+            >
+                🧪 实验
+            </Link>
+        );
+    }
+
+    return (
+        <a
+            href={labUrl}
+            data-code-lab="1"
+            data-lab-lang={language}
+            aria-label="送入交互实验室运行代码"
+            title="在交互实验室沙箱中编辑并运行这段代码"
+            className={className}
+        >
+            🧪 实验
+        </a>
+    );
+};
+
+/** 文章正文可运行代码块（python / js / ts）：在既有复制按钮旁提供「🧪 实验」一键入沙箱 */
+const ArticleLabCodeBlock: React.FC<{ language: string; codeText: string; children?: React.ReactNode }> = ({
+    language,
+    codeText,
+    children,
+}) => {
+    const [copied, setCopied] = useState(false);
+
+    const handleCopy = async () => {
+        if (await copyToClipboard(codeText)) {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+        }
+    };
+
+    return (
+        <div className="my-6 rounded-xl overflow-hidden border border-slate-200/80 dark:border-slate-800 bg-slate-900 dark:bg-[#0a0e1a] code-block-wrapper">
+            <div className="bg-slate-900/95 dark:bg-slate-950 border-b border-slate-800 text-slate-400 px-4 py-2.5 text-xs font-mono flex items-center justify-between gap-2">
+                <span className="font-medium uppercase tracking-wider text-slate-400">{language}</span>
+                <div className="flex items-center gap-1.5">
+                    <SendToLabButton language={language} codeText={codeText} />
+                    <button
+                        type="button"
+                        onClick={handleCopy}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border ${
+                            copied
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                : 'bg-slate-800 text-slate-300 border-slate-700/80 hover:bg-slate-700 hover:text-white'
+                        }`}
+                    >
+                        {copied ? '✓ 已复制' : '复制'}
+                    </button>
+                </div>
+            </div>
+            <pre className="bg-slate-900 dark:bg-[#0a0e1a] text-slate-100 p-4 overflow-x-auto">
+                <code className={`language-${language} text-sm leading-relaxed whitespace-pre`}>
+                    {children ?? codeText}
+                </code>
+            </pre>
+        </div>
+    );
+};
+
 /** 气泡里的代码块：保留语言标签与复制按钮，但去掉文章版的大圆角/阴影/内边距。
  *  十三期：渲染用 children（保 hljs 高亮 span），复制用 codeText 纯文本。 */
 const CompactCodeBlock: React.FC<{ language: string; codeText: string; children?: React.ReactNode }> = ({ language, codeText, children }) => {
     const [copied, setCopied] = useState(false);
+    const runnable = isLabRunnableLanguage(language);
 
     const copy = () => {
         navigator.clipboard.writeText(codeText).then(() => {
@@ -273,14 +388,17 @@ const CompactCodeBlock: React.FC<{ language: string; codeText: string; children?
         <div className="my-2 rounded-lg overflow-hidden border border-slate-700/60 bg-slate-900">
             <div className="flex items-center justify-between px-2.5 py-1 bg-slate-800/80 text-[11px] font-mono text-slate-400">
                 <span className="uppercase tracking-wide">{language}</span>
-                <button
-                    type="button"
-                    onClick={copy}
-                    aria-label="复制代码"
-                    className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
-                >
-                    {copied ? '✓ 已复制' : '复制'}
-                </button>
+                <div className="flex items-center gap-1">
+                    {runnable && <SendToLabButton language={language} codeText={codeText} compact />}
+                    <button
+                        type="button"
+                        onClick={copy}
+                        aria-label="复制代码"
+                        className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+                    >
+                        {copied ? '✓ 已复制' : '复制'}
+                    </button>
+                </div>
             </div>
             {/* 代码块要能横向滚动，不要 pre-wrap：语法高亮的换行会把缩进结构冲掉 */}
             <pre className="bg-slate-900 text-slate-100 p-2.5 overflow-x-auto text-[12px] leading-relaxed">
