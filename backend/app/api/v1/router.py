@@ -69,6 +69,25 @@ try:
 except ImportError:
     pass
 
+# Wave 7 可选路由零冲突挂载（benchmarks 自带 /benchmarks 前缀，roadmaps 自带 /roadmaps 前缀）
+try:
+    from . import benchmarks as _benchmarks_api
+    if getattr(_benchmarks_api.router, "prefix", ""):
+        api_router.include_router(_benchmarks_api.router)
+    else:
+        api_router.include_router(_benchmarks_api.router, prefix="/benchmarks", tags=["Benchmarks"])
+except ImportError:
+    pass
+
+try:
+    from . import roadmaps as _roadmaps_api
+    if getattr(_roadmaps_api.router, "prefix", ""):
+        api_router.include_router(_roadmaps_api.router)
+    else:
+        api_router.include_router(_roadmaps_api.router, prefix="/roadmaps", tags=["Roadmaps"])
+except ImportError:
+    pass
+
 
 @api_router.get("/health", tags=["Health"])
 async def api_v1_health(response: Response):
