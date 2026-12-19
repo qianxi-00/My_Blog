@@ -1,27 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
+  Clock,
   Headphones,
   Maximize2,
   Minimize2,
   Pause,
   Play,
+  RotateCcw,
   SkipBack,
   SkipForward,
   Square,
   Type,
 } from 'lucide-react';
+import { useToast } from './Toast';
 import {
   ReaderFontSize,
   ReaderPaperTheme,
   ReaderPreferences,
 } from '../utils/readerNotes';
 import {
-  extractSpeechSegmentsFromElement,
+  cleanMarkdownForSpeech,
   extractSpeechSegmentsFromMarkdown,
   SPEECH_RATES,
   SpeechPodcastController,
   SpeechReaderSnapshot,
+  splitIntoSpeechSegments,
 } from '../utils/speechReader';
 
 export interface ReaderStudioBarProps {
@@ -35,6 +39,533 @@ export interface ReaderStudioBarProps {
   onToggleZen: () => void;
   noteCount: number;
   onOpenNotebook: () => void;
+}
+
+export interface ReaderSpeechChapter {
+  index: number;
+  title: string;
+  startSegment: number;
+  endSegment: number;
+}
+
+export interface ChapterizedSpeechQueue {
+  segments: string[];
+  chapters: ReaderSpeechChapter[];
+}
+
+export type PomodoroPresetMinutes = 25 | 15;
+export type PomodoroStatus = 'idle' | 'running' | 'paused' | 'completed';
+
+export interface PomodoroState {
+  presetMinutes: PomodoroPresetMinutes;
+  remainingSeconds: number;
+  status: PomodoroStatus;
+  completedSessions: number;
+  totalFocusedMinutes: number;
+}
+
+export interface ReaderFocusRecord {
+  id: string;
+  docKey: string;
+  title: string;
+  minutes: PomodoroPresetMinutes;
+  completedAt: string;
+}
+
+export const POMODORO_PRESETS: readonly PomodoroPresetMinutes[] = [25, 15] as const;
+export const READER_FOCUS_LOG_STORAGE_KEY = 'devlog:reader-focus-sessions:v1';
+
+const FALLBACK_SEGMENTS_PER_CHAPTER = 3;
+const MAX_FOCUS_RECORDS = 120;
+
+const CHAPTER_SKIP_SELECTOR =
+  'pre, .katex, .katex-display, .katex-mathml, .katex-html, [data-mermaid], .mermaid, svg, script, style, noscript, button, nav, table, [data-quote-ignore="true"], .code-copy-btn';
+
+const FRONTMATTER_STRIP_RE = /^\ufeff?---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+const FENCE_OPEN_RE = /^[ \t]*(```+|~~~+)/;
+const HEADING_LINE_RE = /^(#{1,4})\s+(.+)$/;
+
+function cleanHeadingLabel(raw: string): string {
+  return (raw || '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/(\*\*|__|\*|~~)/g, '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\s+#+\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildFallbackParagraphChapters(
+  segments: string[],
+  title?: string,
+): ChapterizedSpeechQueue {
+  if (segments.length === 0) {
+    return { segments: [], chapters: [] };
+  }
+  const cleanTitle = (title || '').trim();
+  if (segments.length <= FALLBACK_SEGMENTS_PER_CHAPTER) {
+    return {
+      segments,
+      chapters: [
+        {
+          index: 0,
+          title: cleanTitle || '全文精读',
+          startSegment: 0,
+          endSegment: segments.length - 1,
+        },
+      ],
+    };
+  }
+
+  const chapters: ReaderSpeechChapter[] = [];
+  for (let start = 0; start < segments.length; start += FALLBACK_SEGMENTS_PER_CHAPTER) {
+    const end = Math.min(segments.length - 1, start + FALLBACK_SEGMENTS_PER_CHAPTER - 1);
+    const idx = chapters.length;
+    chapters.push({
+      index: idx,
+      title: idx === 0 && cleanTitle ? cleanTitle : `第 ${idx + 1} 节`,
+      startSegment: start,
+      endSegment: end,
+    });
+  }
+  return { segments, chapters };
+}
+
+/**
+ * 按 Markdown 标题（# ~ ####）切分章节化播客朗读队列；无标题时按自然段分节兜底。
+ */
+export function extractChapterizedSpeechFromMarkdown(
+  markdown: string,
+  title?: string,
+): ChapterizedSpeechQueue {
+  const cleanTitle = (title || '').trim();
+  const normalized = (markdown || '').replace(/\r\n?/g, '\n').replace(FRONTMATTER_STRIP_RE, '');
+  if (!normalized.trim()) {
+    return cleanTitle
+      ? {
+          segments: [cleanTitle],
+          chapters: [{ index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 }],
+        }
+      : { segments: [], chapters: [] };
+  }
+
+  const rawSections: Array<{ heading: string; isExplicitHeading: boolean; lines: string[] }> = [];
+  let current: { heading: string; isExplicitHeading: boolean; lines: string[] } = {
+    heading: cleanTitle || '导读',
+    isExplicitHeading: false,
+    lines: [],
+  };
+
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+  let explicitHeadingCount = 0;
+
+  for (const line of normalized.split('\n')) {
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker[0];
+        fenceLen = marker.length;
+      } else if (marker[0] === fenceChar && marker.length >= fenceLen && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        inFence = false;
+      }
+      current.lines.push(line);
+      continue;
+    }
+
+    if (!inFence) {
+      const headingMatch = HEADING_LINE_RE.exec(line.trim());
+      if (headingMatch) {
+        const headingText = cleanHeadingLabel(headingMatch[2]);
+        if (headingText.length >= 2) {
+          if (current.lines.length > 0 || current.isExplicitHeading) {
+            rawSections.push(current);
+          }
+          explicitHeadingCount += 1;
+          current = {
+            heading: headingText,
+            isExplicitHeading: true,
+            lines: [line],
+          };
+          continue;
+        }
+      }
+    }
+
+    current.lines.push(line);
+  }
+
+  if (current.lines.length > 0 || current.isExplicitHeading) {
+    rawSections.push(current);
+  }
+
+  if (explicitHeadingCount === 0) {
+    const flat = extractSpeechSegmentsFromMarkdown(markdown, title);
+    return buildFallbackParagraphChapters(flat, title);
+  }
+
+  const segments: string[] = [];
+  const chapters: ReaderSpeechChapter[] = [];
+
+  for (const sec of rawSections) {
+    const cleaned = cleanMarkdownForSpeech(sec.lines.join('\n'));
+    const secSegments = splitIntoSpeechSegments(cleaned);
+    if (secSegments.length === 0) continue;
+
+    const startSegment = segments.length;
+    segments.push(...secSegments);
+    const endSegment = segments.length - 1;
+    chapters.push({
+      index: chapters.length,
+      title: sec.heading,
+      startSegment,
+      endSegment,
+    });
+  }
+
+  if (segments.length === 0) {
+    return cleanTitle
+      ? {
+          segments: [cleanTitle],
+          chapters: [{ index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 }],
+        }
+      : { segments: [], chapters: [] };
+  }
+
+  if (cleanTitle && !segments[0].includes(cleanTitle)) {
+    const shiftedChapters = chapters.map((c) => ({
+      ...c,
+      index: c.index + 1,
+      startSegment: c.startSegment + 1,
+      endSegment: c.endSegment + 1,
+    }));
+    return {
+      segments: [cleanTitle, ...segments],
+      chapters: [
+        { index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 },
+        ...shiftedChapters,
+      ],
+    };
+  }
+
+  return { segments, chapters };
+}
+
+/**
+ * 从已渲染的正文 DOM 提取章节化播客朗读队列（h1~h4 自动切章，无标题按段分节兜底）。
+ */
+export function extractChapterizedSpeechFromElement(
+  container: HTMLElement | null,
+  title?: string,
+): ChapterizedSpeechQueue {
+  const cleanTitle = (title || '').trim();
+  if (!container) {
+    return cleanTitle
+      ? {
+          segments: [cleanTitle],
+          chapters: [{ index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 }],
+        }
+      : { segments: [], chapters: [] };
+  }
+
+  const blocks = container.querySelectorAll('h1, h2, h3, h4, p, li, blockquote');
+  const rawSections: Array<{ heading: string; isExplicitHeading: boolean; paragraphs: string[] }> = [];
+  let current: { heading: string; isExplicitHeading: boolean; paragraphs: string[] } = {
+    heading: cleanTitle || '导读',
+    isExplicitHeading: false,
+    paragraphs: [],
+  };
+  let explicitHeadingCount = 0;
+
+  blocks.forEach((node) => {
+    if (node.closest(CHAPTER_SKIP_SELECTOR)) return;
+    if (node.tagName === 'BLOCKQUOTE' && node.querySelector('p')) return;
+    if (node.tagName === 'LI' && node.querySelector('p')) return;
+
+    const clone = node.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll(CHAPTER_SKIP_SELECTOR).forEach((el) => el.remove());
+
+    const text = (clone.textContent || '')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    if (text.length < 2) return;
+
+    const isHeading = /^H[1-4]$/.test(node.tagName);
+    if (isHeading) {
+      if (current.paragraphs.length > 0 || current.isExplicitHeading) {
+        rawSections.push(current);
+      }
+      explicitHeadingCount += 1;
+      current = {
+        heading: text,
+        isExplicitHeading: true,
+        paragraphs: [text],
+      };
+    } else {
+      current.paragraphs.push(text);
+    }
+  });
+
+  if (current.paragraphs.length > 0 || current.isExplicitHeading) {
+    rawSections.push(current);
+  }
+
+  if (explicitHeadingCount === 0) {
+    const flatBody = splitIntoSpeechSegments(
+      rawSections.flatMap((s) => s.paragraphs).join('\n'),
+    );
+    const segments =
+      cleanTitle && (flatBody.length === 0 || !flatBody[0].includes(cleanTitle))
+        ? [cleanTitle, ...flatBody]
+        : flatBody;
+    return buildFallbackParagraphChapters(segments, title);
+  }
+
+  const segments: string[] = [];
+  const chapters: ReaderSpeechChapter[] = [];
+
+  for (const sec of rawSections) {
+    const secSegments = splitIntoSpeechSegments(sec.paragraphs.join('\n'));
+    if (secSegments.length === 0) continue;
+    const startSegment = segments.length;
+    segments.push(...secSegments);
+    const endSegment = segments.length - 1;
+    chapters.push({
+      index: chapters.length,
+      title: sec.heading,
+      startSegment,
+      endSegment,
+    });
+  }
+
+  if (segments.length === 0) {
+    return cleanTitle
+      ? {
+          segments: [cleanTitle],
+          chapters: [{ index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 }],
+        }
+      : { segments: [], chapters: [] };
+  }
+
+  if (cleanTitle && !segments[0].includes(cleanTitle)) {
+    const shiftedChapters = chapters.map((c) => ({
+      ...c,
+      index: c.index + 1,
+      startSegment: c.startSegment + 1,
+      endSegment: c.endSegment + 1,
+    }));
+    return {
+      segments: [cleanTitle, ...segments],
+      chapters: [
+        { index: 0, title: cleanTitle, startSegment: 0, endSegment: 0 },
+        ...shiftedChapters,
+      ],
+    };
+  }
+
+  return { segments, chapters };
+}
+
+/**
+ * 依据当前朗读分句索引反查所属章节下标（0-based；无章节返回 -1）。
+ */
+export function findChapterIndexForSegment(
+  chapters: readonly ReaderSpeechChapter[],
+  segmentIndex: number,
+): number {
+  if (!chapters || chapters.length === 0) return -1;
+  const safeIdx = Math.max(0, Math.floor(Number.isFinite(segmentIndex) ? segmentIndex : 0));
+  for (let i = 0; i < chapters.length; i += 1) {
+    if (safeIdx >= chapters[i].startSegment && safeIdx <= chapters[i].endSegment) {
+      return i;
+    }
+  }
+  return safeIdx < chapters[0].startSegment ? 0 : chapters.length - 1;
+}
+
+/**
+ * 计算「上一节 / 下一节」跳转目标，越界时返回 null 严防越界崩溃。
+ */
+export function computeTargetChapterJump(
+  chapters: readonly ReaderSpeechChapter[],
+  currentSegmentIndex: number,
+  direction: 'prev' | 'next',
+): { chapterIndex: number; segmentIndex: number } | null {
+  if (!chapters || chapters.length <= 1) return null;
+  const currentChapterIdx = findChapterIndexForSegment(chapters, currentSegmentIndex);
+  if (currentChapterIdx < 0) return null;
+
+  const targetChapterIdx =
+    direction === 'prev' ? currentChapterIdx - 1 : currentChapterIdx + 1;
+  if (targetChapterIdx < 0 || targetChapterIdx >= chapters.length) {
+    return null;
+  }
+
+  return {
+    chapterIndex: targetChapterIdx,
+    segmentIndex: chapters[targetChapterIdx].startSegment,
+  };
+}
+
+// ============================================================================
+// 🍅 25m / 15m 深度精读番茄钟状态机（纯函数 + 本地专注记录）
+// ============================================================================
+
+export function createInitialPomodoroState(
+  presetMinutes: PomodoroPresetMinutes = 25,
+  initialStats?: { completedSessions?: number; totalFocusedMinutes?: number },
+): PomodoroState {
+  const safePreset: PomodoroPresetMinutes = presetMinutes === 15 ? 15 : 25;
+  return {
+    presetMinutes: safePreset,
+    remainingSeconds: safePreset * 60,
+    status: 'idle',
+    completedSessions: Math.max(0, Math.floor(initialStats?.completedSessions ?? 0)),
+    totalFocusedMinutes: Math.max(0, Math.floor(initialStats?.totalFocusedMinutes ?? 0)),
+  };
+}
+
+export function startPomodoro(
+  state: PomodoroState,
+  presetMinutes?: PomodoroPresetMinutes,
+): PomodoroState {
+  if (presetMinutes !== undefined) {
+    const safePreset: PomodoroPresetMinutes = presetMinutes === 15 ? 15 : 25;
+    return {
+      ...state,
+      presetMinutes: safePreset,
+      remainingSeconds: safePreset * 60,
+      status: 'running',
+    };
+  }
+  const nextRemaining =
+    state.status === 'paused' && state.remainingSeconds > 0
+      ? state.remainingSeconds
+      : state.presetMinutes * 60;
+  return {
+    ...state,
+    remainingSeconds: nextRemaining,
+    status: 'running',
+  };
+}
+
+export function pausePomodoro(state: PomodoroState): PomodoroState {
+  if (state.status !== 'running') return state;
+  return {
+    ...state,
+    status: 'paused',
+  };
+}
+
+export function resetPomodoro(
+  state: PomodoroState,
+  presetMinutes?: PomodoroPresetMinutes,
+): PomodoroState {
+  const safePreset: PomodoroPresetMinutes =
+    presetMinutes !== undefined
+      ? presetMinutes === 15
+        ? 15
+        : 25
+      : state.presetMinutes;
+  return {
+    ...state,
+    presetMinutes: safePreset,
+    remainingSeconds: safePreset * 60,
+    status: 'idle',
+  };
+}
+
+export function tickPomodoro(
+  state: PomodoroState,
+  elapsedSeconds = 1,
+): { next: PomodoroState; justCompleted: boolean } {
+  if (state.status !== 'running') {
+    return { next: state, justCompleted: false };
+  }
+  const step = Math.max(1, Math.floor(Number.isFinite(elapsedSeconds) ? elapsedSeconds : 1));
+  const remaining = Math.max(0, state.remainingSeconds - step);
+  if (remaining === 0) {
+    return {
+      next: {
+        ...state,
+        remainingSeconds: 0,
+        status: 'completed',
+        completedSessions: state.completedSessions + 1,
+        totalFocusedMinutes: state.totalFocusedMinutes + state.presetMinutes,
+      },
+      justCompleted: true,
+    };
+  }
+  return {
+    next: {
+      ...state,
+      remainingSeconds: remaining,
+    },
+    justCompleted: false,
+  };
+}
+
+export function formatPomodoroClock(remainingSeconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(remainingSeconds) ? remainingSeconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function readFocusSessionRecords(): ReaderFocusRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(READER_FOCUS_LOG_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ReaderFocusRecord =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ReaderFocusRecord).id === 'string' &&
+          typeof (item as ReaderFocusRecord).docKey === 'string' &&
+          ((item as ReaderFocusRecord).minutes === 25 || (item as ReaderFocusRecord).minutes === 15),
+      )
+      .slice(0, MAX_FOCUS_RECORDS);
+  } catch {
+    return [];
+  }
+}
+
+export function recordCompletedFocusSession(entry: {
+  docKey: string;
+  title: string;
+  minutes: PomodoroPresetMinutes;
+  completedAt?: string;
+}): ReaderFocusRecord[] {
+  const safeMinutes: PomodoroPresetMinutes = entry.minutes === 15 ? 15 : 25;
+  const nowIso = entry.completedAt || new Date().toISOString();
+  const nextRecord: ReaderFocusRecord = {
+    id: `focus_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    docKey: entry.docKey || 'unknown',
+    title: (entry.title || '').trim() || '沉浸精读',
+    minutes: safeMinutes,
+    completedAt: nowIso,
+  };
+  const updated = [nextRecord, ...readFocusSessionRecords()].slice(0, MAX_FOCUS_RECORDS);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(READER_FOCUS_LOG_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // 隐私模式或配额满时静默降级
+    }
+  }
+  return updated;
 }
 
 export interface ReaderThemeClasses {
@@ -130,6 +661,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
   noteCount,
   onOpenNotebook,
 }) => {
+  const { showToast } = useToast();
   const controllerRef = useRef<SpeechPodcastController | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [speech, setSpeech] = useState<SpeechReaderSnapshot>({
@@ -142,10 +674,22 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
     currentText: '',
     voiceName: null,
   });
+  const [chapters, setChapters] = useState<ReaderSpeechChapter[]>([]);
   const [typoOpen, setTypoOpen] = useState(false);
+
+  const [pomodoro, setPomodoro] = useState<PomodoroState>(() => {
+    const records = readFocusSessionRecords();
+    const totalFocusedMinutes = records.reduce((sum, r) => sum + r.minutes, 0);
+    return createInitialPomodoroState(25, {
+      completedSessions: records.length,
+      totalFocusedMinutes,
+    });
+  });
+  const lastHandledCompletedRef = useRef<number>(pomodoro.completedSessions);
 
   // 初始化播客控制器并在卸载/切换文档时彻底 cancel() 清理资源
   useEffect(() => {
+    setChapters([]);
     const ctrl = new SpeechPodcastController();
     controllerRef.current = ctrl;
     const unsub = ctrl.subscribe((snap) => setSpeech(snap));
@@ -156,7 +700,33 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
     };
   }, [docKey]);
 
-  // 全局快捷键：Alt+Z 开关 Zen 模式，Escape 退出 Zen（未聚焦输入框时）
+  // 番茄钟运行态每秒递减
+  useEffect(() => {
+    if (pomodoro.status !== 'running') return;
+    const timer = window.setInterval(() => {
+      setPomodoro((prev) => tickPomodoro(prev, 1).next);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pomodoro.status]);
+
+  // 番茄钟自然到点：持久化本次专注时长并温和 Toast 提醒（避开 StrictMode updater 副作用重复）
+  useEffect(() => {
+    if (pomodoro.completedSessions <= lastHandledCompletedRef.current) return;
+    lastHandledCompletedRef.current = pomodoro.completedSessions;
+    const records = recordCompletedFocusSession({
+      docKey,
+      title,
+      minutes: pomodoro.presetMinutes,
+    });
+    const totalMins = records.reduce((sum, r) => sum + r.minutes, 0);
+    const modeLabel = pomodoro.presetMinutes === 25 ? '深度精读' : '速读聚焦';
+    showToast(
+      `🍅 已完成 ${pomodoro.presetMinutes} 分钟${modeLabel}！累计专注 ${totalMins} 分钟，稍微歇息一下吧`,
+      'success',
+    );
+  }, [docKey, pomodoro.completedSessions, pomodoro.presetMinutes, showToast, title]);
+
+  // 全局快捷键：Alt+Z 开关 Zen 模式，Escape 退出弹窗
   useEffect(() => {
     const handleKeyDown = (ev: KeyboardEvent) => {
       if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key.toLowerCase() === 'z') {
@@ -187,16 +757,17 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
   const ensureSegmentsLoaded = useCallback((): boolean => {
     const ctrl = controllerRef.current;
     if (!ctrl) return false;
-    if (ctrl.getSnapshot().totalSegments > 0) return true;
+    if (ctrl.getSnapshot().totalSegments > 0 && chapters.length > 0) return true;
 
-    let segments = extractSpeechSegmentsFromElement(proseContainerRef.current, title);
-    if (segments.length <= 1 && fallbackMarkdown) {
-      segments = extractSpeechSegmentsFromMarkdown(fallbackMarkdown, title);
+    let queue = extractChapterizedSpeechFromElement(proseContainerRef.current, title);
+    if (queue.segments.length <= 1 && fallbackMarkdown) {
+      queue = extractChapterizedSpeechFromMarkdown(fallbackMarkdown, title);
     }
-    if (segments.length === 0) return false;
-    ctrl.setSegments(segments);
+    if (queue.segments.length === 0) return false;
+    setChapters(queue.chapters);
+    ctrl.setSegments(queue.segments);
     return true;
-  }, [fallbackMarkdown, proseContainerRef, title]);
+  }, [chapters.length, fallbackMarkdown, proseContainerRef, title]);
 
   const handleTogglePlay = () => {
     const ctrl = controllerRef.current;
@@ -209,7 +780,44 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
     }
   };
 
+  const currentChapterIndex = useMemo(
+    () => findChapterIndexForSegment(chapters, speech.currentIndex),
+    [chapters, speech.currentIndex],
+  );
+
+  const currentChapter =
+    currentChapterIndex >= 0 && currentChapterIndex < chapters.length
+      ? chapters[currentChapterIndex]
+      : null;
+
+  const handleJumpChapter = (direction: 'prev' | 'next') => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    const target = computeTargetChapterJump(chapters, speech.currentIndex, direction);
+    if (!target) return;
+    ctrl.play(target.segmentIndex);
+  };
+
+  const handleStartPomodoroPreset = (minutes: PomodoroPresetMinutes) => {
+    setPomodoro((prev) => startPomodoro(prev, minutes));
+    showToast(
+      `🍅 已开启 ${minutes} 分钟${minutes === 25 ? '深度精读' : '速读聚焦'}番茄钟`,
+      'info',
+    );
+  };
+
+  const handleTogglePomodoroPause = () => {
+    setPomodoro((prev) =>
+      prev.status === 'running' ? pausePomodoro(prev) : startPomodoro(prev),
+    );
+  };
+
+  const handleResetPomodoro = () => {
+    setPomodoro((prev) => resetPomodoro(prev));
+  };
+
   const isAudioActive = speech.status === 'playing' || speech.status === 'paused';
+  const isPomodoroActive = pomodoro.status === 'running' || pomodoro.status === 'paused';
 
   const surfaceTone = useMemo(() => {
     if (prefs.paperTheme === 'oled') {
@@ -234,6 +842,11 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
   const btnActive =
     'border-primary-400/80 dark:border-primary-500/60 bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300';
 
+  const pomodoroActiveTone =
+    prefs.paperTheme === 'oled'
+      ? 'border-rose-500/50 bg-rose-950/40 text-rose-200'
+      : 'border-rose-300/85 dark:border-rose-500/45 bg-rose-50/90 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300';
+
   return (
     <div
       data-quote-ignore="true"
@@ -241,18 +854,19 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
       className={`rounded-xl border px-3 py-2.5 sm:px-3.5 transition-colors ${surfaceTone}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {/* 左侧：神经网络播客伴读控制器 */}
+        {/* 左侧：分章节神经播客伴读控制器 + 番茄深读专注舱 */}
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={handleTogglePlay}
             disabled={!speech.supported}
+            data-tts-action="toggle-play"
             title={
               !speech.supported
                 ? '当前浏览器不支持 Web Speech 语音合成'
                 : speech.status === 'playing'
                   ? '暂停播客伴读'
-                  : '开启播客伴读（自动跳过代码与 LaTeX 公式）'
+                  : '开启分章节播客伴读（自动跳过代码与 LaTeX 公式）'
             }
             className={`${btnBase} ${
               isAudioActive ? btnActive : btnNeutral
@@ -275,30 +889,44 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
           </button>
 
           {isAudioActive && (
-            <div className="inline-flex items-center gap-1 flex-wrap">
+            <div className="inline-flex flex-wrap items-center gap-1 max-w-full">
               <button
                 type="button"
-                onClick={() => controllerRef.current?.prev()}
-                disabled={speech.currentIndex <= 0}
-                title="上一段"
-                aria-label="上一段"
-                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors disabled:opacity-35 ${btnNeutral}`}
+                onClick={() => handleJumpChapter('prev')}
+                disabled={currentChapterIndex <= 0}
+                data-tts-action="prev-chapter"
+                title="跳至上一节开头"
+                aria-label="上一节"
+                className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-35 whitespace-nowrap ${btnNeutral}`}
               >
-                <SkipBack className="w-3.5 h-3.5" />
+                <SkipBack className="w-3 h-3 shrink-0" />
+                <span>上一节</span>
               </button>
               <button
                 type="button"
-                onClick={() => controllerRef.current?.next()}
-                disabled={speech.currentIndex >= speech.totalSegments - 1}
-                title="下一段"
-                aria-label="下一段"
-                className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors disabled:opacity-35 ${btnNeutral}`}
+                onClick={() => handleJumpChapter('next')}
+                disabled={currentChapterIndex < 0 || currentChapterIndex >= chapters.length - 1}
+                data-tts-action="next-chapter"
+                title="跳至下一节开头"
+                aria-label="下一节"
+                className={`inline-flex items-center gap-1 h-7 px-2 rounded-lg border text-[11px] font-medium transition-colors disabled:opacity-35 whitespace-nowrap ${btnNeutral}`}
               >
-                <SkipForward className="w-3.5 h-3.5" />
+                <span>下一节</span>
+                <SkipForward className="w-3 h-3 shrink-0" />
               </button>
+              {chapters.length > 0 && currentChapterIndex >= 0 && (
+                <span
+                  data-tts-chapter-progress="true"
+                  className="inline-flex items-center gap-1 h-7 px-2 rounded-lg bg-primary-50/90 dark:bg-primary-500/15 border border-primary-200/70 dark:border-primary-500/30 text-[11px] font-mono tabular-nums text-primary-700 dark:text-primary-300 whitespace-nowrap"
+                  title={currentChapter ? `当前章节：${currentChapter.title}` : '当前章节进度'}
+                >
+                  第 {currentChapterIndex + 1} / {chapters.length} 节
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => controllerRef.current?.cycleRate()}
+                data-tts-action="cycle-rate"
                 title={`切换倍速（可选 ${SPEECH_RATES.map((r) => `${r}x`).join(' / ')}）`}
                 aria-label="切换朗读倍速"
                 className={`inline-flex items-center justify-center h-7 px-2 rounded-lg border font-mono text-[11px] tabular-nums transition-colors ${btnNeutral}`}
@@ -317,6 +945,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
               <button
                 type="button"
                 onClick={() => controllerRef.current?.stop()}
+                data-tts-action="stop"
                 title="停止播读"
                 aria-label="停止播读"
                 className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border transition-colors ${btnNeutral}`}
@@ -325,6 +954,84 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
               </button>
             </div>
           )}
+
+          {/* 🍅 25m / 15m 深度精读番茄钟专注胶囊 */}
+          <div
+            data-pomodoro-capsule="true"
+            className="inline-flex flex-wrap items-center gap-1 max-w-full"
+          >
+            {isPomodoroActive ? (
+              <div
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium ${pomodoroActiveTone}`}
+              >
+                <span aria-hidden="true">🍅</span>
+                <span
+                  data-pomodoro-clock="true"
+                  className="font-mono text-xs font-semibold tabular-nums"
+                >
+                  {formatPomodoroClock(pomodoro.remainingSeconds)}
+                </span>
+                <span className="text-[10px] opacity-80 hidden sm:inline">
+                  {pomodoro.presetMinutes === 25 ? '精读' : '速读'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleTogglePomodoroPause}
+                  data-pomodoro-toggle="true"
+                  title={pomodoro.status === 'running' ? '暂停番茄钟' : '继续番茄钟'}
+                  aria-label={pomodoro.status === 'running' ? '暂停番茄钟' : '继续番茄钟'}
+                  className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-rose-200/60 dark:hover:bg-rose-500/25 transition-colors"
+                >
+                  {pomodoro.status === 'running' ? (
+                    <Pause className="w-3 h-3" />
+                  ) : (
+                    <Play className="w-3 h-3" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetPomodoro}
+                  data-pomodoro-reset="true"
+                  title="重置番茄钟"
+                  aria-label="重置番茄钟"
+                  className="inline-flex items-center justify-center w-5 h-5 rounded hover:bg-rose-200/60 dark:hover:bg-rose-500/25 transition-colors"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleStartPomodoroPreset(25)}
+                  data-pomodoro-start="25"
+                  title="一键启动 25 分钟深度精读番茄钟（到点温和提醒并记录专注时长）"
+                  className={`${btnBase} ${btnNeutral}`}
+                >
+                  <Clock className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                  <span>25m 精读</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStartPomodoroPreset(15)}
+                  data-pomodoro-start="15"
+                  title="一键启动 15 分钟速读专注倒计时"
+                  className={`${btnBase} ${btnNeutral}`}
+                >
+                  <span>15m 速读</span>
+                </button>
+                {pomodoro.totalFocusedMinutes > 0 && (
+                  <span
+                    data-pomodoro-total-minutes={pomodoro.totalFocusedMinutes}
+                    className="inline-flex items-center rounded-md bg-rose-50/80 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/25 px-1.5 py-0.5 text-[10px] font-mono tabular-nums text-rose-700 dark:text-rose-300 whitespace-nowrap"
+                    title={`已完成 ${pomodoro.completedSessions} 个精读番茄钟`}
+                  >
+                    🍅 {pomodoro.totalFocusedMinutes}m
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         {/* 右侧：排版工作室 + Zen 专注 + 随文研究笔记 */}
@@ -430,7 +1137,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
           <button
             type="button"
             onClick={onOpenNotebook}
-            title="打开本文研究笔记与 Obsidian 导出抽屉"
+            title="打开本文研究笔记、SM-2 闪卡锻造与 Obsidian 导出抽屉"
             className={`${btnBase} ${noteCount > 0 ? btnActive : btnNeutral}`}
           >
             <BookMarked className="w-3.5 h-3.5 shrink-0" />
@@ -442,7 +1149,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
         </div>
       </div>
 
-      {/* 伴读实时进度条 + 当前朗读句预览 */}
+      {/* 伴读实时进度条 + 当前章节标题与朗读句预览 */}
       {isAudioActive && speech.totalSegments > 0 && (
         <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1.5">
           <div className="h-1 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
@@ -455,6 +1162,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
             <p className="text-[11px] leading-5 text-slate-500 dark:text-slate-400 line-clamp-1">
               <span className="font-medium text-primary-600 dark:text-primary-400 mr-1.5">
                 {speech.status === 'playing' ? '正在朗读' : '已暂停'}
+                {currentChapter ? ` · ${currentChapter.title}` : ''}
               </span>
               {speech.currentText}
             </p>
