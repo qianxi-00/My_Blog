@@ -945,7 +945,7 @@ const KnowledgeDeck: React.FC = () => {
         {/* 顶部标题区与操作栏 */}
         <section className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur p-5 sm:p-6 shadow-sm">
           <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
-            <div className="space-y-2 min-w-0">
+            <div className="space-y-2 min-w-0 flex-1">
               <div className="inline-flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-50 text-primary-700 border border-primary-200/80 dark:bg-primary-950/50 dark:text-primary-300 dark:border-primary-800/60">
                   <Brain className="w-3.5 h-3.5" />
@@ -955,7 +955,7 @@ const KnowledgeDeck: React.FC = () => {
                   Mnemonic Medium · 读完真正记得住的技术博客
                 </span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white min-w-0 break-words">
                 AI 知识闪卡与主动回忆训练营
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
@@ -963,82 +963,7 @@ const KnowledgeDeck: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {/* 顶部三模式并列切换栏：SM-2 闪卡 / 10 题极速抽考 / 专栏认证统考 */}
-              <div
-                role="tablist"
-                aria-label="学习与考核模式切换"
-                className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950/70"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === 'study' || viewMode === 'browse'}
-                  data-testid="study-mode-toggle"
-                  onClick={handleEnterStudyMode}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    viewMode === 'study' || viewMode === 'browse'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  SM-2 闪卡
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === 'quiz'}
-                  data-testid="quiz-mode-toggle"
-                  onClick={() => {
-                    if (viewMode === 'quiz') {
-                      handleEnterStudyMode();
-                    } else {
-                      quizAutoStartedRef.current = true;
-                      const pool = filteredCards.length >= 2 ? filteredCards : allCards;
-                      const label =
-                        filteredCards.length >= 2
-                          ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
-                          : '全部卡组';
-                      startQuizRound(pool, label);
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    viewMode === 'quiz'
-                      ? 'bg-amber-500 text-white shadow-sm'
-                      : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
-                  }`}
-                >
-                  <Target className="w-3.5 h-3.5" />
-                  {viewMode === 'quiz' ? '3D 翻转记忆卡' : '🎯 10 题极速闯关测验'}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={viewMode === 'exam'}
-                  data-testid="exam-mode-toggle"
-                  onClick={handleEnterExamMode}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                    viewMode === 'exam'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
-                  }`}
-                >
-                  <GraduationCap className="w-3.5 h-3.5" />
-                  🎓 专栏认证统考
-                  {earnedCertCount > 0 && (
-                    <span
-                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                        viewMode === 'exam'
-                          ? 'bg-white/20 text-white'
-                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      }`}
-                    >
-                      {earnedCertCount}/6
-                    </span>
-                  )}
-                </button>
-              </div>
+            <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
               <button
                 type="button"
                 onClick={() => setCreatorOpen(true)}
@@ -1080,6 +1005,84 @@ const KnowledgeDeck: React.FC = () => {
                     <Layers className="w-3.5 h-3.5" />
                     沉浸训练
                   </>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* 独立全宽三模式主切换条：SM-2 闪卡 / 10 题极速闯关测验 / 专栏认证统考 */}
+          <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex flex-col gap-2">
+            <div
+              role="tablist"
+              aria-label="学习与考核模式切换"
+              className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border border-slate-200/90 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-950/70 w-fit max-w-full"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'study' || viewMode === 'browse'}
+                data-testid="study-mode-toggle"
+                onClick={handleEnterStudyMode}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'study' || viewMode === 'browse'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                SM-2 闪卡
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'quiz'}
+                data-testid="quiz-mode-toggle"
+                onClick={() => {
+                  if (viewMode === 'quiz') {
+                    handleEnterStudyMode();
+                  } else {
+                    quizAutoStartedRef.current = true;
+                    const pool = filteredCards.length >= 2 ? filteredCards : allCards;
+                    const label =
+                      filteredCards.length >= 2
+                        ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
+                        : '全部卡组';
+                    startQuizRound(pool, label);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'quiz'
+                    ? 'bg-amber-500 text-white shadow-sm'
+                    : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
+                }`}
+              >
+                <Target className="w-3.5 h-3.5" />
+                {viewMode === 'quiz' ? '3D 翻转记忆卡' : '🎯 10 题极速闯关测验'}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'exam'}
+                data-testid="exam-mode-toggle"
+                onClick={handleEnterExamMode}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  viewMode === 'exam'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                🎓 专栏认证统考
+                {earnedCertCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                      viewMode === 'exam'
+                        ? 'bg-white/20 text-white'
+                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {earnedCertCount}/6
+                  </span>
                 )}
               </button>
             </div>
