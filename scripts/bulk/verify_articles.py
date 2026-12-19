@@ -38,6 +38,18 @@ UA = "qianxi-blog-verify/2.0"
 TBL_RE = re.compile(r"(?m)^\|[\s:|-]+\|\s*$")
 IMG_RE = re.compile(r"!\[[^\]]*\]\(((?:https?://|/figures/)[^)\s]+)\)")
 MERMAID_RE = re.compile(r"```mermaid\b")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})([^\r\n]*)$")
+_INLINE_CODE_RE = re.compile(r"(``+).*?\1|`[^`\n]+`")
+_BLOCK_MATH_DELIM_RE = re.compile(r"(?<!\\)\$\$")
+_HEADING_BOUNDARY_RE = re.compile(r"^[ \t]*#{1,6}\s+")
+_ILLEGAL_SYNTHETIC_LINK_RE = re.compile(
+    r"(?:"
+    r"curriculum://[^\s)\]>\"'，。；、）】」』]*"
+    r"|(?<![\w-])(?:https?://)?(?:[\w-]+\.)?example\.com(?![\w-])(?:[^\s)\]>\"'，。；、）】」』]*)"
+    r"|(?:https?://(?:[\w-]+\.)?arxiv\.org/(?:abs|pdf|html)/)?(?<!\d)0000\.00000(?!\d)(?:v\d+)?(?:[^\s)\]>\"'，。；、）】」』]*)"
+    r")",
+    re.IGNORECASE,
+)
 SLOP_LIMITS: dict[str, int] = {
     "账本": 2,
     "闭环": 2,
@@ -128,6 +140,144 @@ def check_url(url: str) -> str:
     )
 
 
+def _connect_readonly(db_path: str, timeout: float = 30.0) -> sqlite3.Connection:
+    """以 SQLite URI 只读模式（?mode=ro）打开数据库，严禁开启写事务或创建 -wal/-shm。"""
+    raw = str(db_path or "").strip()
+    if raw == ":memory:":
+        return sqlite3.connect(":memory:", timeout=timeout)
+    if raw.startswith("file:"):
+        if "mode=" not in raw:
+            sep = "&" if "?" in raw else "?"
+            uri = f"{raw}{sep}mode=ro"
+        else:
+            uri = raw
+    else:
+        uri = f"{Path(raw).expanduser().resolve().as_uri()}?mode=ro"
+    con = sqlite3.connect(uri, uri=True, timeout=timeout)
+    con.execute("PRAGMA query_only = ON")
+    return con
+
+
+def audit_article_v6_signals(markdown_text: str) -> dict[str, object]:
+    """纯函数：扫描单篇文章 v6 结构化质量信号（跳过围栏代码块与行内代码防误报）。
+
+    检测三类增量信号：
+    1. 非 Mermaid 工程代码块数量（code_block_count）；
+    2. 未闭合独立 `$$` 块级公式告警（unclosed_block_math / unclosed_math_count）；
+    3. 残留非法合成链接告警（curriculum://、example.com、0000.00000）。
+    """
+    text = markdown_text or ""
+    code_block_count = 0
+    unclosed_math_count = 0
+    illegal_hits: list[str] = []
+
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    in_block_math = False
+
+    for line in text.splitlines():
+        if not in_fence:
+            fm = _FENCE_OPEN_RE.match(line)
+            if fm:
+                token, info = fm.group(1), fm.group(2)
+                # CommonMark: 反引号围栏的 info 字符串不得含反引号（否则为行内代码）
+                if not (token[0] == "`" and "`" in info):
+                    if in_block_math:
+                        unclosed_math_count += 1
+                        in_block_math = False
+                    in_fence = True
+                    fence_char = token[0]
+                    fence_len = len(token)
+                    info_stripped = info.strip()
+                    lang = info_stripped.split()[0].lower() if info_stripped else ""
+                    if lang != "mermaid":
+                        code_block_count += 1
+                    continue
+
+            stripped = line.lstrip(" \t")
+            if stripped.startswith("<!--"):
+                continue
+
+            cleaned = _INLINE_CODE_RE.sub(" ", line)
+            dd_cnt = len(_BLOCK_MATH_DELIM_RE.findall(cleaned))
+            if in_block_math and dd_cnt == 0 and _HEADING_BOUNDARY_RE.match(line):
+                unclosed_math_count += 1
+                in_block_math = False
+            if dd_cnt % 2 == 1:
+                in_block_math = not in_block_math
+
+            for lm in _ILLEGAL_SYNTHETIC_LINK_RE.finditer(cleaned):
+                hit = lm.group(0).rstrip(".,;:!?")
+                if hit:
+                    illegal_hits.append(hit)
+        else:
+            stripped = line.lstrip(" \t")
+            if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}[ \t]*$", stripped):
+                in_fence = False
+                fence_char = ""
+                fence_len = 0
+
+    if in_block_math:
+        unclosed_math_count += 1
+
+    illegal_links = list(dict.fromkeys(illegal_hits))
+    warnings: list[str] = []
+    if unclosed_math_count > 0:
+        warnings.append(f"未闭合独立块级公式 $$（{unclosed_math_count} 处）")
+    if illegal_links:
+        warnings.append(f"残留非法合成链接（{len(illegal_links)} 处：{', '.join(illegal_links[:3])}）")
+
+    return {
+        "code_block_count": code_block_count,
+        "unclosed_block_math": unclosed_math_count > 0,
+        "unclosed_math_count": unclosed_math_count,
+        "illegal_links": illegal_links,
+        "illegal_link_count": len(illegal_links),
+        "warnings": warnings,
+    }
+
+
+def summarize_v6_signals(rows: list[tuple[int, str, str]]) -> dict[str, int | float]:
+    """汇总一组文章的 v6 结构质量遥测指标。"""
+    total = len(rows)
+    with_code_blocks = 0
+    total_code_blocks = 0
+    unclosed_math_articles = 0
+    illegal_link_articles = 0
+    for _tid, _title, md in rows:
+        sig = audit_article_v6_signals(md or "")
+        cb = int(sig["code_block_count"])
+        if cb > 0:
+            with_code_blocks += 1
+            total_code_blocks += cb
+        if sig["unclosed_block_math"]:
+            unclosed_math_articles += 1
+        if sig["illegal_links"]:
+            illegal_link_articles += 1
+    with_code_pct = round(with_code_blocks * 100.0 / total, 1) if total > 0 else 0.0
+    return {
+        "total": total,
+        "with_code_blocks": with_code_blocks,
+        "with_code_pct": with_code_pct,
+        "total_code_blocks": total_code_blocks,
+        "unclosed_math_articles": unclosed_math_articles,
+        "illegal_link_articles": illegal_link_articles,
+    }
+
+
+def format_v6_signals_summary(rows: list[tuple[int, str, str]]) -> str:
+    """格式化单行 [v6-signals] 质量遥测摘要。"""
+    s = summarize_v6_signals(rows)
+    return (
+        f"[v6-signals] 样本={s['total']} "
+        f"含代码块={s['with_code_blocks']}({s['with_code_pct']}%) "
+        f"总代码块={s['total_code_blocks']} "
+        f"未闭合公式告警={s['unclosed_math_articles']} "
+        f"非法合成链接告警={s['illegal_link_articles']}"
+    )
+
+
 def verify_rows(
     rows: list[tuple[int, str, str]],
     *,
@@ -162,6 +312,15 @@ def verify_rows(
         slop_hits = [f"{w}({prose.count(w)}>{lim})" for w, lim in SLOP_LIMITS.items() if prose.count(w) > lim]
         if slop_hits:
             issues.append(f"#{tid} 触发反Slop词频熔断 {', '.join(slop_hits[:3])}：{title[:24]}")
+        # v6 结构化信号告警：未闭合独立 $$ 块级公式 & 残留非法合成链接
+        v6_sig = audit_article_v6_signals(md)
+        if v6_sig["unclosed_block_math"]:
+            issues.append(
+                f"#{tid} 检测到未闭合独立块级公式 $$（{v6_sig['unclosed_math_count']} 处）：{title[:24]}"
+            )
+        if v6_sig["illegal_links"]:
+            links_preview = ", ".join(v6_sig["illegal_links"][:3])
+            issues.append(f"#{tid} 残留非法合成链接 {links_preview}：{title[:24]}")
         if imgs:
             article_imgs.append((tid, title, imgs))
             unique_targets.update(imgs)
@@ -295,7 +454,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     day = args.day or dt.date.today().isoformat()
-    con = sqlite3.connect(args.db, timeout=30)
+    con = _connect_readonly(args.db, timeout=30.0)
     try:
         rows = con.execute(
             "SELECT id, title, analysis_md FROM hot_topics WHERE status='published' AND date(published_at)=?",
@@ -315,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[{stamp}] {day} 共 {len(rows)} 篇，问题 {len(issues)} 条")
     for it in issues:
         print("  - " + it)
+    print(format_v6_signals_summary(rows))
     if issues and args.alert:
         send_alert(day, len(rows), issues)
     return 0 if not issues else 1
