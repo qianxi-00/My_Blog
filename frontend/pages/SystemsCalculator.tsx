@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRight,
   BookOpen,
   Bot,
@@ -19,6 +20,7 @@ import {
   HardDrive,
   Layers,
   Network,
+  Scale,
   Server,
   Sparkles,
   TrendingUp,
@@ -31,7 +33,6 @@ import {
   CLUSTER_GPU_SPECS,
   COLLECTIVE_PRESETS,
   COMMERCIAL_API_PRESETS,
-  CalculatorTabId,
   ClusterGpuId,
   CollectiveAlgo,
   CollectiveInput,
@@ -63,8 +64,28 @@ import {
   calculateRetrievalTco,
   calculateServingRoi,
   calculateTrainingPlan,
-  normalizeCalculatorTab,
 } from '../utils/clusterFormulas';
+import {
+  ExtendedCalculatorTabId,
+  PD_INTERCONNECT_SPECS,
+  PD_MODEL_PRESETS,
+  PdDisaggInput,
+  PdDisaggResult,
+  PdInterconnectId,
+  PdKvPrecision,
+  PdModelPresetId,
+  QUANT_COMBO_PRESETS,
+  QUANT_GPU_SPECS,
+  QuantComboId,
+  QuantCompareInput,
+  QuantCompareResult,
+  QuantGpuId,
+  buildPdAndQuantReportMarkdown,
+  buildPdQuantPoroPrompt,
+  calculatePdDisaggregation,
+  calculateQuantPareto,
+  normalizeExtendedCalculatorTab,
+} from '../utils/pdAndQuantSim';
 
 // ============================================================================
 // 辅助格式化工具
@@ -744,11 +765,355 @@ const ServingBreakEvenSvg: React.FC<ServingBreakEvenSvgProps> = ({ result }) => 
 };
 
 // ============================================================================
+// 原生 SVG 5：PD 分离 vs 混合共部署延迟对比 + MLA/GQA/MHA 跨机 KV 体积图
+// ============================================================================
+
+interface PdDisaggComparisonSvgProps {
+  result: PdDisaggResult;
+}
+
+const PdDisaggComparisonSvg: React.FC<PdDisaggComparisonSvgProps> = ({ result }) => {
+  const svgW = 680;
+  const svgH = 264;
+  const padL = 136;
+  const padR = 88;
+  const barW = svgW - padL - padR;
+
+  const ttftMax = Math.max(result.colocated.ttftMs, result.disaggregated.ttftMs, 10);
+  const tpotMax = Math.max(result.colocated.tpotMs, result.disaggregated.tpotMs, 5);
+  const kvMax = Math.max(result.mhaEquivalentKvMB, result.kvTransferMB, result.mlaEquivalentKvMB, 1);
+
+  const latencyRows = [
+    {
+      group: '首字延迟 TTFT',
+      coloc: result.colocated.ttftMs,
+      disagg: result.disaggregated.ttftMs,
+      max: ttftMax,
+      unit: 'ms',
+      y: 26,
+    },
+    {
+      group: '吐字延迟 TPOT',
+      coloc: result.colocated.tpotMs,
+      disagg: result.disaggregated.tpotMs,
+      max: tpotMax,
+      unit: 'ms',
+      y: 92,
+    },
+  ];
+
+  const kvRows = [
+    {
+      label: '等价 MHA (无压缩)',
+      valMB: result.mhaEquivalentKvMB,
+      color: '#e11d48',
+      y: 174,
+    },
+    {
+      label: `当前 ${result.model.attentionKind.toUpperCase()} 架构`,
+      valMB: result.kvTransferMB,
+      color: '#0284c7',
+      y: 202,
+    },
+    {
+      label: 'DeepSeek MLA 潜空间',
+      valMB: result.mlaEquivalentKvMB,
+      color: '#10b981',
+      y: 230,
+    },
+  ];
+
+  const formatMB = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`);
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      data-pd-disagg-svg="1"
+      aria-label={`PD 分离延迟对比与跨机 KV 传输体积图：Goodput 提升 ${result.goodputGainMultiplier.toFixed(2)} 倍`}
+    >
+      {/* 上半区：Colocated vs PD 分离 TTFT & TPOT */}
+      <text x={12} y={14} className="text-[10.5px] font-semibold fill-slate-700 dark:fill-slate-300">
+        延迟 SLA 对比（越低越好）：混合共部署 (灰红) vs PD 分离 (青绿)
+      </text>
+
+      {latencyRows.map((row) => {
+        const colocW = Math.max(8, (row.coloc / row.max) * barW);
+        const disaggW = Math.max(8, (row.disagg / row.max) * barW);
+        return (
+          <g key={row.group}>
+            <text
+              x={padL - 10}
+              y={row.y + 13}
+              textAnchor="end"
+              className="text-[11px] font-semibold fill-slate-700 dark:fill-slate-300"
+            >
+              {row.group}
+            </text>
+            <text
+              x={padL - 10}
+              y={row.y + 28}
+              textAnchor="end"
+              className="text-[9.5px] font-mono fill-slate-400 dark:fill-slate-500"
+            >
+              Coloc / Disagg
+            </text>
+
+            {/* Colocated 条 */}
+            <rect x={padL} y={row.y} width={barW} height={15} rx={4} className="fill-slate-100 dark:fill-slate-800/80" />
+            <rect x={padL} y={row.y} width={colocW} height={15} rx={4} fill="#f43f5e" fillOpacity={0.85}>
+              <title>{`${row.group} 混合共部署: ${row.coloc.toFixed(1)} ${row.unit}`}</title>
+            </rect>
+            <text
+              x={padL + colocW + 6}
+              y={row.y + 11}
+              className="text-[10px] font-mono font-semibold fill-rose-600 dark:fill-rose-400"
+            >
+              {row.coloc.toFixed(1)} {row.unit}
+            </text>
+
+            {/* Disaggregated 条 */}
+            <rect
+              x={padL}
+              y={row.y + 20}
+              width={barW}
+              height={15}
+              rx={4}
+              className="fill-slate-100 dark:fill-slate-800/80"
+            />
+            <rect x={padL} y={row.y + 20} width={disaggW} height={15} rx={4} fill="#10b981">
+              <title>{`${row.group} PD 分离: ${row.disagg.toFixed(1)} ${row.unit}`}</title>
+            </rect>
+            <text
+              x={padL + disaggW + 6}
+              y={row.y + 31}
+              className="text-[10px] font-mono font-semibold fill-emerald-600 dark:fill-emerald-400"
+            >
+              {row.disagg.toFixed(1)} {row.unit}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 分割线 */}
+      <line
+        x1={12}
+        y1={146}
+        x2={svgW - 12}
+        y2={146}
+        className="stroke-slate-200 dark:stroke-slate-800"
+        strokeDasharray="4 3"
+      />
+
+      {/* 下半区：单请求跨节点 KV-Cache 传输体积对比（凸显 MLA 压缩 90%+） */}
+      <text x={12} y={163} className="text-[10.5px] font-semibold fill-slate-700 dark:fill-slate-300">
+        单请求跨节点 KV-Cache 传输体积对比（MLA 较等价 MHA 削减 {result.mlaVsMhaReductionPct.toFixed(1)}%）
+      </text>
+
+      {kvRows.map((kr) => {
+        const w = Math.max(6, (kr.valMB / kvMax) * barW);
+        return (
+          <g key={kr.label}>
+            <text
+              x={padL - 10}
+              y={kr.y + 13}
+              textAnchor="end"
+              className="text-[10.5px] font-medium fill-slate-600 dark:fill-slate-300"
+            >
+              {kr.label}
+            </text>
+            <rect x={padL} y={kr.y} width={barW} height={18} rx={4} className="fill-slate-100 dark:fill-slate-800/80" />
+            <rect x={padL} y={kr.y} width={w} height={18} rx={4} fill={kr.color}>
+              <title>{`${kr.label}: ${formatMB(kr.valMB)}`}</title>
+            </rect>
+            <text
+              x={padL + w + 6}
+              y={kr.y + 13}
+              className="text-[10px] font-mono font-semibold fill-slate-700 dark:fill-slate-200"
+            >
+              {formatMB(kr.valMB)}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+};
+
+// ============================================================================
+// 原生 SVG 6：量化精度-吞吐帕累托 & Roofline 加速比对比图
+// ============================================================================
+
+interface QuantRooflineSvgProps {
+  result: QuantCompareResult;
+}
+
+const QuantRooflineSvg: React.FC<QuantRooflineSvgProps> = ({ result }) => {
+  const svgW = 680;
+  const svgH = 260;
+  const padL = 56;
+  const padR = 24;
+  const padT = 26;
+  const padB = 40;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+
+  const maxSpeedup = Math.max(3.5, ...result.rows.map((r) => r.relativeDecodeSpeedup * 1.15));
+  const minRetention = Math.min(88, ...result.rows.map((r) => r.codeMathRetentionPct - 2));
+  const maxRetention = 100.5;
+
+  const mapX = (ret: number) =>
+    padL + ((Math.max(minRetention, Math.min(maxRetention, ret)) - minRetention) / (maxRetention - minRetention)) * plotW;
+  const mapY = (sp: number) => padT + (1 - Math.min(maxSpeedup, Math.max(0, sp)) / maxSpeedup) * plotH;
+
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((r) => maxSpeedup * r);
+  const xTicks = [minRetention, (minRetention + 100) / 2, 96, 98, 100].filter(
+    (v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 0.8,
+  );
+
+  // 按保持率排序绘制帕累托参考折线
+  const sortedByRet = [...result.rows].sort((a, b) => a.codeMathRetentionPct - b.codeMathRetentionPct);
+  const frontierPath = sortedByRet
+    .map((r, idx) => `${idx === 0 ? 'M' : 'L'} ${mapX(r.codeMathRetentionPct).toFixed(1)} ${mapY(r.relativeDecodeSpeedup).toFixed(1)}`)
+    .join(' ');
+
+  return (
+    <svg
+      viewBox={`0 0 ${svgW} ${svgH}`}
+      className="w-full h-auto block select-none"
+      role="img"
+      data-quant-roofline-svg="1"
+      aria-label={`全精度量化帕累托前沿图：${result.gpu.shortName} 上推荐 ${result.recommendedRow.shortName}`}
+    >
+      {/* 水平网格 */}
+      {yTicks.map((val, idx) => {
+        const y = mapY(val);
+        return (
+          <g key={idx}>
+            <line
+              x1={padL}
+              y1={y}
+              x2={svgW - padR}
+              y2={y}
+              className="stroke-slate-200/80 dark:stroke-slate-800"
+              strokeDasharray={idx === 0 ? undefined : '3 3'}
+            />
+            <text
+              x={padL - 8}
+              y={y + 3}
+              textAnchor="end"
+              className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {val.toFixed(1)}×
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 1.0x BF16 基线参考线 */}
+      <line
+        x1={padL}
+        y1={mapY(1)}
+        x2={svgW - padR}
+        y2={mapY(1)}
+        stroke="#64748b"
+        strokeWidth={1.2}
+        strokeDasharray="4 4"
+      />
+
+      {/* X 轴刻度 */}
+      {xTicks.map((val, idx) => {
+        const x = mapX(val);
+        return (
+          <g key={idx}>
+            <line
+              x1={x}
+              y1={padT + plotH}
+              x2={x}
+              y2={padT + plotH + 5}
+              className="stroke-slate-300 dark:stroke-slate-700"
+            />
+            <text
+              x={x}
+              y={svgH - 18}
+              textAnchor={idx === 0 ? 'start' : idx === xTicks.length - 1 ? 'end' : 'middle'}
+              className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+            >
+              {val.toFixed(0)}%
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 帕累托趋势连线 */}
+      <path d={frontierPath} fill="none" stroke="#94a3b8" strokeWidth={1.5} strokeDasharray="4 3" opacity={0.65} />
+
+      {/* 7 种量化格式气泡（半径反映显存压缩优势） */}
+      {result.rows.map((row, idx) => {
+        const cx = mapX(row.codeMathRetentionPct);
+        const cy = mapY(row.relativeDecodeSpeedup);
+        const isSelected = row.id === result.selectedRow.id;
+        const radius = isSelected || row.isRecommended ? 7.5 : 5.5;
+        const labelOffsetY = idx % 2 === 0 ? -11 : 16;
+        const clampedLabelX = Math.min(svgW - padR - 26, Math.max(padL + 26, cx));
+
+        return (
+          <g key={row.id}>
+            {(isSelected || row.isRecommended) && (
+              <circle cx={cx} cy={cy} r={12} fill={row.colorHex} fillOpacity={0.18} />
+            )}
+            <circle
+              cx={cx}
+              cy={cy}
+              r={radius}
+              fill={row.colorHex}
+              className="stroke-white dark:stroke-slate-900"
+              strokeWidth={1.8}
+            >
+              <title>
+                {`${row.name}: ${row.relativeDecodeSpeedup.toFixed(2)}× Decode 加速 | 权重 ${row.weightVramGB.toFixed(1)}GB | ${row.minGpus}卡 | 保持率 ${row.codeMathRetentionPct.toFixed(1)}%`}
+              </title>
+            </circle>
+            <text
+              x={clampedLabelX}
+              y={Math.max(padT + 10, Math.min(padT + plotH - 4, cy + labelOffsetY))}
+              textAnchor="middle"
+              className={`text-[9.5px] font-mono ${
+                isSelected || row.isRecommended
+                  ? 'font-bold fill-slate-900 dark:fill-white'
+                  : 'fill-slate-600 dark:fill-slate-300'
+              }`}
+            >
+              {row.shortName}
+              {row.isRecommended ? '★' : ''}
+            </text>
+          </g>
+        );
+      })}
+
+      {/* 坐标轴标题 */}
+      <text x={padL} y={14} className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400">
+        相对 BF16 Decode 吞吐加速比 (×)
+      </text>
+      <text
+        x={svgW - padR}
+        y={svgH - 4}
+        textAnchor="end"
+        className="text-[10px] font-mono fill-slate-500 dark:fill-slate-400"
+      >
+        编码 / 数学能力保持率（% · 越靠右上帕累托越优）
+      </text>
+    </svg>
+  );
+};
+
+// ============================================================================
 // 主页面组件：SystemsCalculator（所有 Hook 严格位于顶层，零条件早返回）
 // ============================================================================
 
 const TAB_META: ReadonlyArray<{
-  id: CalculatorTabId;
+  id: ExtendedCalculatorTabId;
   shortLabel: string;
   label: string;
   subtitle: string;
@@ -777,6 +1142,18 @@ const TAB_META: ReadonlyArray<{
     label: '推理集群 SLA 与 API 盈亏平衡',
     subtitle: 'Continuous Batching 配卡 · 自建 GPU vs 商业 API',
   },
+  {
+    id: 'pd-disagg',
+    shortLabel: 'PD 分离与 KV 传输',
+    label: '🔀 PD 分离与 KV 传输',
+    subtitle: 'DeepSeek MLA / Mooncake / Dynamo · N_p:N_d 配比',
+  },
+  {
+    id: 'quant',
+    shortLabel: '量化精度与吞吐损益',
+    label: '⚖️ 量化精度与吞吐损益',
+    subtitle: 'BF16 / FP8 / INT8-SQ / AWQ / QoQ / NF4 / BitNet-b1.58',
+  },
 ];
 
 const SystemsCalculator: React.FC = () => {
@@ -787,24 +1164,24 @@ const SystemsCalculator: React.FC = () => {
   usePageMeta({
     title: '分布式训练与系统工程计算器 · DevLog',
     description:
-      '基于 ZeRO (arXiv:1910.02054)、Megatron-LM、Chinchilla、Muon (8Ψ) 与 Agentic-SAG2 论文精确推导的大模型训练显存/工期规划、NVLink/IB 集合通信瓶颈分析与检索架构 TCO 计算器。',
+      '基于 ZeRO (arXiv:1910.02054)、Megatron-LM、Chinchilla、Muon (8Ψ)、Agentic-SAG2、DeepSeek MLA/Mooncake PD 分离与全精度量化 Roofline 推导的六大工业级 AI 系统工程计算器。',
   });
 
   // 2. Tab 状态与 URL ?tab= 双向联动
-  const [activeTab, setActiveTab] = useState<CalculatorTabId>(() =>
-    normalizeCalculatorTab(searchParams.get('tab')),
+  const [activeTab, setActiveTab] = useState<ExtendedCalculatorTabId>(() =>
+    normalizeExtendedCalculatorTab(searchParams.get('tab')),
   );
 
   useEffect(() => {
     const urlTab = searchParams.get('tab');
     if (urlTab) {
-      const normalized = normalizeCalculatorTab(urlTab);
+      const normalized = normalizeExtendedCalculatorTab(urlTab);
       setActiveTab((prev) => (prev === normalized ? prev : normalized));
     }
   }, [searchParams]);
 
   const handleTabChange = useCallback(
-    (next: CalculatorTabId) => {
+    (next: ExtendedCalculatorTabId) => {
       setActiveTab(next);
       setSearchParams(
         (prev) => {
@@ -889,6 +1266,28 @@ const SystemsCalculator: React.FC = () => {
     opsOverheadPct: 15,
   });
 
+  // 6.5 计算器 5：PD 分离调度与跨机 KV 传输仿真状态
+  const [pdInput, setPdInput] = useState<PdDisaggInput>({
+    modelId: 'deepseek-v4.1-671b',
+    avgPromptTokens: 4096,
+    avgOutputTokens: 512,
+    targetQps: 40,
+    interconnectId: 'ib-ndr-400',
+    kvPrecision: 'bf16',
+    gpuComputeTflops: 1979,
+    gpuHbmBwGBs: 4800,
+    gpuVramGB: 141,
+  });
+
+  // 6.6 计算器 6：后训练量化精度 / 吞吐 / 显存帕累托权衡状态
+  const [quantInput, setQuantInput] = useState<QuantCompareInput>({
+    paramsB: 70,
+    comboId: 'w8a8-fp8',
+    batchSize: 32,
+    seqLength: 4096,
+    gpuId: 'h800-sxm',
+  });
+
   const [copiedReport, setCopiedReport] = useState<boolean>(false);
 
   // 7. 确定性物理计算引擎结果
@@ -896,6 +1295,8 @@ const SystemsCalculator: React.FC = () => {
   const collectiveResult = useMemo(() => calculateCollectiveBottleneck(collectiveInput), [collectiveInput]);
   const tcoResult = useMemo(() => calculateRetrievalTco(tcoInput), [tcoInput]);
   const servingResult = useMemo(() => calculateServingRoi(servingInput), [servingInput]);
+  const pdResult = useMemo(() => calculatePdDisaggregation(pdInput), [pdInput]);
+  const quantResult = useMemo(() => calculateQuantPareto(quantInput), [quantInput]);
 
   // 8. 预设切换与工具动作回调
   const applyTrainingPreset = useCallback((presetId: string) => {
@@ -967,26 +1368,63 @@ const SystemsCalculator: React.FC = () => {
     }));
   }, []);
 
-  const handleCopyMarkdownReport = useCallback(async () => {
-    const md = buildClusterReportMarkdown({
-      trainingInput,
-      trainingResult,
-      collectiveInput,
-      collectiveResult,
-      tcoInput,
-      tcoResult,
-      servingInput,
-      servingResult,
+  const handleDownloadPdQuantReport = useCallback(() => {
+    const md = buildPdAndQuantReportMarkdown({
+      pdInput,
+      pdResult,
+      quantInput,
+      quantResult,
     });
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `devlog-pd-quant-report-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('已导出《2026 推理集群 PD 分离与量化选型评估报告.md》', 'success');
+  }, [pdInput, pdResult, quantInput, quantResult, showToast]);
+
+  const handleCopyMarkdownReport = useCallback(async () => {
+    const isPdOrQuant = activeTab === 'pd-disagg' || activeTab === 'quant';
+    const md = isPdOrQuant
+      ? buildPdAndQuantReportMarkdown({
+          pdInput,
+          pdResult,
+          quantInput,
+          quantResult,
+        })
+      : buildClusterReportMarkdown({
+          trainingInput,
+          trainingResult,
+          collectiveInput,
+          collectiveResult,
+          tcoInput,
+          tcoResult,
+          servingInput,
+          servingResult,
+        });
     const ok = await copyToClipboard(md);
     if (ok) {
       setCopiedReport(true);
-      showToast('已复制 Markdown《集群容量规划评估报告》', 'success');
+      showToast(
+        isPdOrQuant
+          ? '已复制《2026 推理集群 PD 分离与量化选型评估报告》'
+          : '已复制 Markdown《集群容量规划评估报告》',
+        'success',
+      );
       window.setTimeout(() => setCopiedReport(false), 1800);
     } else {
       showToast('剪贴板写入失败，请使用下载 .md 按钮', 'error');
     }
   }, [
+    activeTab,
+    pdInput,
+    pdResult,
+    quantInput,
+    quantResult,
     trainingInput,
     trainingResult,
     collectiveInput,
@@ -999,6 +1437,10 @@ const SystemsCalculator: React.FC = () => {
   ]);
 
   const handleDownloadMarkdownReport = useCallback(() => {
+    if (activeTab === 'pd-disagg' || activeTab === 'quant') {
+      handleDownloadPdQuantReport();
+      return;
+    }
     const md = buildClusterReportMarkdown({
       trainingInput,
       trainingResult,
@@ -1020,6 +1462,8 @@ const SystemsCalculator: React.FC = () => {
     URL.revokeObjectURL(url);
     showToast('已导出《集群容量规划评估报告.md》', 'success');
   }, [
+    activeTab,
+    handleDownloadPdQuantReport,
     trainingInput,
     trainingResult,
     collectiveInput,
@@ -1032,20 +1476,32 @@ const SystemsCalculator: React.FC = () => {
   ]);
 
   const handleAskPoro = useCallback(() => {
-    const question = buildSystemCalcPoroPrompt(activeTab, {
-      trainingInput,
-      trainingResult,
-      collectiveInput,
-      collectiveResult,
-      tcoInput,
-      tcoResult,
-      servingInput,
-      servingResult,
-    });
+    const question =
+      activeTab === 'pd-disagg' || activeTab === 'quant'
+        ? buildPdQuantPoroPrompt(activeTab, {
+            pdInput,
+            pdResult,
+            quantInput,
+            quantResult,
+          })
+        : buildSystemCalcPoroPrompt(activeTab, {
+            trainingInput,
+            trainingResult,
+            collectiveInput,
+            collectiveResult,
+            tcoInput,
+            tcoResult,
+            servingInput,
+            servingResult,
+          });
     window.dispatchEvent(new CustomEvent('poro-ask', { detail: { question } }));
     showToast('已将当前集群瓶颈参数发送给小魄罗审查', 'success');
   }, [
     activeTab,
+    pdInput,
+    pdResult,
+    quantInput,
+    quantResult,
     trainingInput,
     trainingResult,
     collectiveInput,
@@ -1081,7 +1537,7 @@ const SystemsCalculator: React.FC = () => {
                   Systems Engineering Suite
                 </span>
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                  ZeRO · Megatron-LM · Muon 8Ψ · NCCL · SAG2 · vLLM ROI
+                  ZeRO · Muon 8Ψ · NCCL · SAG2 · vLLM ROI · PD 分离 · 量化 Roofline
                 </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -1126,11 +1582,11 @@ const SystemsCalculator: React.FC = () => {
             </div>
           </div>
 
-          {/* 四大计算器 2×2 / 4 列满格对称切换 Tab（联动 ?tab=...） */}
+          {/* 六大工业系统计算器 3×2 满格对称切换矩阵（联动 ?tab=...） */}
           <div
             role="tablist"
             aria-label="系统工程计算器切换"
-            className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-1"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 pt-1"
           >
             {TAB_META.map((tab) => {
               const active = activeTab === tab.id;
@@ -1160,6 +1616,8 @@ const SystemsCalculator: React.FC = () => {
                     {tab.id === 'collective' && <Network className="w-4 h-4 text-emerald-500 shrink-0" />}
                     {tab.id === 'tco' && <Database className="w-4 h-4 text-amber-500 shrink-0" />}
                     {tab.id === 'serving' && <TrendingUp className="w-4 h-4 text-rose-500 shrink-0" />}
+                    {tab.id === 'pd-disagg' && <ArrowLeftRight className="w-4 h-4 text-sky-500 shrink-0" />}
+                    {tab.id === 'quant' && <Scale className="w-4 h-4 text-violet-500 shrink-0" />}
                   </div>
                   <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">{tab.subtitle}</p>
                 </button>
@@ -2957,6 +3415,749 @@ const SystemsCalculator: React.FC = () => {
           </section>
         )}
 
+        {/* ==================== 计算器 5：PD 分离调度与跨机 KV 传输带宽仿真 ==================== */}
+        {activeTab === 'pd-disagg' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6" data-calc-panel="pd-disagg">
+            {/* 左列：模型预设、业务负载、跨机互联与单卡算力带宽 */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* 1. 模型与注意力架构预设 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <ArrowLeftRight className="w-4 h-4 text-sky-500" />
+                    模型规格与注意力机制（MLA vs GQA vs MHA）
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {PD_MODEL_PRESETS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      data-pd-model={m.id}
+                      onClick={() => setPdInput((prev) => ({ ...prev, modelId: m.id as PdModelPresetId }))}
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        pdInput.modelId === m.id
+                          ? 'border-sky-500 bg-sky-50/75 dark:bg-sky-950/40'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">{m.label}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold shrink-0 ${
+                            m.attentionKind === 'mla'
+                              ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'
+                              : m.attentionKind === 'gqa'
+                                ? 'bg-sky-100 dark:bg-sky-950 text-sky-700 dark:text-sky-300'
+                                : 'bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300'
+                          }`}
+                        >
+                          {m.attentionKind.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{m.highlightNote}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 2. Prompt/Output 长度、目标 QPS 与 KV 精度 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Activity className="w-4 h-4 text-emerald-500" />
+                  业务上下文负载与目标吞吐
+                </h2>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">平均输入 Prompt 长度 L_in</span>
+                    <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                      {pdInput.avgPromptTokens.toLocaleString('en-US')} tokens
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={512}
+                    max={65536}
+                    step={512}
+                    value={pdInput.avgPromptTokens}
+                    onChange={(e) =>
+                      setPdInput((prev) => ({ ...prev, avgPromptTokens: Number(e.target.value) }))
+                    }
+                    className="w-full accent-sky-600"
+                  />
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[2048, 4096, 16384, 32768].map((len) => (
+                      <button
+                        key={len}
+                        type="button"
+                        data-pd-prompt-len={len}
+                        onClick={() => setPdInput((prev) => ({ ...prev, avgPromptTokens: len }))}
+                        className={`py-1 rounded-lg text-[11px] font-mono border ${
+                          pdInput.avgPromptTokens === len
+                            ? 'border-sky-500 bg-sky-50 dark:bg-sky-950/50 text-sky-700 dark:text-sky-300 font-bold'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {len / 1024}K
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">输出长度 L_out</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {pdInput.avgOutputTokens} tok
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={64}
+                      max={4096}
+                      step={64}
+                      value={pdInput.avgOutputTokens}
+                      onChange={(e) =>
+                        setPdInput((prev) => ({ ...prev, avgOutputTokens: Number(e.target.value) }))
+                      }
+                      className="w-full accent-primary-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">目标集群 QPS</span>
+                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {pdInput.targetQps} req/s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={2}
+                      max={300}
+                      step={2}
+                      value={pdInput.targetQps}
+                      onChange={(e) =>
+                        setPdInput((prev) => ({ ...prev, targetQps: Number(e.target.value) }))
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs text-slate-600 dark:text-slate-400">KV Cache 传输精度</span>
+                  <div className="flex gap-1.5">
+                    {(['bf16', 'fp8'] as PdKvPrecision[]).map((kvp) => (
+                      <button
+                        key={kvp}
+                        type="button"
+                        data-pd-kv-prec={kvp}
+                        onClick={() => setPdInput((prev) => ({ ...prev, kvPrecision: kvp }))}
+                        className={`px-3 py-1 rounded-lg text-xs font-mono font-semibold border ${
+                          (pdInput.kvPrecision ?? 'bf16') === kvp
+                            ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {kvp.toUpperCase()} ({kvp === 'bf16' ? '2B' : '1B'})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. 跨节点互联带宽与单卡硬件算力/带宽 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Network className="w-4 h-4 text-amber-500" />
+                  跨节点互联网络 & 单卡算力/显存带宽
+                </h2>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {PD_INTERCONNECT_SPECS.map((ic) => (
+                    <button
+                      key={ic.id}
+                      type="button"
+                      data-pd-interconnect={ic.id}
+                      onClick={() =>
+                        setPdInput((prev) => ({ ...prev, interconnectId: ic.id as PdInterconnectId }))
+                      }
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        pdInput.interconnectId === ic.id
+                          ? 'border-amber-500 bg-amber-50/75 dark:bg-amber-950/35'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">{ic.shortLabel}</div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                        有效 {(ic.unidirPeakGBs * ic.protocolEfficiency).toFixed(0)} GB/s
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* 单卡快速预设 */}
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  {[
+                    { label: 'H200 (1979T/4800G)', tflops: 1979, bw: 4800, vram: 141 },
+                    { label: 'H800 (1979T/3350G)', tflops: 1979, bw: 3350, vram: 80 },
+                    { label: 'A100 (312T/2039G)', tflops: 312, bw: 2039, vram: 80 },
+                  ].map((hw) => (
+                    <button
+                      key={hw.label}
+                      type="button"
+                      onClick={() =>
+                        setPdInput((prev) => ({
+                          ...prev,
+                          gpuComputeTflops: hw.tflops,
+                          gpuHbmBwGBs: hw.bw,
+                          gpuVramGB: hw.vram,
+                        }))
+                      }
+                      className="px-2 py-1 rounded-lg text-[10.5px] font-mono border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-sky-400"
+                    >
+                      {hw.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">单卡算力</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {pdInput.gpuComputeTflops} TFLOPS
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={200}
+                      max={4000}
+                      step={50}
+                      value={pdInput.gpuComputeTflops}
+                      onChange={(e) =>
+                        setPdInput((prev) => ({ ...prev, gpuComputeTflops: Number(e.target.value) }))
+                      }
+                      className="w-full accent-sky-600"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">单卡 HBM 带宽</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {pdInput.gpuHbmBwGBs} GB/s
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={900}
+                      max={8000}
+                      step={100}
+                      value={pdInput.gpuHbmBwGBs}
+                      onChange={(e) =>
+                        setPdInput((prev) => ({ ...prev, gpuHbmBwGBs: Number(e.target.value) }))
+                      }
+                      className="w-full accent-emerald-600"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 右列：瓶颈诊断横幅 + 黄金配比 KPI + MLA 物理红利 + 原生 SVG + 报告导出 */}
+            <div className="lg:col-span-7 space-y-4">
+              {/* 瓶颈判定横幅 */}
+              <div
+                data-pd-bottleneck={pdResult.bottleneck}
+                className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  pdResult.bottleneck === 'kv-transfer-bound'
+                    ? 'border-rose-300 dark:border-rose-800/80 bg-rose-50/80 dark:bg-rose-950/35'
+                    : pdResult.bottleneck === 'compute-bound'
+                      ? 'border-amber-300 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/30'
+                      : 'border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/75 dark:bg-emerald-950/30'
+                }`}
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="text-sm font-bold text-slate-900 dark:text-white">
+                    瓶颈判定：{pdResult.bottleneckLabel}
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {pdResult.verdictSummary}
+                  </p>
+                </div>
+                <div className="shrink-0 text-right font-mono tabular-nums">
+                  <div
+                    data-pd-goodput-gain="1"
+                    className="text-2xl font-bold text-emerald-700 dark:text-emerald-400"
+                  >
+                    {pdResult.goodputGainMultiplier.toFixed(2)}×
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Goodput 提升倍数</div>
+                </div>
+              </div>
+
+              {/* 4 项核心 PD 指标卡 */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">黄金节点配比 N_p : N_d</div>
+                  <div
+                    data-pd-golden-ratio="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
+                  >
+                    {pdResult.goldenRatioLabel}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    {pdResult.prefillNodes}P : {pdResult.decodeNodes}D（共 {pdResult.totalDisaggGpus} 卡）
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">单请求 KV 传输</div>
+                  <div
+                    data-pd-kv-transfer="1"
+                    className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                  >
+                    {pdResult.kvTransferMB >= 1024
+                      ? `${pdResult.kvTransferGB.toFixed(2)} GB`
+                      : `${pdResult.kvTransferMB.toFixed(1)} MB`}
+                  </div>
+                  <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                    耗时 {pdResult.kvTransferTimeMs.toFixed(2)} ms
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">PD 分离 TTFT / TPOT</div>
+                  <div className="mt-1 text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {pdResult.disaggregated.ttftMs.toFixed(0)} / {pdResult.disaggregated.tpotMs.toFixed(1)}ms
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    TPOT 降幅 -{pdResult.tpotImprovePct.toFixed(0)}%
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">集群东西向 KV 流量</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                    {pdResult.clusterKvTrafficGBs.toFixed(1)} GB/s
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    链路负载 {pdResult.kvLinkUtilizationPct.toFixed(0)}%
+                  </div>
+                </div>
+              </div>
+
+              {/* MLA 跨机 KV 压缩物理红利高亮卡 */}
+              <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/55 dark:bg-emerald-950/25 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    DeepSeek MLA 潜空间压缩物理红利（vs 等价 MHA）
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300">
+                    同规模 MHA 单请求需传输{' '}
+                    <span className="font-mono font-semibold">
+                      {pdResult.mhaEquivalentKvMB >= 1024
+                        ? `${(pdResult.mhaEquivalentKvMB / 1024).toFixed(2)} GB`
+                        : `${pdResult.mhaEquivalentKvMB.toFixed(1)} MB`}
+                    </span>
+                    ，MLA 仅需{' '}
+                    <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
+                      {pdResult.mlaEquivalentKvMB.toFixed(1)} MB
+                    </span>
+                    （削减 <span className="font-mono font-bold">{pdResult.mlaVsMhaReductionPct.toFixed(1)}%</span>{' '}
+                    RDMA 阻塞！当前 {pdResult.model.attentionKind.toUpperCase()} 架构削减{' '}
+                    <span className="font-mono font-semibold">{pdResult.kvReductionVsMhaPct.toFixed(1)}%</span>）。
+                  </p>
+                </div>
+              </div>
+
+              {/* 原生 SVG 5：Colocated vs PD 分离延迟 & KV 体积图 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    Colocated vs PD 分离 SLA 与 KV-Cache 传输对比图
+                  </h3>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {pdResult.interconnect.shortLabel} · 单实例 {pdResult.gpusPerInstance} 卡
+                  </span>
+                </div>
+                <PdDisaggComparisonSvg result={pdResult} />
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed border-t border-slate-100 dark:border-slate-800 pt-2.5">
+                  <strong className="text-slate-800 dark:text-slate-200">架构优化建议：</strong>
+                  {pdResult.architectureAdvice}
+                </p>
+              </div>
+
+              {/* 快捷导出 & 小魄罗复核条 */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  data-pd-quant-export="1"
+                  onClick={handleDownloadPdQuantReport}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出《2026 推理集群 PD 分离与量化选型评估报告 (.md)》
+                </button>
+                <button
+                  type="button"
+                  data-pd-poro-ask="1"
+                  onClick={handleAskPoro}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  唤醒小魄罗复核 PD 拓扑
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* ==================== 计算器 6：后训练量化精度 / 吞吐 / 显存帕累托权衡 ==================== */}
+        {activeTab === 'quant' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6" data-calc-panel="quant">
+            {/* 左列：参数规模、激活/KV 精度组合、并发与 GPU 卡型 */}
+            <div className="lg:col-span-5 space-y-4">
+              {/* 1. 模型参数规模 & 序列/并发 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3.5">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Scale className="w-4 h-4 text-violet-500" />
+                  模型参数规模与推理并发设置
+                </h2>
+
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">参数规模 (7B ~ 671B)</span>
+                    <span className="font-mono font-bold text-violet-600 dark:text-violet-400">
+                      {quantInput.paramsB}B（~{quantResult.estimatedLayers} 层）
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={7}
+                    max={671}
+                    step={1}
+                    value={quantInput.paramsB}
+                    onChange={(e) =>
+                      setQuantInput((prev) => ({ ...prev, paramsB: Number(e.target.value) }))
+                    }
+                    className="w-full accent-violet-600"
+                  />
+                  <div className="grid grid-cols-5 gap-1">
+                    {[7, 32, 70, 235, 671].map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        data-quant-params={p}
+                        onClick={() => setQuantInput((prev) => ({ ...prev, paramsB: p }))}
+                        className={`py-1 rounded-lg text-[11px] font-mono border ${
+                          quantInput.paramsB === p
+                            ? 'border-violet-500 bg-violet-50 dark:bg-violet-950/50 text-violet-700 dark:text-violet-300 font-bold'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {p}B
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 pt-1">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">并发 Batch Size</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        B = {quantInput.batchSize}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={512}
+                      step={1}
+                      value={quantInput.batchSize}
+                      onChange={(e) =>
+                        setQuantInput((prev) => ({ ...prev, batchSize: Number(e.target.value) }))
+                      }
+                      className="w-full accent-primary-600"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[1, 16, 64, 256].map((b) => (
+                        <button
+                          key={b}
+                          type="button"
+                          data-quant-batch={b}
+                          onClick={() => setQuantInput((prev) => ({ ...prev, batchSize: b }))}
+                          className={`py-0.5 rounded text-[10px] font-mono border ${
+                            quantInput.batchSize === b
+                              ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300 font-bold'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {b}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-600 dark:text-slate-400">上下文长度</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-white">
+                        {quantInput.seqLength / 1024}K tok
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 pt-1">
+                      {[2048, 4096, 8192, 16384].map((seq) => (
+                        <button
+                          key={seq}
+                          type="button"
+                          onClick={() => setQuantInput((prev) => ({ ...prev, seqLength: seq }))}
+                          className={`py-1 rounded-lg text-[11px] font-mono border ${
+                            quantInput.seqLength === seq
+                              ? 'border-primary-500 bg-primary-50 dark:bg-primary-950/50 text-primary-700 dark:text-primary-300 font-bold'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {seq / 1024}K
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. 目标显卡选型 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <HardDrive className="w-4 h-4 text-emerald-500" />
+                  推理 GPU 硬件平台（决定原生 FP8 / 显存带宽）
+                </h2>
+                <div className="grid grid-cols-2 gap-2">
+                  {QUANT_GPU_SPECS.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      data-quant-gpu={g.id}
+                      onClick={() => setQuantInput((prev) => ({ ...prev, gpuId: g.id as QuantGpuId }))}
+                      className={`text-left p-2.5 rounded-xl border transition-colors ${
+                        quantInput.gpuId === g.id
+                          ? 'border-violet-500 bg-violet-50/75 dark:bg-violet-950/40'
+                          : 'border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-xs font-semibold text-slate-900 dark:text-white">{g.shortName}</span>
+                        <span className="text-[10px] font-mono text-slate-500">{g.arch}</span>
+                      </div>
+                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                        {g.badge}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 3. 激活与 KV 精度聚焦组合 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                  <Zap className="w-4 h-4 text-amber-500" />
+                  激活与 KV 精度组合（高亮对比聚焦）
+                </h2>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {QUANT_COMBO_PRESETS.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      data-quant-combo={c.id}
+                      onClick={() => setQuantInput((prev) => ({ ...prev, comboId: c.id as QuantComboId }))}
+                      className={`text-left px-3 py-2 rounded-xl border transition-colors ${
+                        quantInput.comboId === c.id
+                          ? 'border-violet-500 bg-violet-50/75 dark:bg-violet-950/40'
+                          : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white">{c.label}</div>
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">{c.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 右列：帕累托推荐横幅 + 4 指标卡 + Roofline 帕累托图 + 全精度对比表 */}
+            <div className="lg:col-span-7 space-y-4">
+              {/* 帕累托最优推荐横幅 */}
+              <div
+                data-quant-recommended={quantResult.recommendedRow.id}
+                className="rounded-2xl border border-violet-300/80 dark:border-violet-800/70 bg-violet-50/70 dark:bg-violet-950/30 p-4 space-y-1.5"
+              >
+                <div className="text-sm font-bold text-violet-900 dark:text-violet-200">
+                  {quantResult.summaryHeadline}
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {quantResult.summaryAdvice}
+                </p>
+              </div>
+
+              {/* 当前聚焦组合 4 项 KPI */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">权重 + KV 显存</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                    {formatGB(quantResult.selectedRow.totalVramGB)}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    权 {quantResult.selectedRow.weightVramGB.toFixed(1)}G · KV {quantResult.selectedRow.kvVramGB.toFixed(1)}G
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">最少所需卡数</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-violet-600 dark:text-violet-400">
+                    {quantResult.selectedRow.minGpus} 卡
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">{quantResult.gpu.shortName}</div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Decode 相对加速比</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {quantResult.selectedRow.relativeDecodeSpeedup.toFixed(2)}×
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    {quantResult.selectedRow.rooflineRegime === 'memory-bound' ? 'HBM 带宽受限' : 'Tensor Core 受限'}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">ΔPPL / 代码数学保持</div>
+                  <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                    {quantResult.selectedRow.codeMathRetentionPct.toFixed(1)}%
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    ΔPPL +{quantResult.selectedRow.deltaPpl.toFixed(2)}
+                  </div>
+                </div>
+              </div>
+
+              {/* 原生 SVG 6：量化精度-吞吐帕累托散点图 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    后训练量化帕累托前沿：Decode 加速比 vs 编码/数学保持率
+                  </h3>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {quantInput.paramsB}B · B={quantInput.batchSize} · {quantResult.gpu.shortName}
+                  </span>
+                </div>
+                <QuantRooflineSvg result={quantResult} />
+              </div>
+
+              {/* 全精度对比表 */}
+              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  全精度量化对比矩阵（BF16 ~ BitNet-b1.58）
+                </h3>
+                <div className="overflow-x-auto -mx-1 px-1">
+                  <table className="w-full text-left border-collapse text-xs" data-quant-table="1">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400">
+                        <th className="py-2 pr-2 font-semibold">量化格式</th>
+                        <th className="py-2 px-2 font-semibold text-right">权重 GB</th>
+                        <th className="py-2 px-2 font-semibold text-right">KV GB</th>
+                        <th className="py-2 px-2 font-semibold text-right">最少卡</th>
+                        <th className="py-2 px-2 font-semibold text-right">Decode 加速</th>
+                        <th className="py-2 px-2 font-semibold text-right">ΔPPL</th>
+                        <th className="py-2 pl-2 font-semibold text-right">代码/数学</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono tabular-nums">
+                      {quantResult.rows.map((row) => {
+                        const isFocused = row.id === quantResult.selectedRow.id;
+                        return (
+                          <tr
+                            key={row.id}
+                            data-quant-row={row.id}
+                            className={
+                              isFocused
+                                ? 'bg-violet-50/70 dark:bg-violet-950/35'
+                                : row.isRecommended
+                                  ? 'bg-emerald-50/40 dark:bg-emerald-950/20'
+                                  : ''
+                            }
+                          >
+                            <td className="py-2.5 pr-2 font-sans">
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-white">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: row.colorHex }}
+                                />
+                                <span>{row.shortName}</span>
+                                {row.isRecommended && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300">
+                                    推荐
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                {row.hardwareSupportNote}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-slate-800 dark:text-slate-200">
+                              {row.weightVramGB.toFixed(1)}
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-400">
+                              {row.kvVramGB.toFixed(1)}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold text-slate-900 dark:text-white">
+                              {row.minGpus}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-bold text-emerald-600 dark:text-emerald-400">
+                              {row.relativeDecodeSpeedup.toFixed(2)}×
+                            </td>
+                            <td className="py-2.5 px-2 text-right text-slate-600 dark:text-slate-300">
+                              +{row.deltaPpl.toFixed(2)}
+                            </td>
+                            <td className="py-2.5 pl-2 text-right font-semibold text-slate-800 dark:text-slate-200">
+                              {row.codeMathRetentionPct.toFixed(1)}%
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* 快捷导出 & 小魄罗复核条 */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  data-pd-quant-export="1"
+                  onClick={handleDownloadPdQuantReport}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出《2026 推理集群 PD 分离与量化选型评估报告 (.md)》
+                </button>
+                <button
+                  type="button"
+                  data-quant-poro-ask="1"
+                  onClick={handleAskPoro}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-primary-400 transition-colors"
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  唤醒小魄罗复核量化选型
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
         {/* ==================== 论文公式推导与站内精读直达 ==================== */}
         <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3022,13 +4223,21 @@ const SystemsCalculator: React.FC = () => {
                 RAM_HNSW ≈ 1.25·N·(d·b_q + 8M + 64)；SAG2 倒排热工作集仅占磁盘 ~7.5%，Embedding API 费用恒为 $0。
               </div>
             </div>
-            <div className="md:col-span-2 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
               <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
                 5. vLLM / SGLang 推理集群 Continuous Batching 与盈亏平衡公式（PagedAttention arXiv:2309.06180）
               </div>
               <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
                 KV/tok = 2·L·n_kv·d_head·b_kv；Decode ITL(B) = max((W_act + B·KV_read)/BW_eff, 2·N_act·B/FLOPS_eff) + t_oh ≤ SLA_ITL；
-                精确盈亏平衡日均 Token 量 D* = (M_replica × 10⁶) / (30 × P_blend_API)（当单副本满载边际成本 &lt; P_blend_API 时成立）。
+                精确盈亏平衡日均 Token 量 D* = (M_replica × 10⁶) / (30 × P_blend_API)。
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+              <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
+                6. PD 分离 MLA 跨机 KV 传输与后训练量化 Roofline（Mooncake arXiv:2407.00079 / DeepSeek-V3 / AWQ / BitNet）
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                KV_MLA = L·(d_c + d_R)·b_kv·L_in（较 MHA 削减 &gt;98% RDMA 传输）；t_xfer = α_RDMA + KV_req / BW_eff；量化 Roofline 算术强度 AI = 2·N·B / (W_q + KV_q)，拐点 Ridge = FLOPS_q / BW_HBM。
               </div>
             </div>
           </div>

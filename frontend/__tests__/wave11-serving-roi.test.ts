@@ -264,9 +264,9 @@ describe('SystemsCalculator 2×2 (4-Tab) Symmetric UI & Serving Break-Even SVG I
       );
     });
 
-    // Verify 4 symmetric tab buttons
+    // Verify 6 symmetric tab buttons (upgraded 3x2 matrix in Wave 15)
     const tabButtons = container.querySelectorAll('[role="tab"]');
-    expect(tabButtons.length).toBe(4);
+    expect(tabButtons.length).toBe(6);
 
     // Click Serving tab
     const servingTab = container.querySelector('[data-calc-tab="serving"]') as HTMLButtonElement;
