@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""一期 5 条结构化教学路径入库脚本（幂等写入 hotspot_topic_bank + 站内历史好文智能预匹配）。
+"""一至四期 20 条结构化教学路径入库脚本（幂等写入 hotspot_topic_bank + 站内历史好文智能预匹配）。
 
 功能：
-1. 加载 backend/app/services/hotspot_pipeline/curriculum_catalog.py 中的 5 条路径（56 讲）。
+1. 加载 backend/app/services/hotspot_pipeline/curriculum_catalog.py 中的 20 条路径（236 讲，含 phase1..phase4）。
 2. 查询 blog.db 中已发布的 hot_topics 与 articles，为每讲匹配 2–4 篇最相关的站内历史好文，
    写入 syllabus_json（含 related_ids 与 related_refs），便于正文自然串联与侧栏延伸阅读。
 3. 幂等写入/更新 hotspot_topic_bank（source='curriculum', score=95.0, tech_depth_score=95）。
@@ -399,13 +399,25 @@ def seed_curriculum(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="一期教学路径幂等入库与历史好文预匹配")
+    ap = argparse.ArgumentParser(description="一至四期教学路径幂等入库与历史好文预匹配")
     ap.add_argument("--db", default=DEFAULT_DB, help="SQLite 数据库路径（默认读 BLOG_DB_PATH 或 /data/blog/data/blog.db）")
-    ap.add_argument("--track", default="", help="仅导入单条 series_key（留空导入全部 5 条）")
+    ap.add_argument("--track", default="", help="仅导入单条 series_key（留空导入全部 20 条）")
+    ap.add_argument("--phase", default="", help="仅导入指定期次（phase1/phase2/phase3/phase4）")
     ap.add_argument("--dry-run", action="store_true", help="仅预演匹配与统计，不写库")
     args = ap.parse_args()
 
-    stats = seed_curriculum(args.db, track_filter=args.track.strip(), dry_run=args.dry_run)
+    phase_filter = args.phase.strip()
+    if phase_filter and not args.track.strip():
+        stats = {"tracks": 0, "lessons": 0, "inserted": 0, "updated": 0, "preserved": 0, "corpus_size": 0, "matched_refs_total": 0}
+        for t in CURRICULUM_TRACKS:
+            if t.get("phase") != phase_filter:
+                continue
+            sub = seed_curriculum(args.db, track_filter=t["series_key"], dry_run=args.dry_run)
+            for k in ("tracks", "lessons", "inserted", "updated", "preserved", "matched_refs_total"):
+                stats[k] += sub[k]
+            stats["corpus_size"] = max(stats["corpus_size"], sub["corpus_size"])
+    else:
+        stats = seed_curriculum(args.db, track_filter=args.track.strip(), dry_run=args.dry_run)
     prefix = "[dry-run] " if args.dry_run else ""
     print(
         f"{prefix}seed_curriculum ok: tracks={stats['tracks']} lessons={stats['lessons']} "
@@ -416,7 +428,9 @@ def main() -> int:
         for t in CURRICULUM_TRACKS:
             if args.track and t["series_key"] != args.track:
                 continue
-            print(f"  - {t['series_key']} ({t['series_title']}): {t['total_lessons']} lessons [{t['difficulty_range']}]")
+            if phase_filter and t.get("phase") != phase_filter:
+                continue
+            print(f"  - [{t.get('phase', 'phase1')}] {t['series_key']} ({t['series_title']}): {t['total_lessons']} lessons [{t['difficulty_range']}]")
     return 0
 
 

@@ -54,6 +54,8 @@ export interface LearningPath {
   title: string;
   subtitle?: string | null;
   description?: string | null;
+  phase?: string;
+  phase_label?: string;
   difficulty_level?: string | null;
   beginner_friendly?: boolean;
   primary_category?: string | null;

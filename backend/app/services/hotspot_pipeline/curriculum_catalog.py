@@ -1,18 +1,42 @@
-"""一期 5 条结构化 AI 核心技术教学路径大纲（共 56 讲）。
+"""一至四期 20 条结构化 AI 核心技术教学路径大纲（共 236 讲）。
 
 设计原则：
 1. 每条路径严格从浅入深（lesson_order 1..N），涵盖概念直觉、分步具体推演（worked_example_spec）、
    视觉信息图提示（visual_spec_hint）、联网/论文检索词（search_queries）与站内历史好文匹配词（legacy_keywords）。
-2. `embodied-zero-to-vla` 明确面向零机器人基础的纯小白读者，先生活类比与具体数字走查，再引入正式控制与 VLA 架构。
+2. phase1（5 条 / 56 讲）为地基；phase2/3/4（各 5 条 / 60 讲，共 180 讲）分文件放在同目录
+   `curriculum_phase2.py`、`curriculum_phase3.py`、`curriculum_phase4.py`，通过路径加载以兼容宿主机独立导入。
 3. 本模块为纯只读目录数据，供 seed_curriculum.py、bulk.py、hotspots.py 与 admin_ops.py 共用。
 """
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+PHASE_LABELS: Dict[str, str] = {
+    "phase1": "一期",
+    "phase2": "二期",
+    "phase3": "三期",
+    "phase4": "四期",
+}
+
+
+def _load_extra_phase_specs(filename: str) -> List[Dict[str, Any]]:
+    path = Path(__file__).with_name(filename)
+    if not path.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location(f"_curr_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        return []
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return list(getattr(mod, "TRACK_SPECS", []) or [])
 
 
 def _lesson(
     *,
+    phase: str,
+    phase_label: str,
     series_key: str,
     series_title: str,
     lesson_order: int,
@@ -30,6 +54,8 @@ def _lesson(
 ) -> Dict[str, Any]:
     return {
         "external_id": f"curr:{series_key}:{lesson_order:02d}",
+        "phase": phase,
+        "phase_label": phase_label,
         "series_key": series_key,
         "series_title": series_title,
         "lesson_order": lesson_order,
@@ -756,15 +782,22 @@ _TRACK_SPECS: List[Dict[str, Any]] = [
 ]
 
 
+for _extra_file in ("curriculum_phase2.py", "curriculum_phase3.py", "curriculum_phase4.py"):
+    _TRACK_SPECS.extend(_load_extra_phase_specs(_extra_file))
+
 CURRICULUM_TRACKS: List[Dict[str, Any]] = []
 ALL_LESSONS: List[Dict[str, Any]] = []
 TRACKS_BY_KEY: Dict[str, Dict[str, Any]] = {}
 LESSONS_BY_EXTERNAL_ID: Dict[str, Dict[str, Any]] = {}
 
 for _spec in _TRACK_SPECS:
+    _phase = str(_spec.get("phase") or "phase1").strip()
+    _phase_label = str(_spec.get("phase_label") or PHASE_LABELS.get(_phase, _phase)).strip()
     _lessons: List[Dict[str, Any]] = []
     for _raw in _spec["lessons"]:
         _item = _lesson(
+            phase=_phase,
+            phase_label=_phase_label,
             series_key=_spec["series_key"],
             series_title=_spec["series_title"],
             lesson_order=_raw["lesson_order"],
@@ -785,6 +818,8 @@ for _spec in _TRACK_SPECS:
         LESSONS_BY_EXTERNAL_ID[_item["external_id"]] = _item
 
     _track_meta: Dict[str, Any] = {
+        "phase": _phase,
+        "phase_label": _phase_label,
         "series_key": _spec["series_key"],
         "series_title": _spec["series_title"],
         "subtitle": _spec["subtitle"],
@@ -800,6 +835,14 @@ for _spec in _TRACK_SPECS:
     }
     CURRICULUM_TRACKS.append(_track_meta)
     TRACKS_BY_KEY[_spec["series_key"]] = _track_meta
+
+
+def get_tracks_by_phase(phase: str) -> List[Dict[str, Any]]:
+    """按期次（phase1..phase4）返回专栏列表。"""
+    p = (phase or "").strip()
+    if not p:
+        return list(CURRICULUM_TRACKS)
+    return [t for t in CURRICULUM_TRACKS if t.get("phase") == p]
 
 
 def get_track_meta(series_key: str) -> Optional[Dict[str, Any]]:

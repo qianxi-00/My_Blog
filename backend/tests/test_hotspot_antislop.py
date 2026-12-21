@@ -621,10 +621,10 @@ def test_harvest_enqueue_worker_and_verify_v3_tuning(tmp_path: Path, monkeypatch
     assert b_high > b_low + 20.0
     assert d_high > d_low + 15
 
-    # 2) enqueue_jobs defaults: quota=12, curriculum-quota=4
+    # 2) enqueue_jobs defaults: quota=50, curriculum-quota=12
     enq_src = (REPO_ROOT / "scripts/bulk/enqueue_jobs.py").read_text(encoding="utf-8")
-    assert 'ap.add_argument("--quota", type=int, default=12)' in enq_src
-    assert 'ap.add_argument("--curriculum-quota", type=int, default=4)' in enq_src
+    assert 'ap.add_argument("--quota", type=int, default=50)' in enq_src
+    assert 'ap.add_argument("--curriculum-quota", type=int, default=12)' in enq_src
 
     # 3) Worker & section concurrency defaults lowered to 2 / 3
     with patch.dict(os.environ, {}, clear=False):

@@ -368,7 +368,7 @@ def test_wave16_five_endpoints_weak_etag_304_zero_sql_zero_json(tmp_path: Path):
                 (
                     "/api/v1/deck/cards",
                     EXPECTED_CC_120,
-                    lambda d: d["stats"]["foundations"] == 16 and d["stats"]["curriculum"] == 56,
+                    lambda d: d["stats"]["foundations"] == 16 and d["stats"]["curriculum"] == 236,
                 ),
                 (
                     "/api/v1/deck/cards?track=rl",

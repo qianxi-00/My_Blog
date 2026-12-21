@@ -393,15 +393,17 @@ async def get_pipeline_overview(
         logger.warning("pipeline-overview 主队列查询降级返回空统计: %s", exc)
         today_jobs = []
 
-    # 6. 一期教学路径进度统计
+    # 6. 一至四期教学路径进度统计（按 lesson_order 去重，避免重复写入虚高）
     try:
         pub_rows = (
             await db.execute(
-                select(HotTopic.series_key, func.count(HotTopic.id))
+                select(HotTopic.series_key, func.count(func.distinct(HotTopic.lesson_order)))
                 .where(
                     HotTopic.status == "published",
                     HotTopic.series_key.is_not(None),
                     HotTopic.series_key != "",
+                    HotTopic.lesson_order.is_not(None),
+                    HotTopic.lesson_order > 0,
                 )
                 .group_by(HotTopic.series_key)
             )
@@ -425,7 +427,7 @@ async def get_pipeline_overview(
         for track in CURRICULUM_TRACKS:
             skey = track["series_key"]
             declared_total = int(track.get("total_lessons") or len(track.get("lessons") or []))
-            pub_cnt = published_by_series.get(skey, 0)
+            pub_cnt = min(declared_total, published_by_series.get(skey, 0)) if declared_total > 0 else published_by_series.get(skey, 0)
             pend_cnt = pending_by_series.get(skey, 0)
             completed = declared_total > 0 and pub_cnt >= declared_total
             total_curr_lessons += declared_total
@@ -435,15 +437,16 @@ async def get_pipeline_overview(
                 {
                     "series_key": skey,
                     "title": track.get("series_title") or track.get("title") or skey,
+                    "phase": track.get("phase") or "phase1",
+                    "phase_label": track.get("phase_label") or "一期",
                     "total_lessons": declared_total,
                     "published_count": pub_cnt,
                     "pending_count": pend_cnt,
                     "completed": completed,
                 }
             )
-        phase1_completed = bool(curriculum_tracks_progress) and all(
-            t["completed"] for t in curriculum_tracks_progress
-        )
+        phase1_tracks = [t for t in curriculum_tracks_progress if t.get("phase") == "phase1"]
+        phase1_completed = bool(phase1_tracks) and all(t["completed"] for t in phase1_tracks)
     except (OperationalError, ProgrammingError) as exc:
         logger.warning("pipeline-overview 教学进度查询降级: %s", exc)
 

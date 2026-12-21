@@ -98,6 +98,8 @@ async def plan_node(state: dict) -> dict:
         from .bulk import plan_from_paper
         _recent = RUN_CTX.get("recent_titles") or _PLAN_CTX.get("recent_titles") or ""
         plan = await plan_from_paper(RUN_CTX.get("bulk_topic") or {}, _recent)
+        # 确保 bulk / curriculum 同样经过标题长度(<=28)与 slug 兜底，避免标题超限在结构闸反复空转
+        plan = _coerce_plan(plan, [])
         tag_label = "curriculum" if plan.get("_curriculum") else "bulk"
         return {
             "plan": plan,
@@ -657,7 +659,6 @@ async def write_sections_node(state: dict) -> dict:
         "plan": plan,
         "section_results": results,
         "review_section_fixes": [],
-        "structure_round": 0,
         "log": [log_msg],
     }
 
@@ -1175,7 +1176,7 @@ async def run_harness(
         }
     )
     try:
-        return await graph.ainvoke(initial)
+        return await graph.ainvoke(initial, config={"recursion_limit": 80})
     finally:
         RUN_CTX.reset_task_ctx(ctx_token)
         if not bulk_topic and mode not in ("bulk", "curriculum"):

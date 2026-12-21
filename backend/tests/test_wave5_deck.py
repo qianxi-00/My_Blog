@@ -233,11 +233,11 @@ def test_deck_cards_endpoint_extraction_security_and_cache(tmp_path: Path):
                 cards = data["cards"]
                 stats = data["stats"]
 
-                # 16 基石 + 56 讲课程 + 原创卡（2 条 adopted questions + 1 条 unadopted summary = 3）
+                # 16 基石 + 236 讲课程（一至四期）+ 原创卡（2 条 adopted questions + 1 条 unadopted summary = 3）
                 assert stats["foundations"] == 16
-                assert stats["curriculum"] == 56
+                assert stats["curriculum"] == 236
                 assert stats["articles"] == 3
-                assert stats["total"] == len(cards) == 16 + 56 + 3
+                assert stats["total"] == len(cards) == 16 + 236 + 3
 
                 # 严格验证未采纳 ai_intro 零泄露 & 草稿文章零泄露
                 serialized = json.dumps(data, ensure_ascii=False)

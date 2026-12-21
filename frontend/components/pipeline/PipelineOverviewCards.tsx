@@ -158,7 +158,7 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
             <div className="flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-primary-500" />
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                一期 AI 系统教学路径进度
+                AI 系统教学路径进度（一至四期）
               </h3>
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
                 已发布 {curriculum.published_count} / {curriculum.total_lessons} 讲 · 待排 {curriculum.pending_count} 讲
@@ -191,8 +191,15 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
                   className="rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 p-3 space-y-2"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 line-clamp-2 leading-snug">
-                      {track.title}
+                    <div className="min-w-0">
+                      {track.phase_label && (
+                        <span className="inline-block mb-1 px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                          {track.phase_label}
+                        </span>
+                      )}
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 line-clamp-2 leading-snug">
+                        {track.title}
+                      </div>
                     </div>
                     {track.completed && (
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />

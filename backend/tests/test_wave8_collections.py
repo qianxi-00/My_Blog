@@ -453,7 +453,7 @@ def test_bookshelf_monographs_grouping_ordering_etag_and_security(tmp_path: Path
             assert summary["curriculum_monographs"] == 5
             assert len(monographs) == 9
             assert [m["volume_number"] for m in monographs] == list(range(1, 10))
-            assert summary["curriculum_planned_count"] == 56
+            assert summary["curriculum_planned_count"] == 236
             assert summary["curriculum_published_count"] == 4  # emb 1 & 3 + agent 1 + rl 2
             assert summary["original_chapter_count"] == 11
             assert summary["total_chapters"] == 15
@@ -554,7 +554,7 @@ def test_bookshelf_graceful_empty_database_fallback(tmp_path: Path):
             data = resp.json()
             assert data["summary"]["total_monographs"] == 9
             assert data["summary"]["total_chapters"] == 0
-            assert data["summary"]["curriculum_planned_count"] == 56
+            assert data["summary"]["curriculum_planned_count"] == 236
             assert len(data["monographs"]) == 9
 
     asyncio.run(_run())

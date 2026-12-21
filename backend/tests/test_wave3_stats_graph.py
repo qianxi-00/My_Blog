@@ -407,9 +407,9 @@ def test_knowledge_graph_topology_filtering_curriculum_and_etag(tmp_path: Path):
                     degree[e["source"]] += 1
             assert all(cnt <= 4 for cnt in degree.values()), f"Expected <=4 edges per content node, got {degree}"
 
-            # 5 curriculum tracks totaling 56 planned lessons, merged with published records
-            assert len(tracks) == 5
-            assert meta["curriculum_total_planned"] == 56
+            # 20 curriculum tracks totaling 236 planned lessons (phases 1-4), merged with published records
+            assert len(tracks) == 20
+            assert meta["curriculum_total_planned"] == 236
             assert meta["curriculum_total_published"] == 3
             embodied_track = next(t for t in tracks if t["series_key"] == "embodied-zero-to-vla")
             assert embodied_track["total_lessons"] == 12
@@ -474,7 +474,7 @@ def test_observatory_telemetry_readonly_sag2_and_zero_secrets(tmp_path: Path):
             assert buckets["<80"] == 0
             assert len(engine["daily_7d"]) == 7
             assert len(engine["category_distribution"]) == 5
-            assert engine["curriculum_progress"]["total_planned"] == 56
+            assert engine["curriculum_progress"]["total_planned"] == 236
             assert engine["curriculum_progress"]["total_published"] == 3
 
             # Open ecosystem protocols

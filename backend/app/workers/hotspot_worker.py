@@ -222,24 +222,61 @@ async def _hand_off_to_polish_queue(job: dict, state: dict) -> None:
         except ValueError:
             sched = None
     async with async_session_maker() as db:
-        await db.execute(
-            text(
-                "INSERT INTO hotspot_rework_jobs "
-                "(hotspot_id, topic_id, mode, priority, status, instruction, draft_md, plan_json, "
-                "publish_at, before_score, attempts, created_at) "
-                "VALUES (NULL, :tid, 'auto_polish_draft', 5, 'pending', :instr, :draft, :plan, "
-                ":pub_at, :bscore, 0, :now)"
-            ),
-            {
-                "tid": job["topic_id"],
-                "instr": str(state.get("review_notes") or "")[:2000],
-                "draft": str(state.get("draft_md") or ""),
-                "plan": plan_json,
-                "pub_at": sched,
-                "bscore": score or None,
-                "now": dt.datetime.now(),
-            },
-        )
+        # 幂等防重：若同一 topic_id 已完成过精修产出或仍有未完结工单，避免重启回收后重复新建课程行
+        done_rw = (
+            await db.execute(
+                text(
+                    "SELECT hotspot_id FROM hotspot_rework_jobs "
+                    "WHERE topic_id=:tid AND mode='auto_polish_draft' "
+                    "AND status='done' AND hotspot_id IS NOT NULL "
+                    "ORDER BY id DESC LIMIT 1"
+                ),
+                {"tid": job["topic_id"]},
+            )
+        ).first()
+        if done_rw and done_rw[0]:
+            hid_existing = int(done_rw[0])
+            await db.execute(
+                text(
+                    "UPDATE hotspot_gen_jobs "
+                    "SET status='done', hotspot_id=:h, finished_at=:now, error=NULL, next_retry_at=NULL "
+                    "WHERE id=:id"
+                ),
+                {"h": hid_existing, "now": dt.datetime.now(), "id": job["id"]},
+            )
+            await db.commit()
+            _log(f"job#{job['id']} 对应 topic#{job['topic_id']} 已精修发布 hot_topic#{hid_existing}，跳过重复入精修池")
+            return
+
+        active_rw = (
+            await db.execute(
+                text(
+                    "SELECT id FROM hotspot_rework_jobs "
+                    "WHERE topic_id=:tid AND mode='auto_polish_draft' "
+                    "AND status IN ('pending', 'running') LIMIT 1"
+                ),
+                {"tid": job["topic_id"]},
+            )
+        ).first()
+        if not active_rw:
+            await db.execute(
+                text(
+                    "INSERT INTO hotspot_rework_jobs "
+                    "(hotspot_id, topic_id, mode, priority, status, instruction, draft_md, plan_json, "
+                    "publish_at, before_score, attempts, created_at) "
+                    "VALUES (NULL, :tid, 'auto_polish_draft', 5, 'pending', :instr, :draft, :plan, "
+                    ":pub_at, :bscore, 0, :now)"
+                ),
+                {
+                    "tid": job["topic_id"],
+                    "instr": str(state.get("review_notes") or "")[:2000],
+                    "draft": str(state.get("draft_md") or ""),
+                    "plan": plan_json,
+                    "pub_at": sched,
+                    "bscore": score or None,
+                    "now": dt.datetime.now(),
+                },
+            )
         await db.execute(
             text(
                 "UPDATE hotspot_gen_jobs "

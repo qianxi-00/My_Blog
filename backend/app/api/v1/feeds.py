@@ -1823,7 +1823,7 @@ async def _render_llms_full_txt(request: Request, db: AsyncSession) -> Response:
     lines.extend(
         [
             "",
-            f"## 4. Five AI Systems Curriculum Tracks ({total_planned_lectures} Structured Lectures)",
+            f"## 4. {len(curriculum_tracks)} AI Systems Curriculum Tracks ({total_planned_lectures} Structured Lectures)",
             "",
         ]
     )

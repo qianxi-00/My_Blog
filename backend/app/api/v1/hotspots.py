@@ -965,19 +965,30 @@ async def get_hotspot_learning_paths(
                 HotTopic.series_key,
                 HotTopic.lesson_order,
                 HotTopic.difficulty_level,
+                HotTopic.review_score,
             )
             .where(HotTopic.status == "published")
             .where(HotTopic.series_key.isnot(None))
             .where(HotTopic.series_key != "")
-            .order_by(func.coalesce(HotTopic.lesson_order, 999999).asc(), HotTopic.id.asc())
+            .order_by(
+                func.coalesce(HotTopic.lesson_order, 999999).asc(),
+                func.coalesce(HotTopic.review_score, 0).desc(),
+                HotTopic.id.desc(),
+            )
         )
     ).all()
 
     lessons_by_track: dict[str, list[SeriesLessonItem]] = {}
+    seen_lesson_keys: set[tuple[str, int]] = set()
     for row in rows:
         key = (row.series_key or "").strip()
         if not key:
             continue
+        if row.lesson_order is not None and int(row.lesson_order) > 0:
+            dedup_key = (key, int(row.lesson_order))
+            if dedup_key in seen_lesson_keys:
+                continue
+            seen_lesson_keys.add(dedup_key)
         lessons_by_track.setdefault(key, []).append(
             SeriesLessonItem(
                 id=int(row.id),
@@ -996,7 +1007,7 @@ async def get_hotspot_learning_paths(
         skey = track["series_key"]
         lessons = lessons_by_track.get(skey, [])
         declared_total = int(track.get("total_lessons") or len(track.get("lessons") or []) or len(lessons))
-        pub_cnt = len(lessons)
+        pub_cnt = min(declared_total, len(lessons)) if declared_total > 0 else len(lessons)
         total_lessons_all += declared_total
         published_lessons_all += pub_cnt
         track_items.append(
@@ -1005,6 +1016,8 @@ async def get_hotspot_learning_paths(
                 title=track.get("series_title") or track.get("title") or skey,
                 subtitle=track.get("subtitle"),
                 description=track.get("description"),
+                phase=track.get("phase") or "phase1",
+                phase_label=track.get("phase_label") or "一期",
                 difficulty_level=track.get("difficulty_range") or track.get("difficulty_level"),
                 beginner_friendly=bool(track.get("beginner_friendly", False)),
                 primary_category=track.get("primary_category"),
@@ -1015,9 +1028,10 @@ async def get_hotspot_learning_paths(
             )
         )
 
-    phase1_completed = bool(track_items) and all(item.completed for item in track_items)
+    phase1_items = [item for item in track_items if item.phase == "phase1"]
+    phase1_completed = bool(phase1_items) and all(item.completed for item in phase1_items)
     resp = LearningPathOverview(
-        phase="phase1",
+        phase="all",
         total_tracks=len(track_items),
         total_lessons=total_lessons_all,
         published_lessons=published_lessons_all,

@@ -66,6 +66,8 @@ export interface PipelineJobItem {
 export interface CurriculumTrackProgress {
   series_key: string;
   title: string;
+  phase?: string;
+  phase_label?: string;
   total_lessons: number;
   published_count: number;
   pending_count: number;

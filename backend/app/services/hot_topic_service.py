@@ -842,23 +842,35 @@ async def build_series_info(db: AsyncSession, topic: HotTopic) -> Optional[Dict[
                 HotTopic.slug,
                 HotTopic.lesson_order,
                 HotTopic.difficulty_level,
+                HotTopic.review_score,
             )
             .where(HotTopic.status == "published")
             .where(HotTopic.series_key == series_key)
-            .order_by(func.coalesce(HotTopic.lesson_order, 999999).asc(), HotTopic.id.asc())
+            .order_by(
+                func.coalesce(HotTopic.lesson_order, 999999).asc(),
+                func.coalesce(HotTopic.review_score, 0).desc(),
+                HotTopic.id.desc(),
+            )
         )
     ).all()
 
-    lessons = [
-        {
-            "id": int(r.id),
-            "title": r.title,
-            "slug": r.slug,
-            "lesson_order": r.lesson_order,
-            "difficulty_level": r.difficulty_level,
-        }
-        for r in rows
-    ]
+    lessons: List[Dict[str, Any]] = []
+    seen_orders: set[int] = set()
+    for r in rows:
+        if r.lesson_order is not None and int(r.lesson_order) > 0:
+            order_val = int(r.lesson_order)
+            if order_val in seen_orders:
+                continue
+            seen_orders.add(order_val)
+        lessons.append(
+            {
+                "id": int(r.id),
+                "title": r.title,
+                "slug": r.slug,
+                "lesson_order": r.lesson_order,
+                "difficulty_level": r.difficulty_level,
+            }
+        )
 
     track_meta = None
     try:

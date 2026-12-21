@@ -1307,6 +1307,38 @@ async def publish(state: PipelineState) -> dict:
 
     try:
         async with async_session_maker() as db:
+            # 课程讲次落库幂等：若同 (series_key, lesson_order) 已存在已发布记录，则原地择优复用而非重复插行
+            if target_id is None and series_key and lesson_order is not None and lesson_order > 0:
+                existing_lesson = (
+                    await db.execute(
+                        select(HotTopic)
+                        .where(
+                            HotTopic.status == "published",
+                            HotTopic.series_key == series_key[:64],
+                            HotTopic.lesson_order == lesson_order,
+                        )
+                        .order_by(func.coalesce(HotTopic.review_score, 0).desc(), HotTopic.id.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                if existing_lesson is not None:
+                    new_score = int(review_score_val or 0)
+                    old_score = int(existing_lesson.review_score or 0)
+                    if new_score <= old_score:
+                        _log(
+                            f"课程讲次已存在且不低于新稿，复用 hot_topic id={existing_lesson.id} "
+                            f"({series_key} L{lesson_order}, old={old_score}, new={new_score})"
+                        )
+                        return {
+                            "hotspot_id": existing_lesson.id,
+                            "log": [f"幂等复用已有课程 hot_topic#{existing_lesson.id}"],
+                        }
+                    target_id = int(existing_lesson.id)
+                    _log(
+                        f"课程讲次已存在但新稿更高分，改为原地升级 hot_topic id={target_id} "
+                        f"({series_key} L{lesson_order}, {old_score}->{new_score})"
+                    )
+
             if target_id is not None:
                 # 原地精修 / 回炉更新：严格保留 id / slug / published_at / created_at
                 topic = (await db.execute(select(HotTopic).where(HotTopic.id == target_id))).scalar_one_or_none()

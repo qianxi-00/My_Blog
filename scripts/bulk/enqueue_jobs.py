@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
 """按当天配额把 hotspot_topic_bank 的选题建成 hotspot_gen_jobs，并预分配 24h 发布时间槽。
 
-v3 精品档排期策略（默认日产 12 篇，教学 4 讲 + 前沿 8 篇 · 00:30–23:30 CST，CLI 参数可覆盖）：
-1. 教学路径优先有序排期：最多取 `--curriculum-quota`（默认 4）讲 `source='curriculum'` 待写讲次，
-   跨 5 条专栏轮流挑选，且同一专栏严格按 `lesson_order ASC` 分配递增时间槽（绝不倒序发布）。
-2. 一期完结自动回补：`frontier_need = max(0, need - len(picked_curriculum))`，
+v2 高产档排期策略（默认日产 50 篇，教学 12 讲 + 前沿 38 篇 · 00:30–23:30 CST，CLI 参数可覆盖）：
+1. 教学路径按期次优先有序排期：最多取 `--curriculum-quota`（默认 12）讲 `source='curriculum'` 待写讲次，
+   严格按 phase1 → phase2 → phase3 → phase4 推进；同阶段跨 5 条专栏轮流挑选，且同一专栏严格按 `lesson_order ASC`
+   分配递增时间槽（绝不倒序发布）。
+2. 全期完结自动回补：`frontier_need = max(0, need - len(picked_curriculum))`，
    教学课全部写完后自动补满当日配额不断档。
 3. 七大硬核技术分区均衡交错：按 `FRONTIER_GENRE_MIX` 均衡挑选前沿题，并与教学课按比例均匀穿插进
    `00:30–23:30` 时间槽。
 
 用法：
-  python3 enqueue_jobs.py --quota 12 --curriculum-quota 4 --start 00:30 --end 23:30 [--date YYYY-MM-DD] [--db ...]
+  python3 enqueue_jobs.py --quota 50 --curriculum-quota 12 --start 00:30 --end 23:30 [--date YYYY-MM-DD] [--db ...]
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import os
 import sqlite3
 import sys
@@ -55,14 +57,39 @@ LEGACY_GENRE_MAP: dict[str, str] = {
     "评测与安全": "前沿AI框架与评测安全",
 }
 
-# 一期 5 条专栏轮询优先顺序（具身纯小白线与 Agent 工程靠前）
+# 一至四期专栏轮询顺序（先跑完 phase1，再按序进入 phase2 -> phase3 -> phase4）
 PREFERRED_TRACK_ORDER = [
+    # phase1（一期 56 讲）
     "embodied-zero-to-vla",
     "agent-engineering",
     "llm-arch-inference",
     "rl-post-training",
     "multimodal-world-models",
+    # phase2（二期 60 讲）
+    "gpu-kernel-triton",
+    "pretrain-data-scaling",
+    "rag-retrieval-systems",
+    "coding-agent-systems",
+    "ml-eval-benchmarks",
+    # phase3（三期 60 讲）
+    "ai-safety-alignment",
+    "mech-interpretability",
+    "ai-for-science-math",
+    "distributed-train-infra",
+    "multi-agent-simulation",
+    # phase4（四期 60 讲）
+    "edge-ondevice-ai",
+    "multimodal-app-engineering",
+    "autonomous-swe-devops",
+    "synthetic-env-rl-gym",
+    "ai-product-architecture",
 ]
+
+PHASE_ORDER = {"phase1": 1, "phase2": 2, "phase3": 3, "phase4": 4}
+_TRACK_PHASE_HINT = {
+    k: ("phase1" if i < 5 else "phase2" if i < 10 else "phase3" if i < 15 else "phase4")
+    for i, k in enumerate(PREFERRED_TRACK_ORDER)
+}
 
 
 def _normalize_genre(raw: str | None) -> str:
@@ -90,7 +117,7 @@ def _pick_curriculum_lessons(
     con: sqlite3.Connection,
     limit: int,
 ) -> list[dict[str, Any]]:
-    """跨 5 条专栏轮流挑选待写教学讲次，严格保证同专栏 lesson_order ASC。"""
+    """按 phase1 -> phase2 -> phase3 -> phase4 推进；同阶段跨专栏轮流挑选，严格保证同专栏 lesson_order ASC。"""
     if limit <= 0:
         return []
 
@@ -99,9 +126,11 @@ def _pick_curriculum_lessons(
     if not has_series:
         return []
 
+    has_syl = "syllabus_json" in cols
+    syl_expr = "syllabus_json" if has_syl else "NULL"
     rows = con.execute(
-        """
-        SELECT id, source, topic_genre, series_key, lesson_order, score
+        f"""
+        SELECT id, source, topic_genre, series_key, lesson_order, score, {syl_expr}
         FROM hotspot_topic_bank
         WHERE status = 'pending'
           AND source = 'curriculum'
@@ -112,33 +141,45 @@ def _pick_curriculum_lessons(
     if not rows:
         return []
 
-    by_track: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for tid, src, genre, skey, lorder, sc in rows:
+    by_phase_track: dict[int, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    for tid, src, genre, skey, lorder, sc, syl_raw in rows:
         track_key = (skey or "default").strip()
-        by_track[track_key].append(
+        phase_str = _TRACK_PHASE_HINT.get(track_key, "phase1")
+        if syl_raw:
+            try:
+                syl = json.loads(syl_raw) if isinstance(syl_raw, str) else syl_raw
+                if isinstance(syl, dict) and syl.get("phase"):
+                    phase_str = str(syl["phase"]).strip()
+            except Exception:
+                pass
+        p_rank = PHASE_ORDER.get(phase_str, 99)
+        by_phase_track[p_rank][track_key].append(
             {
                 "id": int(tid),
                 "source": src or "curriculum",
                 "genre": _normalize_genre(genre),
                 "series_key": track_key,
+                "phase": phase_str,
                 "lesson_order": int(lorder or 0),
                 "score": float(sc or 0),
                 "is_curriculum": True,
             }
         )
 
-    # 轨道顺序：优先按既定 5 条路径顺序，其余按字母序补充
-    ordered_tracks = [k for k in PREFERRED_TRACK_ORDER if k in by_track]
-    for k in sorted(by_track.keys()):
-        if k not in ordered_tracks:
-            ordered_tracks.append(k)
-
-    # 轮询抽签：每一轮从各轨道队首（最小 lesson_order）各取 1 讲，天然保证同轨道严格递增
+    # 先耗尽低 phase，再进入下一 phase；同 phase 内按既定顺序跨专栏轮询，天然保证同轨道 lesson_order 递增
     picked: list[dict[str, Any]] = []
-    while len(picked) < limit and any(by_track[k] for k in ordered_tracks):
-        for k in ordered_tracks:
-            if by_track[k] and len(picked) < limit:
-                picked.append(by_track[k].pop(0))
+    for p_rank in sorted(by_phase_track.keys()):
+        if len(picked) >= limit:
+            break
+        by_track = by_phase_track[p_rank]
+        ordered_tracks = [k for k in PREFERRED_TRACK_ORDER if k in by_track]
+        for k in sorted(by_track.keys()):
+            if k not in ordered_tracks:
+                ordered_tracks.append(k)
+        while len(picked) < limit and any(by_track[k] for k in ordered_tracks):
+            for k in ordered_tracks:
+                if by_track[k] and len(picked) < limit:
+                    picked.append(by_track[k].pop(0))
     return picked
 
 
@@ -302,8 +343,8 @@ def interleave_schedule(
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quota", type=int, default=12)
-    ap.add_argument("--curriculum-quota", type=int, default=4)
+    ap.add_argument("--quota", type=int, default=50)
+    ap.add_argument("--curriculum-quota", type=int, default=12)
     ap.add_argument("--start", default="00:30")
     ap.add_argument("--end", default="23:30")
     ap.add_argument("--date", default="")

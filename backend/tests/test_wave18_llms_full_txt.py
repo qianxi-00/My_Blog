@@ -466,7 +466,7 @@ def test_wave18_llms_full_txt_structure_scalar_sql_and_zero_leakage(tmp_path: Pa
                 assert "## 1. Research OS Interactive Labs (16 Flagship Modules)" in body
                 assert "## 2. Open Syndication & AI Discovery Protocols" in body
                 assert "## 3. All Published Original Technical Articles (2)" in body
-                assert "## 4. Five AI Systems Curriculum Tracks (56 Structured Lectures)" in body
+                assert "## 4. 20 AI Systems Curriculum Tracks (236 Structured Lectures)" in body
                 assert "## 5. Hall of Fame: Top Scored AI Papers & Deep Dives (Top 3)" in body
                 assert "## 6. Curated Engineering Prompt Templates Index (Top 1)" in body
 
@@ -586,15 +586,15 @@ def test_wave18_ai_manifest_json_schema_counts_and_zero_pii(tmp_path: Path):
                 assert stats["published_articles"] == 2
                 assert stats["published_hotspots"] == 3
                 assert stats["high_score_hotspots_85_plus"] == 2
-                assert stats["curriculum_tracks"] == 5
-                assert stats["curriculum_planned_lectures"] == 56
+                assert stats["curriculum_tracks"] == 20
+                assert stats["curriculum_planned_lectures"] == 236
                 assert stats["curriculum_published_lectures"] == 2
                 assert stats["approved_prompts"] == 1
                 assert stats["public_forum_threads"] == 1
                 assert stats["research_os_labs"] == 16
 
                 assert len(data["research_os_labs"]) == 16
-                assert len(data["curriculum_tracks"]) == 5
+                assert len(data["curriculum_tracks"]) == 20
                 assert data["protocols"]["llms_full_txt"] == "https://blog.qianxi7988.me/llms-full.txt"
                 assert (
                     data["protocols"]["ai_manifest"]

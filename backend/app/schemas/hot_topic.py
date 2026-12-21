@@ -56,6 +56,8 @@ class LearningPathItem(BaseModel):
     title: str
     subtitle: Optional[str] = None
     description: Optional[str] = None
+    phase: str = "phase1"
+    phase_label: str = "一期"
     difficulty_level: Optional[str] = None
     beginner_friendly: bool = False
     primary_category: Optional[str] = None

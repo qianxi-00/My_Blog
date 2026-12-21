@@ -471,8 +471,8 @@ def test_knowledge_graph_payload_slimming_over_60_percent(tmp_path: Path):
             tracks: List[Dict[str, Any]] = data["curriculum_tracks"]
 
             assert len(nodes) > 130
-            assert len(tracks) == 5
-            assert data["meta"]["curriculum_total_planned"] == 56
+            assert len(tracks) == 20
+            assert data["meta"]["curriculum_total_planned"] == 236
             assert data["meta"]["curriculum_total_published"] == 24
 
             # 1. 节点摘要严格 <= 88 字，无 None 值，key_points 精简 <= 3 条且 <= 64 字

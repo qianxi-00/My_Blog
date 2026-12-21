@@ -478,23 +478,29 @@ def test_charts_three_new_svg_renderers_and_stage_svg_diagram(tmp_path: Path, mo
 
 
 def test_curriculum_catalog_five_phase1_tracks_and_56_lessons():
-    """All 5 Phase-1 tracks exist (~56 lessons), unique external_ids, sequential lesson_order."""
-    expected_tracks = {
+    """All 4 phases (20 tracks / 236 lessons) exist with unique external_ids and sequential lesson_order."""
+    expected_phase1 = {
         "embodied-zero-to-vla": 12,
         "agent-engineering": 12,
         "llm-arch-inference": 11,
         "rl-post-training": 11,
         "multimodal-world-models": 10,
     }
-    assert len(curriculum_catalog.CURRICULUM_TRACKS) == 5
-    found = {t["series_key"]: len(t["lessons"]) for t in curriculum_catalog.CURRICULUM_TRACKS}
-    assert found == expected_tracks
-    assert len(curriculum_catalog.ALL_LESSONS) == 56
+    assert len(curriculum_catalog.CURRICULUM_TRACKS) == 20
+    phase1 = curriculum_catalog.get_tracks_by_phase("phase1")
+    assert {t["series_key"]: len(t["lessons"]) for t in phase1} == expected_phase1
+    for phase_key in ("phase2", "phase3", "phase4"):
+        pts = curriculum_catalog.get_tracks_by_phase(phase_key)
+        assert len(pts) == 5
+        assert all(len(t["lessons"]) == 12 for t in pts)
+    assert len(curriculum_catalog.ALL_LESSONS) == 236
 
     ext_ids = [l["external_id"] for l in curriculum_catalog.ALL_LESSONS]
     assert len(ext_ids) == len(set(ext_ids)), "external_id must be unique"
 
-    for skey, count in expected_tracks.items():
+    for track in curriculum_catalog.CURRICULUM_TRACKS:
+        skey = track["series_key"]
+        count = len(track["lessons"])
         meta = curriculum_catalog.get_track_meta(skey)
         assert meta is not None and meta["total_lessons"] == count
         lessons = curriculum_catalog.get_track_lessons(skey)
@@ -502,6 +508,7 @@ def test_curriculum_catalog_five_phase1_tracks_and_56_lessons():
         for l in lessons:
             assert curriculum_catalog.get_lesson_by_external_id(l["external_id"]) is not None
             assert l["learning_goal"] and l["worked_example_spec"] and l["search_queries"]
+            assert l["phase"] in ("phase1", "phase2", "phase3", "phase4")
 
     embodied = curriculum_catalog.get_track_meta("embodied-zero-to-vla")
     assert embodied["beginner_friendly"] is True
@@ -590,7 +597,7 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
 
     env = {"BLOG_DB_PATH": str(db_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin")}
 
-    # 1. Seed curriculum (56 lessons)
+    # 1. Seed curriculum (236 lessons across phases 1-4)
     r_seed1 = subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts/bulk/seed_curriculum.py"), "--db", str(db_path)],
         env=env,
@@ -598,7 +605,7 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
         text=True,
         check=True,
     )
-    assert "56" in r_seed1.stdout
+    assert "236" in r_seed1.stdout
 
     # Mark lesson #1 as used, re-run seeder -> must be idempotent & keep 'used' status
     con = sqlite3.connect(db_path)
@@ -625,9 +632,20 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
     con.commit()
     con.close()
 
-    # 2. Day 1: v3 default 12/day (4 curriculum + 8 frontier) across 00:30–23:30
+    # 2. Day 1: explicit 12/day (4 curriculum + 8 frontier) across 00:30–23:30
     subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-20"],
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"),
+            "--db",
+            str(db_path),
+            "--date",
+            "2026-12-20",
+            "--quota",
+            "12",
+            "--curriculum-quota",
+            "4",
+        ],
         env=env,
         capture_output=True,
         text=True,
@@ -657,9 +675,9 @@ def test_seed_curriculum_and_enqueue_50_per_day_and_rollover(tmp_path: Path):
     for skey, orders in by_track_orders.items():
         assert orders == sorted(orders), f"Track {skey} scheduled out of order: {orders}"
 
-    # Re-running enqueue for same date is idempotent (already at quota 12 -> 0 new)
+    # Re-running enqueue for same date with explicit quota 12 is idempotent (already at quota 12 -> 0 new)
     r_dup = subprocess.run(
-        [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-20"],
+        [sys.executable, str(REPO_ROOT / "scripts/bulk/enqueue_jobs.py"), "--db", str(db_path), "--date", "2026-12-20", "--quota", "12"],
         env=env,
         capture_output=True,
         text=True,
@@ -1169,12 +1187,12 @@ def test_public_paths_prerender_and_admin_rework_apis(tmp_path: Path):
                 l1_id, l2_id, rel_id, low_id = ht_l1.id, ht_l2.id, ht_rel.id, ht_low.id
                 today_fail_id, old_weekend_id = j_today_fail.id, j_old_weekend.id
 
-            # 1. GET /api/v1/hotspots/paths returns all 5 Phase-1 tracks with progress
+            # 1. GET /api/v1/hotspots/paths returns all 20 Phase 1-4 tracks with progress
             r_paths = await client.get("/api/v1/hotspots/paths")
             assert r_paths.status_code == 200, r_paths.text
             paths_data = r_paths.json()
-            assert paths_data["total_tracks"] == 5
-            assert paths_data["total_lessons"] == 56
+            assert paths_data["total_tracks"] == 20
+            assert paths_data["total_lessons"] == 236
             assert paths_data["published_lessons"] == 2
             assert paths_data["phase1_completed"] is False
             emb_track = next(t for t in paths_data["tracks"] if t["series_key"] == "embodied-zero-to-vla")
@@ -1265,7 +1283,7 @@ def test_public_paths_prerender_and_admin_rework_apis(tmp_path: Path):
             ov = r_ov.json()
             assert ov["daily_quota"] == 50
             assert "00:30" in ov["schedule_window"]
-            assert ov["curriculum_progress"]["total_lessons"] == 56
+            assert ov["curriculum_progress"]["total_lessons"] == 236
             assert ov["curriculum_progress"]["published_count"] == 2
             assert ov["rework_counts"]["pending"] == 2
             assert ov["rework_counts"]["legacy_auto_cap"] == 10
@@ -1394,8 +1412,8 @@ def test_seed_curriculum_runs_on_bare_host_python_without_langchain(tmp_path: Pa
         text=True,
         check=True,
     )
-    assert "tracks=5" in res.stdout
-    assert "lessons=56" in res.stdout
+    assert "tracks=20" in res.stdout
+    assert "lessons=236" in res.stdout
 
 
 def test_reference_sanitization_blocks_curriculum_scheme_and_nested_brackets():

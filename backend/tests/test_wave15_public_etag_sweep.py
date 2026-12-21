@@ -289,7 +289,7 @@ def test_wave15_four_public_analytics_endpoints_etag_304_zero_sql_and_rotation(t
                 (
                     "/api/v1/stats/knowledge-graph",
                     EXPECTED_STANDARD_CC,
-                    lambda d: d["meta"]["counts"]["article"] == 1 and len(d["curriculum_tracks"]) == 5,
+                    lambda d: d["meta"]["counts"]["article"] == 1 and len(d["curriculum_tracks"]) == 20,
                     lambda d: d["meta"]["counts"]["article"] == 2,
                 ),
                 (
