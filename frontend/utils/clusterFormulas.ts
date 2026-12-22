@@ -78,7 +78,14 @@ export type TrainingPrecision = 'bf16' | 'fp8';
 export type OptimizerKind = 'adamw' | 'muon' | 'lora' | 'qlora';
 export type ZeroStage = 'dp' | 'zero1' | 'zero2' | 'zero3';
 export type RecomputeMode = 'none' | 'selective' | 'full';
-export type ClusterGpuId = 'h100-sxm' | 'h800-sxm' | 'a800-sxm' | 'rtx-4090';
+export type ClusterGpuId =
+  | 'b200-sxm'
+  | 'h200-sxm'
+  | 'h100-sxm'
+  | 'h800-sxm'
+  | 'a800-sxm'
+  | 'rtx-5090'
+  | 'rtx-4090';
 
 export interface ClusterGpuSpec {
   id: ClusterGpuId;
@@ -94,6 +101,30 @@ export interface ClusterGpuSpec {
 }
 
 export const CLUSTER_GPU_SPECS: ReadonlyArray<ClusterGpuSpec> = [
+  {
+    id: 'b200-sxm',
+    name: 'NVIDIA B200 192GB SXM6',
+    shortName: 'B200 192G',
+    vramGB: 192,
+    bf16Tflops: 2250,
+    fp8Tflops: 4500,
+    supportsNativeFp8: true,
+    nvlinkBidirGBs: 1800,
+    interconnectLabel: 'NVLink 5.0 · 1800 GB/s',
+    hourlyUsd: 6.5,
+  },
+  {
+    id: 'h200-sxm',
+    name: 'NVIDIA H200 141GB SXM5',
+    shortName: 'H200 141G',
+    vramGB: 141,
+    bf16Tflops: 989,
+    fp8Tflops: 1979,
+    supportsNativeFp8: true,
+    nvlinkBidirGBs: 900,
+    interconnectLabel: 'NVLink 4.0 · 900 GB/s',
+    hourlyUsd: 3.8,
+  },
   {
     id: 'h100-sxm',
     name: 'NVIDIA H100 80GB SXM5',
@@ -131,6 +162,18 @@ export const CLUSTER_GPU_SPECS: ReadonlyArray<ClusterGpuSpec> = [
     hourlyUsd: 1.6,
   },
   {
+    id: 'rtx-5090',
+    name: 'NVIDIA RTX 5090 32GB',
+    shortName: 'RTX 5090 32G',
+    vramGB: 32,
+    bf16Tflops: 209,
+    fp8Tflops: 419,
+    supportsNativeFp8: true,
+    nvlinkBidirGBs: 128,
+    interconnectLabel: 'PCIe 5.0 x16 · 128 GB/s',
+    hourlyUsd: 0.65,
+  },
+  {
     id: 'rtx-4090',
     name: 'NVIDIA RTX 4090 24GB',
     shortName: 'RTX 4090 24G',
@@ -145,7 +188,11 @@ export const CLUSTER_GPU_SPECS: ReadonlyArray<ClusterGpuSpec> = [
 ];
 
 export function getClusterGpuSpec(id: ClusterGpuId): ClusterGpuSpec {
-  return CLUSTER_GPU_SPECS.find((g) => g.id === id) ?? CLUSTER_GPU_SPECS[1];
+  return (
+    CLUSTER_GPU_SPECS.find((g) => g.id === id) ??
+    CLUSTER_GPU_SPECS.find((g) => g.id === 'h800-sxm') ??
+    CLUSTER_GPU_SPECS[0]
+  );
 }
 
 export interface TrainingModelPreset {
@@ -169,53 +216,53 @@ export interface TrainingModelPreset {
 
 export const TRAINING_MODEL_PRESETS: ReadonlyArray<TrainingModelPreset> = [
   {
-    id: 'qwen-0.5b',
-    label: '0.5B 端侧小模型',
-    badge: 'Dense',
-    totalParamsB: 0.5,
-    activeParamsB: 0.5,
+    id: 'gemma4-e4b',
+    label: 'Gemma-4-E4B 4B 端侧',
+    badge: 'Dense 4B',
+    totalParamsB: 4,
+    activeParamsB: 4,
     isMoE: false,
-    numLayers: 24,
-    hiddenSize: 896,
-    numHeads: 14,
-    defaultSeqLength: 4096,
-    defaultTokensT: 0.5,
+    numLayers: 34,
+    hiddenSize: 2560,
+    numHeads: 16,
+    defaultSeqLength: 8192,
+    defaultTokensT: 2.0,
     recommendedTp: 1,
     recommendedPp: 1,
     recommendedZero: 'dp',
     recommendedGpus: 4,
-    recommendedGpuId: 'rtx-4090',
+    recommendedGpuId: 'rtx-5090',
   },
   {
-    id: 'llama-8b',
-    label: '8B 主力 Dense',
-    badge: 'Dense',
-    totalParamsB: 8,
-    activeParamsB: 8,
-    isMoE: false,
-    numLayers: 32,
-    hiddenSize: 4096,
+    id: 'qwen4-35b-a3b',
+    label: 'Qwen4-35B-A3B 稀疏小 MoE',
+    badge: 'MoE 3B Act',
+    totalParamsB: 35,
+    activeParamsB: 3,
+    isMoE: true,
+    numLayers: 48,
+    hiddenSize: 2048,
     numHeads: 32,
     defaultSeqLength: 8192,
-    defaultTokensT: 2.0,
-    recommendedTp: 1,
+    defaultTokensT: 4.0,
+    recommendedTp: 2,
     recommendedPp: 1,
     recommendedZero: 'zero2',
     recommendedGpus: 32,
     recommendedGpuId: 'h800-sxm',
   },
   {
-    id: 'qwen-32b',
-    label: '32B 高性价比 Dense',
-    badge: 'Dense',
-    totalParamsB: 32.5,
-    activeParamsB: 32.5,
+    id: 'qwen38-27b',
+    label: 'Qwen3.8-27B 生产主力',
+    badge: 'Dense 27B',
+    totalParamsB: 27,
+    activeParamsB: 27,
     isMoE: false,
     numLayers: 64,
     hiddenSize: 5120,
     numHeads: 40,
     defaultSeqLength: 8192,
-    defaultTokensT: 4.0,
+    defaultTokensT: 6.0,
     recommendedTp: 4,
     recommendedPp: 1,
     recommendedZero: 'zero2',
@@ -223,26 +270,26 @@ export const TRAINING_MODEL_PRESETS: ReadonlyArray<TrainingModelPreset> = [
     recommendedGpuId: 'h800-sxm',
   },
   {
-    id: 'llama-70b',
-    label: '70B 旗舰 Dense',
-    badge: 'Dense',
-    totalParamsB: 70.6,
-    activeParamsB: 70.6,
-    isMoE: false,
-    numLayers: 80,
-    hiddenSize: 8192,
-    numHeads: 64,
+    id: 'llama4-scout',
+    label: 'Llama-4-Scout 109B-A17B',
+    badge: 'MoE 17B Act',
+    totalParamsB: 109,
+    activeParamsB: 17,
+    isMoE: true,
+    numLayers: 48,
+    hiddenSize: 5120,
+    numHeads: 40,
     defaultSeqLength: 8192,
     defaultTokensT: 10.0,
-    recommendedTp: 8,
+    recommendedTp: 4,
     recommendedPp: 2,
     recommendedZero: 'zero1',
-    recommendedGpus: 512,
-    recommendedGpuId: 'h800-sxm',
+    recommendedGpus: 256,
+    recommendedGpuId: 'h200-sxm',
   },
   {
     id: 'deepseek-671b-moe',
-    label: '671B 超大规模 MoE (激活 37B)',
+    label: 'DeepSeek-V4.1 671B MLA MoE',
     badge: 'MoE 37B Act',
     totalParamsB: 671,
     activeParamsB: 37,
@@ -256,7 +303,7 @@ export const TRAINING_MODEL_PRESETS: ReadonlyArray<TrainingModelPreset> = [
     recommendedPp: 16,
     recommendedZero: 'zero1',
     recommendedGpus: 2048,
-    recommendedGpuId: 'h800-sxm',
+    recommendedGpuId: 'h200-sxm',
   },
 ];
 
@@ -461,10 +508,10 @@ export function calculateTrainingPlan(input: TrainingPlanInput): TrainingPlanRes
   } else if (numGpus % mp !== 0) {
     topologyValid = false;
     topologyWarning = `集群卡数 (${numGpus}) 不能被 TP×PP (${mp}) 整除，存在 ${numGpus % mp} 张闲置卡（有效 DP=${dp}）。`;
-  } else if (tp > 8 || (gpu.id === 'rtx-4090' && tp > 2)) {
+  } else if (tp > 8 || ((gpu.id === 'rtx-4090' || gpu.id === 'rtx-5090') && tp > 2)) {
     topologyWarning =
-      gpu.id === 'rtx-4090' && tp > 2
-        ? 'RTX 4090 缺乏 NVLink（仅 PCIe 4.0），TP > 2 将导致严重跨卡通信瓶颈，建议改用 ZeRO-3 / PP。'
+      (gpu.id === 'rtx-4090' || gpu.id === 'rtx-5090') && tp > 2
+        ? `${gpu.shortName} 缺乏 NVLink（仅 PCIe），TP > 2 将导致严重跨卡通信瓶颈，建议改用 ZeRO-3 / PP。`
         : null;
   }
 
@@ -1133,7 +1180,14 @@ export function calculateRetrievalTco(input: RetrievalTcoInput): RetrievalTcoRes
 // 计算器 4：推理服务 SLA 容量规划与自建 GPU 集群 vs 商业 API 盈亏平衡（ROI）
 // ============================================================================
 
-export type ServingGpuId = 'h800-sxm' | 'h100-sxm' | 'l40s-48g' | 'rtx-4090';
+export type ServingGpuId =
+  | 'b200-sxm'
+  | 'h200-sxm'
+  | 'h100-sxm'
+  | 'h800-sxm'
+  | 'l40s-48g'
+  | 'rtx-5090'
+  | 'rtx-4090';
 export type ServingWeightPrecision = 'fp16' | 'fp8' | 'int4';
 export type ServingKvPrecision = 'fp16' | 'fp8';
 
@@ -1152,6 +1206,30 @@ export interface ServingGpuSpec {
 
 export const SERVING_GPU_SPECS: ReadonlyArray<ServingGpuSpec> = [
   {
+    id: 'b200-sxm',
+    name: 'NVIDIA B200 192GB SXM6',
+    shortName: 'B200 192G',
+    vramGB: 192,
+    memBwGBs: 8000,
+    fp16Tflops: 2250,
+    fp8Tflops: 4500,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 6.5,
+    badge: 'Blackwell 8TB/s 旗舰',
+  },
+  {
+    id: 'h200-sxm',
+    name: 'NVIDIA H200 141GB SXM5',
+    shortName: 'H200 141G',
+    vramGB: 141,
+    memBwGBs: 4800,
+    fp16Tflops: 989,
+    fp8Tflops: 1979,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 3.8,
+    badge: '4.8TB/s HBM3e 主力',
+  },
+  {
     id: 'h800-sxm',
     name: 'NVIDIA H800 80GB SXM5',
     shortName: 'H800 80G',
@@ -1162,6 +1240,18 @@ export const SERVING_GPU_SPECS: ReadonlyArray<ServingGpuSpec> = [
     supportsNativeFp8: true,
     defaultHourlyUsd: 2.2,
     badge: '高带宽主力推理',
+  },
+  {
+    id: 'h100-sxm',
+    name: 'NVIDIA H100 80GB SXM5',
+    shortName: 'H100 80G',
+    vramGB: 80,
+    memBwGBs: 3350,
+    fp16Tflops: 989,
+    fp8Tflops: 1979,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 2.9,
+    badge: '旗舰 NVLink 集群',
   },
   {
     id: 'l40s-48g',
@@ -1176,6 +1266,18 @@ export const SERVING_GPU_SPECS: ReadonlyArray<ServingGpuSpec> = [
     badge: '性价比中卡',
   },
   {
+    id: 'rtx-5090',
+    name: 'NVIDIA RTX 5090 32GB',
+    shortName: 'RTX 5090 32G',
+    vramGB: 32,
+    memBwGBs: 1792,
+    fp16Tflops: 209,
+    fp8Tflops: 419,
+    supportsNativeFp8: true,
+    defaultHourlyUsd: 0.65,
+    badge: 'GDDR7 1.79TB/s 消费旗舰',
+  },
+  {
     id: 'rtx-4090',
     name: 'NVIDIA RTX 4090 24GB',
     shortName: 'RTX 4090 24G',
@@ -1187,22 +1289,14 @@ export const SERVING_GPU_SPECS: ReadonlyArray<ServingGpuSpec> = [
     defaultHourlyUsd: 0.45,
     badge: '极低时薪弹性卡',
   },
-  {
-    id: 'h100-sxm',
-    name: 'NVIDIA H100 80GB SXM5',
-    shortName: 'H100 80G',
-    vramGB: 80,
-    memBwGBs: 3350,
-    fp16Tflops: 989,
-    fp8Tflops: 1979,
-    supportsNativeFp8: true,
-    defaultHourlyUsd: 2.9,
-    badge: '旗舰 NVLink 集群',
-  },
 ];
 
 export function getServingGpuSpec(id: ServingGpuId): ServingGpuSpec {
-  return SERVING_GPU_SPECS.find((g) => g.id === id) ?? SERVING_GPU_SPECS[0];
+  return (
+    SERVING_GPU_SPECS.find((g) => g.id === id) ??
+    SERVING_GPU_SPECS.find((g) => g.id === 'h800-sxm') ??
+    SERVING_GPU_SPECS[0]
+  );
 }
 
 export interface ServingModelPreset {
@@ -1222,25 +1316,39 @@ export interface ServingModelPreset {
 
 export const SERVING_MODEL_PRESETS: ReadonlyArray<ServingModelPreset> = [
   {
-    id: 'qwen-8b',
-    label: '8B 高频轻量 Dense',
-    badge: 'GQA 8B',
-    totalParamsB: 8,
-    activeParamsB: 8,
+    id: 'gemma4-e4b',
+    label: 'Gemma-4-E4B 4B 端侧',
+    badge: 'Dense 4B',
+    totalParamsB: 4,
+    activeParamsB: 4,
     isMoE: false,
-    numLayers: 32,
-    numKvHeads: 8,
-    headDim: 128,
+    numLayers: 34,
+    numKvHeads: 4,
+    headDim: 256,
     defaultWeightPrecision: 'fp16',
     defaultKvPrecision: 'fp16',
-    recommendedGpuId: 'rtx-4090',
+    recommendedGpuId: 'rtx-5090',
   },
   {
-    id: 'qwen-32b',
-    label: '32B 生产主力 Dense',
-    badge: 'GQA 32B',
-    totalParamsB: 32.5,
-    activeParamsB: 32.5,
+    id: 'qwen4-35b-a3b',
+    label: 'Qwen4-35B-A3B 稀疏小 MoE',
+    badge: 'MoE 3B Act',
+    totalParamsB: 35,
+    activeParamsB: 3,
+    isMoE: true,
+    numLayers: 48,
+    numKvHeads: 4,
+    headDim: 128,
+    defaultWeightPrecision: 'fp8',
+    defaultKvPrecision: 'fp8',
+    recommendedGpuId: 'rtx-5090',
+  },
+  {
+    id: 'qwen38-27b',
+    label: 'Qwen3.8-27B 生产主力',
+    badge: 'GQA 27B',
+    totalParamsB: 27,
+    activeParamsB: 27,
     isMoE: false,
     numLayers: 64,
     numKvHeads: 8,
@@ -1250,22 +1358,22 @@ export const SERVING_MODEL_PRESETS: ReadonlyArray<ServingModelPreset> = [
     recommendedGpuId: 'l40s-48g',
   },
   {
-    id: 'llama-70b',
-    label: '70B 旗舰推理 Dense',
-    badge: 'GQA 70B',
-    totalParamsB: 70.6,
-    activeParamsB: 70.6,
-    isMoE: false,
-    numLayers: 80,
+    id: 'llama4-scout',
+    label: 'Llama-4-Scout 109B-A17B',
+    badge: 'MoE 17B Act',
+    totalParamsB: 109,
+    activeParamsB: 17,
+    isMoE: true,
+    numLayers: 48,
     numKvHeads: 8,
     headDim: 128,
     defaultWeightPrecision: 'fp8',
     defaultKvPrecision: 'fp8',
-    recommendedGpuId: 'h800-sxm',
+    recommendedGpuId: 'h200-sxm',
   },
   {
     id: 'deepseek-671b-moe',
-    label: '671B MoE (激活 37B · MLA)',
+    label: 'DeepSeek-V4.1 671B MLA MoE',
     badge: 'MoE MLA',
     totalParamsB: 671,
     activeParamsB: 37,
@@ -1275,7 +1383,7 @@ export const SERVING_MODEL_PRESETS: ReadonlyArray<ServingModelPreset> = [
     headDim: 128,
     defaultWeightPrecision: 'fp8',
     defaultKvPrecision: 'fp8',
-    recommendedGpuId: 'h800-sxm',
+    recommendedGpuId: 'h200-sxm',
   },
 ];
 
@@ -1289,32 +1397,32 @@ export interface CommercialApiPreset {
 
 export const COMMERCIAL_API_PRESETS: ReadonlyArray<CommercialApiPreset> = [
   {
-    id: 'deepseek-v3',
-    label: 'DeepSeek-V3 / 高性价比档',
-    tier: '$0.27 / $1.10',
-    inputUsdPerM: 0.27,
-    outputUsdPerM: 1.1,
+    id: 'ultra-budget',
+    label: 'Mistral 5 Flash / Qwen4-35B-A3B',
+    tier: '$0.25 / $0.80',
+    inputUsdPerM: 0.25,
+    outputUsdPerM: 0.8,
   },
   {
-    id: 'mid-tier',
-    label: '主流商业模型档 (Pro)',
+    id: 'deepseek-v41',
+    label: 'DeepSeek-V4.1 Flash 高性价比档',
     tier: '$1.00 / $4.00',
     inputUsdPerM: 1.0,
     outputUsdPerM: 4.0,
   },
   {
     id: 'flagship-sonnet',
-    label: '旗舰商业 API (Sonnet / 4o)',
-    tier: '$2.50 / $10.00',
-    inputUsdPerM: 2.5,
+    label: '主力闭源 (Sonnet 5.6 / GPT-6.2 Sol / Gemini 4 Neon)',
+    tier: '$2.00 / $10.00',
+    inputUsdPerM: 2.0,
     outputUsdPerM: 10.0,
   },
   {
     id: 'frontier-opus',
-    label: '顶级深度推理 API (Opus 档)',
-    tier: '$5.00 / $20.00',
-    inputUsdPerM: 5.0,
-    outputUsdPerM: 20.0,
+    label: '顶配旗舰 (Opus 5.6 / Fable 5.2 / GPT-6.3 Astra)',
+    tier: '$8.00 / $40.00',
+    inputUsdPerM: 8.0,
+    outputUsdPerM: 40.0,
   },
 ];
 

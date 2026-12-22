@@ -539,12 +539,18 @@ def test_wave18_llms_full_txt_structure_scalar_sql_and_zero_leakage(tmp_path: Pa
                 assert r_alias.headers.get("cache-control") == EXPECTED_LLMS_FULL_CC
                 assert len(alias_sqls) == 0, f"Alias should hit shared cache with 0 SQL: {alias_sqls}"
 
-                # 9. /llms.txt header discovery links point to /llms-full.txt and /api/v1/feeds/ai-manifest.json
+                # 9. /llms.txt header discovery links & 20-track / 236-lesson dynamic copy
                 r_llms = await client.get("/llms.txt")
                 assert r_llms.status_code == 200
                 header_lines = "\n".join(r_llms.text.splitlines()[:8])
                 assert "https://blog.qianxi7988.me/llms-full.txt" in header_lines
                 assert "https://blog.qianxi7988.me/api/v1/feeds/ai-manifest.json" in header_lines
+                assert "## AI Learning Paths (20 Curriculum Tracks · 236 Planned Lectures)" in r_llms.text
+                assert "20 条 AI 系统教学专栏" in r_llms.text
+                assert "236 讲" in r_llms.text
+                assert "5 条 AI 教学专栏" not in r_llms.text
+                assert "56 讲" not in r_llms.text
+                assert "AIHOT" in r_llms.text and "OpenRouter" in r_llms.text
 
     asyncio.run(_run())
 
@@ -620,6 +626,13 @@ def test_wave18_ai_manifest_json_schema_counts_and_zero_pii(tmp_path: Path):
                     assert required_path in endpoint_paths, f"Missing endpoint {required_path} in ai-manifest"
                 for ep in data["endpoints"]:
                     assert ep["method"] == "GET", f"Non-GET endpoint in read-only manifest: {ep}"
+                ep_by_id = {ep["id"]: ep for ep in data["endpoints"]}
+                assert "20 curriculum tracks" in ep_by_id["llms_full_txt"]["description"]
+                assert "236-lecture" in ep_by_id["llms_full_txt"]["description"]
+                assert "20 structured AI systems curriculum tracks" in ep_by_id["hotspots_paths"]["description"]
+                assert "236 planned lectures" in ep_by_id["hotspots_paths"]["description"]
+                assert "AIHOT" in ep_by_id["benchmarks_matrix"]["description"]
+                assert "OpenRouter" in ep_by_id["benchmarks_matrix"]["description"]
 
     asyncio.run(_run())
 

@@ -14,17 +14,17 @@ vi.mock('../api/config', () => ({
       Promise.resolve({
         data: {
           summary: {
-            total_blips: 32,
+            total_blips: 36,
             total_articles: 57,
             total_hotspots: 1264,
             recent_30d_total: 148,
             avg_review_score: 90.4,
-            ring_counts: { adopt: 10, trial: 10, assess: 8, hold: 4 },
+            ring_counts: { adopt: 12, trial: 12, assess: 8, hold: 4 },
             quadrant_stats: {
-              architecture: { doc_count: 320, article_count: 16, hotspot_count: 304, recent_30d: 40, blip_count: 8, avg_review_score: 91.0 },
-              inference: { doc_count: 295, article_count: 14, hotspot_count: 281, recent_30d: 35, blip_count: 8, avg_review_score: 90.5 },
-              alignment: { doc_count: 310, article_count: 12, hotspot_count: 298, recent_30d: 36, blip_count: 8, avg_review_score: 90.2 },
-              agents: { doc_count: 396, article_count: 15, hotspot_count: 381, recent_30d: 37, blip_count: 8, avg_review_score: 89.9 },
+              architecture: { doc_count: 320, article_count: 16, hotspot_count: 304, recent_30d: 40, blip_count: 9, avg_review_score: 91.0 },
+              inference: { doc_count: 295, article_count: 14, hotspot_count: 281, recent_30d: 35, blip_count: 9, avg_review_score: 90.5 },
+              alignment: { doc_count: 310, article_count: 12, hotspot_count: 298, recent_30d: 36, blip_count: 9, avg_review_score: 90.2 },
+              agents: { doc_count: 396, article_count: 15, hotspot_count: 381, recent_30d: 37, blip_count: 9, avg_review_score: 89.9 },
             },
           },
           blips: {},

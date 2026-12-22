@@ -41,8 +41,8 @@ vi.mock('../api/config', async () => {
                 site_total_hotspots: 1044,
                 linked_articles_count: 14,
                 linked_hotspots_count: 86,
-                top_overall_model: 'Claude Opus 4.1',
-                top_open_model: 'DeepSeek-V4.1',
+                top_overall_model: 'Claude Opus 5.6',
+                top_open_model: 'DeepSeek-V4 Pro',
               },
               models: FALLBACK_BENCHMARK_MODELS,
               family_coverage: [],
@@ -188,8 +188,8 @@ function mapPlotCoords(
   const rawMaxX = Math.max(rawMinX * 1.5, frontier.xMax * 1.24);
   const logMinX = Math.log10(rawMinX);
   const logMaxX = Math.log10(rawMaxX);
-  const loY = Math.max(60, Math.floor((frontier.yMin - 2.5) / 5) * 5);
-  const hiY = Math.max(loY + 5, Math.min(100, Math.ceil((frontier.yMax + 2) / 2) * 2));
+  const loY = Math.max(0, Math.floor((frontier.yMin - 2.5) / 5) * 5);
+  const hiY = Math.max(loY + 5, Math.min(100, Math.ceil((frontier.yMax + 2.5) / 5) * 5));
   const plotW = CHART_BOUNDS.plotRight - CHART_BOUNDS.plotLeft;
   const plotH = CHART_BOUNDS.plotBottom - CHART_BOUNDS.plotTop;
 
@@ -256,16 +256,16 @@ describe('Wave 9: /benchmarks scatter label collision resolution (#125)', () => 
     }
   });
 
-  it('separates Qwen3-Coder-30B-A3B and Llama-4-Scout on (cost, overall) with clean non-overlapping boxes', () => {
+  it('separates closely clustered frontier models (Qwen4-35B-A3B and Gemma-4-26B-A4B) on (cost, overall) with clean non-overlapping boxes', () => {
     const frontier = computeParetoFrontier(FALLBACK_BENCHMARK_MODELS, 'cost', 'overall');
     const placements = resolveScatterLabelLayout(mapPlotCoords(frontier), CHART_BOUNDS);
-    const qwenCoder = placements.find((p) => p.id === 'qwen3-coder-30b-a3b');
-    const llamaScout = placements.find((p) => p.id === 'llama-4-scout');
+    const qwen35b = placements.find((p) => p.id === 'qwen4-35b-a3b');
+    const gemma26b = placements.find((p) => p.id === 'gemma-4-26b-a4b');
 
-    expect(qwenCoder).toBeDefined();
-    expect(llamaScout).toBeDefined();
-    expect(scatterLabelBoxesOverlap(qwenCoder!.box, llamaScout!.box)).toBe(false);
-    expect(qwenCoder!.needsLeader || llamaScout!.needsLeader).toBe(true);
+    expect(qwen35b).toBeDefined();
+    expect(gemma26b).toBeDefined();
+    expect(scatterLabelBoxesOverlap(qwen35b!.box, gemma26b!.box)).toBe(false);
+    expect(qwen35b!.needsLeader || gemma26b!.needsLeader).toBe(true);
   });
 
   it('handles 5 identical stacked frontier points without any text overlap', () => {
@@ -296,8 +296,8 @@ describe('Wave 9: /benchmarks scatter label collision resolution (#125)', () => 
     );
     expect(html).toContain('data-pareto-labels="1"');
     expect(html).toContain('data-pareto-leaders="1"');
-    expect(html).toContain('data-pareto-label="qwen3-coder-30b-a3b"');
-    expect(html).toContain('data-pareto-label="llama-4-scout"');
+    expect(html).toContain('data-pareto-label="qwen4-35b-a3b"');
+    expect(html).toContain('data-pareto-label="deepseek-v4-1-flash"');
   });
 });
 

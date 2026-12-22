@@ -5,9 +5,10 @@
 1. 纯只读标量 SQL（严禁读取正文大字段 Article.content_md / HotTopic.analysis_md，
    仅以 SQL func.length 计算真实字数、零 ORM 关系级联、严格过滤 status == 'published'、零 PII）；
 2. 120s 进程内字节缓存 + 弱 ETag / 304 Not Modified（build_public_json_response）；
-3. 自动将站内高密度原创长文系列与 5 条 AI 前沿教学专栏整编为 9 部结构化数字技术专著（Monographs）：
-   - 4 部站长原创硬核专著（按标题前缀/关键词权重/先修次序/发布时间归册，每篇原创归属唯一专著无重复）
-   - 5 部系统化 AI 前沿教学专栏（按 curriculum_catalog 5 条路径归集已发布讲次，按 lesson_index 严格升序）。
+3. 自动将站内高密度原创长文系列与一至四期 20 条 AI 前沿教学专栏（共 236 讲）整编为动态数字技术专著书架：
+   - 4 部站长原创硬核专著（VOL. 01~04，每篇原创归属唯一专著无重复）
+   - 一期 5 部系统化 AI 前沿教学专栏常驻书架（VOL. 05~09，按 lesson_index 严格升序）
+   - 二至四期 15 条教学专栏：已发布讲次 > 0 时自动上架至主书架（VOL. 10+），暂未发布讲次的专栏归入 `upcoming_monographs` 筹备预告书单。
 """
 
 from __future__ import annotations
@@ -178,7 +179,7 @@ def _sort_ts(value: Optional[str]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# 4 部站长原创硬核专著规格 + 5 部 AI 系统教学专栏视觉元数据
+# 4 部站长原创硬核专著规格 + 一至四期 20 部 AI 系统教学专栏视觉元数据
 # ---------------------------------------------------------------------------
 
 ORIGINAL_MONOGRAPH_SPECS: Tuple[Dict[str, Any], ...] = (
@@ -406,8 +407,11 @@ ORIGINAL_MONOGRAPH_SPECS: Tuple[Dict[str, Any], ...] = (
 )
 
 CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
+    # -------------------- 一期（Phase 1 · 常驻 VOL. 05~09） --------------------
     "embodied-zero-to-vla": {
         "id": "curriculum-embodied-zero-to-vla",
+        "phase": "phase1",
+        "phase_label": "一期",
         "volume_number": 5,
         "volume_code": "VOL. 05",
         "edition_code": "CURRICULUM SERIES · TRACK I",
@@ -421,6 +425,8 @@ CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
     },
     "agent-engineering": {
         "id": "curriculum-agent-engineering",
+        "phase": "phase1",
+        "phase_label": "一期",
         "volume_number": 6,
         "volume_code": "VOL. 06",
         "edition_code": "CURRICULUM SERIES · TRACK II",
@@ -434,6 +440,8 @@ CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
     },
     "llm-arch-inference": {
         "id": "curriculum-llm-arch-inference",
+        "phase": "phase1",
+        "phase_label": "一期",
         "volume_number": 7,
         "volume_code": "VOL. 07",
         "edition_code": "CURRICULUM SERIES · TRACK III",
@@ -447,6 +455,8 @@ CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
     },
     "rl-post-training": {
         "id": "curriculum-rl-post-training",
+        "phase": "phase1",
+        "phase_label": "一期",
         "volume_number": 8,
         "volume_code": "VOL. 08",
         "edition_code": "CURRICULUM SERIES · TRACK IV",
@@ -460,6 +470,8 @@ CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
     },
     "multimodal-world-models": {
         "id": "curriculum-multimodal-world-models",
+        "phase": "phase1",
+        "phase_label": "一期",
         "volume_number": 9,
         "volume_code": "VOL. 09",
         "edition_code": "CURRICULUM SERIES · TRACK V",
@@ -470,6 +482,204 @@ CURRICULUM_BOOK_META: Dict[str, Dict[str, Any]] = {
         "difficulty": "入门 → 硬核",
         "deck_track": "multimodal-world-models",
         "roadmap_id": "multimodal-world-models-path",
+    },
+    # -------------------- 二期（Phase 2 · 60 讲） --------------------
+    "gpu-kernel-triton": {
+        "id": "curriculum-gpu-kernel-triton",
+        "phase": "phase2",
+        "phase_label": "二期",
+        "edition_code": "CURRICULUM SERIES · PHASE II · TRACK VI",
+        "english_title": "GPU Architecture & Triton/CUDA Kernel Engineering",
+        "discipline": "GPU Kernels & Systems",
+        "accent": "cyan",
+        "cover_motif": "matrix",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "gpu-kernel-triton",
+        "roadmap_id": "attention-inference-engine",
+    },
+    "pretrain-data-scaling": {
+        "id": "curriculum-pretrain-data-scaling",
+        "phase": "phase2",
+        "phase_label": "二期",
+        "edition_code": "CURRICULUM SERIES · PHASE II · TRACK VII",
+        "english_title": "Pre-Training Data Engineering & Scaling Laws",
+        "discipline": "Data & Scaling Laws",
+        "accent": "amber",
+        "cover_motif": "orbit",
+        "difficulty": "入门 → 硬核",
+        "deck_track": "pretrain-data-scaling",
+        "roadmap_id": "optimizers-distributed-systems",
+    },
+    "rag-retrieval-systems": {
+        "id": "curriculum-rag-retrieval-systems",
+        "phase": "phase2",
+        "phase_label": "二期",
+        "edition_code": "CURRICULUM SERIES · PHASE II · TRACK VIII",
+        "english_title": "Modern RAG, Hybrid Retrieval & Knowledge Graphs",
+        "discipline": "Retrieval & Knowledge Graphs",
+        "accent": "indigo",
+        "cover_motif": "graph",
+        "difficulty": "入门 → 硬核",
+        "deck_track": "rag-retrieval-systems",
+        "roadmap_id": "production-agent-sag2",
+    },
+    "coding-agent-systems": {
+        "id": "curriculum-coding-agent-systems",
+        "phase": "phase2",
+        "phase_label": "二期",
+        "edition_code": "CURRICULUM SERIES · PHASE II · TRACK IX",
+        "english_title": "Coding Agents & Autonomous Software Engineering",
+        "discipline": "Coding Agents & SWE",
+        "accent": "sky",
+        "cover_motif": "layers",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "coding-agent-systems",
+        "roadmap_id": "production-agent-sag2",
+    },
+    "ml-eval-benchmarks": {
+        "id": "curriculum-ml-eval-benchmarks",
+        "phase": "phase2",
+        "phase_label": "二期",
+        "edition_code": "CURRICULUM SERIES · PHASE II · TRACK X",
+        "english_title": "AI Evaluation Science, Benchmarks & Anti-Contamination",
+        "discipline": "Eval & Benchmarks",
+        "accent": "emerald",
+        "cover_motif": "lattice",
+        "difficulty": "入门 → 硬核",
+        "deck_track": "ml-eval-benchmarks",
+        "roadmap_id": None,
+    },
+    # -------------------- 三期（Phase 3 · 60 讲） --------------------
+    "ai-safety-alignment": {
+        "id": "curriculum-ai-safety-alignment",
+        "phase": "phase3",
+        "phase_label": "三期",
+        "edition_code": "CURRICULUM SERIES · PHASE III · TRACK XI",
+        "english_title": "AI Safety, Red-Teaming & Alignment Engineering",
+        "discipline": "AI Safety & Alignment",
+        "accent": "rose",
+        "cover_motif": "rings",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "ai-safety-alignment",
+        "roadmap_id": "rl-post-training-mastery",
+    },
+    "mech-interpretability": {
+        "id": "curriculum-mech-interpretability",
+        "phase": "phase3",
+        "phase_label": "三期",
+        "edition_code": "CURRICULUM SERIES · PHASE III · TRACK XII",
+        "english_title": "Mechanistic Interpretability & Neural Circuits",
+        "discipline": "Mechanistic Interpretability",
+        "accent": "violet",
+        "cover_motif": "prism",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "mech-interpretability",
+        "roadmap_id": None,
+    },
+    "ai-for-science-math": {
+        "id": "curriculum-ai-for-science-math",
+        "phase": "phase3",
+        "phase_label": "三期",
+        "edition_code": "CURRICULUM SERIES · PHASE III · TRACK XIII",
+        "english_title": "AI for Science & Formal Automated Reasoning",
+        "discipline": "AI for Science & Math",
+        "accent": "teal",
+        "cover_motif": "wave",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "ai-for-science-math",
+        "roadmap_id": None,
+    },
+    "distributed-train-infra": {
+        "id": "curriculum-distributed-train-infra",
+        "phase": "phase3",
+        "phase_label": "三期",
+        "edition_code": "CURRICULUM SERIES · PHASE III · TRACK XIV",
+        "english_title": "Large-Scale Cluster Training & Distributed Systems",
+        "discipline": "Distributed Training Infra",
+        "accent": "sky",
+        "cover_motif": "matrix",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "distributed-train-infra",
+        "roadmap_id": "optimizers-distributed-systems",
+    },
+    "multi-agent-simulation": {
+        "id": "curriculum-multi-agent-simulation",
+        "phase": "phase3",
+        "phase_label": "三期",
+        "edition_code": "CURRICULUM SERIES · PHASE III · TRACK XV",
+        "english_title": "Multi-Agent Systems, Game Theory & Social Simulation",
+        "discipline": "Multi-Agent & Simulation",
+        "accent": "purple",
+        "cover_motif": "graph",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "multi-agent-simulation",
+        "roadmap_id": "production-agent-sag2",
+    },
+    # -------------------- 四期（Phase 4 · 60 讲） --------------------
+    "edge-ondevice-ai": {
+        "id": "curriculum-edge-ondevice-ai",
+        "phase": "phase4",
+        "phase_label": "四期",
+        "edition_code": "CURRICULUM SERIES · PHASE IV · TRACK XVI",
+        "english_title": "Edge & On-Device AI Deployment: Mobile, PC & WebGPU",
+        "discipline": "Edge & On-Device AI",
+        "accent": "cyan",
+        "cover_motif": "layers",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "edge-ondevice-ai",
+        "roadmap_id": "attention-inference-engine",
+    },
+    "multimodal-app-engineering": {
+        "id": "curriculum-multimodal-app-engineering",
+        "phase": "phase4",
+        "phase_label": "四期",
+        "edition_code": "CURRICULUM SERIES · PHASE IV · TRACK XVII",
+        "english_title": "Real-Time Multimodal & Audio-Video App Engineering",
+        "discipline": "Real-Time Multimodal",
+        "accent": "teal",
+        "cover_motif": "wave",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "multimodal-app-engineering",
+        "roadmap_id": "multimodal-world-models-path",
+    },
+    "autonomous-swe-devops": {
+        "id": "curriculum-autonomous-swe-devops",
+        "phase": "phase4",
+        "phase_label": "四期",
+        "edition_code": "CURRICULUM SERIES · PHASE IV · TRACK XVIII",
+        "english_title": "AI-Native SRE, AIOps & Autonomous Operations",
+        "discipline": "AIOps & Autonomous SRE",
+        "accent": "indigo",
+        "cover_motif": "orbit",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "autonomous-swe-devops",
+        "roadmap_id": "production-agent-sag2",
+    },
+    "synthetic-env-rl-gym": {
+        "id": "curriculum-synthetic-env-rl-gym",
+        "phase": "phase4",
+        "phase_label": "四期",
+        "edition_code": "CURRICULUM SERIES · PHASE IV · TRACK XIX",
+        "english_title": "Verifiable Environment Factories & RL Training Gyms",
+        "discipline": "Verifiable RL Gyms",
+        "accent": "purple",
+        "cover_motif": "lattice",
+        "difficulty": "进阶 → 硬核",
+        "deck_track": "synthetic-env-rl-gym",
+        "roadmap_id": "rl-post-training-mastery",
+    },
+    "ai-product-architecture": {
+        "id": "curriculum-ai-product-architecture",
+        "phase": "phase4",
+        "phase_label": "四期",
+        "edition_code": "CURRICULUM SERIES · PHASE IV · TRACK XX",
+        "english_title": "AI-Native Product Architecture & Commercial Systems",
+        "discipline": "AI Product Architecture",
+        "accent": "amber",
+        "cover_motif": "prism",
+        "difficulty": "入门 → 硬核",
+        "deck_track": "ai-product-architecture",
+        "roadmap_id": None,
     },
 }
 
@@ -696,8 +906,9 @@ async def _load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
         else:
             curriculum_unindexed[s_key].append(row_dict)
 
-    # 3. 拼装 9 部数字技术专著
+    # 3. 拼装动态数字技术专著书架（4 原创 + 一期常驻 5 专栏 + 二~四期已发布自动上架 + 筹备预告书单）
     monographs: List[Dict[str, Any]] = []
+    upcoming_monographs: List[Dict[str, Any]] = []
 
     # 3a. 4 部站长原创硬核专著
     for spec in ORIGINAL_MONOGRAPH_SPECS:
@@ -760,13 +971,17 @@ async def _load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
             }
         )
 
-    # 3b. 5 部系统化 AI 前沿教学专栏（严格按 lesson_index 升序）
+    # 3b. 一至四期 20 部系统化 AI 前沿教学专栏（一期常驻 VOL. 05~09；二~四期已发布 > 0 自动入主书架 VOL. 10+，未发布入 upcoming_monographs）
+    next_dynamic_vol = 10
+    upcoming_seq = 0
     for track in CURRICULUM_TRACKS:
         s_key = track["series_key"]
         meta = CURRICULUM_BOOK_META.get(s_key)
         if not meta:
             continue
         track_ref = TRACKS_BY_KEY[s_key]
+        phase = str(track.get("phase") or meta.get("phase") or "phase1")
+        phase_label = str(track.get("phase_label") or meta.get("phase_label") or "一期")
         lesson_goals = {int(l["lesson_order"]): l["learning_goal"] for l in track_ref.get("lessons", [])}
         lesson_diffs = {int(l["lesson_order"]): l["difficulty_level"] for l in track_ref.get("lessons", [])}
 
@@ -811,34 +1026,53 @@ async def _load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
 
         total_words = sum(c["word_count"] for c in chapters)
         total_minutes = sum(c["read_time_minutes"] for c in chapters)
-        monographs.append(
-            {
-                "id": meta["id"],
-                "volume_number": meta["volume_number"],
-                "volume_code": meta["volume_code"],
-                "edition_code": meta["edition_code"],
-                "kind": "curriculum",
-                "series_key": s_key,
-                "title": track["series_title"],
-                "english_title": meta["english_title"],
-                "subtitle": track["subtitle"],
-                "description": track["description"],
-                "discipline": meta["discipline"],
-                "accent": meta["accent"],
-                "cover_motif": meta["cover_motif"],
-                "difficulty": meta["difficulty"],
-                "deck_track": meta["deck_track"],
-                "roadmap_id": meta["roadmap_id"],
-                "chapter_count": len(chapters),
-                "planned_chapters": int(track["total_lessons"]),
-                "total_words": total_words,
-                "total_words_label": _format_words_label(total_words),
-                "total_read_minutes": total_minutes,
-                "total_estimated_hours": round(total_minutes / 60.0, 1),
-                "avg_review_score": round(sum(scores) / len(scores), 1) if scores else None,
-                "chapters": chapters,
-            }
-        )
+
+        is_phase1 = phase == "phase1"
+        if is_phase1:
+            vol_num = int(meta["volume_number"])
+            vol_code = str(meta["volume_code"])
+        elif len(chapters) > 0:
+            vol_num = next_dynamic_vol
+            vol_code = f"VOL. {vol_num:02d}"
+            next_dynamic_vol += 1
+        else:
+            upcoming_seq += 1
+            vol_num = 100 + upcoming_seq
+            vol_code = f"PLAN · {phase_label}"
+
+        book_payload = {
+            "id": meta["id"],
+            "volume_number": vol_num,
+            "volume_code": vol_code,
+            "edition_code": meta["edition_code"],
+            "kind": "curriculum",
+            "phase": phase,
+            "phase_label": phase_label,
+            "series_key": s_key,
+            "title": track["series_title"],
+            "english_title": meta["english_title"],
+            "subtitle": track["subtitle"],
+            "description": track["description"],
+            "discipline": meta["discipline"],
+            "accent": meta["accent"],
+            "cover_motif": meta["cover_motif"],
+            "difficulty": meta["difficulty"],
+            "deck_track": meta["deck_track"],
+            "roadmap_id": meta["roadmap_id"],
+            "chapter_count": len(chapters),
+            "planned_chapters": int(track["total_lessons"]),
+            "total_words": total_words,
+            "total_words_label": _format_words_label(total_words),
+            "total_read_minutes": total_minutes,
+            "total_estimated_hours": round(total_minutes / 60.0, 1),
+            "avg_review_score": round(sum(scores) / len(scores), 1) if scores else None,
+            "chapters": chapters,
+        }
+
+        if is_phase1 or len(chapters) > 0:
+            monographs.append(book_payload)
+        else:
+            upcoming_monographs.append(book_payload)
 
     monographs.sort(key=lambda m: int(m["volume_number"]))
 
@@ -858,6 +1092,9 @@ async def _load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
             "total_monographs": len(monographs),
             "original_monographs": sum(1 for m in monographs if m["kind"] == "original"),
             "curriculum_monographs": sum(1 for m in monographs if m["kind"] == "curriculum"),
+            "total_curriculum_tracks": len(CURRICULUM_TRACKS),
+            "total_planned_lessons": planned_curriculum_total,
+            "upcoming_count": len(upcoming_monographs),
             "total_chapters": total_chapters,
             "original_chapter_count": original_articles_total,
             "curriculum_published_count": published_curriculum_total,
@@ -868,6 +1105,7 @@ async def _load_bookshelf_payload(db: AsyncSession) -> Dict[str, Any]:
             "total_estimated_hours": round(total_minutes_all / 60.0, 1),
         },
         "monographs": monographs,
+        "upcoming_monographs": upcoming_monographs,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -907,7 +1145,8 @@ async def get_monograph_detail(
         return _build_public_collections_response(request, hit[0], hit[1])
 
     full_payload = await _get_or_load_bookshelf_payload(db)
-    monograph = next((m for m in full_payload["monographs"] if m["id"] == monograph_id), None)
+    all_books = list(full_payload.get("monographs") or []) + list(full_payload.get("upcoming_monographs") or [])
+    monograph = next((m for m in all_books if m["id"] == monograph_id), None)
     if monograph is None:
         raise HTTPException(status_code=404, detail="未找到对应的数字专著")
 
@@ -1190,7 +1429,8 @@ async def _load_monograph_syllabus_payload(
 ) -> Optional[Dict[str, Any]]:
     """纯标量只读 SQL 聚合单部专著全书精华教学大纲（Executive Syllabus，零正文大字段、零 PII）。"""
     full_payload = await _get_or_load_bookshelf_payload(db)
-    monograph = next((m for m in full_payload["monographs"] if m["id"] == monograph_id), None)
+    all_books = list(full_payload.get("monographs") or []) + list(full_payload.get("upcoming_monographs") or [])
+    monograph = next((m for m in all_books if m["id"] == monograph_id), None)
     if monograph is None:
         return None
 

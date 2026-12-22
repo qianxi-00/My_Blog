@@ -15,17 +15,17 @@ vi.mock('../api/config', () => ({
         return Promise.resolve({
           data: {
             summary: {
-              total_blips: 32,
+              total_blips: 36,
               total_articles: 57,
               total_hotspots: 1264,
               recent_30d_total: 148,
               avg_review_score: 90.4,
-              ring_counts: { adopt: 10, trial: 10, assess: 8, hold: 4 },
+              ring_counts: { adopt: 12, trial: 12, assess: 8, hold: 4 },
               quadrant_stats: {
-                architecture: { doc_count: 320, article_count: 16, hotspot_count: 304, recent_30d: 40, blip_count: 8, avg_review_score: 91.0 },
-                inference: { doc_count: 295, article_count: 14, hotspot_count: 281, recent_30d: 35, blip_count: 8, avg_review_score: 90.5 },
-                alignment: { doc_count: 310, article_count: 12, hotspot_count: 298, recent_30d: 36, blip_count: 8, avg_review_score: 90.2 },
-                agents: { doc_count: 396, article_count: 15, hotspot_count: 381, recent_30d: 37, blip_count: 8, avg_review_score: 89.9 },
+                architecture: { doc_count: 320, article_count: 16, hotspot_count: 304, recent_30d: 40, blip_count: 9, avg_review_score: 91.0 },
+                inference: { doc_count: 295, article_count: 14, hotspot_count: 281, recent_30d: 35, blip_count: 9, avg_review_score: 90.5 },
+                alignment: { doc_count: 310, article_count: 12, hotspot_count: 298, recent_30d: 36, blip_count: 9, avg_review_score: 90.2 },
+                agents: { doc_count: 396, article_count: 15, hotspot_count: 381, recent_30d: 37, blip_count: 9, avg_review_score: 89.9 },
               },
             },
             blips: {
@@ -135,27 +135,39 @@ import {
   mergeBlipsWithLive,
 } from '../utils/radarData';
 
-describe('radarData 32 blips, 5 evolution rivers & polar geometry', () => {
-  it('defines 32 unique blips balanced across 4 quadrants and 4 rings', () => {
-    expect(RADAR_BLIPS).toHaveLength(32);
+describe('radarData 36 blips, 5 evolution rivers & polar geometry', () => {
+  it('defines 36 unique blips balanced across 4 quadrants (9 each) and 4 rings', () => {
+    expect(RADAR_BLIPS).toHaveLength(36);
     expect(RADAR_QUADRANTS).toHaveLength(4);
     expect(RADAR_RINGS).toHaveLength(4);
 
     const ids = new Set(RADAR_BLIPS.map((b) => b.id));
-    expect(ids.size).toBe(32);
+    expect(ids.size).toBe(36);
 
-    // Every quadrant has 8 blips
+    // Every quadrant has strictly 9 blips
     for (const q of RADAR_QUADRANTS) {
       const qCount = RADAR_BLIPS.filter((b) => b.quadrant === q.id).length;
-      expect(qCount).toBe(8);
+      expect(qCount).toBe(9);
     }
 
-    // Required benchmark blips from spec exist in proper rings
+    // Required benchmark blips from spec exist in proper rings (including 4 late-2026 blips)
     const byId = Object.fromEntries(RADAR_BLIPS.map((b) => [b.id, b]));
     expect(byId['flash-attention'].ring).toBe('adopt');
     expect(byId['gqa-mla'].ring).toBe('adopt');
+    expect(byId['sparse-small-moe'].quadrant).toBe('architecture');
+    expect(byId['sparse-small-moe'].ring).toBe('adopt');
+    expect(byId['sparse-small-moe'].isNew).toBe(true);
     expect(byId['continuous-batching-chunked-prefill'].ring).toBe('adopt');
+    expect(byId['nvfp4-microscaling'].quadrant).toBe('inference');
+    expect(byId['nvfp4-microscaling'].ring).toBe('trial');
+    expect(byId['nvfp4-microscaling'].isNew).toBe(true);
     expect(byId['grpo-rlvr'].ring).toBe('adopt');
+    expect(byId['reasoning-effort-tiers'].quadrant).toBe('alignment');
+    expect(byId['reasoning-effort-tiers'].ring).toBe('adopt');
+    expect(byId['reasoning-effort-tiers'].isNew).toBe(true);
+    expect(byId['autonomous-swe-agents'].quadrant).toBe('agents');
+    expect(byId['autonomous-swe-agents'].ring).toBe('trial');
+    expect(byId['autonomous-swe-agents'].isNew).toBe(true);
     expect(byId['sqlite-wal-fts5'].ring).toBe('adopt');
     expect(byId['muon-optimizer'].ring).toBe('trial');
     expect(byId['agentic-sag2'].ring).toBe('trial');
@@ -181,14 +193,14 @@ describe('radarData 32 blips, 5 evolution rivers & polar geometry', () => {
     }
   });
 
-  it('places all 32 blips deterministically inside their quadrant & ring without overlapping', () => {
+  it('places all 36 blips deterministically inside their quadrant & ring without overlapping', () => {
     const cx = 320;
     const cy = 320;
     const maxR = 264;
     const posA = computeBlipPositions(RADAR_BLIPS, cx, cy, maxR);
     const posB = computeBlipPositions(RADAR_BLIPS, cx, cy, maxR);
 
-    expect(Object.keys(posA)).toHaveLength(32);
+    expect(Object.keys(posA)).toHaveLength(36);
     expect(posA).toEqual(posB);
 
     for (const blip of RADAR_BLIPS) {

@@ -605,6 +605,76 @@ describe('Wave 15 SeriesCollections.tsx DOM Integration & Zero-Alert / React #31
     }
   });
 
+  it('renders collapsible Phase 2-4 upcoming monographs preview section when upcoming_monographs is non-empty', async () => {
+    const bookshelfResp = makeSampleBookshelf();
+    bookshelfResp.summary.total_curriculum_tracks = 20;
+    bookshelfResp.summary.total_planned_lessons = 236;
+    bookshelfResp.summary.upcoming_count = 1;
+    bookshelfResp.upcoming_monographs = [
+      {
+        id: 'curriculum-gpu-kernel-triton',
+        volume_number: 101,
+        volume_code: 'PLAN · 二期',
+        edition_code: 'CURRICULUM SERIES · PHASE II · TRACK VI',
+        kind: 'curriculum',
+        phase: 'phase2',
+        phase_label: '二期',
+        series_key: 'gpu-kernel-triton',
+        title: 'GPU 体系结构与 Triton/CUDA 内核实战',
+        english_title: 'GPU Architecture & Triton/CUDA Kernel Engineering',
+        subtitle: '从 Warp 执行、Roofline 访存账到 FlashAttention、FP8 融合算子与 Nsight 调优',
+        description: '二期 GPU 内核专栏。',
+        discipline: 'GPU Kernels & Systems',
+        accent: 'cyan',
+        cover_motif: 'matrix',
+        difficulty: '进阶 → 硬核',
+        deck_track: 'gpu-kernel-triton',
+        roadmap_id: 'attention-inference-engine',
+        chapter_count: 0,
+        planned_chapters: 12,
+        total_words: 0,
+        total_words_label: '0 字',
+        total_read_minutes: 0,
+        total_estimated_hours: 0,
+        avg_review_score: null,
+        chapters: [],
+      },
+    ];
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: bookshelfResp } as never);
+
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/collections'] },
+          React.createElement(ToastProvider, null, React.createElement(SeriesCollections)),
+        ),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const toggleBtn = host.querySelector(
+      '[data-testid="toggle-upcoming-monographs"]',
+    ) as HTMLButtonElement | null;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn?.textContent).toContain('二~四期筹备预告书单');
+    expect(host.querySelector('[data-testid="upcoming-monographs-grid"]')).toBeNull();
+
+    await act(async () => {
+      toggleBtn!.click();
+    });
+    expect(host.querySelector('[data-testid="upcoming-monographs-grid"]')).not.toBeNull();
+    expect(host.querySelector('[data-upcoming-monograph="curriculum-gpu-kernel-triton"]')).not.toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
   it('enforces React #310 hook ordering and zero alert()/confirm()/prompt() in SeriesCollections.tsx', () => {
     const fullPath = path.join(FRONTEND_ROOT, 'pages/SeriesCollections.tsx');
     const src = fs.readFileSync(fullPath, 'utf-8');

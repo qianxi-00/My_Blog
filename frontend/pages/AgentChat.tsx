@@ -25,7 +25,7 @@ export const AGENT_RESEARCH_QUICK_PROMPTS: ResearchQuickPrompt[] = [
   { id: 'mla-moe-90', label: '90+ MLA/MoE 殿堂论文盘点', tag: '架构', prompt: '盘点全站 90+ 殿堂级 MLA/MoE 论文核心结论，按 KV-Cache 压缩比、负载均衡策略与训练稳定性输出对比表并附站内引用链接。' },
   { id: 'rlhf-grpo-dapo', label: 'RLHF vs GRPO vs DAPO 演进', tag: '后训练', prompt: '对比站内 RLHF vs GRPO vs DAPO 演进脉络，梳理奖励建模、组内优势估计与长思维链防熵坍缩关键改动并附引用。' },
   { id: 'sag2-agent-arch', label: 'Agent 工程与 SAG2 多跳检索', tag: 'Agent', prompt: '梳理站内 Agent 工程架构、只读沙箱隔离与 SAG2 零向量超图多跳检索实践，总结核心权衡与高分热点出处。' },
-  { id: 'curriculum-audit', label: '5 大教学专栏覆盖与缺口', tag: '专栏', prompt: '盘点全站 5 条 AI 系统教学专栏的已发布讲次覆盖度，归纳前置概念衔接并指出最值得补强的前沿工程案例。' },
+  { id: 'curriculum-audit', label: '20 条教学专栏覆盖与缺口', tag: '专栏', prompt: '盘点全站一至四期 20 条 AI 系统教学专栏（236 讲）的已发布讲次覆盖度，归纳前置概念衔接并指出最值得补强的前沿工程案例。' },
 ];
 
 export interface AgentResearchDigestOptions {

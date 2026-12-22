@@ -70,12 +70,15 @@ const BASE_TRAINING_INPUT: TrainingPlanInput = {
 };
 
 describe('Calculator 4: vLLM / SGLang Serving SLA Capacity & Break-Even ROI Engine', () => {
-  it('provides H800 ($2.2/hr), L40S ($1.1/hr), and RTX 4090 ($0.45/hr) serving GPU presets', () => {
+  it('provides B200 ($6.5/hr), H200 ($3.8/hr), H800 ($2.2/hr), L40S ($1.1/hr), RTX 5090 ($0.65/hr), and RTX 4090 ($0.45/hr) serving GPU presets', () => {
     const byId = new Map(SERVING_GPU_SPECS.map((g) => [g.id, g]));
+    expect(byId.get('b200-sxm')?.defaultHourlyUsd).toBe(6.5);
+    expect(byId.get('h200-sxm')?.defaultHourlyUsd).toBe(3.8);
     expect(byId.get('h800-sxm')?.defaultHourlyUsd).toBe(2.2);
     expect(byId.get('l40s-48g')?.defaultHourlyUsd).toBe(1.1);
+    expect(byId.get('rtx-5090')?.defaultHourlyUsd).toBe(0.65);
     expect(byId.get('rtx-4090')?.defaultHourlyUsd).toBe(0.45);
-    expect(SERVING_MODEL_PRESETS.length).toBeGreaterThanOrEqual(4);
+    expect(SERVING_MODEL_PRESETS.length).toBeGreaterThanOrEqual(5);
     expect(COMMERCIAL_API_PRESETS.length).toBeGreaterThanOrEqual(4);
   });
 

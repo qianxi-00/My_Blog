@@ -158,7 +158,10 @@ describe('Calculator 1: ZeRO-1/2/3 × TP × PP × Muon 8Ψ & Chinchilla 6PFLOPs�
     });
     expect(qlora8b.isOom).toBe(false);
     expect(qlora8b.memory.totalPerGpuGB).toBeLessThan(24);
-    expect(CLUSTER_GPU_SPECS).toHaveLength(4);
+    expect(CLUSTER_GPU_SPECS).toHaveLength(7);
+    expect(CLUSTER_GPU_SPECS.map((g) => g.id)).toEqual(
+      expect.arrayContaining(['b200-sxm', 'h200-sxm', 'h100-sxm', 'h800-sxm', 'a800-sxm', 'rtx-5090', 'rtx-4090']),
+    );
   });
 });
 

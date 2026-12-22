@@ -1195,25 +1195,25 @@ const SystemsCalculator: React.FC = () => {
     [setSearchParams],
   );
 
-  // 3. 计算器 1：分布式训练输入状态（默认 70B Dense on 512x H800）
-  const [trainingPresetId, setTrainingPresetId] = useState<string>('llama-70b');
+  // 3. 计算器 1：分布式训练输入状态（默认 Llama-4-Scout 109B-A17B on 256x H200）
+  const [trainingPresetId, setTrainingPresetId] = useState<string>('llama4-scout');
   const [trainingInput, setTrainingInput] = useState<TrainingPlanInput>({
-    totalParamsB: 70.6,
-    activeParamsB: 70.6,
-    isMoE: false,
-    numLayers: 80,
-    hiddenSize: 8192,
-    numHeads: 64,
+    totalParamsB: 109,
+    activeParamsB: 17,
+    isMoE: true,
+    numLayers: 48,
+    hiddenSize: 5120,
+    numHeads: 40,
     microBatchSize: 2,
     seqLength: 8192,
     precision: 'bf16',
     optimizer: 'adamw',
     zeroStage: 'zero1',
-    tp: 8,
+    tp: 4,
     pp: 2,
     recompute: 'selective',
-    gpuId: 'h800-sxm',
-    numGpus: 512,
+    gpuId: 'h200-sxm',
+    numGpus: 256,
     totalTokensT: 10.0,
     targetMfuPct: 42,
   });
@@ -1242,13 +1242,13 @@ const SystemsCalculator: React.FC = () => {
   });
 
   // 6. 计算器 4：推理集群 SLA 配卡与自建 GPU vs 商业 API ROI 状态
-  const [servingModelPresetId, setServingModelPresetId] = useState<string>('llama-70b');
-  const [servingApiPresetId, setServingApiPresetId] = useState<string>('mid-tier');
+  const [servingModelPresetId, setServingModelPresetId] = useState<string>('qwen38-27b');
+  const [servingApiPresetId, setServingApiPresetId] = useState<string>('deepseek-v41');
   const [servingInput, setServingInput] = useState<ServingRoiInput>({
-    totalParamsB: 70.6,
-    activeParamsB: 70.6,
+    totalParamsB: 27,
+    activeParamsB: 27,
     isMoE: false,
-    numLayers: 80,
+    numLayers: 64,
     numKvHeads: 8,
     headDim: 128,
     weightPrecision: 'fp8',
@@ -3111,7 +3111,7 @@ const SystemsCalculator: React.FC = () => {
                     <input
                       type="range"
                       min={0.25}
-                      max={6.0}
+                      max={8.0}
                       step={0.05}
                       value={servingInput.gpuHourlyUsd}
                       onChange={(e) =>
@@ -3200,7 +3200,7 @@ const SystemsCalculator: React.FC = () => {
                     <input
                       type="range"
                       min={0.1}
-                      max={30}
+                      max={50}
                       step={0.1}
                       value={servingInput.apiOutputUsdPerM}
                       onChange={(e) => {
@@ -4234,7 +4234,7 @@ const SystemsCalculator: React.FC = () => {
             </div>
             <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
               <div className="font-sans font-semibold text-slate-800 dark:text-slate-200">
-                6. PD 分离 MLA 跨机 KV 传输与后训练量化 Roofline（Mooncake arXiv:2407.00079 / DeepSeek-V3 / AWQ / BitNet）
+                6. PD 分离 MLA 跨机 KV 传输与后训练量化 Roofline（Mooncake arXiv:2407.00079 / DeepSeek-V4.1 / AWQ / BitNet）
               </div>
               <div className="text-slate-600 dark:text-slate-400 leading-relaxed">
                 KV_MLA = L·(d_c + d_R)·b_kv·L_in（较 MHA 削减 &gt;98% RDMA 传输）；t_xfer = α_RDMA + KV_req / BW_eff；量化 Roofline 算术强度 AI = 2·N·B / (W_q + KV_q)，拐点 Ridge = FLOPS_q / BW_HBM。

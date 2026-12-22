@@ -107,7 +107,7 @@ export function utf8ByteLength(str: string): number {
 // 透镜 1：BPE 分词粒度与多语种/代码 Token 税显微镜
 // ============================================================================
 
-export type BpeModelId = 'deepseek-v41' | 'claude' | 'gpt' | 'gemini';
+export type BpeModelId = 'deepseek-v41' | 'claude' | 'gpt' | 'gemini' | 'qwen4';
 export type BpeTokenCategory = 'cjk' | 'ascii-word' | 'number' | 'whitespace' | 'punctuation' | 'byte-fallback';
 export type BpePresetId = 'cn-academic' | 'python-pytorch' | 'latex-formula' | 'json-schema';
 
@@ -134,10 +134,10 @@ export const BPE_MODEL_PROFILES: BpeModelProfile[] = [
   {
     id: 'deepseek-v41',
     name: 'DeepSeek-V4.1',
-    shortName: 'DeepSeek',
+    shortName: 'DeepSeek-V4.1',
     vocabSize: 129_280,
-    tokenizerFamily: 'Byte-BPE 128K（中文/代码强化）',
-    inputUsdPer1MTokens: 0.28,
+    tokenizerFamily: '128K BPE（中文/代码强化）',
+    inputUsdPer1MTokens: 1.0,
     cjkBigramCoverage: 0.92,
     cjkByteFallbackRate: 0.02,
     maxWhitespaceMerge: 8,
@@ -146,11 +146,11 @@ export const BPE_MODEL_PROFILES: BpeModelProfile[] = [
   },
   {
     id: 'claude',
-    name: 'Claude 4 Sonnet',
-    shortName: 'Claude',
+    name: 'Claude 5.6 Sonnet/Opus',
+    shortName: 'Claude 5.6',
     vocabSize: 65_536,
-    tokenizerFamily: 'Byte-BPE 65K（英文/代码精简）',
-    inputUsdPer1MTokens: 3.0,
+    tokenizerFamily: '65K BPE（英文/代码精简）',
+    inputUsdPer1MTokens: 2.0,
     cjkBigramCoverage: 0.28,
     cjkByteFallbackRate: 0.28,
     maxWhitespaceMerge: 4,
@@ -159,11 +159,11 @@ export const BPE_MODEL_PROFILES: BpeModelProfile[] = [
   },
   {
     id: 'gpt',
-    name: 'GPT-4o (o200k)',
-    shortName: 'GPT-4o',
+    name: 'GPT-6 (o200k_base)',
+    shortName: 'GPT-6',
     vocabSize: 200_019,
     tokenizerFamily: 'o200k_base（多语种均衡）',
-    inputUsdPer1MTokens: 2.5,
+    inputUsdPer1MTokens: 2.0,
     cjkBigramCoverage: 0.68,
     cjkByteFallbackRate: 0.08,
     maxWhitespaceMerge: 8,
@@ -172,16 +172,29 @@ export const BPE_MODEL_PROFILES: BpeModelProfile[] = [
   },
   {
     id: 'gemini',
-    name: 'Gemini 2.5 Pro',
-    shortName: 'Gemini',
+    name: 'Gemini 4 Neon',
+    shortName: 'Gemini 4',
     vocabSize: 256_000,
-    tokenizerFamily: 'SentencePiece-BPE 256K',
-    inputUsdPer1MTokens: 1.25,
+    tokenizerFamily: '256K SentencePiece',
+    inputUsdPer1MTokens: 3.0,
     cjkBigramCoverage: 0.82,
     cjkByteFallbackRate: 0.04,
     maxWhitespaceMerge: 6,
     maxAsciiSubwordLen: 9,
     accentColor: '#7c3aed',
+  },
+  {
+    id: 'qwen4',
+    name: 'Qwen4 (152K BPE)',
+    shortName: 'Qwen4',
+    vocabSize: 151_936,
+    tokenizerFamily: '152K BPE（中文/多语种强压缩）',
+    inputUsdPer1MTokens: 0.4,
+    cjkBigramCoverage: 0.94,
+    cjkByteFallbackRate: 0.01,
+    maxWhitespaceMerge: 8,
+    maxAsciiSubwordLen: 9,
+    accentColor: '#0d9488',
   },
 ];
 
@@ -1789,7 +1802,11 @@ export function analyzeAttentionMask(input: AttentionMaskInput): AttentionMaskAn
   };
 }
 
-export type MlaPresetId = 'deepseek-v3' | 'deepseek-v2-lite' | 'llama3-70b-ref';
+export type MlaPresetId =
+  | 'deepseek-v41'
+  | 'kimi-k31-pro'
+  | 'qwen4-35b-a3b'
+  | 'llama4-maverick-ref';
 
 export interface MlaCompareInput {
   /** 注意力总头数 n_h（16 ~ 128） */
@@ -1817,8 +1834,8 @@ export interface MlaPreset {
 
 export const MLA_PRESETS: MlaPreset[] = [
   {
-    id: 'deepseek-v3',
-    label: 'DeepSeek-V3 / V4 (671B)',
+    id: 'deepseek-v41',
+    label: 'DeepSeek-V4.1 (671B MLA)',
     badge: '128头 · d_c=512 + d_R=64',
     config: {
       numHeads: 128,
@@ -1831,22 +1848,36 @@ export const MLA_PRESETS: MlaPreset[] = [
     },
   },
   {
-    id: 'deepseek-v2-lite',
-    label: 'DeepSeek-V2-Lite (16B)',
-    badge: '16头 · 轻量潜空间验证',
+    id: 'kimi-k31-pro',
+    label: 'Kimi K3.1 Pro (MLA 超长上下文)',
+    badge: '64头 · 256K 超长潜空间',
     config: {
-      numHeads: 16,
+      numHeads: 64,
+      headDim: 128,
+      gqaKvHeads: 8,
+      kvLoraRank: 512,
+      ropeHeadDim: 64,
+      numLayers: 61,
+      contextLength: 262144,
+    },
+  },
+  {
+    id: 'qwen4-35b-a3b',
+    label: 'Qwen4-35B-A3B (GQA-4 对比)',
+    badge: '32头 GQA-4 vs MLA 改造',
+    config: {
+      numHeads: 32,
       headDim: 128,
       gqaKvHeads: 4,
       kvLoraRank: 512,
       ropeHeadDim: 64,
-      numLayers: 27,
-      contextLength: 32768,
+      numLayers: 48,
+      contextLength: 131072,
     },
   },
   {
-    id: 'llama3-70b-ref',
-    label: 'Llama-3 70B 对比参照',
+    id: 'llama4-maverick-ref',
+    label: 'Llama-4 70B/Maverick 参照',
     badge: '64头 GQA-8 vs MLA 改造',
     config: {
       numHeads: 64,

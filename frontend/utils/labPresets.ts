@@ -443,6 +443,7 @@ export const GPU_PRESETS: GpuSpec[] = [
   { id: 'h200', label: 'H200 SXM 141GB', vramGB: 141, hbmBandwidthGBs: 4800, fp16Tflops: 989, fp8Tflops: 1979 },
   { id: 'b200', label: 'B200 192GB', vramGB: 192, hbmBandwidthGBs: 8000, fp16Tflops: 2250, fp8Tflops: 4500 },
   { id: 'a100', label: 'A100 SXM 80GB', vramGB: 80, hbmBandwidthGBs: 2039, fp16Tflops: 312, fp8Tflops: 312 },
+  { id: 'rtx5090', label: 'RTX 5090 32GB', vramGB: 32, hbmBandwidthGBs: 1792, fp16Tflops: 209, fp8Tflops: 419 },
   { id: 'rtx4090', label: 'RTX 4090 24GB', vramGB: 24, hbmBandwidthGBs: 1008, fp16Tflops: 165, fp8Tflops: 330 },
 ];
 
@@ -459,11 +460,26 @@ export interface LlmModelPreset {
 }
 
 export const LLM_MODEL_PRESETS: LlmModelPreset[] = [
-  { id: 'llama3-8b', label: 'Llama-3 8B', paramsB: 8, activeParamsB: 8, layers: 32, hiddenDim: 4096, numHeads: 32, kvHeads: 8, mlaLatentDim: 576 },
-  { id: 'qwen25-32b', label: 'Qwen2.5 32B', paramsB: 32.5, activeParamsB: 32.5, layers: 64, hiddenDim: 5120, numHeads: 40, kvHeads: 8, mlaLatentDim: 576 },
-  { id: 'llama3-70b', label: 'Llama-3 70B', paramsB: 70.6, activeParamsB: 70.6, layers: 80, hiddenDim: 8192, numHeads: 64, kvHeads: 8, mlaLatentDim: 576 },
-  { id: 'deepseek-v3', label: 'DeepSeek-V3 671B (MoE 37B)', paramsB: 671, activeParamsB: 37, layers: 61, hiddenDim: 7168, numHeads: 128, kvHeads: 128, mlaLatentDim: 576 },
+  { id: 'gemma4-12b', label: 'Gemma-4 12B', paramsB: 12, activeParamsB: 12, layers: 48, hiddenDim: 3840, numHeads: 16, kvHeads: 8, mlaLatentDim: 576 },
+  { id: 'qwen4-35b-a3b', label: 'Qwen4-35B-A3B · 3B激活', paramsB: 35, activeParamsB: 3, layers: 48, hiddenDim: 2048, numHeads: 32, kvHeads: 4, mlaLatentDim: 576 },
+  { id: 'qwen38-27b', label: 'Qwen3.8-27B Dense', paramsB: 27, activeParamsB: 27, layers: 64, hiddenDim: 5120, numHeads: 40, kvHeads: 8, mlaLatentDim: 576 },
+  { id: 'llama4-scout', label: 'Llama-4-Scout 109B-A17B', paramsB: 109, activeParamsB: 17, layers: 48, hiddenDim: 5120, numHeads: 40, kvHeads: 8, mlaLatentDim: 576 },
+  { id: 'qwen38-235b', label: 'Qwen3.8-235B-A22B', paramsB: 235, activeParamsB: 22, layers: 94, hiddenDim: 4096, numHeads: 64, kvHeads: 8, mlaLatentDim: 576 },
+  { id: 'deepseek-v41', label: 'DeepSeek-V4.1 671B · MoE 37B', paramsB: 671, activeParamsB: 37, layers: 61, hiddenDim: 7168, numHeads: 128, kvHeads: 128, mlaLatentDim: 576 },
 ];
+
+/** 兼容旧版 lab_preset_hint 路由参数映射到 2026-12 主力预设 */
+export const LEGACY_LLM_MODEL_ALIASES: Record<string, string> = {
+  'deepseek-v3': 'deepseek-v41',
+  'qwen25-32b': 'qwen38-27b',
+  'llama3-8b': 'gemma4-12b',
+  'llama3-70b': 'llama4-scout',
+};
+
+export function resolveLlmModelPreset(id: string): LlmModelPreset | undefined {
+  const canonicalId = LEGACY_LLM_MODEL_ALIASES[id] ?? id;
+  return LLM_MODEL_PRESETS.find((m) => m.id === canonicalId);
+}
 
 export interface LlmInferenceParams {
   paramsB: number;
@@ -1112,7 +1128,7 @@ export interface Sag2Bm25Result {
 export const DEFAULT_SAG2_DOCS: Sag2CorpusDoc[] = [
   {
     id: 'doc-mla',
-    title: 'DeepSeek-V3 MLA 低秩键值联合压缩',
+    title: 'DeepSeek-V4.1 MLA 低秩键值联合压缩',
     content: 'DeepSeek MLA 通过低秩投影将 KV Cache 压缩为单一潜在向量 latent vector 并与解耦 RoPE 结合，显存占用相比 MHA 降低 93%，在长上下文推理阶段显著缓解带宽瓶颈。',
   },
   {
@@ -2132,7 +2148,7 @@ for idx, (r, adv) in enumerate(zip(rewards, advantages), 1):
     id: 'py-kv-cache',
     label: 'Python · MHA / GQA / MLA 显存对比',
     lang: 'python',
-    code: `# DeepSeek-V3 风格 MLA vs MHA KV Cache 显存计算（61 层, ctx=32K, batch=16, FP8）
+    code: `# DeepSeek-V4.1 风格 MLA vs MHA KV Cache 显存计算（61 层, ctx=32K, batch=16, FP8）
 L, d_model, d_mla = 61, 7168, 576
 ctx, batch, bytes_per_elem = 32768, 16, 1
 

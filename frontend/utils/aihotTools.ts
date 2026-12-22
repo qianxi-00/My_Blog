@@ -33,13 +33,15 @@ export interface ModelOpennessClassification {
 }
 
 const CLOSED_MODEL_PATTERNS: ReadonlyArray<{ pattern: RegExp; ecosystem: string }> = [
-  { pattern: /\bclaude|anthropic/i, ecosystem: 'Anthropic Claude' },
-  { pattern: /\b(?:gpt-?(?:3|4|5)|chatgpt|o1(?:-|\b)|o3(?:-|\b)|o4(?:-|\b))/i, ecosystem: 'OpenAI GPT' },
-  { pattern: /\bgemini/i, ecosystem: 'Google Gemini' },
+  { pattern: /\bclaude|\bfable[-_\s]?5|anthropic/i, ecosystem: 'Anthropic Claude' },
+  { pattern: /\b(?:gpt-?(?:3|4|5|6)|chatgpt|o1(?:-|\b)|o3(?:-|\b)|o4(?:-|\b))/i, ecosystem: 'OpenAI GPT' },
+  { pattern: /\bgemini|\bhelium[-_\s]?(?:preview|pro|flash)\b/i, ecosystem: 'Google Gemini' },
   { pattern: /\bgrok|\bxai\b/i, ecosystem: 'xAI Grok' },
-  { pattern: /\bqwen[\d._-]*[-_\s]?(?:max|plus|turbo|long|flash)\b/i, ecosystem: 'Alibaba Qwen API' },
+  { pattern: /\bqwen[\d._-]*[-_\s]?(?:max|plus|turbo|long)\b/i, ecosystem: 'Alibaba Qwen API' },
+  { pattern: /\bminimax[-_\s]?m[1-9]\b|\bminimax[-_\s]?(?:pro|abab)/i, ecosystem: 'MiniMax' },
+  { pattern: /\bstep[-_\s]?[2-5]\b|\bstepfun/i, ecosystem: 'StepFun' },
   { pattern: /\bernie|wenxin/i, ecosystem: 'Baidu ERNIE' },
-  { pattern: /\bdoubao|\bseed[-_\s]?1/i, ecosystem: 'ByteDance Doubao' },
+  { pattern: /\bdoubao|\bseed[-_\s]?[12]/i, ecosystem: 'ByteDance Doubao' },
   { pattern: /\bhunyuan[-_\s]?(?:turbo|pro|large-api)\b/i, ecosystem: 'Tencent Hunyuan' },
   { pattern: /\bamazon[-_\s]?nova|\bnova[-_\s]?(?:pro|lite|micro|premier)\b/i, ecosystem: 'Amazon Nova' },
   { pattern: /\bsonar|perplexity/i, ecosystem: 'Perplexity Sonar' },
@@ -54,8 +56,12 @@ const OPEN_MODEL_PATTERNS: ReadonlyArray<{ pattern: RegExp; ecosystem: string }>
   { pattern: /\bgemma/i, ecosystem: 'Google Gemma' },
   { pattern: /\bphi[-_\s]?[34]/i, ecosystem: 'Microsoft Phi' },
   { pattern: /\b(?:glm[-_\s]?[45]|chatglm|cogview)/i, ecosystem: 'Zhipu GLM Open' },
-  { pattern: /\bkimi[-_\s]?k2/i, ecosystem: 'Moonshot Kimi Open' },
-  { pattern: /\b(?:internlm|internvl|minicpm|baichuan|olmo|falcon|starcoder|nemotron|granite|smollm|exaone)/i, ecosystem: 'Open Weights' },
+  { pattern: /\bkimi[-_\s]?k[23]/i, ecosystem: 'Moonshot Kimi Open' },
+  { pattern: /\b(?:muse[-_\s]?glimmer|\bmuse\b|\binkling\b)/i, ecosystem: 'Muse Open' },
+  { pattern: /\bnemotron/i, ecosystem: 'NVIDIA Nemotron' },
+  { pattern: /\bhy[-_\s]?4\b|\bhunyuan[-_\s]?4/i, ecosystem: 'Tencent Hunyuan Open' },
+  { pattern: /\bmimo\b|\bmimo[-_\s]?v/i, ecosystem: 'Xiaomi MiMo Open' },
+  { pattern: /\b(?:internlm|internvl|minicpm|baichuan|olmo|falcon|starcoder|granite|smollm|exaone)/i, ecosystem: 'Open Weights' },
   { pattern: /\byi[-_\s]?(?:1\.5|34b|9b|6b|coder)/i, ecosystem: '01.AI Yi Open' },
 ];
 
@@ -316,26 +322,62 @@ export function buildLeaderboardMarkdown(
 }
 
 const BENCHMARK_MODEL_MATCHERS: ReadonlyArray<{ pattern: RegExp; benchmarkId: string }> = [
-  { pattern: /deepseek[-_\s]?v4/i, benchmarkId: 'deepseek-v4-1' },
-  { pattern: /deepseek[-_\s]?v3/i, benchmarkId: 'deepseek-v3-2' },
-  { pattern: /deepseek[-_\s]?r1/i, benchmarkId: 'deepseek-r1-0528' },
-  { pattern: /qwen[-_\s]?3.*coder/i, benchmarkId: 'qwen3-coder-30b-a3b' },
-  { pattern: /qwen[-_\s]?3.*235/i, benchmarkId: 'qwen3-235b-a22b' },
-  { pattern: /qwen[-_\s]?3.*32/i, benchmarkId: 'qwen3-8-32b' },
-  { pattern: /qwen[-_\s]?3.*8b/i, benchmarkId: 'qwen3-8b' },
-  { pattern: /qwq/i, benchmarkId: 'qwq-32b' },
+  // Anthropic Claude 5.x (specific first)
+  { pattern: /claude.*opus[-_\s]?5[._-]?6|opus[-_\s]?5[._-]?6/i, benchmarkId: 'claude-opus-5-6' },
+  { pattern: /claude.*opus[-_\s]?5[._-]?5|opus[-_\s]?5[._-]?5/i, benchmarkId: 'claude-opus-5-5' },
+  { pattern: /claude.*fable|fable[-_\s]?5[._-]?2/i, benchmarkId: 'claude-fable-5-2' },
+  { pattern: /claude.*sonnet[-_\s]?5[._-]?6|sonnet[-_\s]?5[._-]?6/i, benchmarkId: 'claude-sonnet-5-6' },
+  { pattern: /claude.*sonnet[-_\s]?5[._-]?5|sonnet[-_\s]?5[._-]?5/i, benchmarkId: 'claude-sonnet-5-5' },
+  { pattern: /claude.*opus/i, benchmarkId: 'claude-opus-5-6' },
+  { pattern: /claude.*sonnet/i, benchmarkId: 'claude-sonnet-5-6' },
+
+  // OpenAI GPT-6.x
+  { pattern: /gpt[-_\s]?6[._-]?3|gpt.*astra/i, benchmarkId: 'gpt-6-3-astra' },
+  { pattern: /gpt[-_\s]?6[._-]?2|gpt.*sol/i, benchmarkId: 'gpt-6-2-sol' },
+  { pattern: /gpt[-_\s]?6[._-]?1|gpt.*terra/i, benchmarkId: 'gpt-6-1-terra' },
+  { pattern: /gpt[-_\s]?[56]|o3|o4/i, benchmarkId: 'gpt-6-3-astra' },
+
+  // Google Gemini 4.x
+  { pattern: /gemini.*neon|\b4[-_\s]?neon\b/i, benchmarkId: 'gemini-4-neon' },
+  { pattern: /gemini.*carbon|\b4[-_\s]?carbon\b/i, benchmarkId: 'gemini-4-carbon' },
+  { pattern: /gemini.*hydrogen|\b4[-_\s]?hydrogen\b/i, benchmarkId: 'gemini-4-hydrogen' },
+  { pattern: /gemini.*helium/i, benchmarkId: 'gemini-helium' },
+  { pattern: /gemini.*pro/i, benchmarkId: 'gemini-4-neon' },
+  { pattern: /gemini.*flash/i, benchmarkId: 'gemini-helium' },
+
+  // DeepSeek V4.x
+  { pattern: /deepseek[-_\s]?v4[._-]?pro/i, benchmarkId: 'deepseek-v4-pro' },
+  { pattern: /deepseek[-_\s]?v4/i, benchmarkId: 'deepseek-v4-1-flash' },
+
+  // Alibaba Qwen 4 / 3.8
+  { pattern: /qwen[-_\s]?4[-_\s]?max/i, benchmarkId: 'qwen4-max' },
+  { pattern: /qwen[-_\s]?4[-_\s]?35b/i, benchmarkId: 'qwen4-35b-a3b' },
+  { pattern: /qwen[-_\s]?3[._-]?8.*235|qwen[-_\s]?3.*235/i, benchmarkId: 'qwen3-8-235b-a22b' },
+  { pattern: /qwen[-_\s]?3[._-]?8.*27b/i, benchmarkId: 'qwen3-8-27b' },
+  { pattern: /qwen[-_\s]?3[._-]?8.*flash/i, benchmarkId: 'qwen3-8-flash-next' },
+
+  // Moonshot Kimi / Zhipu GLM / MiniMax
+  { pattern: /kimi[-_\s]?k3/i, benchmarkId: 'kimi-k3-1-pro' },
+  { pattern: /glm[-_\s]?5[._-]?4/i, benchmarkId: 'glm-5-4' },
+  { pattern: /glm[-_\s]?5[._-]?3[-_\s]?flash/i, benchmarkId: 'glm-5-3-flash' },
+  { pattern: /glm[-_\s]?5[._-]?3/i, benchmarkId: 'glm-5-3' },
+  { pattern: /minimax[-_\s]?m4/i, benchmarkId: 'minimax-m4' },
+
+  // Google Gemma 4
+  { pattern: /gemma[-_\s]?4[-_\s]?31b/i, benchmarkId: 'gemma-4-31b' },
+  { pattern: /gemma[-_\s]?4[-_\s]?26b/i, benchmarkId: 'gemma-4-26b-a4b' },
+  { pattern: /gemma[-_\s]?4[-_\s]?12b/i, benchmarkId: 'gemma-4-12b' },
+  { pattern: /gemma[-_\s]?4[-_\s]?e4b/i, benchmarkId: 'gemma-4-e4b' },
+
+  // Mistral / Meta Llama / Muse / NVIDIA / Tencent / Xiaomi
+  { pattern: /mistral[-_\s]?large[-_\s]?4/i, benchmarkId: 'mistral-large-4' },
+  { pattern: /mistral[-_\s]?5[-_\s]?flash/i, benchmarkId: 'mistral-5-flash' },
   { pattern: /llama[-_\s]?4.*maverick/i, benchmarkId: 'llama-4-maverick' },
   { pattern: /llama[-_\s]?4.*scout/i, benchmarkId: 'llama-4-scout' },
-  { pattern: /llama[-_\s]?3\.3/i, benchmarkId: 'llama-3-3-70b' },
-  { pattern: /claude.*opus/i, benchmarkId: 'claude-opus-4-1' },
-  { pattern: /claude.*sonnet/i, benchmarkId: 'claude-sonnet-4-5' },
-  { pattern: /claude.*haiku/i, benchmarkId: 'claude-haiku-4-5' },
-  { pattern: /gemini.*pro/i, benchmarkId: 'gemini-2-5-pro' },
-  { pattern: /gemini.*flash/i, benchmarkId: 'gemini-2-5-flash' },
-  { pattern: /gpt[-_\s]?5|o3|o4/i, benchmarkId: 'gpt-5-2' },
-  { pattern: /gpt[-_\s]?4o/i, benchmarkId: 'gpt-4o' },
-  { pattern: /phi[-_\s]?4/i, benchmarkId: 'phi-4-14b' },
-  { pattern: /gemma[-_\s]?3/i, benchmarkId: 'gemma-3-27b' },
+  { pattern: /muse[-_\s]?glimmer/i, benchmarkId: 'muse-glimmer-1-5' },
+  { pattern: /nemotron[-_\s]?3/i, benchmarkId: 'nemotron-3-ultra' },
+  { pattern: /\bhy[-_\s]?4\b|hunyuan[-_\s]?4/i, benchmarkId: 'hy-4-preview' },
+  { pattern: /mimo[-_\s]?v2[._-]?6|mimo[-_\s]?v2/i, benchmarkId: 'mimo-v2-6-pro' },
 ];
 
 export function resolveBenchmarkModelId(slugOrName: string): string | null {

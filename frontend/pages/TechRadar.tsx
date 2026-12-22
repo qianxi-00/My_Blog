@@ -87,11 +87,13 @@ import {
  */
 const BLIP_COMPARE_PRESET_OVERRIDE: Readonly<Record<string, ComparePresetId>> = {
   'fp8-mixed-precision': 'low-precision-quant',
+  'nvfp4-microscaling': 'low-precision-quant',
   'kv-cache-quant-prefix': 'low-precision-quant',
   'edge-npu-gguf': 'low-precision-quant',
   'mcp-tool-protocol': 'agent-security-harness',
   'structured-agent-harness': 'agent-security-harness',
   'computer-use-gui-agent': 'agent-security-harness',
+  'autonomous-swe-agents': 'agent-security-harness',
   'unconstrained-multi-agent-chat': 'agent-security-harness',
 };
 
@@ -411,7 +413,7 @@ const PolarRadarSvg: React.FC<PolarRadarSvgProps> = ({
             );
           })}
 
-          {/* 32 个交互技术点 Blips */}
+          {/* 36 个交互技术点 Blips */}
           {blips.map((blip) => {
             const pos = positions[blip.id];
             if (!pos) return null;

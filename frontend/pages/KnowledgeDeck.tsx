@@ -959,7 +959,7 @@ const KnowledgeDeck: React.FC = () => {
                 AI 知识闪卡与主动回忆训练营
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-                自动提炼站内原创长文导读、5 条 AI 教学专栏（56 讲）要点与 16 张核心数学公式基石卡；所有复习轨迹存本地浏览器，零延迟、零打扰，支持一键导出至 Anki 与 Obsidian。
+                自动提炼站内原创长文导读、一至四期 20 条 AI 教学专栏（236 讲）要点与 16 张核心数学公式基石卡；所有复习轨迹存本地浏览器，零延迟、零打扰，支持一键导出至 Anki 与 Obsidian。
               </p>
             </div>
 

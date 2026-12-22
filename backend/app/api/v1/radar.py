@@ -5,7 +5,7 @@
 1. 纯只读标量 SQL（严禁读取正文大字段 content_md / analysis_md、零 ORM 级联加载、
    严格过滤 status == "published"、零 PII 泄露），单次冷查 < 15ms、热缓存 < 2ms；
 2. 120s 进程内字节缓存 + 弱 ETag / 304 Not Modified（build_public_json_response）；
-3. 为四大技术象限（architecture / inference / alignment / agents）共 32 个核心技术点
+3. 为四大技术象限（architecture / inference / alignment / agents）共 36 个核心技术点
    （Blips）及五大范式演进脉络里程碑实时匹配站内代表性原创文章与高分热点精读计数、
    平均审稿分、近 30 日动量及直达链接，并输出按月聚合的领域研究热度趋势。
 """
@@ -30,7 +30,7 @@ from ...models.hot_topic import HotTopic, HotTopicTag
 router = APIRouter(prefix="/radar", tags=["Radar"])
 
 # ---------------------------------------------------------------------------
-# 四大技术象限与 32 个雷达技术点（Blips）匹配规则
+# 四大技术象限与 36 个雷达技术点（Blips，每象限严格 9 项）匹配规则
 # primary_keywords 命中权重 3，secondary_keywords 命中权重 1，阈值 >= 3
 # ---------------------------------------------------------------------------
 
@@ -60,6 +60,13 @@ BLIP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...], Tuple[str, ...]], ...] =
         "adopt",
         ("moe", "mixture of experts", "混合专家", "deepseek-v3", "deepseek-v4"),
         ("专家路由", "load balancing", "负载均衡", "sparse"),
+    ),
+    (
+        "sparse-small-moe",
+        "architecture",
+        "adopt",
+        ("qwen4-35b", "gemma-4", "gemma 4", "35b-a3b", "26b-a4b", "端侧稀疏小 moe", "稀疏小 moe", "小 moe"),
+        ("sparse moe", "激活参数", "消费级单卡", "qwen4", "端侧 moe"),
     ),
     (
         "muon-optimizer",
@@ -140,6 +147,13 @@ BLIP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...], Tuple[str, ...]], ...] =
         ("cuda", "kernel", "gpu 内核", "ptx"),
     ),
     (
+        "nvfp4-microscaling",
+        "inference",
+        "trial",
+        ("nvfp4", "mxfp4", "microscaling", "微缩放", "fp4 tensor core", "原生 fp4"),
+        ("fp4", "blackwell", "b200", "低比特推理", "低精度推理"),
+    ),
+    (
         "edge-npu-gguf",
         "inference",
         "assess",
@@ -174,6 +188,13 @@ BLIP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...], Tuple[str, ...]], ...] =
         "adopt",
         ("思维链蒸馏", "distillation", "知识蒸馏", "合成数据", "synthetic data"),
         ("cot", "蒸馏", "reasoning trace", "数据飞轮"),
+    ),
+    (
+        "reasoning-effort-tiers",
+        "alignment",
+        "adopt",
+        ("reasoning effort", "reasoning_effort", "慢思考预算", "可调推理预算", "思考预算", "adaptive thinking"),
+        ("gpt-6", "claude 5.6", "gemini 4", "thinking budget", "帕累托路由", "慢思考"),
     ),
     (
         "process-reward-models",
@@ -247,6 +268,13 @@ BLIP_SPECS: Tuple[Tuple[str, str, str, Tuple[str, ...], Tuple[str, ...]], ...] =
         ("browser use", "playwright", "无障碍树", "桌面操作"),
     ),
     (
+        "autonomous-swe-agents",
+        "agents",
+        "trial",
+        ("swe-agent", "swe agent", "terminal-bench", "coding agent", "worktree", "长程自治", "自治 swe"),
+        ("swe-bench", "沙箱工作树", "软件工程自动化", "后台沙箱", "代码智能体"),
+    ),
+    (
         "diffusion-world-models",
         "agents",
         "assess",
@@ -300,13 +328,33 @@ MILESTONE_SPECS: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {
     "inf-world": (("world model", "世界模型", "物理仿真", "cosmos"), ("diffusion", "多模态")),
 }
 
-# 用于按月聚合的象限分类关键词（覆盖中英文分类/标签/专栏 key）
+# 用于按月聚合的象限分类关键词（覆盖一至四期全部 20 条教学专栏 key）
 _SERIES_TO_QUADRANT: Dict[str, str] = {
+    # Phase 1 (5)
     "embodied-zero-to-vla": "agents",
     "agent-engineering": "agents",
     "llm-arch-inference": "inference",
     "rl-post-training": "alignment",
     "multimodal-world-models": "agents",
+    # Phase 2-4: inference (3)
+    "gpu-kernel-triton": "inference",
+    "distributed-train-infra": "inference",
+    "edge-ondevice-ai": "inference",
+    # Phase 2-4: architecture (3)
+    "pretrain-data-scaling": "architecture",
+    "mech-interpretability": "architecture",
+    "ai-for-science-math": "architecture",
+    # Phase 2-4: alignment (3)
+    "ai-safety-alignment": "alignment",
+    "ml-eval-benchmarks": "alignment",
+    "synthetic-env-rl-gym": "alignment",
+    # Phase 2-4: agents (6)
+    "rag-retrieval-systems": "agents",
+    "coding-agent-systems": "agents",
+    "multi-agent-simulation": "agents",
+    "multimodal-app-engineering": "agents",
+    "autonomous-swe-devops": "agents",
+    "ai-product-architecture": "agents",
 }
 
 _QUADRANT_CLASSIFY_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
@@ -701,7 +749,7 @@ async def _load_radar_overview_payload(db: AsyncSession, months: int = 12) -> Di
             }
         )
 
-    # 4. 为 32 个雷达技术点匹配站内原创与高分热点精读
+    # 4. 为 36 个雷达技术点匹配站内原创与高分热点精读
     blips_evidence: Dict[str, Dict[str, Any]] = {}
     ring_counts: Dict[str, int] = {r: 0 for r in RING_IDS}
     quadrant_blip_counts: Dict[str, int] = {q: 0 for q in QUADRANT_IDS}
@@ -896,7 +944,7 @@ async def get_radar_overview(
     months: int = Query(12, ge=3, le=24, description="按月聚合趋势窗口（3~24 个月）"),
     db: AsyncSession = Depends(get_db),
 ):
-    """获取 2026 AI 技术雷达全景、32 技术点站内实证关联与按月研究热度趋势（LocalVersionedBytesCache + Weak ETag 304）。"""
+    """获取 2026 AI 技术雷达全景、36 技术点站内实证关联与按月研究热度趋势（LocalVersionedBytesCache + Weak ETag 304）。"""
     cache_key = f"radar:v1:overview:m{months}"
     hit = await cache_get_bytes(cache_key)
     if hit is not None:

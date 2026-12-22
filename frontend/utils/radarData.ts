@@ -2,7 +2,7 @@
  * 2026 AI 技术雷达与范式演进编年史（/radar）核心数据、极坐标几何与纯函数工具
  *
  * 100% 零外部依赖纯 TypeScript：
- * - 四大象限 × 四环（ADOPT / TRIAL / ASSESS / HOLD）共 32 个核心技术点（Blips）
+ * - 四大象限 × 四环（ADOPT / TRIAL / ASSESS / HOLD）共 36 个核心技术点（Blips，每象限 9 项）
  * - 五大核心范式演进脉络（Paradigm Evolution River）
  * - 确定性防重叠极坐标分布算法 + 单象限平滑缩放 viewBox 计算 + poro-ask 提示词构造
  */
@@ -52,6 +52,7 @@ export interface RadarBlipStatic {
   quadrant: RadarQuadrantId;
   ring: RadarRingId;
   status: RadarBlipStatus;
+  isNew?: boolean;
   oneLiner: string;
   coreGain: string;
   hiddenCost: string;
@@ -310,11 +311,11 @@ export const RING_MAP: Record<RadarRingId, RadarRingSpec> = RADAR_RINGS.reduce(
 );
 
 // ============================================================================
-// 32 个核心技术雷达点（每象限 8 项，与后端 BLIP_SPECS 严格一一对应）
+// 36 个核心技术雷达点（每象限严格 9 项，与后端 BLIP_SPECS 严格一一对应）
 // ============================================================================
 
 export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
-  // ① 架构与基座模型 (1~8)
+  // ① 架构与基座模型 (1~9)
   {
     id: 'flash-attention',
     index: 1,
@@ -367,8 +368,26 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     labPresetId: 'llm-memory-roofline',
   },
   {
-    id: 'muon-optimizer',
+    id: 'sparse-small-moe',
     index: 4,
+    name: '端侧稀疏小 MoE（35B-A3B / 26B-A4B）',
+    shortName: '端侧稀疏小 MoE',
+    quadrant: 'architecture',
+    ring: 'adopt',
+    status: 'new',
+    isNew: true,
+    oneLiner: '以 Qwen4-35B-A3B / Gemma-4-26B-A4B 为代表，仅 3B~4B 激活参数即可在消费级单卡跑出 30B 级知识与代码能力。',
+    coreGain: '在 RTX 4090 / 5090 或 32GB 统一内存笔记本上达成 80~150 tok/s 丝滑解码，同等速度下质量全面碾压 7B~14B 稠密模型。',
+    hiddenCost: '全量权重仍需约 16~22GB（INT4/FP4）常驻内存，多并发场景下专家路由负载均衡与显存带宽调度仍需细调。',
+    verdict: '2026 下半年本地开发助手、私有化单卡部署与边缘 Agent 的默认首选基座，直接替代传统中等稠密模型。',
+    tags: ['Qwen4-35B-A3B', 'Gemma-4-26B-A4B', '端侧 MoE', '消费级单卡'],
+    searchQuery: '稀疏小 MoE Qwen4 Gemma-4',
+    comparePresetId: 'attention-kv',
+    labPresetId: 'llm-memory-roofline',
+  },
+  {
+    id: 'muon-optimizer',
+    index: 5,
     name: 'Muon 正交化优化器',
     shortName: 'Muon 优化器',
     quadrant: 'architecture',
@@ -385,7 +404,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'fp8-mixed-precision',
-    index: 5,
+    index: 6,
     name: 'FP8 细粒度混合精度训练',
     shortName: 'FP8 混合精度',
     quadrant: 'architecture',
@@ -402,7 +421,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'test-time-lora',
-    index: 6,
+    index: 7,
     name: 'Test-Time LoRA / 快权重记忆',
     shortName: '快权重记忆',
     quadrant: 'architecture',
@@ -418,7 +437,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'ssm-hybrid',
-    index: 7,
+    index: 8,
     name: '线性注意力 / Mamba 混合架构',
     shortName: 'SSM 混合架构',
     quadrant: 'architecture',
@@ -434,7 +453,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'unpruned-prompt-stuffing',
-    index: 8,
+    index: 9,
     name: '高成本未剪枝超长 Prompt 拼接',
     shortName: '未剪枝超长 Prompt',
     quadrant: 'architecture',
@@ -449,10 +468,10 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     comparePresetId: 'enterprise-retrieval',
   },
 
-  // ② 推理与系统基础设施 (9~16)
+  // ② 推理与系统基础设施 (10~18)
   {
     id: 'continuous-batching-chunked-prefill',
-    index: 9,
+    index: 10,
     name: 'Continuous Batching + Chunked Prefill',
     shortName: '连续批处理 + 分块预填充',
     quadrant: 'inference',
@@ -469,7 +488,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'sqlite-wal-fts5',
-    index: 10,
+    index: 11,
     name: 'SQLite WAL + FTS5 轻量级引擎',
     shortName: 'SQLite WAL+FTS5',
     quadrant: 'inference',
@@ -486,7 +505,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'speculative-decoding',
-    index: 11,
+    index: 12,
     name: '投机采样与 MTP 多 Token 预测',
     shortName: '投机采样 / MTP',
     quadrant: 'inference',
@@ -503,7 +522,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'pd-disaggregation',
-    index: 12,
+    index: 13,
     name: 'Prefill-Decode 分离部署',
     shortName: 'PD 分离架构',
     quadrant: 'inference',
@@ -520,7 +539,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'kv-cache-quant-prefix',
-    index: 13,
+    index: 14,
     name: 'RadixAttention 前缀复用与 KV 量化',
     shortName: '前缀复用 + KV量化',
     quadrant: 'inference',
@@ -537,7 +556,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'triton-kernel-codegen',
-    index: 14,
+    index: 15,
     name: 'Triton / TileLang 算子自动融合',
     shortName: 'Triton / TileLang',
     quadrant: 'inference',
@@ -552,8 +571,26 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     labPresetId: 'flash-attention',
   },
   {
+    id: 'nvfp4-microscaling',
+    index: 16,
+    name: 'NVFP4 / MXFP4 微缩放原生低比特推理',
+    shortName: 'NVFP4 / MXFP4',
+    quadrant: 'inference',
+    ring: 'trial',
+    status: 'new',
+    isNew: true,
+    oneLiner: '依托 Blackwell/B200 原生 FP4 Tensor Core 与 16 元素细粒度双级微缩放，将权重与激活同步压至 4-bit 浮点。',
+    coreGain: '相比 FP8 再砍半显存带宽占用并释放 1.8x~2.4x GEMM 算力，精度损耗显著低于传统 INT4 AWQ/GPTQ。',
+    hiddenCost: '强绑定 Blackwell/RTX 50 系硬件与 TensorRT-LLM / CUTLASS 最新内核，Hopper 及以下架构无法享受原生加速。',
+    verdict: 'B200/GB200/RTX 5090 集群部署 70B+ 与 MoE 模型强烈建议试水；旧代 Hopper 集群保持 FP8 即可。',
+    tags: ['NVFP4', 'MXFP4', 'Blackwell', 'FP4 Tensor Core'],
+    searchQuery: 'NVFP4 MXFP4 Blackwell 低比特推理',
+    comparePresetId: 'low-precision-quant',
+    labPresetId: 'llm-memory-roofline',
+  },
+  {
     id: 'edge-npu-gguf',
-    index: 15,
+    index: 17,
     name: '端侧 1.58-bit / 异构 NPU 推理',
     shortName: '端侧低比特推理',
     quadrant: 'inference',
@@ -569,7 +606,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'dense-vector-db-bloat',
-    index: 16,
+    index: 18,
     name: '盲目全量稠密向量库堆砌',
     shortName: '盲目堆砌向量库',
     quadrant: 'inference',
@@ -585,10 +622,10 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     labPresetId: 'sag2-bm25',
   },
 
-  // ③ 强化学习与后训练对齐 (17~24)
+  // ③ 强化学习与后训练对齐 (19~27)
   {
     id: 'grpo-rlvr',
-    index: 17,
+    index: 19,
     name: 'GRPO + 可验证奖励 (RLVR)',
     shortName: 'GRPO + RLVR',
     quadrant: 'alignment',
@@ -605,7 +642,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'dpo-simpo',
-    index: 18,
+    index: 20,
     name: 'DPO / SimPO 离线偏好对齐',
     shortName: 'DPO / SimPO',
     quadrant: 'alignment',
@@ -622,7 +659,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'synthetic-distillation',
-    index: 19,
+    index: 21,
     name: '强推理模型思维链蒸馏',
     shortName: '思维链蒸馏',
     quadrant: 'alignment',
@@ -637,8 +674,26 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     comparePresetId: 'rl-post-training',
   },
   {
+    id: 'reasoning-effort-tiers',
+    index: 22,
+    name: 'Reasoning Effort 可调慢思考预算',
+    shortName: '可调慢思考预算',
+    quadrant: 'alignment',
+    ring: 'adopt',
+    status: 'new',
+    isNew: true,
+    oneLiner: '将 low/med/high/max 分级推理预算内化到单一统一模型中（GPT-6 / Claude 5.6 / Gemini 4 标配），按题难度动态走帕累托路由。',
+    coreGain: '告别“快模型 + 慢模型”双栈维护：简单检索用 low 秒回降本 70%，复杂架构/排错切 high/max 拉满推理上限。',
+    hiddenCost: '缺少请求复杂度分类器时容易一律默认 high 引发账单飙升与 TTFT 退化，且不同厂商 effort 档位 Token 消耗口径不统一。',
+    verdict: '2026 生产网关必配能力！默认按路由策略分流（CRUD/分类=low，代码/分析=medium，疑难排查=high/max）并设硬性 Token 熔断。',
+    tags: ['Reasoning Effort', '帕累托路由', '慢思考预算', '统一推理模型'],
+    searchQuery: 'Reasoning Effort 思考预算 帕累托',
+    comparePresetId: 'rl-post-training',
+    labPresetId: 'grpo-vs-ppo',
+  },
+  {
     id: 'process-reward-models',
-    index: 20,
+    index: 23,
     name: '过程奖励模型 (PRM) 与步级验证',
     shortName: '过程奖励 PRM',
     quadrant: 'alignment',
@@ -655,7 +710,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'test-time-compute-scaling',
-    index: 21,
+    index: 24,
     name: '测试时计算扩展 (Test-Time Scaling)',
     shortName: '测试时计算扩展',
     quadrant: 'alignment',
@@ -671,7 +726,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'critic-free-long-cot-rl',
-    index: 22,
+    index: 25,
     name: '纯无 Critic 长思维链 RL 变体 (DAPO/Dr.GRPO)',
     shortName: '无 Critic 长 CoT RL',
     quadrant: 'alignment',
@@ -688,7 +743,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'self-play-verifiable-env',
-    index: 23,
+    index: 26,
     name: '可验证代码/终端沙箱自博弈 RL',
     shortName: '沙箱自博弈 RL',
     quadrant: 'alignment',
@@ -704,7 +759,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'unconstrained-rm-hacking',
-    index: 24,
+    index: 27,
     name: '无约束单标量 RM 盲目刷分',
     shortName: '单标量 RM 刷分',
     quadrant: 'alignment',
@@ -720,10 +775,10 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     labPresetId: 'grpo-vs-ppo',
   },
 
-  // ④ 智能体与具身多模态 (25~32)
+  // ④ 智能体与具身多模态 (28~36)
   {
     id: 'mcp-tool-protocol',
-    index: 25,
+    index: 28,
     name: 'MCP 标准化工具协议与只读沙箱',
     shortName: 'MCP + 只读沙箱',
     quadrant: 'agents',
@@ -739,7 +794,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'structured-agent-harness',
-    index: 26,
+    index: 29,
     name: '确定性状态机 Agent Harness',
     shortName: '状态机 Agent Harness',
     quadrant: 'agents',
@@ -755,7 +810,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'agentic-sag2',
-    index: 27,
+    index: 30,
     name: 'Agentic-SAG2 零向量超图检索',
     shortName: 'Agentic-SAG2',
     quadrant: 'agents',
@@ -772,7 +827,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'vla-action-chunking',
-    index: 28,
+    index: 31,
     name: 'VLA 视觉-语言-动作与动作分块',
     shortName: 'VLA 动作分块',
     quadrant: 'agents',
@@ -788,7 +843,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'computer-use-gui-agent',
-    index: 29,
+    index: 32,
     name: 'GUI / Computer-Use 桌面操作智能体',
     shortName: 'GUI Computer-Use',
     quadrant: 'agents',
@@ -803,8 +858,26 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
     comparePresetId: 'enterprise-retrieval',
   },
   {
+    id: 'autonomous-swe-agents',
+    index: 33,
+    name: '长程自治 SWE-Agent 与沙箱工作树编排',
+    shortName: '长程自治 SWE-Agent',
+    quadrant: 'agents',
+    ring: 'trial',
+    status: 'new',
+    isNew: true,
+    oneLiner: '在独立 Git Worktree 与隔离容器沙箱中并行驱动编码智能体完成“读库-改代码-跑单测-提 PR”的 Terminal-Bench / SWE-bench 闭环。',
+    coreGain: '将研发提效从单文件补全推进到多文件重构、回归修复与并行特性交付，测试门禁提供客观确定性反馈。',
+    hiddenCost: '需严控文件所有权防合并冲突、隔离生产密钥防 Prompt 注入外泄，并设立 Token/步数熔断避免死循环烧费。',
+    verdict: '强烈推荐在具备高覆盖率自动化 CI 单测的仓库中灰度试水，务必叠加独立 Worktree + 只读/最小权限沙箱 + 人工 Review 合并。',
+    tags: ['SWE-Agent', 'Terminal-Bench', 'Git Worktree', 'Coding Agent'],
+    searchQuery: 'SWE-Agent Coding Agent Terminal-Bench',
+    comparePresetId: 'agent-security-harness',
+    labPresetId: 'sag2-bm25',
+  },
+  {
     id: 'diffusion-world-models',
-    index: 30,
+    index: 34,
     name: '扩散世界模型与物理视频仿真',
     shortName: '扩散世界模型',
     quadrant: 'agents',
@@ -820,7 +893,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'native-omni-multimodal',
-    index: 31,
+    index: 35,
     name: '原生端到端多模态 (Omni / Unified)',
     shortName: '原生端到端多模态',
     quadrant: 'agents',
@@ -836,7 +909,7 @@ export const RADAR_BLIPS: ReadonlyArray<RadarBlipStatic> = [
   },
   {
     id: 'unconstrained-multi-agent-chat',
-    index: 32,
+    index: 36,
     name: '无事实约束的多 Agent 空转对话',
     shortName: '多 Agent 空转对话',
     quadrant: 'agents',
@@ -1193,12 +1266,12 @@ export function computeBlipPositions(
       const rMin = r.innerRatio * maxRadius + 14;
       const rMax = r.outerRatio * maxRadius - 14;
       const rSpan = Math.max(8, rMax - rMin);
-      const degPad = r.id === 'adopt' ? 14 : degPadBase;
+      const degPad = r.id === 'adopt' ? (bucket.length >= 4 ? 11 : 14) : degPadBase;
       const aMin = q.startDeg + degPad;
       const aMax = q.endDeg - degPad;
       const aSpan = Math.max(10, aMax - aMin);
 
-      // 初始均匀分槽 + 确定性微扰交错半径（防排成僵硬圆弧）
+      // 初始均匀分槽 + 确定性微扰交错半径（防排成僵硬圆弧；内环 4 点采用外-内-内-外防跨轴拥挤）
       const pts = bucket.map((blip, idx) => {
         const fracAngle = (idx + 0.5) / bucket.length;
         const h1 = hashStringDeterministic(`${blip.id}:a`);
@@ -1206,9 +1279,16 @@ export function computeBlipPositions(
         const jitterA = (h1 - 0.5) * Math.min(8, aSpan / (bucket.length * 2.4));
         const angleDeg = Math.max(aMin, Math.min(aMax, aMin + fracAngle * aSpan + jitterA));
 
-        const radialSlots = bucket.length >= 3 ? [0.28, 0.72, 0.5] : bucket.length === 2 ? [0.36, 0.68] : [0.5];
+        const radialSlots =
+          bucket.length >= 4
+            ? [0.84, 0.18, 0.18, 0.84]
+            : bucket.length === 3
+              ? [0.28, 0.72, 0.5]
+              : bucket.length === 2
+                ? [0.36, 0.68]
+                : [0.5];
         const baseRadial = radialSlots[idx % radialSlots.length];
-        const radialFrac = Math.max(0.16, Math.min(0.84, baseRadial + (h2 - 0.5) * 0.14));
+        const radialFrac = Math.max(0.14, Math.min(0.86, baseRadial + (h2 - 0.5) * 0.1));
         const radius = rMin + radialFrac * rSpan;
         const rad = (angleDeg * Math.PI) / 180;
         return {
@@ -1536,6 +1616,7 @@ const RING_MATURITY_WEIGHT: Record<RadarRingId, number> = {
 
 const AUTONOMOUS_EXECUTION_BLIP_IDS = new Set<string>([
   'computer-use-gui-agent',
+  'autonomous-swe-agents',
   'self-play-verifiable-env',
   'unconstrained-multi-agent-chat',
   'vla-action-chunking',
@@ -1543,6 +1624,7 @@ const AUTONOMOUS_EXECUTION_BLIP_IDS = new Set<string>([
 
 const ORCHESTRATED_AGENT_BLIP_IDS = new Set<string>([
   'computer-use-gui-agent',
+  'autonomous-swe-agents',
   'unconstrained-multi-agent-chat',
   'agentic-sag2',
 ]);

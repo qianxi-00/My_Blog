@@ -4,8 +4,11 @@ import {
   ArrowRight,
   BookMarked,
   BookOpen,
+  CalendarClock,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Circle,
   Clock,
   Compass,
@@ -116,6 +119,8 @@ export interface MonographVolume {
   volume_code: string;
   edition_code: string;
   kind: MonographKind;
+  phase?: string | null;
+  phase_label?: string | null;
   series_key?: string | null;
   title: string;
   english_title: string;
@@ -142,6 +147,9 @@ export interface BookshelfApiResponse {
     total_monographs: number;
     original_monographs: number;
     curriculum_monographs: number;
+    total_curriculum_tracks?: number;
+    total_planned_lessons?: number;
+    upcoming_count?: number;
     total_chapters: number;
     original_chapter_count: number;
     curriculum_published_count: number;
@@ -152,6 +160,7 @@ export interface BookshelfApiResponse {
     total_estimated_hours: number;
   };
   monographs: MonographVolume[];
+  upcoming_monographs?: MonographVolume[];
   generated_at: string;
 }
 
@@ -1831,6 +1840,7 @@ const SeriesCollections: React.FC = () => {
   const [compilingEbookBookId, setCompilingEbookBookId] = useState<string | null>(null);
   const [syllabusUnreadOnly, setSyllabusUnreadOnly] = useState<boolean>(false);
   const [checkedFeynmanIds, setCheckedFeynmanIds] = useState<Record<string, boolean>>({});
+  const [showUpcoming, setShowUpcoming] = useState<boolean>(false);
   const syllabusCacheRef = useRef<Record<string, MonographSyllabusResponse>>({});
 
   // 拉取 /api/v1/collections/bookshelf
@@ -1961,6 +1971,7 @@ const SeriesCollections: React.FC = () => {
   const vaultKeySet = useMemo(() => new Set(vaultItems.map((item) => item.key)), [vaultItems]);
 
   const monographs = useMemo(() => data?.monographs ?? [], [data]);
+  const upcomingMonographs = useMemo(() => data?.upcoming_monographs ?? [], [data]);
 
   const filteredMonographs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1971,7 +1982,8 @@ const SeriesCollections: React.FC = () => {
         book.title.toLowerCase().includes(q) ||
         book.subtitle.toLowerCase().includes(q) ||
         book.discipline.toLowerCase().includes(q) ||
-        book.volume_code.toLowerCase().includes(q)
+        book.volume_code.toLowerCase().includes(q) ||
+        (book.phase_label || '').toLowerCase().includes(q)
       ) {
         return true;
       }
@@ -1984,9 +1996,25 @@ const SeriesCollections: React.FC = () => {
     });
   }, [monographs, filter, searchQuery]);
 
+  const filteredUpcomingMonographs = useMemo(() => {
+    if (filter === 'original') return [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return upcomingMonographs;
+    return upcomingMonographs.filter(
+      (book) =>
+        book.title.toLowerCase().includes(q) ||
+        book.subtitle.toLowerCase().includes(q) ||
+        book.discipline.toLowerCase().includes(q) ||
+        (book.phase_label || '').toLowerCase().includes(q),
+    );
+  }, [upcomingMonographs, filter, searchQuery]);
+
   const activeBook = useMemo(
-    () => monographs.find((m) => m.id === activeBookId) ?? null,
-    [monographs, activeBookId],
+    () =>
+      monographs.find((m) => m.id === activeBookId) ??
+      upcomingMonographs.find((m) => m.id === activeBookId) ??
+      null,
+    [monographs, upcomingMonographs, activeBookId],
   );
 
   const activeSyllabus = useMemo(
@@ -2353,7 +2381,9 @@ const SeriesCollections: React.FC = () => {
                   数字技术专著与体系化专栏书架
                 </h1>
                 <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-                  将站内高密度原创系列（强化学习数学基石、DeepSeek 与大模型架构、SGD→ZeRO→Muon 优化动力学、多模态视觉-语言表征）与 5 大前沿 AI 系统教学专栏整编成 9 部结构化数字专著——支持顺序精读、双向打卡同步、整册离线飞行阅读仓与主题 SRS 闪卡联动。
+                  将站内高密度原创系列（强化学习数学基石、DeepSeek 与大模型架构、SGD→ZeRO→Muon 优化动力学、多模态视觉-语言表征）与{' '}
+                  {summary?.total_curriculum_tracks ?? 20} 条一至四期 AI 系统教学专栏（共{' '}
+                  {summary?.total_planned_lessons ?? summary?.curriculum_planned_count ?? 236} 讲，二~四期发布即自动上架）整编成结构化数字专著——支持顺序精读、双向打卡同步、整册离线飞行阅读仓与主题 SRS 闪卡联动。
                 </p>
               </div>
 
@@ -2575,6 +2605,11 @@ const SeriesCollections: React.FC = () => {
                               )}
                               {book.volume_code}
                             </span>
+                            {book.kind === 'curriculum' && book.phase_label && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800/80 text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                                {book.phase_label}
+                              </span>
+                            )}
                             <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
                               {book.difficulty}
                             </span>
@@ -2730,6 +2765,107 @@ const SeriesCollections: React.FC = () => {
                 </article>
               );
             })}
+          </section>
+        )}
+
+        {/* ================= 二~四期筹备预告书单（默认折叠，已发布首讲后自动晋升主书架） ================= */}
+        {filteredUpcomingMonographs.length > 0 && (
+          <section
+            data-testid="upcoming-monographs-section"
+            className="rounded-3xl border border-dashed border-slate-300/90 dark:border-slate-700/90 bg-white/80 dark:bg-slate-900/60 overflow-hidden"
+          >
+            <button
+              type="button"
+              data-testid="toggle-upcoming-monographs"
+              aria-expanded={showUpcoming}
+              onClick={() => setShowUpcoming((prev) => !prev)}
+              className="w-full px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-violet-50 dark:bg-violet-950/50 border border-violet-200/80 dark:border-violet-800/70 text-violet-600 dark:text-violet-300 shrink-0">
+                  <CalendarClock className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                      二~四期筹备预告书单
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                      {filteredUpcomingMonographs.length} 部筹备中 · 共{' '}
+                      {filteredUpcomingMonographs.reduce((acc, m) => acc + (m.planned_chapters || 0), 0)} 讲规划
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    覆盖 GPU 内核、预训练 Scaling、Coding Agent、AI 安全、机制可解释性、万卡集群与端侧 AI 等方向；任一专栏发布首讲后将自动上架至主书架（VOL. 10+）。
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-violet-600 dark:text-violet-400 shrink-0">
+                {showUpcoming ? '收起预告' : '展开预告书单'}
+                {showUpcoming ? (
+                  <ChevronDown className="w-4 h-4" />
+                ) : (
+                  <ChevronRight className="w-4 h-4" />
+                )}
+              </span>
+            </button>
+
+            {showUpcoming && (
+              <div
+                data-testid="upcoming-monographs-grid"
+                className="px-5 sm:px-6 pb-6 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4"
+              >
+                {filteredUpcomingMonographs.map((book) => {
+                  const palette = ACCENT_PALETTES[book.accent] || ACCENT_PALETTES.violet;
+                  return (
+                    <div
+                      key={book.id}
+                      data-upcoming-monograph={book.id}
+                      className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-mono font-semibold ${palette.badgeCls}`}
+                            >
+                              {book.phase_label || '筹备期'}
+                            </span>
+                            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              {book.discipline}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400">
+                            规划 {book.planned_chapters} 讲
+                          </span>
+                        </div>
+                        <h3 className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                          《{book.title}》
+                        </h3>
+                        <p className="text-xs text-slate-600 dark:text-slate-400 line-clamp-2 leading-relaxed">
+                          {book.subtitle}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/60 dark:border-slate-800/70 text-[11px]">
+                        <span className="font-mono text-slate-400 dark:text-slate-500">
+                          {book.difficulty}
+                        </span>
+                        {book.series_key && (
+                          <Link
+                            to={`/hotspots?series_key=${encodeURIComponent(book.series_key)}`}
+                            className="inline-flex items-center gap-1 font-semibold text-violet-600 dark:text-violet-400 hover:underline"
+                          >
+                            查看课纲专栏
+                            <ArrowRight className="w-3 h-3" />
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
       </div>

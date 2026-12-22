@@ -187,7 +187,7 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     route: '/studio',
     tag: 'MERMAID · KATEX',
     title: '架构图与公式工坊',
-    desc: '10 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。',
+    desc: '12 套 AI 系统 Mermaid 架构图模板实时导出 SVG/2×PNG 与 KaTeX 推导板。',
     icon: Workflow,
     iconWrap:
       'bg-purple-50 dark:bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-200/70 dark:border-purple-500/25',
@@ -217,7 +217,7 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     route: '/benchmarks',
     tag: 'PARETO · GPU MATCH',
     title: '模型帕累托与显卡匹配',
-    desc: '2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。',
+    desc: 'AIHOT / Artificial Analysis / OpenRouter 实时同步 2026-12 旗舰与小模型帕累托 + 本地 GPU 匹配。',
     icon: Gauge,
     iconWrap:
       'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-500/25',
@@ -258,9 +258,9 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     category: 'knowledge',
     to: '/constellation',
     route: '/constellation',
-    tag: 'GRAPH · 56 LECTURES',
+    tag: '20 TRACKS · 236 LECTURES',
     title: '神经知识星图',
-    desc: '全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。',
+    desc: '全站知识图谱拓扑与一至四期 20 条 AI 系统教学专栏 236 讲学习星轨打卡。',
     icon: Network,
     iconWrap:
       'bg-sky-50 dark:bg-sky-500/15 text-sky-600 dark:text-sky-400 border-sky-200/70 dark:border-sky-500/25',
@@ -288,7 +288,7 @@ const ENGINEERING_SUITE_CARDS: readonly EngineeringSuiteCard[] = [
     route: '/roadmaps',
     tag: 'TREE · .ICS PLAN',
     title: '六大通关路线图',
-    desc: '融合 57 篇原创深文与 56 讲教学专栏的跨语料技能树，支持 .ics 日历课表导出。',
+    desc: '融合 57 篇原创深文与一至四期 236 讲教学专栏的跨语料技能树，支持 .ics 日历课表导出。',
     icon: RouteIcon,
     iconWrap:
       'bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-200/70 dark:border-blue-500/25',
@@ -657,7 +657,7 @@ const Home: React.FC = () => {
                 <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
                   {metricCurriculum !== null && metricCurriculum > 0
                     ? formatCompactNumber(metricCurriculum)
-                    : '56'}
+                    : '236'}
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                   讲 &rarr;

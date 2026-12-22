@@ -80,6 +80,7 @@ import {
   createDefaultGridWorld,
   formatLabMarkdownSummary,
   isLabPresetId,
+  resolveLlmModelPreset,
   simulateAlignmentBoundary,
   simulateChunkedPrefill,
   simulateFlashAttention,
@@ -669,13 +670,15 @@ const GrpoLabPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
 // 实验 3：LLM 推理显存与吞吐工程计算器（MHA / GQA / MLA + Roofline）
 // ============================================================================
 const LlmMemoryRooflinePanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }) => {
-  const [paramsB, setParamsB] = useState(70.6);
-  const [activeParamsB, setActiveParamsB] = useState(70.6);
-  const [layers, setLayers] = useState(80);
-  const [hiddenDim, setHiddenDim] = useState(8192);
-  const [numHeads, setNumHeads] = useState(64);
-  const [kvHeads, setKvHeads] = useState(8);
-  const [mlaLatentDim, setMlaLatentDim] = useState(576);
+  const [searchParams] = useSearchParams();
+  const initialModel = resolveLlmModelPreset(searchParams.get('model') ?? '') ?? LLM_MODEL_PRESETS[3];
+  const [paramsB, setParamsB] = useState(initialModel.paramsB);
+  const [activeParamsB, setActiveParamsB] = useState(initialModel.activeParamsB);
+  const [layers, setLayers] = useState(initialModel.layers);
+  const [hiddenDim, setHiddenDim] = useState(initialModel.hiddenDim);
+  const [numHeads, setNumHeads] = useState(initialModel.numHeads);
+  const [kvHeads, setKvHeads] = useState(initialModel.kvHeads);
+  const [mlaLatentDim, setMlaLatentDim] = useState(initialModel.mlaLatentDim);
   const [contextLen, setContextLen] = useState(16384);
   const [batchSize, setBatchSize] = useState(16);
   const [precision, setPrecision] = useState<WeightPrecision>('FP8');
@@ -725,7 +728,7 @@ const LlmMemoryRooflinePanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef }
   }, [snapshotRef, paramsB, activeParamsB, precision, activeGpu, contextLen, batchSize, mlaLatentDim, metrics]);
 
   const applyModelPreset = (id: string) => {
-    const p = LLM_MODEL_PRESETS.find((m) => m.id === id);
+    const p = resolveLlmModelPreset(id);
     if (!p) return;
     setParamsB(p.paramsB);
     setActiveParamsB(p.activeParamsB);
@@ -2616,7 +2619,7 @@ const TransformerNormFlowPanel: React.FC<LabPanelSnapshotProps> = ({ snapshotRef
             max={128}
             step={4}
             displayValue={`${numLayers} 层`}
-            hint="L≥48 时 Post-LN 底层梯度呈指数坍缩；Llama-3 70B=80 层，百层大模型必用 Pre-RMSNorm"
+            hint="L≥48 时 Post-LN 底层梯度呈指数坍缩；Llama-4 / 70B+ 百层大模型必用 Pre-RMSNorm"
             onChange={setNumLayers}
           />
           <SliderControl

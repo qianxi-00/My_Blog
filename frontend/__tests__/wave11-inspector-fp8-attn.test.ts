@@ -270,9 +270,10 @@ describe('ModelInspector 2.0 UI: 6大(3×2对称)透镜交互与诊断报告集�
     expect(container.querySelector('[data-attn-probe="1"]')?.textContent).toContain('Q[0:');
 
     // Switch MLA preset
-    const litePreset = container.querySelector('[data-mla-preset="deepseek-v2-lite"]') as HTMLButtonElement;
+    const kimiPreset = container.querySelector('[data-mla-preset="kimi-k31-pro"]') as HTMLButtonElement;
+    expect(kimiPreset).not.toBeNull();
     await act(async () => {
-      litePreset.click();
+      kimiPreset.click();
     });
 
     // Trigger Poro Ask on Lens 5

@@ -587,12 +587,12 @@ def test_seo_sitemap_feeds_and_llms_txt(tmp_path: Path):
             assert len(jf["items"]) > 0
             assert {"id", "url", "title", "date_published"} <= set(jf["items"][0].keys())
 
-            # 5) /llms.txt structured index includes articles, 5 curriculum tracks, prompts & new feeds
+            # 5) /llms.txt structured index includes articles, 20 curriculum tracks, prompts & new feeds
             r_llms = await client.get("/llms.txt")
             assert r_llms.status_code == 200
             assert "text/markdown" in r_llms.headers.get("content-type", "")
             txt = r_llms.text
-            assert "## AI Learning Paths (5 Curriculum Tracks)" in txt
+            assert "## AI Learning Paths (20 Curriculum Tracks · 236 Planned Lectures)" in txt
             assert "embodied-zero-to-vla" in txt
             assert "已发布 2/" in txt
             assert "## Featured & Latest Original Articles" in txt

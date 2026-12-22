@@ -17,6 +17,7 @@ import {
   Layers,
   Lock,
   Plus,
+  Radio,
   Search,
   Server,
   Share2,
@@ -50,6 +51,7 @@ import {
   HardwareProfile,
   LicenseType,
   ModelRadarProfile,
+  ModelTier,
   PARETO_X_OPTIONS,
   PARETO_Y_OPTIONS,
   ParetoFrontierResult,
@@ -108,10 +110,10 @@ function formatXValue(axis: ParetoXAxis, value: number): string {
 function pickLogTicks(axis: ParetoXAxis, minVal: number, maxVal: number): number[] {
   const candidates =
     axis === 'cost'
-      ? [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 30]
+      ? [0.03, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20]
       : axis === 'vram_fp8'
-        ? [10, 24, 48, 80, 160, 320, 640]
-        : [3, 8, 16, 32, 64, 128];
+        ? [6, 16, 32, 64, 128, 256, 512, 1000]
+        : [3, 6, 12, 24, 37, 64];
   const inside = candidates.filter((v) => v >= minVal * 0.85 && v <= maxVal * 1.15);
   return inside.length >= 2 ? inside : [minVal, Math.sqrt(minVal * maxVal), maxVal];
 }
@@ -129,10 +131,11 @@ const ParetoScatterSvg: React.FC<ParetoScatterSvgProps> = ({
   const { logMinX, logMaxX, minY, maxY, xTicks, yTicks } = useMemo(() => {
     const rawMinX = Math.max(0.01, frontier.xMin * 0.78);
     const rawMaxX = Math.max(rawMinX * 1.5, frontier.xMax * 1.24);
-    const loY = Math.max(60, Math.floor((frontier.yMin - 2.5) / 5) * 5);
-    const hiY = Math.min(100, Math.ceil((frontier.yMax + 2) / 2) * 2);
+    const loY = Math.max(0, Math.floor((frontier.yMin - 2.5) / 5) * 5);
+    const hiY = Math.min(100, Math.ceil((frontier.yMax + 2.5) / 5) * 5);
+    const spanY = Math.max(10, hiY - loY);
     const ticksY: number[] = [];
-    const step = hiY - loY <= 20 ? 4 : 5;
+    const step = spanY <= 20 ? 4 : spanY <= 50 ? 5 : 10;
     for (let v = loY; v <= hiY; v += step) {
       ticksY.push(v);
     }
@@ -668,8 +671,41 @@ const DuelRadarSvg: React.FC<DuelRadarSvgProps> = ({ profiles, hoveredModelId, o
 // ============================================================================
 
 type LicenseFilterMode = 'all' | LicenseType;
+type TierFilterMode = 'all' | ModelTier;
 type ArchFilterMode = 'all' | 'MLA' | 'GQA' | 'MoE' | 'Dense';
-type TableSortKey = 'overall' | 'coding' | 'math_reasoning' | 'agent_tooling' | 'cost' | 'vram';
+type TableSortKey = 'overall' | 'coding' | 'math_reasoning' | 'agent_tooling' | 'cost' | 'vram' | 'tps';
+
+function inferModelTier(m: BenchmarkModel): ModelTier {
+  if (m.model_tier) return m.model_tier;
+  if (m.license_type === 'closed') return 'frontier';
+  if (m.total_params_b !== null && m.total_params_b <= 120) return 'small-edge';
+  return 'open-large';
+}
+
+function formatSyncSourceLabel(source: string, aaVersion?: string | null): string | null {
+  if (source === 'aihot') return 'AIHOT 实测榜';
+  if (source === 'artificial-analysis') return `Artificial Analysis v${aaVersion || '5.1'}`;
+  if (source === 'openrouter' || source === 'openrouter-models' || source === 'openrouter-benchmarks') {
+    return 'OpenRouter';
+  }
+  return null;
+}
+
+function formatSyncTimestamp(iso?: string | null): string {
+  if (!iso) return '离线校准基线';
+  const clean = iso.trim();
+  if (clean.length >= 16 && clean.includes('T')) {
+    return `${clean.slice(0, 10)} ${clean.slice(11, 16)} UTC`;
+  }
+  return clean.slice(0, 16);
+}
+
+const TIER_FILTER_OPTIONS: ReadonlyArray<{ id: TierFilterMode; label: string }> = [
+  { id: 'all', label: '全部梯队' },
+  { id: 'frontier', label: '旗舰闭源' },
+  { id: 'open-large', label: '开源大 MoE' },
+  { id: 'small-edge', label: '单卡/端侧小模型' },
+];
 
 const BenchmarkArena: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -698,9 +734,12 @@ const BenchmarkArena: React.FC = () => {
       : 'overall';
   });
   const [licenseFilter, setLicenseFilter] = useState<LicenseFilterMode>('all');
+  const [tierFilter, setTierFilter] = useState<TierFilterMode>('all');
   const [archFilter, setArchFilter] = useState<ArchFilterMode>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedModelId, setSelectedModelId] = useState<string>(() => searchParams.get('model') || 'deepseek-v4-1');
+  const [selectedModelId, setSelectedModelId] = useState<string>(
+    () => searchParams.get('model') || 'deepseek-v4-1-flash',
+  );
   const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
 
   // 本地 GPU 私有化硬件匹配器状态
@@ -751,7 +790,7 @@ const BenchmarkArena: React.FC = () => {
   const [avgInputTokens, setAvgInputTokens] = useState<number>(6000);
   const [cacheHitRatioPct, setCacheHitRatioPct] = useState<number>(60);
   const [avgOutputTokens, setAvgOutputTokens] = useState<number>(800);
-  const [billBaselineId, setBillBaselineId] = useState<string>('claude-sonnet-4-5');
+  const [billBaselineId, setBillBaselineId] = useState<string>('claude-sonnet-5-6');
   const [billHighTierOnly, setBillHighTierOnly] = useState<boolean>(false);
 
   // 拉取后端实时矩阵（带站内原创深文与高分精读关联）
@@ -788,6 +827,7 @@ const BenchmarkArena: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return allModels.filter((m) => {
       if (licenseFilter !== 'all' && m.license_type !== licenseFilter) return false;
+      if (tierFilter !== 'all' && inferModelTier(m) !== tierFilter) return false;
       if (archFilter === 'MLA' && m.attention_type !== 'MLA') return false;
       if (archFilter === 'GQA' && m.attention_type !== 'GQA' && m.attention_type !== 'Hybrid-GQA') return false;
       if (archFilter === 'MoE' && m.architecture !== 'MoE') return false;
@@ -798,7 +838,7 @@ const BenchmarkArena: React.FC = () => {
       }
       return true;
     });
-  }, [allModels, licenseFilter, archFilter, searchQuery]);
+  }, [allModels, licenseFilter, tierFilter, archFilter, searchQuery]);
 
   const frontier = useMemo(
     () => computeParetoFrontier(filteredModels, xAxis, yAxis),
@@ -887,7 +927,7 @@ const BenchmarkArena: React.FC = () => {
       const ev = m ? hardwareEvaluations.get(m.id) : undefined;
       return m && ev ? { model: m, ev } : null;
     };
-    return [pick('deepseek-v4-1'), pick('qwen3-8-32b'), pick('phi-4-14b')].filter(
+    return [pick('deepseek-v4-1-flash'), pick('qwen3-8-27b'), pick('gemma-4-e4b')].filter(
       (x): x is { model: BenchmarkModel; ev: HardwareEvaluation } => x !== null,
     );
   }, [openModels, hardwareEvaluations]);
@@ -904,6 +944,9 @@ const BenchmarkArena: React.FC = () => {
       } else if (tableSortKey === 'vram') {
         va = a.fp8_vram_gb ?? Number.POSITIVE_INFINITY;
         vb = b.fp8_vram_gb ?? Number.POSITIVE_INFINITY;
+      } else if (tableSortKey === 'tps') {
+        va = a.output_tps ?? -1;
+        vb = b.output_tps ?? -1;
       } else {
         va = a.scores[tableSortKey];
         vb = b.scores[tableSortKey];
@@ -1079,7 +1122,7 @@ const BenchmarkArena: React.FC = () => {
     showToast(`已将 ${duelProfiles.length} 款比武模型对比发给小魄罗`, 'success');
   }, [duelProfiles, showToast]);
 
-  // Wave 13：全表 22 款模型月度 API 账单与 Prompt Cache 节省模拟
+  // Wave 13：全表模型月度 API 账单与 Prompt Cache 节省模拟
   const billSimulation = useMemo(
     () =>
       simulateMonthlyApiBills(
@@ -1099,10 +1142,21 @@ const BenchmarkArena: React.FC = () => {
   const visibleBills = useMemo(
     () =>
       billHighTierOnly
-        ? billSimulation.rankedBills.filter((b) => b.model.scores.overall >= 88)
+        ? billSimulation.rankedBills.filter(
+            (b) => b.model.scores.overall >= billSimulation.highTierThreshold,
+          )
         : billSimulation.rankedBills,
-    [billSimulation.rankedBills, billHighTierOnly],
+    [billSimulation.rankedBills, billSimulation.highTierThreshold, billHighTierOnly],
   );
+
+  const syncMeta = payload?.sync_meta;
+  const activeSyncBadges = useMemo(() => {
+    if (!syncMeta?.sources_active?.length) return [] as string[];
+    const labels = syncMeta.sources_active
+      .map((s) => formatSyncSourceLabel(s, syncMeta.aa_index_version))
+      .filter((x): x is string => Boolean(x));
+    return Array.from(new Set(labels));
+  }, [syncMeta]);
 
   const maxVisibleMonthlyBill = useMemo(
     () => Math.max(0.01, ...visibleBills.map((b) => b.monthlyTotalUsd)),
@@ -1123,7 +1177,7 @@ const BenchmarkArena: React.FC = () => {
   const handleDuelBaselineVsRecommended = useCallback(() => {
     const baseId = billSimulation.baselineBill.model.id;
     const recId = billSimulation.bestValueHighTierBill.model.id;
-    const ids = Array.from(new Set([baseId, recId, 'deepseek-v4-1'])).slice(0, 3);
+    const ids = Array.from(new Set([baseId, recId, 'deepseek-v4-1-flash'])).slice(0, 3);
     if (ids.length >= DUEL_MIN_MODELS) {
       setDuelModelIds(ids);
       showToast('已将基线与高性价比推荐模型送入六维雷达比武台', 'success');
@@ -1244,6 +1298,50 @@ const BenchmarkArena: React.FC = () => {
             </div>
           </div>
 
+          {/* 实时多源同步状态横幅（AIHOT / Artificial Analysis / OpenRouter） */}
+          <div
+            data-sync-status-banner="1"
+            className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span
+                className={`inline-flex items-center gap-1.5 font-semibold ${
+                  syncMeta?.live_snapshot_loaded
+                    ? 'text-emerald-700 dark:text-emerald-300'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Radio className={`w-3.5 h-3.5 ${syncMeta?.live_snapshot_loaded ? 'text-emerald-500' : 'text-slate-400'}`} />
+                {syncMeta?.live_snapshot_loaded ? '实时多源同步已接入' : '2026-12 离线校准基线'}
+              </span>
+              {activeSyncBadges.length > 0 ? (
+                activeSyncBadges.map((badge) => (
+                  <span
+                    key={badge}
+                    className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+                  >
+                    {badge}
+                  </span>
+                ))
+              ) : (
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                  AIHOT / AA v5.1 / OpenRouter 校准口径
+                </span>
+              )}
+              {(syncMeta?.auto_admitted_count ?? 0) > 0 && (
+                <span
+                  data-auto-admitted-badge="1"
+                  className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-amber-50 dark:bg-amber-950/60 border border-amber-300/80 dark:border-amber-700/70 text-amber-700 dark:text-amber-300"
+                >
+                  +{syncMeta!.auto_admitted_count} 新星自动入榜
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+              最近同步：{formatSyncTimestamp(syncMeta?.synced_at ?? syncMeta?.aihot_updated_at ?? payload?.generated_at)}
+            </div>
+          </div>
+
           {apiError && (
             <div className="rounded-lg border border-amber-200/80 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
               {apiError}
@@ -1341,6 +1439,24 @@ const BenchmarkArena: React.FC = () => {
                       }`}
                     >
                       {lf === 'all' ? '全部' : lf === 'open' ? '仅开源' : '仅闭源'}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex flex-wrap gap-1" role="group" aria-label="模型梯队筛选">
+                  {TIER_FILTER_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-tier-filter={opt.id}
+                      onClick={() => setTierFilter(opt.id)}
+                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                        tierFilter === opt.id
+                          ? 'bg-violet-50 dark:bg-violet-950/60 border-violet-400 text-violet-700 dark:text-violet-300 font-semibold'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:border-slate-400'
+                      }`}
+                    >
+                      {opt.label}
                     </button>
                   ))}
                 </div>
@@ -1527,6 +1643,26 @@ const BenchmarkArena: React.FC = () => {
                   ${selectedModel.pricing.input_per_m_usd} / ${selectedModel.pricing.output_per_m_usd}
                 </div>
               </div>
+              {typeof selectedModel.output_tps === 'number' && selectedModel.output_tps > 0 && (
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2.5">
+                  <div className="text-[10.5px] text-slate-400">实测 API 吐字速率</div>
+                  <div className="font-mono font-semibold text-sky-700 dark:text-sky-300 mt-0.5">
+                    {Math.round(selectedModel.output_tps)} tok/s
+                    {typeof selectedModel.ttft_ms === 'number' && selectedModel.ttft_ms > 0
+                      ? ` · TTFT ${Math.round(selectedModel.ttft_ms)}ms`
+                      : ''}
+                  </div>
+                </div>
+              )}
+              {(selectedModel.score_source || selectedModel.aihot_rank) && (
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 p-2.5">
+                  <div className="text-[10.5px] text-slate-400">数据来源 / 实测排名</div>
+                  <div className="font-mono font-semibold text-slate-800 dark:text-slate-100 mt-0.5 truncate">
+                    {selectedModel.aihot_rank ? `AIHOT #${selectedModel.aihot_rank}` : '校准基线'}
+                    {selectedModel.score_source ? ` · ${selectedModel.score_source}` : ''}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 当前本地硬件部署判定卡片 */}
@@ -2292,7 +2428,7 @@ const BenchmarkArena: React.FC = () => {
               className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 space-y-1"
             >
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
-                <span>切至 ≥88 分高性价比旗舰推荐</span>
+                <span>切至 ≥{billSimulation.highTierThreshold} 分高性价比旗舰推荐</span>
                 <button
                   type="button"
                   onClick={handleDuelBaselineVsRecommended}
@@ -2322,7 +2458,7 @@ const BenchmarkArena: React.FC = () => {
             </div>
           </div>
 
-          {/* 22 款模型实时月度账单排名表 */}
+          {/* 全表模型实时月度账单排名表 */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -2335,7 +2471,7 @@ const BenchmarkArena: React.FC = () => {
                   onChange={(e) => setBillHighTierOnly(e.target.checked)}
                   className="rounded border-slate-300 text-primary-600 focus:ring-primary-500"
                 />
-                仅看综合分 ≥ 88 旗舰梯队
+                仅看综合分 ≥ {billSimulation.highTierThreshold} 旗舰梯队
               </label>
             </div>
 
@@ -2498,13 +2634,13 @@ const BenchmarkArena: React.FC = () => {
             </div>
           </div>
 
-          {/* 硬件规格卡片矩阵（7 档） */}
+          {/* 硬件规格卡片矩阵（11 档） */}
           <div className="space-y-2">
             <div className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
               <HardDrive className="w-3.5 h-3.5 text-slate-400" />
-              1. 选择本地显卡 / Mac Studio / 集群节点规格
+              1. 选择本地显卡 / Mac Studio / 集群节点规格（{HARDWARE_PROFILES.length} 档）
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-2.5">
               {HARDWARE_PROFILES.map((hw) => {
                 const active = hw.id === activeHardware.id;
                 const usableGB = Math.round(hw.totalVramGB * hw.usableRatio);
@@ -2874,6 +3010,7 @@ const BenchmarkArena: React.FC = () => {
                       { key: 'math_reasoning', label: '数学' },
                       { key: 'agent_tooling', label: 'Agent' },
                       { key: 'cost', label: '混合 $/1M' },
+                      { key: 'tps', label: '实测 tok/s' },
                       { key: 'vram', label: 'FP8 显存' },
                     ] as Array<{ key: TableSortKey; label: string }>
                   ).map((col) => (
@@ -2938,6 +3075,11 @@ const BenchmarkArena: React.FC = () => {
                                   前沿
                                 </span>
                               )}
+                              {m.is_auto_admitted && (
+                                <span className="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300">
+                                  新星
+                                </span>
+                              )}
                             </div>
                             <div className="text-[10.5px] text-slate-400">
                               {m.provider} · {m.license_label}
@@ -2968,6 +3110,9 @@ const BenchmarkArena: React.FC = () => {
                       </td>
                       <td className="py-2.5 px-2 font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
                         ${m.pricing.blended_per_m_usd.toFixed(2)}
+                      </td>
+                      <td className="py-2.5 px-2 font-mono tabular-nums text-sky-700 dark:text-sky-300">
+                        {typeof m.output_tps === 'number' && m.output_tps > 0 ? `${Math.round(m.output_tps)} tok/s` : '—'}
                       </td>
                       <td className="py-2.5 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-300">
                         {m.fp8_vram_gb ? `${m.fp8_vram_gb} GB` : '—'}

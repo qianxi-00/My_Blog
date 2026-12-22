@@ -259,17 +259,17 @@ def test_radar_overview_schema_matching_etag_and_zero_pii(tmp_path: Path):
             data = resp.json()
             summary = data["summary"]
             assert 28 <= summary["total_blips"] <= 36
-            assert summary["total_blips"] == 32
+            assert summary["total_blips"] == 36
             assert summary["total_articles"] == 2
             assert summary["total_hotspots"] == 4
             assert summary["avg_review_score"] is not None
             assert set(summary["ring_counts"].keys()) == {"adopt", "trial", "assess", "hold"}
             assert set(summary["quadrant_stats"].keys()) == {"architecture", "inference", "alignment", "agents"}
-            assert sum(summary["ring_counts"].values()) == 32
+            assert sum(summary["ring_counts"].values()) == 36
 
             # 验证核心技术点命中与实证关联
             blips = data["blips"]
-            assert len(blips) == 32
+            assert len(blips) == 36
 
             mla_blip = blips["gqa-mla"]
             assert mla_blip["matched_article_count"] == 1

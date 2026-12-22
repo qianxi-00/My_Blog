@@ -1,6 +1,6 @@
 /**
  * 个性化高信噪比 AI 订阅流定制台（/digest）
- * - 自由组合原创深度长文、5 大 AI 领域、细分技术标签、5 条教学专栏与反 Slop 质量分滑块（80~93 分）
+ * - 自由组合原创深度长文、5 大 AI 领域、细分技术标签、一至四期 20 条教学专栏与反 Slop 质量分滑块（80~93 分）
  * - 右侧实时预览 /api/v1/feeds/custom.json 命中的最新精读流
  * - 一键复制专属 RSS 2.0 / JSON Feed 1.1 订阅地址，一键导出标准 OPML 2.0 订阅包
  */
@@ -201,8 +201,8 @@ const DIGEST_PRESETS: DigestPreset[] = [
   },
   {
     id: 'all-curriculum',
-    label: '56 讲 AI 系统教学课',
-    hint: '仅订阅 5 条结构化教学专栏更新',
+    label: 'AI 系统教学课（一至四期）',
+    hint: '仅订阅 20 条结构化教学专栏（236 讲）更新',
     config: {
       includeOriginals: false,
       includeHotspots: true,
@@ -553,7 +553,7 @@ const CustomDigest: React.FC = () => {
   usePageMeta({
     title: '定制 RSS 与高信噪比订阅源 · DevLog',
     description:
-      '自由组合原创深度长文、五大 AI 领域、细分技术标签、56 讲教学专栏与反 Slop 质量分门槛，一键生成专属 RSS 2.0、JSON Feed 1.1 与 OPML 2.0 订阅包。',
+      '自由组合原创深度长文、五大 AI 领域、细分技术标签、一至四期 236 讲教学专栏与反 Slop 质量分门槛，一键生成专属 RSS 2.0、JSON Feed 1.1 与 OPML 2.0 订阅包。',
   });
 
   // Load metadata facets & learning paths
@@ -838,7 +838,7 @@ const CustomDigest: React.FC = () => {
               专属极客情报订阅流定制台
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-              拒绝低质噪音与标题党。按你的技术兴趣自由组合站长原创长文、五大 AI 领域、细分主题标签、56 讲教学专栏与反 Slop 质量门槛，实时预览并一键导出到 Follow / Feedly / Inoreader / NetNewsWire / Readwise Reader。
+              拒绝低质噪音与标题党。按你的技术兴趣自由组合站长原创长文、五大 AI 领域、细分主题标签、一至四期 236 讲教学专栏与反 Slop 质量门槛，实时预览并一键导出到 Follow / Feedly / Inoreader / NetNewsWire / Readwise Reader。
             </p>
           </div>
 
@@ -974,7 +974,11 @@ const CustomDigest: React.FC = () => {
                         AI 精读部分仅保留系统教学专栏
                       </div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        聚焦 5 条结构化学习路径（56 讲体系课）
+                        聚焦 {tracks.length || 20} 条结构化学习路径（
+                        {tracks.length > 0
+                          ? tracks.reduce((sum, t) => sum + t.total_lessons, 0)
+                          : 236}{' '}
+                        讲体系课）
                       </div>
                     </div>
                   </div>

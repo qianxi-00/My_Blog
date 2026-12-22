@@ -295,7 +295,7 @@ def test_wave15_four_public_analytics_endpoints_etag_304_zero_sql_and_rotation(t
                 (
                     "/api/v1/radar/overview",
                     EXPECTED_RADAR_CC,
-                    lambda d: d["summary"]["total_articles"] == 1 and d["summary"]["total_blips"] == 32,
+                    lambda d: d["summary"]["total_articles"] == 1 and d["summary"]["total_blips"] == 36,
                     lambda d: d["summary"]["total_articles"] == 2,
                 ),
                 (

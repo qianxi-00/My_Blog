@@ -736,9 +736,9 @@ const KnowledgeConstellation: React.FC = () => {
 
   const [activeView, setActiveView] = useState<ActiveView>(initialView);
   usePageMeta({
-    title: activeView === 'curriculum' ? '五维 AI 课程矩阵' : '神经知识星图',
+    title: activeView === 'curriculum' ? 'AI 课程矩阵' : '神经知识星图',
     description:
-      '以 5 大 AI 技术星系串联原创深度长文、56 讲系统教学专栏与前沿论文精读，支持 60fps Canvas 星图漫游与本地学习进度打卡。',
+      '以 5 大 AI 技术星系串联原创深度长文、一至四期 20 条 236 讲系统教学专栏与前沿论文精读，支持 60fps Canvas 星图漫游与本地学习进度打卡。',
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1884,7 +1884,7 @@ const KnowledgeConstellation: React.FC = () => {
     }
     setCompletedKeys(clearLearningProgress());
     setConfirmReset(false);
-    showToast('已清空本地 56 讲学习打卡进度', 'info');
+    showToast(`已清空本地 ${overallProgress.total || 236} 讲学习打卡进度`, 'info');
   };
 
   const tracks = payload?.curriculum_tracks || [];
@@ -2063,7 +2063,9 @@ const KnowledgeConstellation: React.FC = () => {
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight break-words">
               神经知识星图 <span className="text-slate-300 dark:text-slate-700 font-normal">/</span>{' '}
-              <span className="text-primary-600 dark:text-primary-400">56 讲 AI 学习矩阵</span>
+              <span className="text-primary-600 dark:text-primary-400">
+                {payload?.meta.curriculum_total_planned ?? 236} 讲 AI 学习矩阵
+              </span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
               以 5 大 AI 技术星系串联原创深度长文、系统教学专栏与高分前沿论文，支持 60fps 星图漫游、邻接链路洞察与本地学习进度打卡。
@@ -2102,7 +2104,7 @@ const KnowledgeConstellation: React.FC = () => {
               }`}
             >
               <GraduationCap className="w-4 h-4 text-violet-500 shrink-0" />
-              <span className="truncate">五维课程矩阵</span>
+              <span className="truncate">AI 课程矩阵</span>
               <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-violet-500/10 text-violet-600 dark:text-violet-300 tabular-nums">
                 {overallProgress.percent}%
               </span>
@@ -2129,14 +2131,14 @@ const KnowledgeConstellation: React.FC = () => {
             <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
               {loading
                 ? '—'
-                : `${payload?.meta.curriculum_total_published ?? 0} / ${payload?.meta.curriculum_total_planned ?? 56}`}
+                : `${payload?.meta.curriculum_total_published ?? 0} / ${payload?.meta.curriculum_total_planned ?? 236}`}
             </div>
           </div>
           <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">我的打卡进度</div>
             <div className="mt-0.5 flex items-baseline gap-1.5">
               <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                {overallProgress.completed}/{overallProgress.total || 56}
+                {overallProgress.completed}/{overallProgress.total || 236}
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                 ({overallProgress.percent}%)
@@ -3105,7 +3107,7 @@ const KnowledgeConstellation: React.FC = () => {
         </section>
       )}
 
-      {/* ==================== 视图 2：五维 AI 课程学习矩阵 ==================== */}
+      {/* ==================== 视图 2：AI 课程学习矩阵 ==================== */}
       {activeView === 'curriculum' && (
         <section className="space-y-5 min-w-0">
           {/* 总学习进度仪表条 */}
@@ -3115,17 +3117,17 @@ const KnowledgeConstellation: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <GraduationCap className="w-4 h-4 text-violet-500 shrink-0" />
                   <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    五维 AI 工程课程学习打卡台
+                    AI 工程课程学习打卡台（一至四期）
                   </h2>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   学习记录自动保存在本机浏览器中（零登录门槛），已完成{' '}
                   <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                    {overallProgress.completed} / {overallProgress.total || 56}
+                    {overallProgress.completed} / {overallProgress.total || 236}
                   </span>{' '}
                   讲，通关{' '}
                   <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                    {overallProgress.completedTracks} / {overallProgress.totalTracks || 5}
+                    {overallProgress.completedTracks} / {overallProgress.totalTracks || 20}
                   </span>{' '}
                   条完整路线。
                 </p>
@@ -3160,7 +3162,7 @@ const KnowledgeConstellation: React.FC = () => {
             </div>
           </div>
 
-          {/* 5 条专栏路径卡片选择器 */}
+          {/* 专栏路径卡片选择器 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 min-w-0">
             {loading
               ? Array.from({ length: 5 }).map((_, idx) => (

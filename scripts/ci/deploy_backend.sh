@@ -270,10 +270,13 @@ HOME=$(curl -s -o /dev/null -w '%{http_code}' https://blog.qianxi7988.me/)
 echo "  公网 api=$API home=$HOME"
 
 # 同步宿主机定时任务脚本，消除仓库 scripts/bulk 与 /data/blog/scripts 漂移
-mkdir -p /data/blog/scripts
+mkdir -p /data/blog/scripts /data/blog/data/benchmarks
 cp -f "$REPO"/scripts/bulk/*.py /data/blog/scripts/
 if [ -f "$REPO/scripts/tag_hotspots.py" ]; then
   cp -f "$REPO/scripts/tag_hotspots.py" /data/blog/scripts/
+fi
+if [ -f "$REPO/scripts/sync_benchmarks_snapshot.py" ]; then
+  cp -f "$REPO/scripts/sync_benchmarks_snapshot.py" /data/blog/scripts/
 fi
 chmod +x /data/blog/scripts/*.py
 echo "  宿主脚本已同步至 /data/blog/scripts/"

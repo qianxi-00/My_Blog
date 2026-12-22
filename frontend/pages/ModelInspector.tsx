@@ -234,7 +234,7 @@ function quantStatusBadge(status: FloatQuantStatus): { label: string; className:
 const CONTEXT_STEPS = [4096, 16384, 32768, 65536, 131072, 262144, 1048576];
 const BASE_THETA_PRESETS = [
   { value: 10_000, label: '10K (Llama-2)' },
-  { value: 500_000, label: '500K (Llama-3)' },
+  { value: 500_000, label: '500K (Llama-4)' },
   { value: 1_000_000, label: '1M (Qwen/DS)' },
 ];
 
@@ -354,7 +354,7 @@ const BpeCostComparisonSvg: React.FC<{
   const maxCost = Math.max(1, ...rows.map((r) => r.costPer1MCallsUsd));
   const svgW = 540;
   const rowH = 38;
-  const padL = 112;
+  const padL = 148;
   const padR = 92;
   const padT = 10;
   const svgH = padT + rows.length * rowH + 8;
@@ -2170,7 +2170,7 @@ const ModelInspector: React.FC = () => {
     prefixLength: 4,
   });
   const [activeAttnCell, setActiveAttnCell] = useState<{ q: number; k: number }>({ q: 11, k: 0 });
-  const [mlaPresetId, setMlaPresetId] = useState<MlaPresetId>('deepseek-v3');
+  const [mlaPresetId, setMlaPresetId] = useState<MlaPresetId>('deepseek-v41');
   const [mlaInput, setMlaInput] = useState<MlaCompareInput>(MLA_PRESETS[0].config);
 
   // 透镜 6 状态：低精度浮点与 NF4 位级解剖仪
@@ -3751,7 +3751,7 @@ const ModelInspector: React.FC = () => {
                   </p>
                 </div>
 
-                {/* 3 个架构预设 */}
+                {/* 4 个架构预设 */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {MLA_PRESETS.map((p) => (
                     <button
@@ -4458,7 +4458,7 @@ const ModelInspector: React.FC = () => {
                       三大 KV Cache 分配策略对比（有效填充 vs 内部碎片 vs 外部预留浪费）
                     </h3>
                     <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                      按 Llama-3-70B BF16 估算 MB
+                      按 70B GQA-8 BF16 (Llama-4 参照) 估算 MB
                     </span>
                   </div>
                   <PagedKvStrategyCompareSvg result={pagedKvResult} />

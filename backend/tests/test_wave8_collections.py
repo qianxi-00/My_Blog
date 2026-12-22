@@ -447,11 +447,15 @@ def test_bookshelf_monographs_grouping_ordering_etag_and_security(tmp_path: Path
             summary = data["summary"]
             monographs = data["monographs"]
 
-            # 精确 9 部专著：4 原创 + 5 专栏，卷号 1..9 严格升序
+            # 精确 9 部主书架专著（4 原创 + 一期常驻 5 专栏），二~四期未发布 15 部在 upcoming_monographs
             assert summary["total_monographs"] == 9
             assert summary["original_monographs"] == 4
             assert summary["curriculum_monographs"] == 5
+            assert summary["total_curriculum_tracks"] == 20
+            assert summary["total_planned_lessons"] == 236
+            assert summary["upcoming_count"] == 15
             assert len(monographs) == 9
+            assert len(data["upcoming_monographs"]) == 15
             assert [m["volume_number"] for m in monographs] == list(range(1, 10))
             assert summary["curriculum_planned_count"] == 236
             assert summary["curriculum_published_count"] == 4  # emb 1 & 3 + agent 1 + rl 2
@@ -544,7 +548,7 @@ def test_bookshelf_monographs_grouping_ordering_etag_and_security(tmp_path: Path
 
 
 def test_bookshelf_graceful_empty_database_fallback(tmp_path: Path):
-    """空数据库下应优雅返回完整 9 部专著骨架（0 已发布章节 + 56 讲规划总数）。"""
+    """空数据库下应优雅返回 9 部常驻主书架（4 原创 + 一期 5 专栏）+ 15 部二~四期筹备预告（共 20 条专栏 / 236 讲规划）。"""
 
     async def _run():
         async with isolated_collections_app(tmp_path, seed_data=False) as env:
@@ -555,6 +559,102 @@ def test_bookshelf_graceful_empty_database_fallback(tmp_path: Path):
             assert data["summary"]["total_monographs"] == 9
             assert data["summary"]["total_chapters"] == 0
             assert data["summary"]["curriculum_planned_count"] == 236
+            assert data["summary"]["total_curriculum_tracks"] == 20
+            assert data["summary"]["total_planned_lessons"] == 236
+            assert data["summary"]["upcoming_count"] == 15
             assert len(data["monographs"]) == 9
+            assert len(data["upcoming_monographs"]) == 15
+
+    asyncio.run(_run())
+
+
+def test_bookshelf_phase2_to_4_auto_shelving_when_published(tmp_path: Path):
+    """二~四期专栏一旦有已发布讲次，自动晋升主书架（VOL. 10+）并从 upcoming_monographs 移出。"""
+
+    async def _run():
+        db_file = tmp_path / "wave8_collections_dynamic_phase2.db"
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{db_file}",
+            connect_args={"check_same_thread": False},
+        )
+        session_maker = async_sessionmaker(
+            engine,
+            class_=AsyncSession,
+            expire_on_commit=False,
+            autocommit=False,
+            autoflush=False,
+        )
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        test_app = FastAPI()
+        test_app.include_router(collections_module.router, prefix="/api/v1")
+
+        async def _override_get_db():
+            async with session_maker() as session:
+                yield session
+
+        test_app.dependency_overrides[get_db] = _override_get_db
+        local_cache.clear()
+        try:
+            now = datetime.now(timezone.utc)
+            async with session_maker() as session:
+                session.add(
+                    HotTopic(
+                        topic_date=now.date(),
+                        title="GPU Warp 执行模型与 Triton 融合算子手算",
+                        slug="p2-triton-01",
+                        summary="从 SIMT Warp 调度到共享内存 Bank Conflict 消除。",
+                        analysis_md="算" * 5200,
+                        heat_score=93.0,
+                        status="published",
+                        primary_category="AI基础设施",
+                        topic_tag="推理与部署",
+                        series_key="gpu-kernel-triton",
+                        series_title="GPU 体系结构与 Triton/CUDA 内核实战",
+                        lesson_order=1,
+                        difficulty_level="intermediate",
+                        review_score=94,
+                        published_at=now,
+                    )
+                )
+                await session.commit()
+
+            transport = ASGITransport(app=test_app)
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                resp = await client.get("/api/v1/collections/bookshelf")
+                assert resp.status_code == 200, resp.text
+                data = resp.json()
+                summary = data["summary"]
+                monographs = data["monographs"]
+                upcoming = data["upcoming_monographs"]
+
+                assert summary["total_monographs"] == 10
+                assert summary["curriculum_monographs"] == 6
+                assert summary["total_curriculum_tracks"] == 20
+                assert summary["total_planned_lessons"] == 236
+                assert summary["upcoming_count"] == 14
+                assert len(monographs) == 10
+                assert len(upcoming) == 14
+                assert [m["volume_number"] for m in monographs] == list(range(1, 11))
+
+                promoted = monographs[-1]
+                assert promoted["id"] == "curriculum-gpu-kernel-triton"
+                assert promoted["volume_code"] == "VOL. 10"
+                assert promoted["phase"] == "phase2"
+                assert promoted["phase_label"] == "二期"
+                assert promoted["chapter_count"] == 1
+                assert all(u["id"] != "curriculum-gpu-kernel-triton" for u in upcoming)
+
+                # 单本详情与大纲接口同时支持已上架与筹备中专栏
+                single_promoted = await client.get("/api/v1/collections/bookshelf/curriculum-gpu-kernel-triton")
+                assert single_promoted.status_code == 200
+                single_upcoming = await client.get("/api/v1/collections/bookshelf/curriculum-ai-safety-alignment")
+                assert single_upcoming.status_code == 200
+                assert single_upcoming.json()["monograph"]["phase_label"] == "三期"
+        finally:
+            local_cache.clear()
+            test_app.dependency_overrides.clear()
+            await engine.dispose()
 
     asyncio.run(_run())

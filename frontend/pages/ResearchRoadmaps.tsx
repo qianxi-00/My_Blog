@@ -239,7 +239,7 @@ const ResearchRoadmaps: React.FC = () => {
   usePageMeta({
     title: '六大AI研究通关路线图 · DevLog',
     description:
-      '首次把站内 57 篇原创深文与 56 讲 AI 系统教学专栏、交互实验室及 SRS 闪卡编织为 6 条先修技能树，支持双向进度同步与一键导出 RFC 5545 .ics 日历课表。',
+      '首次把站内 57 篇原创深文与一至四期 20 条 236 讲 AI 系统教学专栏、交互实验室及 SRS 闪卡编织为 6 条先修技能树，支持双向进度同步与一键导出 RFC 5545 .ics 日历课表。',
   });
 
   const { showToast } = useToast();
@@ -692,7 +692,7 @@ const ResearchRoadmaps: React.FC = () => {
           <div className="space-y-3 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200/80 dark:border-slate-700">
               <Compass className="w-3.5 h-3.5 text-primary-500" />
-              <span>CROSS-CORPUS SKILL TREE · 57 原创深文 × 56 讲 AI 专栏</span>
+              <span>CROSS-CORPUS SKILL TREE · 57 原创深文 × 一至四期 236 讲 AI 专栏</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
               六大 AI 研究通关路线图
@@ -767,7 +767,7 @@ const ResearchRoadmaps: React.FC = () => {
             to="/constellation?view=curriculum"
             className="text-xs font-medium text-slate-500 hover:text-primary-600 dark:text-slate-400 dark:hover:text-primary-400 inline-flex items-center gap-1"
           >
-            去星图看 56 讲全景
+            去星图看一至四期 236 讲全景
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>

@@ -48,12 +48,12 @@ const BASE_QUANT_INPUT: QuantCompareInput = {
 };
 
 describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () => {
-  it('provides all 4 model presets (MLA/GQA/MHA) and 4 interconnect presets', () => {
+  it('provides all 4 2026-12 model presets (MLA/GQA/Hybrid-GQA) and 4 interconnect presets', () => {
     expect(PD_MODEL_PRESETS.map((m) => m.id)).toEqual([
       'deepseek-v4.1-671b',
-      'qwen3.8-235b',
-      'llama4-70b',
-      'dense-32b',
+      'kimi-k31-pro',
+      'qwen4-35b-a3b',
+      'gemma4-31b',
     ]);
     expect(PD_INTERCONNECT_SPECS.map((c) => c.id)).toEqual([
       'nvlink-900',
@@ -63,22 +63,22 @@ describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () =>
     ]);
   });
 
-  it('demonstrates >90% KV transfer compression for MLA vs equivalent MHA and monotonic MLA < GQA < MHA ordering', () => {
+  it('demonstrates >90% KV transfer compression for MLA vs equivalent MHA and monotonic MLA < GQA-4 < Hybrid-GQA ordering', () => {
     const mla = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'deepseek-v4.1-671b', avgPromptTokens: 8192 });
-    const gqa = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'llama4-70b', avgPromptTokens: 8192 });
-    const mha = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'dense-32b', avgPromptTokens: 8192 });
+    const gqa = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'qwen4-35b-a3b', avgPromptTokens: 8192 });
+    const wideGqa = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'gemma4-31b', avgPromptTokens: 8192 });
 
     // MLA shrinks KV transfer by >98% vs equivalent MHA
     expect(mla.mlaVsMhaReductionPct).toBeGreaterThan(95);
     expect(mla.kvReductionVsMhaPct).toBeGreaterThan(95);
 
-    // Per-token & total KV transfer strictly ordered: MLA < GQA < MHA
+    // Per-token & total KV transfer strictly ordered: MLA < GQA-4 < Hybrid-GQA (d_head=256)
     expect(mla.kvBytesPerToken).toBeLessThan(gqa.kvBytesPerToken);
-    expect(gqa.kvBytesPerToken).toBeLessThan(mha.kvBytesPerToken);
+    expect(gqa.kvBytesPerToken).toBeLessThan(wideGqa.kvBytesPerToken);
     expect(mla.kvTransferBytes).toBeLessThan(gqa.kvTransferBytes);
-    expect(gqa.kvTransferBytes).toBeLessThan(mha.kvTransferBytes);
+    expect(gqa.kvTransferBytes).toBeLessThan(wideGqa.kvTransferBytes);
     expect(mla.kvTransferTimeMs).toBeLessThan(gqa.kvTransferTimeMs);
-    expect(gqa.kvTransferTimeMs).toBeLessThan(mha.kvTransferTimeMs);
+    expect(gqa.kvTransferTimeMs).toBeLessThan(wideGqa.kvTransferTimeMs);
 
     // FP8 KV halves transfer bytes relative to BF16 KV
     const mlaFp8 = calculatePdDisaggregation({
@@ -92,9 +92,9 @@ describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () =>
   });
 
   it('enforces monotonic KV transfer latency across prompt lengths and interconnect bandwidth tiers', () => {
-    const shortPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'llama4-70b', avgPromptTokens: 1024 });
-    const midPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'llama4-70b', avgPromptTokens: 8192 });
-    const longPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'llama4-70b', avgPromptTokens: 32768 });
+    const shortPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'qwen4-35b-a3b', avgPromptTokens: 1024 });
+    const midPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'qwen4-35b-a3b', avgPromptTokens: 8192 });
+    const longPrompt = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'qwen4-35b-a3b', avgPromptTokens: 32768 });
 
     expect(shortPrompt.kvTransferBytes).toBeLessThan(midPrompt.kvTransferBytes);
     expect(midPrompt.kvTransferBytes).toBeLessThan(longPrompt.kvTransferBytes);
@@ -102,10 +102,10 @@ describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () =>
     expect(midPrompt.kvTransferTimeMs).toBeLessThan(longPrompt.kvTransferTimeMs);
 
     // Faster interconnects produce strictly lower KV transfer latency
-    const nvlink = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'dense-32b', interconnectId: 'nvlink-900' });
-    const pcie = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'dense-32b', interconnectId: 'pcie-gen5-64' });
-    const ib = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'dense-32b', interconnectId: 'ib-ndr-400' });
-    const roce = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'dense-32b', interconnectId: 'roce-200' });
+    const nvlink = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'gemma4-31b', interconnectId: 'nvlink-900' });
+    const pcie = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'gemma4-31b', interconnectId: 'pcie-gen5-64' });
+    const ib = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'gemma4-31b', interconnectId: 'ib-ndr-400' });
+    const roce = calculatePdDisaggregation({ ...BASE_PD_INPUT, modelId: 'gemma4-31b', interconnectId: 'roce-200' });
 
     expect(nvlink.kvTransferTimeMs).toBeLessThan(pcie.kvTransferTimeMs);
     expect(pcie.kvTransferTimeMs).toBeLessThan(ib.kvTransferTimeMs);
@@ -113,10 +113,10 @@ describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () =>
   });
 
   it('detects KV-Transfer-bound, Compute-bound, and HBM-Bandwidth-bound regimes accurately', () => {
-    // MHA + 16K prompt + RoCE 200G -> KV-Transfer-bound
+    // Gemma-4-31B Hybrid-GQA + 16K prompt + RoCE 200G -> KV-Transfer-bound
     const transferBound = calculatePdDisaggregation({
       ...BASE_PD_INPUT,
-      modelId: 'dense-32b',
+      modelId: 'gemma4-31b',
       avgPromptTokens: 16384,
       avgOutputTokens: 256,
       targetQps: 30,
@@ -136,10 +136,10 @@ describe('Engine A: PD Disaggregation & Cross-Node KV Transfer Simulator', () =>
     expect(computeBound.bottleneck).toBe('compute-bound');
     expect(computeBound.prefillNodes).toBeGreaterThan(computeBound.decodeNodes);
 
-    // Llama-4-70B + short prompt + long output + NVLink -> HBM-Bandwidth-bound
+    // Gemma-4-31B Dense + short prompt + long output + NVLink -> HBM-Bandwidth-bound
     const hbmBound = calculatePdDisaggregation({
       ...BASE_PD_INPUT,
-      modelId: 'llama4-70b',
+      modelId: 'gemma4-31b',
       avgPromptTokens: 512,
       avgOutputTokens: 2048,
       targetQps: 30,
@@ -355,10 +355,10 @@ describe('SystemsCalculator 3×2 (6-Tab) Deep Links, DOM Interactions & AST Safe
     expect(container.querySelector('[data-calc-panel="pd-disagg"]')).not.toBeNull();
     const initialKvText = container.querySelector('[data-pd-kv-transfer="1"]')?.textContent;
 
-    // Switch model from MLA (DeepSeek-V4.1) to MHA (Dense-32B) -> KV volume jumps dramatically
-    const mhaBtn = container.querySelector('[data-pd-model="dense-32b"]') as HTMLButtonElement;
+    // Switch model from MLA (DeepSeek-V4.1) to Hybrid-GQA (Gemma-4-31B) -> KV volume jumps dramatically
+    const wideGqaBtn = container.querySelector('[data-pd-model="gemma4-31b"]') as HTMLButtonElement;
     await act(async () => {
-      mhaBtn.click();
+      wideGqaBtn.click();
     });
     const mhaKvText = container.querySelector('[data-pd-kv-transfer="1"]')?.textContent;
     expect(mhaKvText).not.toBe(initialKvText);

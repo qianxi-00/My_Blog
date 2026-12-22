@@ -733,7 +733,7 @@ const Observatory: React.FC = () => {
   usePageMeta({
     title: 'AI 工程透明观测台',
     description:
-      '公开透明展示 Agentic-SAG2 零向量检索语料覆盖率、Anti-Slop v3 审稿质量分布、五维教学专栏进度与站内开放订阅协议状态。',
+      '公开透明展示 Agentic-SAG2 零向量检索语料覆盖率、Anti-Slop v3 审稿质量分布、一至四期 20 条教学专栏进度与站内开放订阅协议状态。',
   });
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -967,7 +967,7 @@ const Observatory: React.FC = () => {
               AI 工程透明观测台
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-              实时公开 DevLog 的 Agentic-SAG2 零向量只读语料引擎、Anti-Slop v3 内容质量闸门、56 讲课程建设进度与开放协议矩阵。
+              实时公开 DevLog 的 Agentic-SAG2 零向量只读语料引擎、Anti-Slop v3 内容质量闸门、一至四期 236 讲课程建设进度与开放协议矩阵。
             </p>
           </div>
 
@@ -1636,21 +1636,21 @@ const Observatory: React.FC = () => {
         </div>
       </section>
 
-      {/* ===== 模块 3：五维教学专栏 56 讲建设进度环 ===== */}
+      {/* ===== 模块 3：AI 教学专栏建设进度环 ===== */}
       <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-4 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="space-y-0.5">
             <div className="flex items-center gap-2">
               <GraduationCap className="w-4 h-4 text-violet-500" />
               <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                五维 AI 教学专栏建设进度环
+                AI 教学专栏建设进度环（一至四期）
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               外环为全站上线进度（已发{' '}
               <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
                 {data?.content_engine.curriculum_progress.total_published ?? 0} /{' '}
-                {data?.content_engine.curriculum_progress.total_planned ?? 56}
+                {data?.content_engine.curriculum_progress.total_planned ?? 236}
               </span>{' '}
               讲），绿色内环为你的本地学习打卡进度。
             </p>
@@ -1659,7 +1659,7 @@ const Observatory: React.FC = () => {
             to="/constellation?view=curriculum"
             className="inline-flex items-center gap-1 text-xs font-semibold text-primary-600 dark:text-primary-400 hover:underline shrink-0"
           >
-            <span>打开 56 讲打卡矩阵</span>
+            <span>打开 {data?.content_engine.curriculum_progress.total_planned ?? 236} 讲打卡矩阵</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>

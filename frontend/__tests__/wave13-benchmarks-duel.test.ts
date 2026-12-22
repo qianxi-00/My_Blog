@@ -20,17 +20,17 @@ vi.mock('../api/config', async () => {
                 total_models: FALLBACK_BENCHMARK_MODELS.length,
                 open_models: FALLBACK_BENCHMARK_MODELS.filter((m) => m.license_type === 'open').length,
                 closed_models: FALLBACK_BENCHMARK_MODELS.filter((m) => m.license_type === 'closed').length,
-                families_count: 9,
+                families_count: 14,
                 site_total_articles: 57,
-                site_total_hotspots: 1044,
+                site_total_hotspots: 1266,
                 linked_articles_count: 14,
                 linked_hotspots_count: 86,
-                top_overall_model: 'Claude Opus 4.1',
-                top_open_model: 'DeepSeek-V4.1',
+                top_overall_model: 'Claude Opus 5.6',
+                top_open_model: 'DeepSeek-V4 Pro',
               },
               models: FALLBACK_BENCHMARK_MODELS,
               family_coverage: [],
-              generated_at: '2026-12-19T00:00:00Z',
+              generated_at: '2026-12-22T00:00:00Z',
             },
           });
         }
@@ -56,8 +56,8 @@ import {
 } from '../utils/hardwareMatcher';
 
 describe('Wave 13: 6D Radar Duel engine', () => {
-  it('computes bounded [0, 100] 6D radar profiles for all 22 models with physically sound ordering', () => {
-    expect(FALLBACK_BENCHMARK_MODELS).toHaveLength(22);
+  it('computes bounded [0, 100] 6D radar profiles for all 36 models with physically sound ordering', () => {
+    expect(FALLBACK_BENCHMARK_MODELS).toHaveLength(36);
     expect(RADAR_DIMENSIONS).toHaveLength(6);
 
     const profiles = FALLBACK_BENCHMARK_MODELS.map((m) => computeModelRadarProfile(m));
@@ -73,25 +73,24 @@ describe('Wave 13: 6D Radar Duel engine', () => {
     }
 
     const byId = (id: string) => profiles.find((p) => p.model.id === id)!;
-    const ds = byId('deepseek-v4-1');
-    const qwen32 = byId('qwen3-8-32b');
-    const qwen8 = byId('qwen3-8b');
-    const phi14 = byId('phi-4-14b');
-    const sonnet = byId('claude-sonnet-4-5');
-    const opus = byId('claude-opus-4-1');
-    const geminiFlash = byId('gemini-2-5-flash');
+    const ds = byId('deepseek-v4-1-flash');
+    const qwen27 = byId('qwen3-8-27b');
+    const gemmaE4b = byId('gemma-4-e4b');
+    const sonnet = byId('claude-sonnet-5-6');
+    const opus = byId('claude-opus-5-6');
+    const geminiHydro = byId('gemini-4-hydrogen');
 
     // KV efficiency strictly reflects MLA > GQA > MHA
-    expect(ds.dimensions.kv_memory_efficiency).toBeGreaterThan(qwen32.dimensions.kv_memory_efficiency);
-    expect(qwen32.dimensions.kv_memory_efficiency).toBeGreaterThan(phi14.dimensions.kv_memory_efficiency);
+    expect(ds.dimensions.kv_memory_efficiency).toBeGreaterThan(qwen27.dimensions.kv_memory_efficiency);
+    expect(qwen27.dimensions.kv_memory_efficiency).toBeGreaterThan(gemmaE4b.dimensions.kv_memory_efficiency);
     expect(ds.kvSavingsVsMhaPct).toBeGreaterThan(93);
 
     // Open deployability strictly ranks open weights above closed APIs, and small single-GPU above 671B cluster
-    expect(qwen8.dimensions.open_deployability).toBeGreaterThan(ds.dimensions.open_deployability);
+    expect(gemmaE4b.dimensions.open_deployability).toBeGreaterThan(ds.dimensions.open_deployability);
     expect(ds.dimensions.open_deployability).toBeGreaterThan(sonnet.dimensions.open_deployability);
 
     // Long-context cost efficiency rewards huge context + cheap pricing
-    expect(geminiFlash.dimensions.context_cost_efficiency).toBeGreaterThan(
+    expect(geminiHydro.dimensions.context_cost_efficiency).toBeGreaterThan(
       opus.dimensions.context_cost_efficiency,
     );
     expect(ds.dimensions.context_cost_efficiency).toBeGreaterThan(
@@ -117,14 +116,14 @@ describe('Wave 13: 6D Radar Duel engine', () => {
         computeModelRadarProfile(FALLBACK_BENCHMARK_MODELS.find((m) => m.id === id)!),
       ),
     );
-    expect(prompt).toContain('DeepSeek-V4.1');
-    expect(prompt).toContain('Qwen3.8-235B-A22B');
-    expect(prompt).toContain('Claude Sonnet 4.5');
+    expect(prompt).toContain('DeepSeek-V4.1 Flash');
+    expect(prompt).toContain('Qwen4-35B-A3B');
+    expect(prompt).toContain('Claude Sonnet 5.6');
   });
 });
 
 describe('Wave 13: Monthly API Bill & Prompt Cache Simulator engine', () => {
-  it('ranks all 22 models accurately and verifies exact Prompt Cache arithmetic', () => {
+  it('ranks all 36 models accurately and verifies exact Prompt Cache arithmetic', () => {
     // 10,000 req/day * 30 days = 300,000 req/month
     // Input: 300,000 * 10,000 = 3,000M tokens; Output: 300,000 * 1,000 = 300M tokens
     const sim80 = simulateMonthlyApiBills(
@@ -136,10 +135,10 @@ describe('Wave 13: Monthly API Bill & Prompt Cache Simulator engine', () => {
         avgOutputTokens: 1000,
         daysPerMonth: 30,
       },
-      'claude-sonnet-4-5',
+      'claude-sonnet-5-6',
     );
 
-    expect(sim80.rankedBills).toHaveLength(22);
+    expect(sim80.rankedBills).toHaveLength(36);
     for (let i = 0; i < sim80.rankedBills.length; i += 1) {
       expect(sim80.rankedBills[i].rank).toBe(i + 1);
       if (i > 0) {
@@ -149,26 +148,29 @@ describe('Wave 13: Monthly API Bill & Prompt Cache Simulator engine', () => {
       }
     }
 
-    // Claude Sonnet 4.5: input $3/M (0.1x cache read), output $15/M
-    // Uncached input: 3000 * 0.2 * 3 = 1800; Cached input: 3000 * 0.8 * 3 * 0.1 = 720 -> input 2520
+    // Claude Sonnet 5.6: input $3/M (cached $0.30/M = 0.1x), output $15/M
+    // Uncached input: 3000 * 0.2 * 3 = 1800; Cached input: 3000 * 0.8 * 0.30 = 720 -> input 2520
     // Output: 300 * 15 = 4500 -> Total = 7020; No-cache total = 3000*3 + 4500 = 13500 -> Saved = 6480
     expect(getPromptCacheReadMultiplier({ family: 'claude' })).toBe(0.1);
-    expect(sim80.baselineBill.model.id).toBe('claude-sonnet-4-5');
+    expect(sim80.baselineBill.model.id).toBe('claude-sonnet-5-6');
     expect(sim80.baselineBill.inputCostUsd).toBeCloseTo(2520, 2);
     expect(sim80.baselineBill.outputCostUsd).toBeCloseTo(4500, 2);
     expect(sim80.baselineBill.monthlyTotalUsd).toBeCloseTo(7020, 2);
     expect(sim80.baselineBill.noCacheMonthlyTotalUsd).toBeCloseTo(13500, 2);
     expect(sim80.baselineBill.cacheSavedUsd).toBeCloseTo(6480, 2);
 
-    // DeepSeek-V4.1: input $0.28/M (0.1x cache), output $1.10/M
-    // Uncached: 3000*0.2*0.28 = 168; Cached: 3000*0.8*0.28*0.1 = 67.2 -> input 235.2; Output: 330 -> total 565.2
-    const dsBill = sim80.rankedBills.find((b) => b.model.id === 'deepseek-v4-1')!;
+    // DeepSeek-V4.1 Flash: input $0.28/M (cached $0.028/M = 0.1x), output $1.10/M
+    // Uncached: 3000*0.2*0.28 = 168; Cached: 3000*0.8*0.028 = 67.2 -> input 235.2; Output: 330 -> total 565.2
+    const dsBill = sim80.rankedBills.find((b) => b.model.id === 'deepseek-v4-1-flash')!;
     expect(dsBill.monthlyTotalUsd).toBeCloseTo(565.2, 2);
     expect(dsBill.savingsVsBaselineUsd).toBeCloseTo(7020 - 565.2, 2);
     expect(dsBill.savingsVsBaselinePct).toBeGreaterThan(90);
 
-    // Best value high-tier recommendation must have overall >= 88 and save money vs Sonnet
-    expect(sim80.bestValueHighTierBill.model.scores.overall).toBeGreaterThanOrEqual(88);
+    // Best value high-tier recommendation dynamically scales with top score (overall >= max(60, max*0.85))
+    expect(sim80.highTierThreshold).toBeGreaterThanOrEqual(60);
+    expect(sim80.bestValueHighTierBill.model.scores.overall).toBeGreaterThanOrEqual(
+      sim80.highTierThreshold,
+    );
     expect(sim80.bestValueHighTierBill.savingsVsBaselineUsd).toBeGreaterThan(6000);
   });
 
@@ -198,7 +200,7 @@ describe('Wave 13: Monthly API Bill & Prompt Cache Simulator engine', () => {
 });
 
 describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integration', () => {
-  it('renders 6D radar duel SVG, side-by-side spec table, and all 22 API bill rows statically', () => {
+  it('renders 6D radar duel SVG, side-by-side spec table, and all 36 API bill rows statically', () => {
     const html = renderToStaticMarkup(
       React.createElement(
         MemoryRouter,
@@ -210,13 +212,13 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
     expect(html).toContain('data-radar-duel="1"');
     expect(html).toContain('data-radar-duel-svg="1"');
     expect(html).toContain('data-duel-spec-table="1"');
-    expect(html).toContain('data-radar-polygon="deepseek-v4-1"');
-    expect(html).toContain('data-radar-polygon="qwen3-8-235b-a22b"');
-    expect(html).toContain('data-radar-polygon="claude-sonnet-4-5"');
+    expect(html).toContain('data-radar-polygon="deepseek-v4-1-flash"');
+    expect(html).toContain('data-radar-polygon="qwen4-35b-a3b"');
+    expect(html).toContain('data-radar-polygon="claude-sonnet-5-6"');
 
     expect(html).toContain('data-api-bill-simulator="1"');
     expect(html).toContain('data-api-bill-ranking="1"');
-    // All 22 models rendered in the bill ranking table
+    // All 36 models rendered in the bill ranking table
     for (const m of FALLBACK_BENCHMARK_MODELS) {
       expect(html).toContain(`data-bill-row="${m.id}"`);
     }
@@ -250,17 +252,17 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
     // Initially 3 default polygons
     expect(host.querySelectorAll('[data-radar-polygon]').length).toBe(3);
 
-    // Check 4th model (gpt-5) via spec table checkbox -> 4 polygons
-    const gpt5Check = host.querySelector('[data-duel-checkbox="gpt-5"]') as HTMLInputElement | null;
-    expect(gpt5Check).not.toBeNull();
+    // Check 4th model (gpt-6-3-astra) via spec table checkbox -> 4 polygons
+    const astraCheck = host.querySelector('[data-duel-checkbox="gpt-6-3-astra"]') as HTMLInputElement | null;
+    expect(astraCheck).not.toBeNull();
     await act(async () => {
-      gpt5Check!.click();
+      astraCheck!.click();
     });
     expect(host.querySelectorAll('[data-radar-polygon]').length).toBe(DUEL_MAX_MODELS);
-    expect(host.querySelector('[data-radar-polygon="gpt-5"]')).not.toBeNull();
+    expect(host.querySelector('[data-radar-polygon="gpt-6-3-astra"]')).not.toBeNull();
 
-    // Attempt to check 5th model (gemini-2-5-pro) -> stays capped at 4
-    const gemCheck = host.querySelector('[data-duel-checkbox="gemini-2-5-pro"]') as HTMLInputElement | null;
+    // Attempt to check 5th model (gemini-4-neon) -> stays capped at 4
+    const gemCheck = host.querySelector('[data-duel-checkbox="gemini-4-neon"]') as HTMLInputElement | null;
     expect(gemCheck).not.toBeNull();
     await act(async () => {
       gemCheck!.click();
@@ -268,7 +270,7 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
     expect(host.querySelectorAll('[data-radar-polygon]').length).toBe(DUEL_MAX_MODELS);
 
     // Remove down to 2 models, then verify min-2 guard blocks removing below 2
-    for (const id of ['gpt-5', 'claude-sonnet-4-5']) {
+    for (const id of ['gpt-6-3-astra', 'claude-sonnet-5-6']) {
       const rmBtn = host.querySelector(`[data-duel-remove="${id}"]`) as HTMLButtonElement | null;
       expect(rmBtn).not.toBeNull();
       await act(async () => {
@@ -277,7 +279,7 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
     }
     expect(host.querySelectorAll('[data-radar-polygon]').length).toBe(DUEL_MIN_MODELS);
 
-    const rmLastAttempt = host.querySelector('[data-duel-remove="deepseek-v4-1"]') as HTMLButtonElement | null;
+    const rmLastAttempt = host.querySelector('[data-duel-remove="deepseek-v4-1-flash"]') as HTMLButtonElement | null;
     await act(async () => {
       rmLastAttempt!.click();
     });
@@ -290,7 +292,7 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
       presetBtn!.click();
     });
     expect(host.querySelectorAll('[data-radar-polygon]').length).toBe(4);
-    expect(host.querySelector('[data-radar-polygon="qwen3-8-32b"]')).not.toBeNull();
+    expect(host.querySelector('[data-radar-polygon="qwen4-35b-a3b"]')).not.toBeNull();
 
     // Prompt Cache quick buttons: 0% vs 90% strictly reduces baseline monthly total
     const parseUsd = (txt: string | null | undefined) =>
@@ -322,8 +324,8 @@ describe('Wave 13: BenchmarkArena 6D Radar Duel & Monthly API Bill UI integratio
     await act(async () => {
       duelPoroBtn!.click();
     });
-    expect(askedQuestion).toContain('Qwen3.8-32B');
-    expect(askedQuestion).toContain('Gemma-3-27B-IT');
+    expect(askedQuestion).toContain('Qwen4-35B-A3B');
+    expect(askedQuestion).toContain('Gemma-4-26B-A4B');
 
     window.removeEventListener('poro-ask', onPoroAsk);
     await act(async () => {

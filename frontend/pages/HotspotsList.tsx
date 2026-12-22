@@ -160,9 +160,9 @@ const LearningPathsSection: React.FC<LearningPathsSectionProps> = ({
       <div className="border-b border-slate-200/80 dark:border-slate-800 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-slate-50/60 dark:bg-slate-950/40">
         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900 dark:text-white">
           <Icons.BookOpen className="w-4 h-4 text-primary-500" />
-          <span>一期 AI 系统教学路径</span>
+          <span>AI 系统教学路径（一至四期）</span>
           <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
-            5 条从浅入深专栏 · 点击按讲次顺序学习
+            {tracks.length || 20} 条从浅入深专栏 · 点击按讲次顺序学习
           </span>
         </div>
 
@@ -907,7 +907,7 @@ const HotspotsList: React.FC = () => {
     }
   }, [selectedSource]);
 
-  // 1) 加载全局聚合元信息（优先静态 /data/hotspots-meta.json，3KB）+ 本周焦点 Top3 + 一期教学路径
+  // 1) 加载全局聚合元信息（优先静态 /data/hotspots-meta.json，3KB）+ 本周焦点 Top3 + 一至四期教学路径
   useEffect(() => {
     let alive = true;
     getHotspotsMeta()
@@ -1514,7 +1514,7 @@ const HotspotsList: React.FC = () => {
                   : highScoreOnly
                     ? '已按审稿分降序检索；可点击重置筛选查看全部已发布高质精读'
                     : selectedSeriesKey
-                      ? '一期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
+                      ? '一至四期教学专栏每日按序更新，您可以先浏览其他专栏或全部前沿热点'
                       : '尝试放宽时间范围或清除部分筛选条件'
               }
               action={

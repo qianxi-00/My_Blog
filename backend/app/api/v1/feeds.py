@@ -7,7 +7,7 @@
 - GET /feed/custom.xml          —— 个性化定制 RSS 2.0（别名 /api/v1/feeds/custom.xml）
 - GET /feed/custom.json         —— 个性化定制 JSON Feed 1.1（别名 /api/v1/feeds/custom.json）
 - GET /sitemap.xml              —— 全量 XML Sitemap（核心栏目 + 全部已发布文章 + 全部已发布热点 + 全部已批准提示词 + 公开论坛主题）
-- GET /llms.txt                 —— 面向 AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 提示词库 + 最新热点）
+- GET /llms.txt                 —— 面向 AI Agent 的结构化站点索引（原创精选 + 20 条 AI 系统教学专栏 / 236 讲 + 提示词库 + 最新热点）
 - GET /llms-full.txt            —— 2026 AI-Native 全量结构化知识语料（别名 /api/v1/feeds/llms-full.txt，纯标量投影 + Weak ETag/304）
 - GET /api/v1/feeds/ai-manifest.json —— 面向科研 Agent / MCP 客户端的只读平台能力清单 JSON（Weak ETag/304）
 """
@@ -100,7 +100,7 @@ RESEARCH_OS_LABS: Tuple[Dict[str, str], ...] = (
         "category": "论文评测与拆解",
         "path": "/benchmarks",
         "title": "模型帕累托与显卡匹配",
-        "description": "2026 主流大模型成本/性能帕累托前沿分析与本地 GPU 集群显存匹配器。",
+        "description": "2026 主流大模型成本/性能帕累托前沿分析、AIHOT/Artificial Analysis/OpenRouter 实时榜单同步与本地 GPU 集群显存匹配器。",
     },
     {
         "key": "compare",
@@ -122,7 +122,7 @@ RESEARCH_OS_LABS: Tuple[Dict[str, str], ...] = (
         "category": "图谱雷达与专著",
         "path": "/constellation",
         "title": "神经知识星图",
-        "description": "全站知识图谱拓扑与 5 条 AI 系统教学专栏 56 讲学习星轨打卡。",
+        "description": "全站知识图谱拓扑与 20 条 AI 系统教学专栏 236 讲学习星轨打卡。",
     },
     {
         "key": "radar",
@@ -136,7 +136,7 @@ RESEARCH_OS_LABS: Tuple[Dict[str, str], ...] = (
         "category": "图谱雷达与专著",
         "path": "/roadmaps",
         "title": "六大通关路线图",
-        "description": "融合原创深文与 56 讲教学专栏的跨语料技能树，支持 .ics 日历课表导出。",
+        "description": "融合原创深文与 20 条 AI 系统教学专栏（236 讲）的跨语料技能树，支持 .ics 日历课表导出。",
     },
     {
         "key": "collections",
@@ -1240,7 +1240,7 @@ async def get_sitemap(request: Request, db: AsyncSession = Depends(get_db)) -> R
 
 @router.get("/llms.txt")
 async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> Response:
-    """面向 LLM / AI Agent 的结构化站点索引（原创精选 + 5 条 AI 教学专栏 + 精选提示词库 + 最新热点，带字节缓存 + Weak ETag/304）。"""
+    """面向 LLM / AI Agent 的结构化站点索引（原创精选 + 20 条 AI 系统教学专栏 / 236 讲 + 精选提示词库 + 最新热点，带字节缓存 + Weak ETag/304）。"""
     origin = _resolve_site_origin()
     scope = _feed_scope_digest(db, origin)
     cache_key = f"feeds:v1:llms:{scope}"
@@ -1310,7 +1310,7 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         )
     ).all()
 
-    # 统计 5 条 AI 教学专栏的已发布讲次
+    # 统计全部 AI 教学专栏的已发布讲次
     series_count_rows = (
         await db.execute(
             select(HotTopic.series_key, func.count(HotTopic.id))
@@ -1340,10 +1340,12 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         )
     ).all()
 
-    try:
-        from ...services.hotspot_pipeline.curriculum_catalog import CURRICULUM_TRACKS
-    except Exception:
-        CURRICULUM_TRACKS = []
+    curriculum_tracks = _load_curriculum_tracks()
+    track_count = len(curriculum_tracks)
+    total_planned_lessons = sum(
+        int(t.get("total_lessons") or len(t.get("lessons") or []))
+        for t in curriculum_tracks
+    )
 
     lines: List[str] = [
         f"# {site_title}",
@@ -1354,8 +1356,8 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         "## Core Pages",
         f"- [Home]({origin}/): 站点首页与精选内容入口",
         f"- [Articles]({origin}/articles): 站长原创技术文章、机器学习与工程实践",
-        f"- [AI Hotspots]({origin}/hotspots): 每日 AI 论文深度精读、技术热点与 5 条系统教学专栏",
-        f"- [Neural Knowledge Constellation]({origin}/constellation): 全站神经知识星图与 5 条 AI 教学专栏 56 讲学习路径",
+        f"- [AI Hotspots]({origin}/hotspots): 每日 AI 论文深度精读、技术热点与 {track_count} 条 AI 系统教学专栏（共 {total_planned_lessons} 讲）",
+        f"- [Neural Knowledge Constellation]({origin}/constellation): 全站神经知识星图与 {track_count} 条 AI 系统教学专栏 {total_planned_lessons} 讲学习路径",
         f"- [Algorithm & Memory Lab]({origin}/lab): 浏览器端交互实验沙箱（Muon / GRPO / FlashAttention / KV-Cache / Pyodide）",
         f"- [AI Engineering Observatory]({origin}/observatory): Agentic-SAG2 只读超图指标、反 Slop 质量分布与开放协议遥测",
         f"- [Tech & Paper Battle]({origin}/compare): 站内深度论文与架构双栏横评对比台",
@@ -1364,8 +1366,8 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"- [AI Tech Radar & Timeline]({origin}/radar): AI 技术雷达与大模型演进时间线（四象限技术成熟度与关键里程碑）",
         f"- [Paper Deconstructor & Anti-Slop Critic]({origin}/deconstruct): 论文深度拆解与反 Slop 质量体检台（SSE 流式审稿）",
         f"- [Core AI Tech Glossary]({origin}/glossary): AI 核心概念词典（公式、直觉解释与站内延伸阅读双向索引）",
-        f"- [Model Pareto & GPU Arena]({origin}/benchmarks): 2026 大模型性能/成本帕累托前沿榜与本地 GPU 显存匹配器",
-        f"- [6 AI Research Roadmaps]({origin}/roadmaps): 六大跨语料通关研究路线图（原创长文 × 56 讲教学专栏融合技能树 + .ics 日历课表导出）",
+        f"- [Model Pareto & GPU Arena]({origin}/benchmarks): 2026 大模型性能/成本帕累托前沿榜（融合 AIHOT / Artificial Analysis / OpenRouter 实时基准同步）与本地 GPU 显存匹配器",
+        f"- [6 AI Research Roadmaps]({origin}/roadmaps): 六大跨语料通关研究路线图（原创长文 × {track_count} 条专栏 {total_planned_lessons} 讲融合技能树 + .ics 日历课表导出）",
         f"- [Diagram & Formula Studio]({origin}/studio): 科研架构图与数学公式实时工坊（Mermaid SVG/2×PNG 导出与 KaTeX 推导板）",
         f"- [Paper Explorer & Code Hub]({origin}/papers): arXiv 论文脉冲与开源代码探索库（多维筛选、速览与直达精读）",
         f"- [AI Systems Calculators]({origin}/calculators): 大模型显存/算力/吞吐/KV-Cache 与量化工程计算器套件",
@@ -1386,7 +1388,7 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"- [Custom RSS 2.0 Feed]({origin}/feed/custom.xml): 个性化过滤 RSS 2.0（同源 API 别名 `{origin}/api/v1/feeds/custom.xml`，支持 `include_originals`、`include_hotspots`、`curriculum_only`、`series_key`、`categories`、`topic_tag`、`min_score`、`q`、`limit`，120s 参数化缓存）",
         f"- [Custom JSON Feed 1.1]({origin}/feed/custom.json): 个性化过滤 JSON Feed 1.1（同源 API 别名 `{origin}/api/v1/feeds/custom.json`，支持同上筛选参数并返回 `_devlog` 质量分/专栏扩展元数据）",
         f"- [XML Sitemap]({origin}/sitemap.xml): 全量站点地图（含全部原创文章、热点精读、提示词、公开论坛主题与交互实验页）",
-        f"- [LLMs Full Corpus]({origin}/llms-full.txt): 2026 AI-Native 全量结构化语料文本（同源 API 别名 `{origin}/api/v1/feeds/llms-full.txt`，含 16 大实验舱、全量原创、56 讲课纲、Top 120 高分论文精读与 Top 40 工程 Prompt 索引）",
+        f"- [LLMs Full Corpus]({origin}/llms-full.txt): 2026 AI-Native 全量结构化语料文本（同源 API 别名 `{origin}/api/v1/feeds/llms-full.txt`，含 16 大实验舱、全量原创、{track_count} 条专栏 {total_planned_lessons} 讲课纲、Top 120 高分论文精读与 Top 40 工程 Prompt 索引）",
         f"- [AI Agent Manifest JSON]({origin}/api/v1/feeds/ai-manifest.json): 面向科研 Agent 与 MCP 客户端的只读平台能力清单 JSON（语料实时计数、全公开只读接口 Schema 与零 PII 声明）",
         f"- [Unified Search API]({origin}/api/v1/search?q=RAG): 全站只读 FTS5 BM25 统一检索 API",
         f"- [Knowledge Graph API]({origin}/api/v1/stats/knowledge-graph): 全站知识图谱与教学专栏拓扑 JSON",
@@ -1394,8 +1396,8 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"- [Health Check API]({origin}/api/v1/health): 轻量级服务健康状态探针",
         f"- [Articles API]({origin}/api/v1/articles): 公开文章列表 JSON（支持 `search`、`category`、`page`、`page_size`）",
         f"- [Hotspots API]({origin}/api/v1/hotspots): 公开 AI 热点列表 JSON（支持 `q`、`category`、`topic_tag`、`series_key`）",
-        f"- [Learning Paths API]({origin}/api/v1/hotspots/paths): 5 条 AI 教学专栏与讲次进度 JSON",
-        f"- [Benchmarks Matrix API]({origin}/api/v1/benchmarks/matrix): 2026 主流大模型规格、帕累托基准与站内解读关联 JSON（120s 缓存 + ETag）",
+        f"- [Learning Paths API]({origin}/api/v1/hotspots/paths): {track_count} 条 AI 系统教学专栏（共 {total_planned_lessons} 讲）与讲次进度 JSON",
+        f"- [Benchmarks Matrix API]({origin}/api/v1/benchmarks/matrix): 2026 主流大模型规格、AIHOT/Artificial Analysis/OpenRouter 实时基准同步、帕累托前沿与站内解读关联 JSON（120s 缓存 + ETag）",
         f"- [Research Roadmaps API]({origin}/api/v1/roadmaps/tracks): 六大跨语料通关路线图（原创深文 × 教学专栏依赖树）JSON（120s 缓存 + ETag）",
         f"- [Paper Explorer API]({origin}/api/v1/papers/explorer): arXiv 论文脉冲与开源代码库聚合检索 JSON",
         f"- [Series Collections API]({origin}/api/v1/collections/bookshelf): 技术专著书架与专题合集目录 JSON",
@@ -1406,11 +1408,11 @@ async def get_llms_txt(request: Request, db: AsyncSession = Depends(get_db)) -> 
         f"- [AIHOT Hot Stories Snapshot]({origin}/data/ai-hot-stories.json): 48h 热点榜与事件时间线 JSON",
         f"- [AIHOT Topics Snapshot]({origin}/data/ai-topics.json): 公司与技术方向主题聚合 JSON",
         "",
-        "## AI Learning Paths (5 Curriculum Tracks)",
+        f"## AI Learning Paths ({track_count} Curriculum Tracks · {total_planned_lessons} Planned Lectures)",
     ]
 
-    if CURRICULUM_TRACKS:
-        for track in CURRICULUM_TRACKS:
+    if curriculum_tracks:
+        for track in curriculum_tracks:
             skey = str(track.get("series_key") or "").strip()
             stitle = _clean_text(track.get("series_title") or track.get("title") or skey)
             subtitle = _clean_text(track.get("subtitle") or track.get("description"), max_len=140).replace("\n", " ")
@@ -1620,7 +1622,7 @@ async def _render_llms_full_txt(request: Request, db: AsyncSession) -> Response:
         )
     ).all()
 
-    # 2. 五大教学专栏全部已发布讲次（纯标量投影，严禁读取 analysis_md）
+    # 2. 全部 AI 教学专栏已发布讲次（纯标量投影，严禁读取 analysis_md）
     curriculum_rows = (
         await db.execute(
             select(
@@ -2071,7 +2073,11 @@ async def get_ai_manifest_json(request: Request, db: AsyncSession = Depends(get_
             "category": "ai_discovery",
             "response_format": "text/plain; charset=utf-8",
             "supports_etag_304": True,
-            "description": "Full structured AI-native knowledge corpus (16 labs, all published originals, 56-lecture curriculum syllabus, top 120 scored paper deep dives with 30s key points & source links, top 40 prompt templates).",
+            "description": (
+                f"Full structured AI-native knowledge corpus (16 labs, all published originals, "
+                f"{len(curriculum_tracks)} curriculum tracks / {planned_curriculum_lectures}-lecture syllabus, "
+                f"top 120 scored paper deep dives with 30s key points & source links, top 40 prompt templates)."
+            ),
             "query_params": [],
         },
         {
@@ -2175,7 +2181,10 @@ async def get_ai_manifest_json(request: Request, db: AsyncSession = Depends(get_
             "category": "rankings",
             "response_format": "application/json; charset=utf-8",
             "supports_etag_304": True,
-            "description": "2026 LLM Pareto frontier benchmark matrix and GPU VRAM compatibility data.",
+            "description": (
+                "2026 LLM Pareto frontier benchmark matrix with live AIHOT / Artificial Analysis / OpenRouter "
+                "benchmark sync and GPU VRAM compatibility data."
+            ),
             "query_params": [
                 {"name": "license", "type": "string", "required": False, "description": "Filter by license: all | open | closed"},
             ],
@@ -2267,7 +2276,10 @@ async def get_ai_manifest_json(request: Request, db: AsyncSession = Depends(get_
             "category": "curriculum",
             "response_format": "application/json; charset=utf-8",
             "supports_etag_304": False,
-            "description": "Five structured AI systems curriculum tracks with per-lecture progress.",
+            "description": (
+                f"{len(curriculum_tracks)} structured AI systems curriculum tracks "
+                f"({planned_curriculum_lectures} planned lectures) with per-lecture progress."
+            ),
             "query_params": [],
         },
         {

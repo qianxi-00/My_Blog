@@ -1,6 +1,6 @@
 """Wave 7 Backend Benchmarks Arena API tests:
 1. GET /api/v1/benchmarks/matrix (120s cache + ETag/304, <25ms hot response, pure scalar SQL)
-2. 18~24 representative 2026 open & closed flagship models (DeepSeek/Qwen/Llama/Claude/Gemini/OpenAI/Mistral/etc.)
+2. 36 representative 2026-12 open & closed models (14 frontier / 12 open-large / 10 small-edge)
 3. Automatic site article & high-score hotspot family linking (counts + Top direct URLs + avg review score)
 4. Strict published-only filter & zero PII leakage
 5. Boundary-aware short-token matching (e.g. 'template' must not falsely hit MLA; 'bo3x' must not hit o3)
@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -211,8 +213,10 @@ async def isolated_benchmarks_app(tmp_path: Path):
             }
 
         transport = ASGITransport(app=test_app)
-        async with AsyncClient(transport=transport, base_url="http://testserver") as client:
-            yield {"client": client, "ids": ids_map}
+        missing_snap = str(tmp_path / "nonexistent_live_snapshot.json")
+        with patch.dict(os.environ, {"BENCHMARKS_LIVE_SNAPSHOT_PATH": missing_snap}, clear=False):
+            async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+                yield {"client": client, "ids": ids_map}
     finally:
         local_cache.clear()
         test_app.dependency_overrides.clear()
@@ -240,36 +244,45 @@ def test_benchmarks_matrix_schema_linking_etag_and_zero_pii(tmp_path: Path):
             summary = data["summary"]
             models = data["models"]
 
-            # 18~24 representative 2026 models
-            assert 18 <= len(models) <= 24
-            assert summary["total_models"] == len(models)
+            # 36 representative 2026-12 curated models (14 frontier + 12 open-large + 10 small-edge)
+            assert len(models) == 36
+            assert summary["total_models"] == 36
             assert summary["open_models"] + summary["closed_models"] == len(models)
-            assert summary["open_models"] >= 10
-            assert summary["closed_models"] >= 6
+            assert summary["open_models"] == 22
+            assert summary["closed_models"] == 14
             assert summary["site_total_articles"] == 2
             assert summary["site_total_hotspots"] == 3
+            assert data["sync_meta"]["live_snapshot_loaded"] is False
+            assert data["sync_meta"]["auto_admitted_count"] == 0
 
             by_id = {m["id"]: m for m in models}
             for req_id in (
-                "deepseek-v4-1",
-                "deepseek-r1-0528",
+                "claude-opus-5-6",
+                "claude-fable-5-2",
+                "gpt-6-3-astra",
+                "claude-sonnet-5-6",
+                "gemini-4-neon",
+                "deepseek-v4-1-flash",
+                "deepseek-v4-pro",
                 "qwen3-8-235b-a22b",
-                "qwq-32b",
                 "llama-4-maverick",
-                "claude-opus-4-1",
-                "claude-sonnet-4-5",
-                "gemini-2-5-pro",
-                "mistral-large-2-5",
-                "codestral-25-08",
+                "mistral-large-4",
+                "qwen4-35b-a3b",
+                "gemma-4-e4b",
             ):
                 assert req_id in by_id, f"missing flagship model: {req_id}"
+
+            assert by_id["gemma-4-e4b"]["attention_type"] == "MHA"
 
             # Verify open models expose complete architecture dimensions for KV-Cache math
             for m in models:
                 assert m["attention_type"] in ("MLA", "GQA", "MHA", "Hybrid-GQA")
+                assert m["model_tier"] in ("frontier", "open-large", "small-edge")
+                assert m["score_source"] == "baseline-calibrated"
+                assert m["is_auto_admitted"] is False
                 assert 0 < m["pricing"]["blended_per_m_usd"] < 100
                 for score_key in ("overall", "coding", "math_reasoning", "agent_tooling"):
-                    assert 50 <= m["scores"][score_key] <= 100
+                    assert 40 <= m["scores"][score_key] <= 100
                 if m["license_type"] == "open":
                     assert m["total_params_b"] and m["total_params_b"] > 0
                     assert m["active_params_b"] and m["active_params_b"] <= m["total_params_b"]
@@ -277,7 +290,7 @@ def test_benchmarks_matrix_schema_linking_etag_and_zero_pii(tmp_path: Path):
                     assert m["layers"] and m["hidden_dim"] and m["num_heads"] and m["kv_heads"]
 
             # Verify DeepSeek family linked to both original article & high-score hotspot
-            ds_ev = by_id["deepseek-v4-1"]["evidence"]
+            ds_ev = by_id["deepseek-v4-1-flash"]["evidence"]
             assert ds_ev["article_count"] == 1
             assert ds_ev["hotspot_count"] == 1
             assert ds_ev["avg_review_score"] == 95.0
@@ -290,12 +303,12 @@ def test_benchmarks_matrix_schema_linking_etag_and_zero_pii(tmp_path: Path):
             assert qwen_ev["article_count"] == 1
             assert qwen_ev["top_articles"][0]["id"] == ids["art_qwen"]
 
-            claude_ev = by_id["claude-sonnet-4-5"]["evidence"]
+            claude_ev = by_id["claude-sonnet-5-6"]["evidence"]
             assert claude_ev["hotspot_count"] == 1
             assert claude_ev["top_hotspots"][0]["url"] == f"/hotspots/{ids['hot_claude']}"
 
             # Noise "bo3x" must NOT falsely match OpenAI family ("o3")
-            openai_ev = by_id["gpt-5"]["evidence"]
+            openai_ev = by_id["gpt-6-3-astra"]["evidence"]
             assert openai_ev["total_docs"] == 0
 
             # ETag 304 & hot cache latency < 25ms
@@ -322,13 +335,13 @@ def test_benchmarks_matrix_license_filter_and_validation(tmp_path: Path):
             r_open = await client.get("/api/v1/benchmarks/matrix?license=open")
             assert r_open.status_code == 200
             open_data = r_open.json()
-            assert len(open_data["models"]) >= 10
+            assert len(open_data["models"]) == 22
             assert all(m["license_type"] == "open" for m in open_data["models"])
 
             r_closed = await client.get("/api/v1/benchmarks/matrix?license=closed")
             assert r_closed.status_code == 200
             closed_data = r_closed.json()
-            assert len(closed_data["models"]) >= 6
+            assert len(closed_data["models"]) == 14
             assert all(m["license_type"] == "closed" for m in closed_data["models"])
 
             r_bad = await client.get("/api/v1/benchmarks/matrix?license=invalid")

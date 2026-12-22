@@ -244,7 +244,7 @@ export const V6_MILESTONE_PILLARS: readonly V6MilestonePillar[] = [
     subtitle: '学习闭环 · 机理可视化 · 算力仿真 · 学术出版全链路',
     badge: '16-MODULE OS',
     highlights: [
-      '5 大 AI 专栏通关统考与防伪 SVG / Retina 荣誉证书颁发闭环',
+      '一至四期 20 条 AI 专栏体系（236 讲）· 一期 5 门通关统考与防伪 SVG / Retina 荣誉证书颁发闭环',
       '8 透镜大模型机理显微镜（PagedAttention / Radix / MTP / EAGLE）',
       '6 维工业算力与 PD 分离 / BF16·FP8·AWQ·NF4·BitNet 全精度量化计算器',
       '80 词条概念血缘词典 + Overleaf LaTeX booktabs / Zotero .ris 出版桥接',
@@ -680,7 +680,7 @@ export const TWENTY_CAPABILITIES: readonly CapabilityLaunchItem[] = [
   {
     id: 'roadmaps',
     title: '六大通关路线图',
-    desc: '原创长文 × 56 讲系统专栏跨语料技能树',
+    desc: '原创长文 × 一至四期 236 讲系统专栏跨语料技能树',
     path: '/roadmaps',
     category: 'knowledge',
     categoryLabel: '专著与知识',

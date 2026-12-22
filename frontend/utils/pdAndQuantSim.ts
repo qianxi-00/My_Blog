@@ -85,9 +85,9 @@ export function normalizeExtendedCalculatorTab(
 
 export type PdModelPresetId =
   | 'deepseek-v4.1-671b'
-  | 'qwen3.8-235b'
-  | 'llama4-70b'
-  | 'dense-32b';
+  | 'kimi-k31-pro'
+  | 'qwen4-35b-a3b'
+  | 'gemma4-31b';
 
 export type AttentionArchKind = 'mla' | 'gqa' | 'mha';
 
@@ -144,55 +144,56 @@ export const PD_MODEL_PRESETS: ReadonlyArray<PdModelPreset> = [
     highlightNote: '单 Token 仅缓存 576 维潜向量，较等价 MHA 削减 98.2% RDMA KV 传输体积',
   },
   {
-    id: 'qwen3.8-235b',
-    label: 'Qwen3.8-235B (GQA · MoE 22B)',
-    shortLabel: 'Qwen3.8-235B GQA',
-    attentionKind: 'gqa',
-    attentionBadge: 'GQA-8 分组键值',
-    totalParamsB: 235,
-    activeParamsB: 22,
-    isMoE: true,
-    numLayers: 94,
-    hiddenSize: 4096,
-    numHeads: 64,
-    numKvHeads: 8,
-    headDim: 128,
-    defaultWeightBytes: 1.0,
-    highlightNote: '94 层深网络 + GQA-8，长上下文下跨节点 KV 传输显著重于 MLA',
-  },
-  {
-    id: 'llama4-70b',
-    label: 'Llama-4-70B (GQA · Dense)',
-    shortLabel: 'Llama-4-70B GQA',
-    attentionKind: 'gqa',
-    attentionBadge: 'GQA-8 分组键值',
-    totalParamsB: 70,
-    activeParamsB: 70,
-    isMoE: false,
-    numLayers: 80,
-    hiddenSize: 8192,
-    numHeads: 64,
-    numKvHeads: 8,
-    headDim: 128,
-    defaultWeightBytes: 1.0,
-    highlightNote: '经典 70B 稠密主力模型，80 层 GQA-8，Decode 阶段高度依赖 HBM 带宽',
-  },
-  {
-    id: 'dense-32b',
-    label: 'Dense-32B (MHA · 标准多头)',
-    shortLabel: 'Dense-32B MHA',
-    attentionKind: 'mha',
-    attentionBadge: 'MHA 全头无压缩',
-    totalParamsB: 32,
+    id: 'kimi-k31-pro',
+    label: 'Kimi K3.1 Pro (1T · MLA)',
+    shortLabel: 'Kimi K3.1 Pro 1T MLA',
+    attentionKind: 'mla',
+    attentionBadge: 'MLA 超长上下文',
+    totalParamsB: 1000,
     activeParamsB: 32,
-    isMoE: false,
-    numLayers: 64,
-    hiddenSize: 5120,
-    numHeads: 40,
-    numKvHeads: 40,
+    isMoE: true,
+    numLayers: 61,
+    hiddenSize: 7168,
+    numHeads: 64,
+    numKvHeads: 64,
     headDim: 128,
+    mlaLatentDim: 576,
+    defaultWeightBytes: 1.0,
+    highlightNote: '万亿总参 32B 激活 + MLA 潜空间压缩，256K+ 长文跨机 RDMA KV 仍保持轻量',
+  },
+  {
+    id: 'qwen4-35b-a3b',
+    label: 'Qwen4-35B-A3B (GQA-4 · 3B激活)',
+    shortLabel: 'Qwen4-35B-A3B GQA-4',
+    attentionKind: 'gqa',
+    attentionBadge: 'GQA-4 稀疏小 MoE',
+    totalParamsB: 35,
+    activeParamsB: 3,
+    isMoE: true,
+    numLayers: 48,
+    hiddenSize: 2048,
+    numHeads: 32,
+    numKvHeads: 4,
+    headDim: 128,
+    defaultWeightBytes: 1.0,
+    highlightNote: '3B 极低激活参数 + GQA-4 分组键值，单卡 Decode 吞吐极高，长文 KV 仍大于 MLA',
+  },
+  {
+    id: 'gemma4-31b',
+    label: 'Gemma-4-31B (Hybrid-GQA · Dense)',
+    shortLabel: 'Gemma-4-31B Hybrid-GQA',
+    attentionKind: 'gqa',
+    attentionBadge: 'Hybrid-GQA 宽头稠密',
+    totalParamsB: 31,
+    activeParamsB: 31,
+    isMoE: false,
+    numLayers: 60,
+    hiddenSize: 5376,
+    numHeads: 32,
+    numKvHeads: 16,
+    headDim: 256,
     defaultWeightBytes: 2.0, // BF16
-    highlightNote: '标准 40 头 MHA 无分组压缩，8K Prompt 单请求 KV 高达 10GB+，极易打爆 RDMA',
+    highlightNote: '60 层 d_head=256 全局注意力层宽头 KV，16K Prompt 单请求 KV 达 15GB+，弱网极易打爆 RDMA',
   },
 ];
 
@@ -1191,7 +1192,7 @@ ${quantTableRows}
 
 ## 3. 理论参考与站内延伸阅读
 
-1. DeepSeek-V3/V4 Technical Report: Multi-head Latent Attention (MLA) & FP8 Mixed-Precision Serving
+1. DeepSeek-V4.1 Technical Report: Multi-head Latent Attention (MLA) & FP8 Mixed-Precision Serving
 2. Mooncake (arXiv:2407.00079) & DistServe (OSDI'24) & NVIDIA Dynamo: KVCache-centric PD Disaggregation
 3. SmoothQuant (ICML'23) · AWQ (MLSys'24) · QServe QoQ W4A8 (arXiv:2405.04532) · QLoRA NF4 · BitNet b1.58 (arXiv:2402.17764)
 `;

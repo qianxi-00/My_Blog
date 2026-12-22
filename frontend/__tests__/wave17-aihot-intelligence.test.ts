@@ -175,25 +175,37 @@ import {
   filterDailySections,
   filterLeaderboardRows,
   readPinnedResetKeys,
+  resolveBenchmarkModelId,
   sanitizeCsvCell,
   togglePinnedResetKey,
   writePinnedResetKeys,
 } from '../utils/aihotTools';
 
 describe('Wave 17: Leaderboard openness intelligence, CSV formula-injection defense & links', () => {
-  it('classifies open-weight families vs commercial closed models accurately', () => {
-    expect(classifyModelOpenness({ name: 'DeepSeek-V4.1', provider: 'DeepSeek' }).openness).toBe('open');
-    expect(classifyModelOpenness({ name: 'Qwen3-235B-A22B', provider: 'Alibaba' }).openness).toBe('open');
+  it('classifies 2026-12 open-weight families vs commercial closed models accurately', () => {
+    expect(classifyModelOpenness({ name: 'DeepSeek-V4.1 Flash', provider: 'DeepSeek' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Qwen4-35B-A3B', provider: 'Alibaba' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Qwen3.8-Flash-Next', provider: 'Alibaba' }).openness).toBe('open');
     expect(classifyModelOpenness({ name: 'Llama-4-Maverick', provider: 'Meta' }).openness).toBe('open');
-    expect(classifyModelOpenness({ name: 'Mistral-Large-2411', provider: 'Mistral' }).openness).toBe('open');
-    expect(classifyModelOpenness({ name: 'Gemma-3-27B', provider: 'Google' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Mistral 5 Flash', provider: 'Mistral' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Gemma-4-26B-A4B', provider: 'Google' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Kimi K3.1 Pro', provider: 'Moonshot' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'GLM-5.4', provider: 'Zhipu' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Muse Glimmer 1.5', provider: 'Muse' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'Nemotron-3 Ultra', provider: 'NVIDIA' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'HY-4 Preview', provider: 'Tencent' }).openness).toBe('open');
+    expect(classifyModelOpenness({ name: 'MiMo-V2.6 Pro', provider: 'Xiaomi' }).openness).toBe('open');
     expect(classifyModelOpenness({ name: 'gpt-oss-120b', provider: 'OpenAI' }).openness).toBe('open');
 
-    expect(classifyModelOpenness({ name: 'Claude Opus 4.1', provider: 'Anthropic' }).openness).toBe('closed');
-    expect(classifyModelOpenness({ name: 'GPT-5.2', provider: 'OpenAI' }).openness).toBe('closed');
-    expect(classifyModelOpenness({ name: 'Gemini 2.5 Pro', provider: 'Google' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Claude Opus 5.6', provider: 'Anthropic' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Claude Fable 5.2', provider: 'Anthropic' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'GPT-6.3 Astra', provider: 'OpenAI' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Gemini 4 Neon', provider: 'Google' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Gemini Helium', provider: 'Google' }).openness).toBe('closed');
     expect(classifyModelOpenness({ name: 'Grok-3', provider: 'xAI' }).openness).toBe('closed');
-    expect(classifyModelOpenness({ name: 'Qwen-Max-2026', provider: 'Alibaba' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Qwen4-Max', provider: 'Alibaba' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'MiniMax-M4', provider: 'MiniMax' }).openness).toBe('closed');
+    expect(classifyModelOpenness({ name: 'Step-5', provider: 'StepFun' }).openness).toBe('closed');
 
     // Explicit weightsUrl always forces open classification
     const withWeights = classifyModelOpenness({
@@ -277,11 +289,24 @@ describe('Wave 17: Leaderboard openness intelligence, CSV formula-injection defe
     expect(filterLeaderboardRows(rows, { query: 'claude', openness: 'open' })).toHaveLength(0);
 
     expect(
-      buildBenchmarkDuelUrl(['deepseek-v4-1', 'claude-opus-4-1'], {
-        'deepseek-v4-1': { name: 'DeepSeek-V4.1' },
-        'claude-opus-4-1': { name: 'Claude Opus 4.1' },
+      buildBenchmarkDuelUrl(['deepseek-v4-1-flash', 'claude-opus-5-6'], {
+        'deepseek-v4-1-flash': { name: 'DeepSeek-V4.1 Flash' },
+        'claude-opus-5-6': { name: 'Claude Opus 5.6' },
       }),
-    ).toBe('/benchmarks?duel=deepseek-v4-1%2Cclaude-opus-4-1#radar-duel');
+    ).toBe('/benchmarks?duel=deepseek-v4-1-flash%2Cclaude-opus-5-6#radar-duel');
+
+    expect(resolveBenchmarkModelId('Claude Fable 5.2')).toBe('claude-fable-5-2');
+    expect(resolveBenchmarkModelId('GPT-6.3 Astra')).toBe('gpt-6-3-astra');
+    expect(resolveBenchmarkModelId('Gemini 4 Neon')).toBe('gemini-4-neon');
+    expect(resolveBenchmarkModelId('Gemini Helium')).toBe('gemini-helium');
+    expect(resolveBenchmarkModelId('Qwen4-Max')).toBe('qwen4-max');
+    expect(resolveBenchmarkModelId('Qwen4-35B-A3B')).toBe('qwen4-35b-a3b');
+    expect(resolveBenchmarkModelId('Gemma-4-26B-A4B')).toBe('gemma-4-26b-a4b');
+    expect(resolveBenchmarkModelId('Gemma-4-31B')).toBe('gemma-4-31b');
+    expect(resolveBenchmarkModelId('Kimi K3.1 Pro')).toBe('kimi-k3-1-pro');
+    expect(resolveBenchmarkModelId('GLM-5.4')).toBe('glm-5-4');
+    expect(resolveBenchmarkModelId('MiniMax-M4')).toBe('minimax-m4');
+    expect(resolveBenchmarkModelId('Mistral 5 Flash')).toBe('mistral-5-flash');
 
     expect(buildBenchmarkDuelUrl([], {})).toBe('/benchmarks#radar-duel');
     expect(buildComparePageUrl('overall')).toBe('/compare');
