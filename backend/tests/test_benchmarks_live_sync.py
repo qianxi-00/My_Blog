@@ -445,6 +445,7 @@ def test_four_source_fusion_effort_picking_and_auto_admit_dedup():
     assert snap["openrouter_as_of"] == "2026-12-22T01:00:00Z"
 
     # Claude Opus 5.6: highest-effort AA variant (80.2, 72.4 tps, 1120 ms) wins over low (74.0)
+    # Only 2 overlap pairs (< 3) -> safe fallback calibration (0.42 * x + 51.5), blended 70/30 with AIHOT
     opus_ov = snap["overrides"]["claude-opus-5-6"]
     assert opus_ov["score_source"] == "aa+aihot"
     assert opus_ov["aa_intelligence_index"] == 80.2
@@ -452,7 +453,8 @@ def test_four_source_fusion_effort_picking_and_auto_admit_dedup():
     assert opus_ov["output_tps"] == 72.4
     assert opus_ov["ttft_ms"] == 1120.0
     assert opus_ov["aihot_rank"] == 1
-    assert opus_ov["scores"]["overall"] == round(0.55 * 80.2 + 0.45 * 79.4, 1)
+    expected_opus_cal = sync_mod.calibrate_aa_score(80.2, 0.42, 51.5)
+    assert opus_ov["scores"]["overall"] == round(0.70 * 79.4 + 0.30 * expected_opus_cal, 1)
 
     # DeepSeek V4.1 Flash: fused AA + AIHOT + CNY pricing preserved
     ds_ov = snap["overrides"]["deepseek-v4-1-flash"]
@@ -465,10 +467,11 @@ def test_four_source_fusion_effort_picking_and_auto_admit_dedup():
     assert ds_ov["is_open_weight"] is True
     assert ds_ov["hugging_face_id"] == "deepseek-ai/DeepSeek-V4.1-Flash"
 
-    # Gemini 4 Neon: AA only
+    # Gemini 4 Neon: AA only (calibrated onto unified AIHOT scale, raw aa_intelligence_index preserved)
     neon_ov = snap["overrides"]["gemini-4-neon"]
     assert neon_ov["score_source"] == "aa"
-    assert neon_ov["scores"]["overall"] == 76.4
+    assert neon_ov["aa_intelligence_index"] == 76.4
+    assert neon_ov["scores"]["overall"] == round(sync_mod.calibrate_aa_score(76.4, 0.42, 51.5), 1)
     assert neon_ov["output_tps"] == 144.2
     assert neon_ov["ttft_ms"] == 380.0
 
@@ -723,3 +726,253 @@ def test_security_and_deploy_invariants():
     assert "sync_benchmarks_snapshot.py" in deploy_src
     assert "AA_API_KEY" not in deploy_src
     assert "OPENROUTER_API_KEY" not in deploy_src
+
+
+def test_cross_source_aa_calibration_scale_and_subscores():
+    """Regression (#488): AA v5.1 (~20-65) must calibrate linearly onto AIHOT (~58-78) scale
+    without dragging down AA-scored models, while keeping raw aa_intelligence_index intact."""
+    sync_mod = _load_sync_module()
+
+    aihot_payload = {
+        "updatedAt": "2026-12-22T03:00:00Z",
+        "boards": [
+            {
+                "key": "overall",
+                "entries": [
+                    {"slug": "gpt-6-3-astra", "rank": 1, "score": 77.8},
+                    {"slug": "claude-fable-5-2", "rank": 2, "score": 77.2},
+                    {"slug": "deepseek-v4-1-flash", "rank": 5, "score": 69.0},
+                    {"slug": "deepseek-v4-pro", "rank": 7, "score": 66.0},
+                    {"slug": "gemma-4-31b", "rank": 15, "score": 59.0},
+                ],
+            }
+        ],
+        "models": {
+            "gpt-6-3-astra": {"name": "GPT-6.3 Astra", "provider": "OpenAI"},
+            "claude-fable-5-2": {"name": "Claude Fable 5.2", "provider": "Anthropic"},
+            "deepseek-v4-1-flash": {
+                "name": "DeepSeek-V4.1-Flash",
+                "provider": "DeepSeek",
+                "access": {"weightsUrl": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash"},
+            },
+            "deepseek-v4-pro": {
+                "name": "DeepSeek-V4-Pro",
+                "provider": "DeepSeek",
+                "access": {"weightsUrl": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro"},
+            },
+            "gemma-4-31b": {
+                "name": "Gemma-4-31B",
+                "provider": "Google",
+                "access": {"weightsUrl": "https://huggingface.co/google/gemma-4-31b"},
+            },
+        },
+    }
+
+    aa_items = [
+        # AA-only frontier & edge models
+        {
+            "slug": "claude-opus-5-6",
+            "name": "Claude Opus 5.6",
+            "evaluations": {
+                "artificial_analysis_intelligence_index": 65.0,
+                "artificial_analysis_coding_index": 70.0,
+            },
+            "performance_v3": {"mean_output_tokens_per_second": 127.0},
+        },
+        {
+            "slug": "claude-sonnet-5-6",
+            "name": "Claude Sonnet 5.6",
+            "evaluations": {"artificial_analysis_intelligence_index": 59.0},
+        },
+        {
+            "slug": "qwen4-35b-a3b",
+            "name": "Qwen4-35B-A3B",
+            "evaluations": {"artificial_analysis_intelligence_index": 24.0},
+            "performance_v3": {"mean_output_tokens_per_second": 101.0},
+        },
+        # Overlap models with AIHOT (4 pairs >= 3 -> OLS fit)
+        {
+            "slug": "gpt-6-3-astra",
+            "name": "GPT-6.3 Astra",
+            "evaluations": {"artificial_analysis_intelligence_index": 61.0},
+        },
+        {
+            "slug": "claude-fable-5-2",
+            "name": "Claude Fable 5.2",
+            "evaluations": {"artificial_analysis_intelligence_index": 62.0},
+        },
+        {
+            "slug": "deepseek-v4-1-flash",
+            "name": "DeepSeek-V4.1-Flash",
+            "evaluations": {"artificial_analysis_intelligence_index": 38.0},
+        },
+        {
+            "slug": "gemma-4-31b",
+            "name": "Gemma-4-31B",
+            "evaluations": {"artificial_analysis_intelligence_index": 20.0},
+        },
+    ]
+
+    or_bench = {
+        "as_of": "2026-12-22T03:00:00Z",
+        "data": [
+            {
+                "source": "artificial-analysis",
+                "model_id": "anthropic/claude-opus-5.6",
+                "coding_agent_index": 70.0,
+                "engineering_index": 68.0,
+            }
+        ],
+    }
+
+    snap = sync_mod.build_snapshot(
+        aihot_payload=aihot_payload,
+        openrouter_benchmarks_payload=or_bench,
+        aa_items=aa_items,
+        synced_at="2026-12-22T03:20:00+00:00",
+    )
+    ov = snap["overrides"]
+
+    # 1. AA-only Claude Opus 5.6 (aa=65) calibrates ABOVE GPT-6.3 Astra (aihot=77.8, aa=61)
+    opus = ov["claude-opus-5-6"]
+    astra = ov["gpt-6-3-astra"]
+    assert opus["aa_intelligence_index"] == 65.0
+    assert opus["scores"]["overall"] > astra["scores"]["overall"]
+    assert opus["scores"]["overall"] >= 78.5
+    # Sub-scores derived around overall using coding_agent_index / engineering_index deltas
+    assert opus["scores"]["coding"] > opus["scores"]["overall"]
+    assert opus["scores"]["agent_tooling"] > opus["scores"]["overall"]
+    assert opus["scores"]["math_reasoning"] == opus["scores"]["overall"]
+
+    # 2. AA-only Claude Sonnet 5.6 (aa=59) calibrates cleanly around ~76+
+    sonnet = ov["claude-sonnet-5-6"]
+    assert sonnet["aa_intelligence_index"] == 59.0
+    assert 75.5 <= sonnet["scores"]["overall"] <= 77.5
+
+    # 3. DeepSeek-V4.1 Flash (aihot=69.0, aa=38) stays ~68-69 (NOT dragged down to 52) & beats V4 Pro (66.0)
+    ds_flash = ov["deepseek-v4-1-flash"]
+    ds_pro = ov["deepseek-v4-pro"]
+    assert ds_flash["aa_intelligence_index"] == 38.0
+    assert 68.0 <= ds_flash["scores"]["overall"] <= 69.5
+    assert ds_flash["scores"]["overall"] > ds_pro["scores"]["overall"]
+
+    # 4. AA-only Qwen4-35B-A3B (aa=24) calibrates to ~60-62 while keeping raw aa_intelligence_index == 24
+    qwen_edge = ov["qwen4-35b-a3b"]
+    assert qwen_edge["aa_intelligence_index"] == 24.0
+    assert 60.0 <= qwen_edge["scores"]["overall"] <= 62.5
+    assert qwen_edge["scores"]["coding"] == qwen_edge["scores"]["overall"]
+    assert qwen_edge["scores"]["math_reasoning"] == qwen_edge["scores"]["overall"]
+    assert qwen_edge["scores"]["agent_tooling"] == qwen_edge["scores"]["overall"]
+
+    # 5. Fallback (< 3 pairs) & clamping guardrails
+    fb_slope, fb_intercept, fb_n = sync_mod.fit_aa_calibration(
+        {"gpt-6-3-astra": {"scores": {"overall": 77.8}}},
+        {"gpt-6-3-astra": {"aa_intelligence_index": 61.0}},
+    )
+    assert (fb_slope, fb_intercept, fb_n) == (0.42, 51.5, 1)
+    assert sync_mod.calibrate_aa_score(-100.0, 0.42, 51.5) == 40.0
+    assert sync_mod.calibrate_aa_score(200.0, 0.42, 51.5) == 95.0
+
+
+def test_auto_admit_skips_older_curated_siblings_and_admits_distinct_rising_models():
+    """Regression (#488): older point releases of curated major lines (gpt-6-astra, claude-fable-5-1,
+    gpt-6-1-sol, claude-opus-5, claude-sonnet-5) must NOT be auto-admitted, while distinct rising
+    models (muse-wonder, muse-ember-1-1, subq-savant-1-5, grok-4-7, gpt-7) ARE admitted."""
+    sync_mod = _load_sync_module()
+
+    # Family key equivalence assertions
+    assert sync_mod.base_family_dedup_key("gpt-6-astra") == "gpt-6-astra"
+    assert sync_mod.base_family_dedup_key("gpt-6-2-astra") == "gpt-6-astra"
+    assert sync_mod.base_family_dedup_key("gpt-6-3-astra") == "gpt-6-astra"
+    assert sync_mod.base_family_dedup_key("claude-fable-5-1") == "claude-fable-5"
+    assert sync_mod.base_family_dedup_key("claude-fable-5-2") == "claude-fable-5"
+    assert sync_mod.base_family_dedup_key("gpt-6-1-sol") == "gpt-6-sol"
+    assert sync_mod.base_family_dedup_key("gpt-6-2-sol") == "gpt-6-sol"
+    assert sync_mod.base_family_dedup_key("claude-opus-5") == "claude-opus-5"
+    assert sync_mod.base_family_dedup_key("claude-opus-5-5") == "claude-opus-5"
+    assert sync_mod.base_family_dedup_key("claude-opus-5-6") == "claude-opus-5"
+    assert sync_mod.base_family_dedup_key("claude-sonnet-5") == "claude-sonnet-5"
+    assert sync_mod.base_family_dedup_key("claude-sonnet-5-5") == "claude-sonnet-5"
+    assert sync_mod.base_family_dedup_key("claude-sonnet-5-6") == "claude-sonnet-5"
+    # Distinct lines keep distinct keys
+    assert sync_mod.base_family_dedup_key("muse-wonder") == "muse-wonder"
+    assert sync_mod.base_family_dedup_key("muse-ember-1-1") == "muse-ember-1"
+    assert sync_mod.base_family_dedup_key("subq-savant-1-5") == "subq-savant-1"
+    assert sync_mod.base_family_dedup_key("grok-4-7") == "grok-4"
+    assert sync_mod.base_family_dedup_key("gpt-7") == "gpt-7"
+    assert sync_mod.base_family_dedup_key("claude-6") == "claude-6"
+    assert sync_mod.base_family_dedup_key("qwen5") == "qwen5"
+
+    aihot_payload = {
+        "updatedAt": "2026-12-22T03:00:00Z",
+        "boards": [
+            {
+                "key": "overall",
+                "entries": [
+                    {"slug": "gpt-6-3-astra", "rank": 1, "score": 77.8},
+                    {"slug": "claude-fable-5-2", "rank": 2, "score": 77.2},
+                    # Older point-release siblings of curated lines (MUST BE SKIPPED)
+                    {"slug": "gpt-6-astra", "rank": 3, "score": 72.1},
+                    {"slug": "claude-fable-5-1", "rank": 4, "score": 71.5},
+                    {"slug": "gpt-6-1-sol", "rank": 5, "score": 71.0},
+                    {"slug": "claude-opus-5", "rank": 6, "score": 70.5},
+                    {"slug": "claude-sonnet-5", "rank": 7, "score": 70.0},
+                    # Distinct rising models (MUST BE ADMITTED: closed via Top 10 + open via Open Top 5)
+                    {"slug": "muse-wonder", "rank": 8, "score": 69.8},
+                    {"slug": "grok-4-7", "rank": 9, "score": 69.4},
+                    {"slug": "gpt-7-preview", "rank": 10, "score": 69.0},
+                    {"slug": "muse-ember-1-1", "rank": 11, "score": 68.5},
+                    {"slug": "subq-savant-1-5", "rank": 12, "score": 68.0},
+                ],
+            }
+        ],
+        "models": {
+            "gpt-6-3-astra": {"name": "GPT-6.3 Astra", "provider": "OpenAI"},
+            "claude-fable-5-2": {"name": "Claude Fable 5.2", "provider": "Anthropic"},
+            "gpt-6-astra": {"name": "GPT-6 Astra", "provider": "OpenAI"},
+            "claude-fable-5-1": {"name": "Claude Fable 5.1", "provider": "Anthropic"},
+            "gpt-6-1-sol": {"name": "GPT-6.1 Sol", "provider": "OpenAI"},
+            "claude-opus-5": {"name": "Claude Opus 5", "provider": "Anthropic"},
+            "claude-sonnet-5": {"name": "Claude Sonnet 5", "provider": "Anthropic"},
+            "muse-wonder": {
+                "name": "Muse Wonder",
+                "provider": "OpenMuse",
+                "access": {"weightsUrl": "https://huggingface.co/openmuse/muse-wonder"},
+            },
+            "grok-4-7": {"name": "Grok 4.7", "provider": "xAI"},
+            "gpt-7-preview": {"name": "GPT-7 Preview", "provider": "OpenAI"},
+            "muse-ember-1-1": {
+                "name": "Muse Ember 1.1",
+                "provider": "OpenMuse",
+                "access": {"weightsUrl": "https://huggingface.co/openmuse/muse-ember-1-1"},
+            },
+            "subq-savant-1-5": {
+                "name": "SubQ Savant 1.5",
+                "provider": "SubQ",
+                "access": {"weightsUrl": "https://huggingface.co/subq/savant-1-5"},
+            },
+        },
+    }
+
+    snap = sync_mod.build_snapshot(
+        aihot_payload=aihot_payload,
+        synced_at="2026-12-22T03:20:00+00:00",
+    )
+    admitted_ids = [m["id"] for m in snap["auto_admitted"]]
+
+    for forbidden in (
+        "gpt-6-astra",
+        "claude-fable-5-1",
+        "gpt-6-1-sol",
+        "claude-opus-5",
+        "claude-sonnet-5",
+    ):
+        assert forbidden not in admitted_ids
+
+    assert admitted_ids == [
+        "muse-wonder",
+        "grok-4-7",
+        "gpt-7-preview",
+        "muse-ember-1-1",
+        "subq-savant-1-5",
+    ]

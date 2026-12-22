@@ -42,6 +42,14 @@ MAX_AUTO_ADMITTED = 5
 HTTP_TIMEOUT_SECONDS = 25
 USER_AGENT = "qianxi-blog-benchmarks-sync/2.0 (+https://blog.qianxi7988.me)"
 
+# AA v5.1 (~20-65) -> AIHOT (~58-78) 线性刻度校准参数与护栏
+AA_CAL_DEFAULT_SLOPE = 0.42
+AA_CAL_DEFAULT_INTERCEPT = 51.5
+AA_CAL_MIN_SLOPE = 0.20
+AA_CAL_MAX_SLOPE = 0.85
+AA_CAL_MIN_SCORE = 40.0
+AA_CAL_MAX_SCORE = 95.0
+
 # ---------------------------------------------------------------------------
 # 36 个规范策划模型 ID（与 backend/app/api/v1/benchmarks.py & frontend 完全一致）
 # ---------------------------------------------------------------------------
@@ -451,12 +459,25 @@ def resolve_canonical_id(slug_or_name: str, alt_name: str = "") -> Optional[str]
     return None
 
 
+_MINOR_VERSION_RE = re.compile(r"((?:^|-|[a-z])\d{1,2})-\d{1,2}(?=-|$)")
+
+
 def base_family_dedup_key(slug: str, name: str = "") -> str:
-    """为 auto_admitted 候选生成基座家族去重键，避免同模型不同日期快照重复准入。"""
+    """为 auto_admitted 候选生成主线家族去重键，归并同主线旧点版本与日期快照。"""
     norm = normalize_slug(slug or name)
     stripped = strip_variant_suffixes(norm)
     stripped = re.sub(r"-(?:preview|v\d+)$", "", stripped).strip("-")
+    # 折叠 major.minor 点版本（如 gpt-6-3-astra -> gpt-6-astra、claude-fable-5-2 -> claude-fable-5、
+    # gpt-6-2-sol -> gpt-6-sol、claude-opus-5-6 -> claude-opus-5），保留主代际号
+    for _ in range(2):
+        nxt = _MINOR_VERSION_RE.sub(r"\1", stripped).strip("-")
+        if not nxt or nxt == stripped:
+            break
+        stripped = nxt
     return stripped or norm
+
+
+_base_family_key = base_family_dedup_key
 
 
 def infer_family(slug: str, provider: str = "") -> str:
@@ -1022,12 +1043,57 @@ def _merge_pricing(
     return merged
 
 
+def fit_aa_calibration(
+    aihot_by_cid: Dict[str, Dict[str, Any]],
+    aa_by_cid: Dict[str, Dict[str, Any]],
+    or_bench_by_cid: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[float, float, int]:
+    """用策划模型中同时具备 AIHOT overall 与 AA intelligence_index 的交集拟合线性校准 y = a*x + b。
+
+    当重叠样本 < 3 或方差退化时，回退至安全默认系数 (0.42, 51.5)；斜率钳位在 [0.20, 0.85]。
+    """
+    or_map = or_bench_by_cid or {}
+    pairs: List[Tuple[float, float]] = []
+    for cid in sorted(aihot_by_cid.keys()):
+        aihot_overall = (aihot_by_cid[cid].get("scores") or {}).get("overall")
+        if aihot_overall is None:
+            continue
+        aa_ii = (aa_by_cid.get(cid) or {}).get("aa_intelligence_index")
+        if aa_ii is None:
+            aa_ii = (or_map.get(cid) or {}).get("aa_intelligence_index")
+        if aa_ii is None:
+            continue
+        pairs.append((float(aa_ii), float(aihot_overall)))
+
+    n = len(pairs)
+    if n < 3:
+        return AA_CAL_DEFAULT_SLOPE, AA_CAL_DEFAULT_INTERCEPT, n
+
+    mean_x = sum(x for x, _ in pairs) / n
+    mean_y = sum(y for _, y in pairs) / n
+    var_x = sum((x - mean_x) ** 2 for x, _ in pairs)
+    if var_x < 1e-6:
+        return AA_CAL_DEFAULT_SLOPE, AA_CAL_DEFAULT_INTERCEPT, n
+
+    cov_xy = sum((x - mean_x) * (y - mean_y) for x, y in pairs)
+    slope = max(AA_CAL_MIN_SLOPE, min(AA_CAL_MAX_SLOPE, cov_xy / var_x))
+    intercept = mean_y - slope * mean_x
+    return slope, intercept, n
+
+
+def calibrate_aa_score(aa_val: float, slope: float, intercept: float) -> float:
+    """将 AA 刻度分值线性映射至 AIHOT 统一刻度并钳位至 [40.0, 95.0]。"""
+    return max(AA_CAL_MIN_SCORE, min(AA_CAL_MAX_SCORE, slope * aa_val + intercept))
+
+
 def _fuse_scores(
     aihot_scores: Optional[Dict[str, float]],
     aa_rec: Optional[Dict[str, Any]],
     or_bench_rec: Optional[Dict[str, Any]],
+    aa_cal: Tuple[float, float] = (AA_CAL_DEFAULT_SLOPE, AA_CAL_DEFAULT_INTERCEPT),
 ) -> Tuple[Dict[str, float], Optional[str], Optional[float], Optional[float]]:
     aihot_s = aihot_scores or {}
+    slope, intercept = aa_cal
     aa_ii = (aa_rec or {}).get("aa_intelligence_index")
     if aa_ii is None and or_bench_rec:
         aa_ii = or_bench_rec.get("aa_intelligence_index")
@@ -1044,49 +1110,77 @@ def _fuse_scores(
     has_aa = aa_ii is not None
     has_or = bool(gpqa is not None or coding_agent_idx is not None or eng_idx is not None)
 
+    calibrated_aa = calibrate_aa_score(aa_ii, slope, intercept) if aa_ii is not None else None
+
     scores: Dict[str, float] = {}
     if has_aa and has_aihot:
         score_source: Optional[str] = "aa+aihot"
-        scores["overall"] = round(0.55 * aa_ii + 0.45 * aihot_s["overall"], 1)
+        assert calibrated_aa is not None
+        scores["overall"] = round(0.70 * aihot_s["overall"] + 0.30 * calibrated_aa, 1)
     elif has_aihot:
         score_source = "aihot"
         scores["overall"] = round(aihot_s["overall"], 1)
     elif has_aa:
         score_source = "aa"
-        scores["overall"] = round(aa_ii, 1)
+        assert calibrated_aa is not None
+        scores["overall"] = round(calibrated_aa, 1)
     elif has_or:
         score_source = "openrouter"
-        parts = [v for v in (coding_agent_idx, eng_idx, gpqa) if v is not None]
+        parts: List[float] = []
+        if coding_agent_idx is not None:
+            parts.append(calibrate_aa_score(coding_agent_idx, slope, intercept))
+        if eng_idx is not None:
+            parts.append(calibrate_aa_score(eng_idx, slope, intercept))
+        if gpqa is not None:
+            parts.append(gpqa)
         if parts:
             scores["overall"] = round(sum(parts) / len(parts), 1)
     else:
         score_source = None
 
-    # coding
-    if aihot_s.get("coding") is not None and coding_agent_idx is not None:
-        scores["coding"] = round(0.5 * coding_agent_idx + 0.5 * aihot_s["coding"], 1)
+    overall_anchor = scores.get("overall")
+
+    def _calibrate_aa_subscore(sub_idx: Optional[float]) -> Optional[float]:
+        if sub_idx is None:
+            return None
+        if overall_anchor is not None and aa_ii is not None:
+            val = overall_anchor + slope * (sub_idx - aa_ii)
+            return max(AA_CAL_MIN_SCORE, min(AA_CAL_MAX_SCORE, val))
+        return calibrate_aa_score(sub_idx, slope, intercept)
+
+    # coding（AIHOT 优先，缺失时按 coding_agent_index 相对 aa_ii 差值校准）
+    cal_coding = _calibrate_aa_subscore(coding_agent_idx)
+    if aihot_s.get("coding") is not None and cal_coding is not None:
+        scores["coding"] = round(0.70 * aihot_s["coding"] + 0.30 * cal_coding, 1)
     elif aihot_s.get("coding") is not None:
         scores["coding"] = round(aihot_s["coding"], 1)
-    elif coding_agent_idx is not None:
-        scores["coding"] = round(coding_agent_idx, 1)
+    elif cal_coding is not None:
+        scores["coding"] = round(cal_coding, 1)
+    elif has_aa and not has_aihot and overall_anchor is not None:
+        scores["coding"] = overall_anchor
 
-    # math_reasoning
-    math_aux = aa_math if aa_math is not None else gpqa
-    if aihot_s.get("math_reasoning") is not None and math_aux is not None:
-        scores["math_reasoning"] = round(0.6 * aihot_s["math_reasoning"] + 0.4 * math_aux, 1)
+    # math_reasoning（aa_math 需经 AA 刻度校准；OpenRouter gpqa 本身已为 0-100 刻度）
+    cal_math = _calibrate_aa_subscore(aa_math) if aa_math is not None else gpqa
+    if aihot_s.get("math_reasoning") is not None and cal_math is not None:
+        scores["math_reasoning"] = round(0.70 * aihot_s["math_reasoning"] + 0.30 * cal_math, 1)
     elif aihot_s.get("math_reasoning") is not None:
         scores["math_reasoning"] = round(aihot_s["math_reasoning"], 1)
-    elif math_aux is not None:
-        scores["math_reasoning"] = round(math_aux, 1)
+    elif cal_math is not None:
+        scores["math_reasoning"] = round(cal_math, 1)
+    elif has_aa and not has_aihot and overall_anchor is not None:
+        scores["math_reasoning"] = overall_anchor
 
-    # agent_tooling
+    # agent_tooling（优先 engineering_index，其次 coding_agent_index，均按 AA 刻度差值校准）
     agent_aux = eng_idx if eng_idx is not None else coding_agent_idx
-    if aihot_s.get("agent_tooling") is not None and agent_aux is not None:
-        scores["agent_tooling"] = round(0.6 * aihot_s["agent_tooling"] + 0.4 * agent_aux, 1)
+    cal_agent = _calibrate_aa_subscore(agent_aux)
+    if aihot_s.get("agent_tooling") is not None and cal_agent is not None:
+        scores["agent_tooling"] = round(0.70 * aihot_s["agent_tooling"] + 0.30 * cal_agent, 1)
     elif aihot_s.get("agent_tooling") is not None:
         scores["agent_tooling"] = round(aihot_s["agent_tooling"], 1)
-    elif agent_aux is not None:
-        scores["agent_tooling"] = round(agent_aux, 1)
+    elif cal_agent is not None:
+        scores["agent_tooling"] = round(cal_agent, 1)
+    elif has_aa and not has_aihot and overall_anchor is not None:
+        scores["agent_tooling"] = overall_anchor
 
     return scores, score_source, aa_ii, coding_agent_idx
 
@@ -1095,9 +1189,10 @@ def _build_auto_admitted(
     aihot_by_slug: Dict[str, Dict[str, Any]],
     or_by_norm: Dict[str, Dict[str, Any]],
     aa_by_base: Dict[str, Dict[str, Any]],
+    aa_cal: Tuple[float, float] = (AA_CAL_DEFAULT_SLOPE, AA_CAL_DEFAULT_INTERCEPT),
     max_items: int = MAX_AUTO_ADMITTED,
 ) -> List[Dict[str, Any]]:
-    """从 AIHOT 综合 Top 10 与开源 Top 5 中自动准入未收录的新晋旗舰/开源模型（按基座去重，上限 5 个）。"""
+    """从 AIHOT 综合 Top 10 与开源 Top 5 中自动准入未收录的新晋旗舰/开源模型（按主线家族去重，上限 5 个）。"""
     ranked = [
         rec
         for rec in aihot_by_slug.values()
@@ -1105,7 +1200,7 @@ def _build_auto_admitted(
     ]
     ranked.sort(key=lambda r: (r["aihot_rank"], -r["scores"].get("overall", 0.0)))
 
-    # 候选集：AIHOT Overall Top 10 + 开源去重 Top 5（同一基座的不同日期快照不重复占坑）
+    # 候选集：AIHOT Overall Top 10 + 开源去重 Top 5（同主线不同点版本/日期快照不重复占坑）
     candidates: List[Tuple[Dict[str, Any], bool]] = []
     open_families_seen: set[str] = set()
     for rec in ranked:
@@ -1116,7 +1211,8 @@ def _build_auto_admitted(
         in_overall_top10 = rec["aihot_rank"] <= 10
         in_open_top5 = False
         if is_open:
-            open_key = resolve_canonical_id(slug, name) or base_family_dedup_key(slug, name)
+            cid = resolve_canonical_id(slug, name)
+            open_key = base_family_dedup_key(cid) if cid else base_family_dedup_key(slug, name)
             if open_key and (open_key in open_families_seen or len(open_families_seen) < 5):
                 open_families_seen.add(open_key)
                 in_open_top5 = True
@@ -1124,7 +1220,8 @@ def _build_auto_admitted(
             candidates.append((rec, is_open))
 
     admitted: List[Dict[str, Any]] = []
-    seen_families: set[str] = set()
+    # 预置全部已策划模型的主线家族键，拦截同主线旧点版本（如 gpt-6-astra / claude-fable-5-1）
+    seen_families: set[str] = {base_family_dedup_key(cid) for cid in ALL_CURATED_IDS}
     used_ids: set[str] = set(ALL_CURATED_IDS)
 
     for rec, is_open in candidates:
@@ -1151,7 +1248,7 @@ def _build_auto_admitted(
         aa_rec = aa_by_base.get(dedup_key)
 
         scores, score_source, aa_ii, coding_agent_idx = _fuse_scores(
-            rec.get("scores"), aa_rec, None
+            rec.get("scores"), aa_rec, None, aa_cal=aa_cal
         )
         overall_val = scores.get("overall") or rec["scores"].get("overall") or 65.0
         full_scores = {
@@ -1244,6 +1341,11 @@ def build_snapshot(
     if aa_items:
         sources_active.append("artificial-analysis")
 
+    cal_slope, cal_intercept, _cal_overlap = fit_aa_calibration(
+        aihot_by_cid, aa_by_cid, or_bench_by_cid
+    )
+    aa_cal = (cal_slope, cal_intercept)
+
     overrides: Dict[str, Dict[str, Any]] = {}
     matched_cids = (
         set(aihot_by_cid.keys())
@@ -1262,6 +1364,7 @@ def build_snapshot(
             (aihot_rec or {}).get("scores"),
             aa_rec,
             or_bench_rec,
+            aa_cal=aa_cal,
         )
         pricing = _merge_pricing(
             (aihot_rec or {}).get("pricing"),
@@ -1305,7 +1408,9 @@ def build_snapshot(
         if ov:
             overrides[cid] = ov
 
-    auto_admitted = _build_auto_admitted(aihot_by_slug, or_by_norm, aa_by_base)
+    auto_admitted = _build_auto_admitted(
+        aihot_by_slug, or_by_norm, aa_by_base, aa_cal=aa_cal
+    )
 
     return {
         "schema_version": 2,
