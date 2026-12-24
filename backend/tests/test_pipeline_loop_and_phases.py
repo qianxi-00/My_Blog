@@ -292,3 +292,17 @@ def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(
     assert out["review_verdict"] == "revise"
     assert out["review_score"] <= 82
     assert "6200" in out["review_notes"]
+    assert "3200" in out["review_notes"]
+
+    # Stale slimming instructions are cleared once a polish round cuts below floor
+    from app.services.hotspot_pipeline.harness import _strip_stale_slimming_notes
+
+    mixed_notes = (
+        "- 【超长减脂】正文 8274 字超过 6200 字上限，存在冗余注水\n"
+        "- 当前正文中文字数 8274 > 7500（严重超长注水）\n"
+        "- 全文缺少真实代码块，请补充机制伪代码\n"
+    )
+    cleaned_notes = _strip_stale_slimming_notes(mixed_notes)
+    assert "超长减脂" not in cleaned_notes
+    assert "严重超长注水" not in cleaned_notes
+    assert "全文缺少真实代码块" in cleaned_notes

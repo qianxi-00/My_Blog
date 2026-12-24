@@ -1214,7 +1214,9 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
     if chars < min_chars:
         issues.append(f"当前正文中文字数 {chars} < 体裁底线 {min_chars}，请补充一手证据与机制细节")
     elif chars > MAX_BODY_CHARS_SOFT:
-        issues.append(f"当前正文中文字数 {chars} > {MAX_BODY_CHARS_SOFT}（严重超长注水），请删减重复铺垫至 3600-4800 字")
+        issues.append(
+            f"当前正文中文字数 {chars} > {MAX_BODY_CHARS_SOFT}（严重超长注水），请保留核心推导、公式、代码与实测表，温和精简至 4000-5200 纯汉字（严禁过度删减导致低于 3200 纯汉字底线）"
+        )
 
     issues.extend(detect_title_issues(str(fm.get("title") or ""), max_chars=28))
     issues.extend(detect_slop_issues(body))
@@ -1230,6 +1232,18 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
         bad_preview = ", ".join(artifact_report["invalid_references"][:3])
         issues.append(f"参考资料存在违规/占位链接（{bad_preview}），仅允许真实公网 HTTP(S) 或站内路径")
     return issues
+
+
+def _strip_stale_slimming_notes(notes: str) -> str:
+    """当上一轮精修已将稿件压短甚至低于底线时，清掉诊断里残留的旧“超长减脂”指令，避免与扩写指令互相矛盾。"""
+    if not notes:
+        return notes
+    kept = [
+        ln
+        for ln in notes.splitlines()
+        if not any(k in ln for k in ("超长减脂", "严重超长注水", "超过 6200", "超过 7500"))
+    ]
+    return "\n".join(kept).strip()
 
 
 def _strip_markdown_fences(raw: str) -> str:
@@ -1372,6 +1386,8 @@ async def _polish_loop(
         cur_draft = str(chk.get("draft_md") or candidate)
         last_errors = list(chk.get("mermaid_errors") or [])
         if last_errors:
+            if any("< 体裁底线" in e for e in last_errors):
+                cur_notes = _strip_stale_slimming_notes(cur_notes)
             _log(f"[polish] 第 {rnd} 轮结构闸未通过（{len(last_errors)} 处），继续下一轮")
             continue
 
