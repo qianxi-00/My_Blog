@@ -217,3 +217,30 @@ def test_resolve_rework_model_auto_reverts_after_cutoff_and_llm_uses_high_effort
         assert llm_rw.reasoning_effort == "high"
     finally:
         g.RUN_CTX.reset_task_ctx(tok)
+
+
+def test_polish_length_budget_and_strip_thinking_blocks():
+    """Polish mode raises minimum Chinese-char floor and postprocess_draft strips any <think> leakage."""
+    from app.services.hotspot_pipeline.writer import (
+        postprocess_draft,
+        resolve_length_budget,
+        strip_thinking_blocks,
+    )
+
+    assert resolve_length_budget({"_polish": True}, {}) == (3200, 3600, 5200)
+    assert resolve_length_budget({"_polish": True, "content_tier": "tool"}, {}) == (2200, 2400, 3600)
+    assert resolve_length_budget({}, {}) == (2400, 3600, 4800)
+
+    leaked = (
+        "<think>\nLet me analyze the review notes carefully before writing...\n</think>\n"
+        "---\ntitle: 测试标题\nslug: test-slug\n---\n\n"
+        "## 正文\n\n第一段正常内容。<reasoning>internal scratchpad</reasoning>第二段正常内容。\n"
+    )
+    cleaned = postprocess_draft(leaked)
+    assert "<think>" not in cleaned
+    assert "<reasoning>" not in cleaned
+    assert "Let me analyze" not in cleaned
+    assert "internal scratchpad" not in cleaned
+    assert cleaned.startswith("---\ntitle: 测试标题")
+    assert "第一段正常内容。第二段正常内容。" in cleaned
+    assert strip_thinking_blocks("<thinking>unclosed scratch\n## 导语\n正文") == "## 导语\n正文"

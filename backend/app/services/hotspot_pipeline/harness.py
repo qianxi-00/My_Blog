@@ -69,6 +69,7 @@ from .writer import (
     patch_sections,
     postprocess_draft,
     resolve_length_budget,
+    strip_thinking_blocks,
     select_surgical_targets,
     write_sections,
 )
@@ -1232,11 +1233,11 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
 
 
 def _strip_markdown_fences(raw: str) -> str:
-    text = (raw or "").strip()
+    text = strip_thinking_blocks((raw or "").strip()).strip()
     if text.startswith("```"):
         text = re.sub(r"^```(?:markdown|md)?\s*\r?\n", "", text, flags=re.I)
         text = re.sub(r"\r?\n```\s*$", "", text)
-    return text.strip()
+    return strip_thinking_blocks(text).strip()
 
 
 async def _polish_loop(

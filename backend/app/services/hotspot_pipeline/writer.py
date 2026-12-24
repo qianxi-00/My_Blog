@@ -138,11 +138,15 @@ def resolve_length_budget(
 ) -> tuple[int, int, int]:
     """按体裁分层返回 (min_chars, target_low, target_high)。
 
-    - 深度论文 / 教学专栏：min=2400, target=3600~4800
-    - 工具 / 框架 / 开源动态：min=1800, target=1800~3000
+    - 深度论文 / 教学专栏：常规 min=2400, target=3600~4800；精修模式（_polish）min=3200, target=3600~5200
+    - 工具 / 框架 / 开源动态：常规 min=1800, target=1800~3000；精修模式（_polish）min=2200, target=2400~3600
     """
     p = plan or {}
     t = topic or {}
+    is_polish = bool(p.get("_polish"))
+    deep_budget = (3200, 3600, 5200) if is_polish else (2400, 3600, 4800)
+    tool_budget = (2200, 2400, 3600) if is_polish else (1800, 1800, 3000)
+
     is_curriculum = bool(
         p.get("_curriculum")
         or p.get("series_key")
@@ -150,13 +154,13 @@ def resolve_length_budget(
         or str(t.get("source") or "").strip().lower() == "curriculum"
     )
     if is_curriculum:
-        return 2400, 3600, 4800
+        return deep_budget
 
     tier = str(p.get("content_tier") or t.get("content_tier") or "").strip().lower()
     if tier in ("tool", "news", "dynamic"):
-        return 1800, 1800, 3000
+        return tool_budget
     if tier in ("paper", "deep", "curriculum"):
-        return 2400, 3600, 4800
+        return deep_budget
 
     source = str(t.get("source") or "").strip().lower()
     raw_ext = str(t.get("external_id") or p.get("_paper_arxiv_id") or "").strip()
@@ -164,12 +168,12 @@ def resolve_length_budget(
         (p.get("anchor_paper") or {}).get("arxiv_id")
     )
     if is_arxiv or source in ("arxiv_list", "hf_daily"):
-        return 2400, 3600, 4800
+        return deep_budget
     if source in ("aihot", "github_radar") or raw_ext.startswith(("aihot:", "gh:")):
-        return 1800, 1800, 3000
+        return tool_budget
     if str(p.get("blueprint") or "").strip() == "framework_engineering" and not is_arxiv:
-        return 1800, 1800, 3000
-    return 2400, 3600, 4800
+        return tool_budget
+    return deep_budget
 
 
 def count_real_code_blocks(markdown: str) -> int:
@@ -2170,9 +2174,31 @@ def sanitize_reference_section(body: str) -> str:
     return body[: m.start()] + header + "".join(cleaned_lines) + after_chunk
 
 
+_THINKING_BLOCK_RE = re.compile(
+    r"<\s*(think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>",
+    re.IGNORECASE,
+)
+_THINKING_UNCLOSED_PREFIX_RE = re.compile(
+    r"^\s*<\s*(?:think|thinking|thought|reasoning)\b[^>]*>[\s\S]*?(?=(?:^---\s*$|^##\s+))",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def strip_thinking_blocks(text: str) -> str:
+    """硬剥离上游推理模型可能混入正文的 <think>/<thinking>/<thought>/<reasoning> 思考块。"""
+    if not text:
+        return text
+    cleaned = _THINKING_BLOCK_RE.sub("", text)
+    cleaned = _THINKING_UNCLOSED_PREFIX_RE.sub("", cleaned)
+    # 清理残余孤立开闭思考标签
+    cleaned = re.sub(r"</?\s*(?:think|thinking|thought|reasoning)\b[^>]*>", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.lstrip("\r\n")
+
+
 def postprocess_draft(markdown: str) -> str:
     """汇总后、结构闸与审稿前的确定性 Python 后处理器（10ms、零 LLM 成本）。
 
+    0. 硬剥离任何混入正文的 <think>/<thinking>/<thought>/<reasoning> 思考块；
     1. 保留 YAML frontmatter（同步清洗 sources 中的非公网/合成 URL）；
     2. 自动给 flowchart/graph mermaid 中未加引号的中文/特殊字符节点标签加引号；
     3. 自动重排重复/乱序的 Markdown 表编号（表 1 / 表 1 → 表 1 / 表 2）；
@@ -2181,6 +2207,7 @@ def postprocess_draft(markdown: str) -> str:
     """
     if not markdown:
         return markdown
+    markdown = strip_thinking_blocks(markdown)
     fm, body = _split_frontmatter_raw(markdown)
     if fm and "curriculum://" in fm:
         # 同步清掉 frontmatter sources 里可能残留的非公网 URL
