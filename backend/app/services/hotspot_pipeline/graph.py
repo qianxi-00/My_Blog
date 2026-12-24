@@ -83,6 +83,7 @@ MAX_RESEARCH_TOOL_CALLS = 24
 MIN_BODY_CHARS = 2400      # 分层硬底（深度论文/专栏 2400，工具/动态 1800）
 DEFAULT_TARGET_CHARS = 4000  # 规划层没给目标时的兜底锚点
 MAX_BODY_CHARS_SOFT = 7500   # 超过此字数在审稿侧扣分减脂，终结万字车轱辘话
+MAX_POLISH_BODY_CHARS_SOFT = 6200  # 精修模式超长减脂上限（目标 3600-5200，防止翻新稿膨胀破 7000）
 MAX_TITLE_CHARS = 28         # 标题长度硬上限（≤28 字，禁反问句与双冒号）
 MAX_RETRY = 1
 # 二十期质量门槛：审稿 pass 但分数低于此线强制 revise（每天 3 篇自动发布，
@@ -767,15 +768,17 @@ async def write(state: PipelineState) -> dict:
 async def check_mermaid(state: PipelineState) -> dict:
     plan = state.get("plan") or {}
     bulk_topic = RUN_CTX.get("bulk_topic") or {}
+    is_polish = bool(plan.get("_polish") or RUN_CTX.get("profile") == "polish" or state.get("mode") == "polish")
+    soft_limit = MAX_POLISH_BODY_CHARS_SOFT if is_polish else MAX_BODY_CHARS_SOFT
     draft, errors, metrics = run_structural_quality_gates(
         state["draft_md"],
         plan=plan,
         bulk_topic=bulk_topic,
-        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+        max_body_chars_soft=soft_limit,
         max_title_chars=MAX_TITLE_CHARS,
     )
     if metrics["over_soft_limit"]:
-        _log(f"字数 {metrics['chars']} 超过软上限 {MAX_BODY_CHARS_SOFT}，将交审稿节点扣分减脂")
+        _log(f"字数 {metrics['chars']} 超过软上限 {soft_limit}，将交审稿节点扣分减脂")
 
     status = "通过" if not errors else f"失败 {len(errors)} 处"
     _log(
@@ -847,11 +850,13 @@ async def review(state: PipelineState) -> dict:
             max_chars=4500,
         )
 
+    is_polish = bool(plan.get("_polish") or RUN_CTX.get("profile") == "polish" or state.get("mode") == "polish")
+    soft_limit = MAX_POLISH_BODY_CHARS_SOFT if is_polish else MAX_BODY_CHARS_SOFT
     payload_blocks: list[str] = [f"[审稿上下文: {', '.join(ctx_parts)}]"]
     audit_blocks, antislop_audit = build_review_audit_addendum(
         state["draft_md"],
         body_chars=body_chars,
-        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+        max_body_chars_soft=soft_limit,
     )
     payload_blocks.extend(audit_blocks)
     if evidence_pack:
@@ -961,7 +966,7 @@ async def review(state: PipelineState) -> dict:
         draft_md=state["draft_md"],
         body_chars=body_chars,
         min_score=int(_profile()["min_score"]),
-        max_body_chars_soft=MAX_BODY_CHARS_SOFT,
+        max_body_chars_soft=soft_limit,
         antislop_audit=antislop_audit,
     )
 

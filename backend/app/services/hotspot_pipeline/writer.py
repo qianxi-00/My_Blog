@@ -32,7 +32,8 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 你拿到：整篇写作计划 + 一手事实证据包（论文正文/公式/真实实验表/开源代码）+ 前序章节核心论点摘要（防止重复）+ 本节具体要求。
 
 # 这一节怎么写
-- **零寒暄直击痛点**：开头直接进技术正文，**严禁任何时代宏大叙事或寒暄开场**（如「在当今 AI 时代」「随着大模型飞速发展」「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话）；**首句必须直击技术痛点、数学定义或量化瓶颈**；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次）
+- **零寒暄直击痛点**：开头直接进技术正文，**严禁任何时代宏大叙事或寒暄开场**（如「在当今 AI 时代」「随着大模型飞速发展」「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话）；**首句必须直击技术痛点、数学定义或量化瓶颈**；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次，「不是/并非……而是…… / 与其说……不如说……」全篇合计不超过 3 次且禁止用于小标题）
+- **数学公式统一 `$` 定界符**：行内公式一律用 `$...$`、块级公式一律用 `$$...$$`（禁止输出 `\(...\)` / `\[...\]` 或用裸代码块包公式）
 - 严禁注水凑字！按 target_chars 写清机制与证据即可（达标即止，切忌反复换词复述）；讲清「为什么这样设计、代价是什么、边界在哪里」
 - 用 Markdown，可用：段落、列表、**加粗**、代码/伪代码/配置块（`python`/`typescript`/`rust`/`bash`/`yaml` 等）、真实数据表格（| --- |）、mermaid 图
 - **代码/伪代码优先**：涉及算法、架构、调度或工程实现时，优先用精炼的真实代码、核心伪代码或配置块讲透机制（带清晰语言标识如 ```python / ```yaml / ```bash），不要只用散文空谈
@@ -89,6 +90,11 @@ CLASSIC_SLOP_MARKERS: tuple[str, ...] = (
 
 FABRICATED_ARITHMETIC_MARKERS: tuple[str, ...] = (
     "笔者构造", "示例设定，非论文实测", "示例设定,非论文实测", "非论文实测", "本文自拟示例", "自拟简化样例",
+)
+
+CONTRAST_CLICHE_LIMIT = 3
+_CONTRAST_CLICHE_RE = re.compile(
+    r"(?:不是|并非)[^。\n！？]{1,36}?而是|与其说[^。\n！？]{1,36}?不如说"
 )
 
 REAL_CODE_LANGUAGES: frozenset[str] = frozenset({
@@ -324,6 +330,21 @@ def detect_slop_issues(body: str) -> list[str]:
     slop_hits = [w for w in CLASSIC_SLOP_MARKERS if prose.count(w) >= 2]
     if slop_hits:
         issues.append(f"存在 AI 套话（{'/'.join(slop_hits[:5])}），请改写为自然有因果承接的技术行文")
+
+    contrast_cnt = len(_CONTRAST_CLICHE_RE.findall(prose))
+    if contrast_cnt > CONTRAST_CLICHE_LIMIT:
+        issues.append(
+            f"触发反 Slop 句式熔断：「不是/并非……而是…… / 与其说……不如说……」出现 {contrast_cnt} 次(上限<={CONTRAST_CLICHE_LIMIT})——请改为直接陈述技术机制与实测结论"
+        )
+    cliche_h2 = [
+        h.strip()
+        for h in re.findall(r"(?m)^##\s+([^\n]+)$", prose)
+        if _CONTRAST_CLICHE_RE.search(h)
+    ]
+    if cliche_h2:
+        issues.append(
+            f"二级标题「{cliche_h2[0][:28]}」含「不是/并非……而是……」套话句式，请改为简洁客观的技术小标题"
+        )
 
     fab_hits = [m for m in FABRICATED_ARITHMETIC_MARKERS if m in prose]
     if fab_hits:
@@ -2195,11 +2216,27 @@ def strip_thinking_blocks(text: str) -> str:
     return cleaned.lstrip("\r\n")
 
 
+def _strip_leading_body_h1(body: str) -> str:
+    """移除正文开头紧随 frontmatter 的冗余一级标题 `# ...`（页面已由 frontmatter.title 渲染主 H1）。
+
+    仅在正文存在 `## ` 二级章节结构且首条非空行是 `# ` 一级标题（且非代码块）时移除，
+    防止渲染页在 Hero 标题下方重复出现第二个 4xl H1 并污染目录大纲。
+    """
+    if not body or "## " not in body:
+        return body
+    m = re.match(r"^([ \t]*\r?\n)*#[ \t]+[^\r\n]+(?:\r?\n[ \t]*)*", body)
+    if not m:
+        return body
+    rest = body[m.end() :]
+    # 保留原始前导空行风格（frontmatter 后常规留一个空行）
+    return "\n" + rest.lstrip("\r\n") if body.startswith(("\n", "\r\n")) else rest.lstrip("\r\n")
+
+
 def postprocess_draft(markdown: str) -> str:
     """汇总后、结构闸与审稿前的确定性 Python 后处理器（10ms、零 LLM 成本）。
 
     0. 硬剥离任何混入正文的 <think>/<thinking>/<thought>/<reasoning> 思考块；
-    1. 保留 YAML frontmatter（同步清洗 sources 中的非公网/合成 URL）；
+    1. 保留 YAML frontmatter（同步清洗 sources 中的非公网/合成 URL），剥离紧随其后的冗余正文一级标题 `# ...`；
     2. 自动给 flowchart/graph mermaid 中未加引号的中文/特殊字符节点标签加引号；
     3. 自动重排重复/乱序的 Markdown 表编号（表 1 / 表 1 → 表 1 / 表 2）；
     4. 清理残留 <!-- FIGURE --> 占位符与悬空未展开的冒号引导句/空子标题；
@@ -2209,6 +2246,8 @@ def postprocess_draft(markdown: str) -> str:
         return markdown
     markdown = strip_thinking_blocks(markdown)
     fm, body = _split_frontmatter_raw(markdown)
+    if fm:
+        body = _strip_leading_body_h1(body)
     if fm and "curriculum://" in fm:
         # 同步清掉 frontmatter sources 里可能残留的非公网 URL
         try:

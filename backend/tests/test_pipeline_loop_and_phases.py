@@ -244,3 +244,51 @@ def test_polish_length_budget_and_strip_thinking_blocks():
     assert cleaned.startswith("---\ntitle: 测试标题")
     assert "第一段正常内容。第二段正常内容。" in cleaned
     assert strip_thinking_blocks("<thinking>unclosed scratch\n## 导语\n正文") == "## 导语\n正文"
+
+
+def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(monkeypatch):
+    """postprocess_draft strips duplicate leading body # H1; polish review enforces 6200 soft char cap."""
+    from types import SimpleNamespace
+    from app.services.hotspot_pipeline import graph as g
+    from app.services.hotspot_pipeline.writer import postprocess_draft
+
+    dup_h1 = (
+        "---\n"
+        "title: 终端成为 AI 编程 Agent 的控制平面\n"
+        "slug: terminal-agent\n"
+        "---\n\n"
+        "# 终端成为 AI 编程 Agent 的控制平面\n\n"
+        "## 一、核心运行时\n\n"
+        "正文内容保留。\n\n"
+        "```python\n"
+        "# code comment must remain intact\n"
+        "print('ok')\n"
+        "```\n"
+    )
+    cleaned = postprocess_draft(dup_h1)
+    assert "\n# 终端成为 AI 编程 Agent 的控制平面" not in cleaned
+    assert "## 一、核心运行时" in cleaned
+    assert "# code comment must remain intact" in cleaned
+    assert postprocess_draft(cleaned) == cleaned
+
+    # Polish mode soft cap is 6200 (blocks 6500-char bloat even when LLM returns 91 pass)
+    async def fake_guarded(llm, messages, **kw):
+        return SimpleNamespace(
+            content='{"verdict": "pass", "score": 91, "topic_tag": "研究论文", "notes": ["ok"], "section_fixes": [], "summary": "ok"}'
+        )
+
+    monkeypatch.setattr(g, "ainvoke_llm_guarded", fake_guarded)
+    monkeypatch.setattr(g, "_llm", lambda temperature=0: object())
+
+    bloated_body = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程特征。" * 210  # ~6510 CN chars
+    bloated = f"---\ntitle: 稀疏注意力机制\n---\n\n## 核心机制\n\n{bloated_body}\n"
+    tok = g.RUN_CTX.set_task_ctx({"profile": "polish"})
+    try:
+        out = asyncio.run(
+            g.review({"mode": "polish", "draft_md": bloated, "plan": {"_polish": True}, "revision_round": 0})
+        )
+    finally:
+        g.RUN_CTX.reset_task_ctx(tok)
+    assert out["review_verdict"] == "revise"
+    assert out["review_score"] <= 82
+    assert "6200" in out["review_notes"]

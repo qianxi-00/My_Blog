@@ -408,3 +408,70 @@ def test_graph_review_passes_clean_article_without_false_penalty(monkeypatch):
     assert out["review_verdict"] == "pass"
     assert out["review_score"] == 91
     assert "反八股门禁" not in out["review_notes"]
+
+
+# ---------------------------------------------------------------------------
+# 7. LaTeX 定界符规范化（\(...\) / \[...\] -> $...$ / $$...$$）与对立排比套话熔断
+# ---------------------------------------------------------------------------
+
+
+def test_heal_normalizes_paren_and_bracket_latex_without_breaking_links_or_code():
+    doc = (
+        "---\n"
+        'title: "嵌入模型对比损失"\n'
+        "---\n\n"
+        "## 损失推导\n\n"
+        "以 \\(S_b\\) 表示第 \\(b\\) 个基准得分，均值定义为：\n\n"
+        "\\[\n"
+        "\\bar S_5 = \\frac{1}{5}\\sum_{b=1}^{5} S_b\n"
+        "\\]\n\n"
+        "单行独立公式也可自动归一化：\n\n"
+        "\\[\\tilde z_{(d)} = \\frac{z_{1:d}}{\\|z_{1:d}\\|_2}\\]\n\n"
+        "行内代码 `\\(x+y\\)` 和围栏代码必须原样保留：\n\n"
+        "```python\n"
+        'expr = r"\\(a+b\\) and \\[c=d\\]"\n'
+        "```\n\n"
+        "## 参考资料\n\n"
+        "- [MLA \\[Deep Dive\\] 推理内存带宽剖析](https://blog.qianxi7988.me/articles/101)\n"
+    )
+
+    healed = quality_gates.heal_markdown_artifacts(doc)
+    assert "以 $S_b$ 表示第 $b$ 个基准得分" in healed
+    assert "$$\n\\bar S_5 = \\frac{1}{5}\\sum_{b=1}^{5} S_b\n$$" in healed
+    assert "$$\n\\tilde z_{(d)} = \\frac{z_{1:d}}{\\|z_{1:d}\\|_2}\n$$" in healed
+    # 行内代码、围栏代码块与参考资料中的转义方括号必须 100% 保持原样
+    assert "`\\(x+y\\)`" in healed
+    assert 'expr = r"\\(a+b\\) and \\[c=d\\]"' in healed
+    assert "[MLA \\[Deep Dive\\] 推理内存带宽剖析](https://blog.qianxi7988.me/articles/101)" in healed
+    # 严格幂等
+    assert quality_gates.heal_markdown_artifacts(healed) == healed
+
+
+def test_contrast_cliche_limit_in_audit_and_detect_slop():
+    from app.services.hotspot_pipeline import writer
+
+    within_limit = (
+        "## 一、显存带宽瓶颈\n\n"
+        "瓶颈不是算力不足，而是显存带宽受限。\n"
+        "改进不是堆参数，而是改写分块调度。\n"
+        "关键并非扩大批量，而是压缩键值缓存。\n"
+    )
+    assert writer.detect_slop_issues(within_limit) == []
+    assert quality_gates.audit_antislop_signals(within_limit)["passed"] is True
+
+    over_limit_and_h2 = (
+        "## 一、CI/CD 吸引 Agent，不是因为它更炫，而是因为它更有结构\n\n"
+        "重点不是发布按钮，而是合并前检查。\n"
+        "瓶颈不是模型分数，而是测试环境隔离。\n"
+        "目标并非替代工程师，而是接管重复回归。\n"
+        "与其说是聊天助手，不如说是异步执行器。\n"
+    )
+    slop_errs = writer.detect_slop_issues(over_limit_and_h2)
+    assert any("对立排比" in e or "不是/并非" in e for e in slop_errs)
+    assert any("二级标题" in e for e in slop_errs)
+
+    audit = quality_gates.audit_antislop_signals(over_limit_and_h2)
+    assert audit["passed"] is False
+    assert audit["penalty"] >= 9
+    assert any("对立排比套话堆砌" in i for i in audit["issues"])
+    assert any("二级标题含对立排比套话" in i for i in audit["issues"])

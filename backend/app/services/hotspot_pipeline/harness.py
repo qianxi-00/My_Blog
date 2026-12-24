@@ -1396,7 +1396,7 @@ async def _polish_loop(
                 "direction": str(fm_final.get("summary") or "")[:200],
                 "primary_category": str(fm_final.get("primary_category") or last_cat),
                 "topic_tag": last_tag,
-                "sources": fm_final.get("sources") or sources,
+                "sources": list(fm_final.get("sources") or []) + list(sources or []),
                 "draft_md": cur_draft,
                 "review_score": last_score,
                 "plan": plan,

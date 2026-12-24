@@ -35,6 +35,14 @@ _MATH_HARD_BOUNDARY_RE = re.compile(
 )
 # 看起来像自然语言叙述段落（含中文句号/逗号且无 LaTeX 反斜杠命令），用于定位未闭合 $$ 的自然收尾点
 _PROSE_AFTER_BLANK_RE = re.compile(r"[\u4e00-\u9fff]{4,}.*[。！？，、]")
+_STANDALONE_BRACKET_MATH_MULTI_RE = re.compile(
+    r"(?m)^[ \t]*\\\[[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*\\\][ \t]*$"
+)
+_STANDALONE_BRACKET_MATH_SINGLE_RE = re.compile(
+    r"(?m)^[ \t]*\\\[[ \t]*([^\r\n]+?)[ \t]*\\\][ \t]*$"
+)
+_INLINE_PAREN_MATH_RE = re.compile(r"(?<!\\)\\\(([^\r\n]+?)(?<!\\)\\\)")
+_MATH_TOKEN_HINT_RE = re.compile(r"\\[A-Za-z]+|[=^_<>±×÷∑∫≈≠≤≥]")
 
 # 假占位 URL 规则（严格针对无真实指向的占位域名/ID/协议，避免误伤正常技术文档）
 _FAKE_URL_RE = re.compile(
@@ -263,6 +271,69 @@ def _heal_gfm_tables(segment: str) -> str:
     return "".join(out)
 
 
+def _replace_inline_paren_math_in_line(line: str) -> str:
+    """在单行非代码块文本中，跳过行内反引号代码后将 `\\(...\\)` 转为 `$...$`。"""
+    if r"\(" not in line:
+        return line
+    parts: list[str] = []
+    pos = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        if not inner:
+            return m.group(0)
+        return f"${inner}$"
+
+    for m in _INLINE_CODE_RE.finditer(line):
+        if m.start() > pos:
+            parts.append(_INLINE_PAREN_MATH_RE.sub(_repl, line[pos : m.start()]))
+        parts.append(m.group(0))
+        pos = m.end()
+    if pos < len(line):
+        parts.append(_INLINE_PAREN_MATH_RE.sub(_repl, line[pos:]))
+    return "".join(parts)
+
+
+def _normalize_latex_delimiters(segment: str) -> str:
+    """将上游推理模型输出的 LaTeX 定界符 `\\[...\\]` / `\\(...\\)` 规范化为 KaTeX/remark-math 兼容的 `$$...$$` / `$...$`。
+
+    安全约束：
+    - 仅由 `heal_markdown_artifacts` 在非围栏代码块片段上调用；
+    - 仅转换独立成块的 `\\[...\\]`，绝不触碰 Markdown 链接标题中的转义方括号（如 `[MLA \\[Deep Dive\\]](url)`）；
+    - 行内 `\\(...\\)` 严格跳过反引号行内代码与 HTML 注释。
+    """
+    if r"\[" not in segment and r"\(" not in segment:
+        return segment
+
+    default_eol = "\r\n" if "\r\n" in segment else "\n"
+
+    def _repl_multi(m: re.Match[str]) -> str:
+        inner = m.group(1).strip("\r\n")
+        if not inner.strip() or re.search(r"(?m)^#{1,6}\s+", inner):
+            return m.group(0)
+        return f"$${default_eol}{inner}{default_eol}$$"
+
+    def _repl_single(m: re.Match[str]) -> str:
+        inner = m.group(1).strip()
+        if not inner or not _MATH_TOKEN_HINT_RE.search(inner):
+            return m.group(0)
+        return f"$${default_eol}{inner}{default_eol}$$"
+
+    cur = _STANDALONE_BRACKET_MATH_MULTI_RE.sub(_repl_multi, segment)
+    cur = _STANDALONE_BRACKET_MATH_SINGLE_RE.sub(_repl_single, cur)
+
+    if r"\(" not in cur:
+        return cur
+
+    out_lines: list[str] = []
+    for raw in cur.splitlines(keepends=True):
+        if raw.lstrip().startswith("<!--"):
+            out_lines.append(raw)
+        else:
+            out_lines.append(_replace_inline_paren_math_in_line(raw))
+    return "".join(out_lines)
+
+
 def _count_math_delimiters(line: str) -> int:
     """统计一行中（行内代码之外的）块级公式定界符 `$$` 出现次数。"""
     cleaned = _INLINE_CODE_RE.sub("", line)
@@ -406,6 +477,7 @@ def heal_markdown_artifacts(markdown_text: str) -> str:
             continue
         cur = _strip_fake_placeholder_links(seg)
         cur = _heal_gfm_tables(cur)
+        cur = _normalize_latex_delimiters(cur)
         cur = _heal_block_math(cur)
         healed_parts.append(cur)
     return fm + "".join(healed_parts)
@@ -466,6 +538,12 @@ ANTISLOP_PLACEHOLDER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("TBD", re.compile(r"\b(?:TBD|TBA)\b", re.I)),
     ("来源待补", re.compile(r"来源待补")),
     ("虚构推演算术", re.compile(r"笔者构造|示例设定[，,]非论文实测|非论文实测|本文自拟示例|自拟简化样例")),
+)
+
+# 对立排比套话（「不是……而是……」「并非……而是……」「与其说……不如说……」，全篇上限 <= 3，禁止进入二级标题）
+ANTISLOP_CONTRAST_LIMIT = 3
+ANTISLOP_CONTRAST_RE = re.compile(
+    r"(?:不是|并非)[^。\n！？]{1,36}?而是|与其说[^。\n！？]{1,36}?不如说"
 )
 
 
@@ -560,7 +638,29 @@ def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
             f"消除复读口头禅（{desc}），改为直接给出显存(GB)/延迟(ms)/吞吐(tok/s)/FLOPs 等具体技术度量。"
         )
 
-    # 5) 伪造占位符与未填数据检测
+    # 5) 对立排比套话（「不是/并非……而是…… / 与其说……不如说……」）超限与标题禁用
+    contrast_hits = ANTISLOP_CONTRAST_RE.findall(prose)
+    if len(contrast_hits) > ANTISLOP_CONTRAST_LIMIT:
+        excess = len(contrast_hits) - ANTISLOP_CONTRAST_LIMIT
+        penalty += min(12, 3 + 2 * excess)
+        issues.append(
+            f"对立排比套话堆砌：「不是/并非……而是…… / 与其说……不如说……共 {len(contrast_hits)} 次(上限<={ANTISLOP_CONTRAST_LIMIT})」"
+        )
+        directives.append(
+            f"删改多余的「不是……而是…… / 并非……而是…… / 与其说……不如说……」句式至全篇 <= {ANTISLOP_CONTRAST_LIMIT} 次，改为直接陈述技术机制与实测数据。"
+        )
+    cliche_h2 = [
+        h.strip()
+        for h in re.findall(r"(?m)^##\s+([^\n]+)$", prose)
+        if ANTISLOP_CONTRAST_RE.search(h)
+    ]
+    if cliche_h2:
+        penalty += min(8, 4 * len(cliche_h2))
+        joined_h2 = " / ".join(f"「{h[:28]}」" for h in cliche_h2[:3])
+        issues.append(f"二级标题含对立排比套话：{joined_h2}")
+        directives.append(f"改写二级标题 {joined_h2}，去掉「不是……而是……」句式，改为简洁客观的技术小标题。")
+
+    # 6) 伪造占位符与未填数据检测
     placeholder_hits: list[str] = []
     for label, pat in ANTISLOP_PLACEHOLDER_PATTERNS:
         m = pat.search(prose)
