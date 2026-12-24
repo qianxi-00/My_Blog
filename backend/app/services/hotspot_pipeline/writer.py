@@ -418,9 +418,9 @@ def detect_reference_issues(draft_md: str) -> list[str]:
         invalid_urls: list[str] = []
         for raw in ref_chunk.splitlines():
             s = raw.strip()
-            if not s or not s.startswith(("-", "*")):
+            if not s or not re.match(r"^(?:[-*]|\d+[.)])\s+", s):
                 continue
-            lm = re.match(r"^[-*]\s+\[(.+)\]\(([^)\s]+)\)", s)
+            lm = re.match(r"^(?:[-*]|\d+[.)])\s+\[(.+)\]\(([^)\s]+)\)", s)
             if lm:
                 url = lm.group(2).strip()
                 if is_valid_reference_url(url):

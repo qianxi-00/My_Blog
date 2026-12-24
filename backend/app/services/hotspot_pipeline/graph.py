@@ -199,6 +199,24 @@ def _profile() -> dict:
 # ---------------------------------------------------------------------------
 
 
+def resolve_rework_model(now_bj: dt.datetime | None = None) -> str:
+    """解析精修/回炉任务专用模型；若配置了 CST 截止日（含当日 23:59:59）且已过期则自动回切空字符串（即 PIPELINE_MODEL）。"""
+    model = str(getattr(settings, "PIPELINE_REWORK_MODEL", "") or "").strip()
+    if not model:
+        return ""
+    until_raw = str(getattr(settings, "PIPELINE_REWORK_MODEL_UNTIL", "") or "").strip()
+    if until_raw:
+        try:
+            until_date = dt.date.fromisoformat(until_raw[:10])
+        except ValueError:
+            _log(f"忽略非法 PIPELINE_REWORK_MODEL_UNTIL={until_raw!r}，安全回切默认模型")
+            return ""
+        cur_bj = now_bj if now_bj is not None else _now_bj()
+        if cur_bj.date() > until_date:
+            return ""
+    return model
+
+
 def _llm(temperature: float = 0.0, max_tokens: int = GROK_DEFAULT_MAX_TOKENS) -> ChatOpenAI:
     """流水线专用模型链路（容器 env PIPELINE_API_BASE/KEY/MODEL，走 magpie 路由组）。
 
@@ -210,15 +228,20 @@ def _llm(temperature: float = 0.0, max_tokens: int = GROK_DEFAULT_MAX_TOKENS) ->
         raise RuntimeError(
             "PIPELINE_API_KEY 未配置（runtime.env）——拒绝静默 fallback 到 OPENAI_API_KEY"
         )
-    return ChatOpenAI(
-        base_url=settings.PIPELINE_API_BASE,
-        api_key=settings.PIPELINE_API_KEY,
-        model=settings.PIPELINE_MODEL,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        timeout=1500,  # 25 分钟：读论文全文/写 800+ 字章节都够
-        max_retries=2,
-    )
+    eff_model = str(RUN_CTX.get("model_override") or "").strip() or settings.PIPELINE_MODEL
+    kwargs: dict[str, Any] = {
+        "base_url": settings.PIPELINE_API_BASE,
+        "api_key": settings.PIPELINE_API_KEY,
+        "model": eff_model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "timeout": 1500,  # 25 分钟：读论文全文/写 800+ 字章节都够
+        "max_retries": 2,
+    }
+    effort = str(getattr(settings, "PIPELINE_REASONING_EFFORT", "") or "").strip()
+    if effort:
+        kwargs["reasoning_effort"] = effort
+    return ChatOpenAI(**kwargs)
 
 
 def is_retryable_403_error(exc_or_msg: Any) -> bool:

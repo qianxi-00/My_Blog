@@ -48,6 +48,7 @@ from .graph import (
     _route_after_mermaid,
     _route_after_review,
     recent_titles_for_dedupe,
+    resolve_rework_model,
     used_arxiv_ids_for_dedupe,
     RUN_CTX,
 )
@@ -1107,6 +1108,7 @@ async def run_harness(
     publish_at: str = "",
     target_hotspot_id: int | None = None,
     profile: str = "",
+    model_override: str = "",
 ) -> dict:
     """跑一次 Agentic Editorial Harness（返回最终 state）。"""
     graph = build_harness_graph()
@@ -1173,6 +1175,7 @@ async def run_harness(
             "target_hotspot_id": target_hotspot_id,
             "recent_titles": _recent_titles,
             "used_arxiv_ids": _used_arxiv_ids,
+            "model_override": model_override or "",
         }
     )
     try:
@@ -1556,6 +1559,9 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
 
     mode = str(rework_job.get("mode") or "admin_polish").strip()
     instruction = str(rework_job.get("instruction") or "").strip()
+    rework_model = resolve_rework_model()
+    if rework_model:
+        _log(f"[rework] mode={mode} 路由至专用精修模型: {rework_model}")
     before_score = rework_job.get("before_score")
     if before_score is not None:
         try:
@@ -1586,6 +1592,7 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
             "publish_at": publish_at,
             "profile": "polish",
             "target_hotspot_id": None,
+            "model_override": rework_model,
         })
         try:
             return await _polish_loop(
@@ -1614,6 +1621,7 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
                 publish_at=publish_at,
                 target_hotspot_id=None,
                 profile="curriculum" if is_curr else "bulk",
+                model_override=rework_model,
             )
             return {
                 "hotspot_id": state.get("hotspot_id"),
@@ -1639,6 +1647,7 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
             publish_at="",
             target_hotspot_id=hotspot_id,
             profile="curriculum" if is_curr else "bulk",
+            model_override=rework_model,
         )
         return {
             "hotspot_id": state.get("hotspot_id"),
@@ -1679,6 +1688,7 @@ async def run_polish_or_rework(rework_job: dict[str, Any]) -> dict[str, Any]:
         "publish_at": "",
         "profile": "polish",
         "target_hotspot_id": hotspot_id,
+        "model_override": rework_model,
     })
     try:
         return await _polish_loop(

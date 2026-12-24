@@ -83,6 +83,11 @@ class Settings(BaseSettings):
     PIPELINE_API_KEY: Optional[str] = None
     PIPELINE_API_BASE: str = "https://api.stepfun.com/step_plan/v1"
     PIPELINE_MODEL: str = "step-5-preview"
+    # 独立精修/回炉专用模型（如 group/blog-rework），配 PIPELINE_REWORK_MODEL_UNTIL (YYYY-MM-DD, CST 含当日) 到期后自动回切 PIPELINE_MODEL
+    PIPELINE_REWORK_MODEL: str = ""
+    PIPELINE_REWORK_MODEL_UNTIL: str = ""
+    # 流水线推理思考档位（传给上游兼容 OpenAI reasoning_effort，默认 high；空字符串不显式传递）
+    PIPELINE_REASONING_EFFORT: str = "high"
     PIPELINE_CRON_KEY: Optional[str] = None
 
     # ====================================

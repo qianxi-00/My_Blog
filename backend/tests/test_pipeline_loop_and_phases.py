@@ -166,3 +166,54 @@ def test_all_four_phases_catalog_metadata_valid():
         assert lesson["topic_genre"] in valid_genres, f"Bad genre: {lesson['external_id']}"
         assert lesson["phase"] in ("phase1", "phase2", "phase3", "phase4")
         assert lesson["phase_label"] in ("一期", "二期", "三期", "四期")
+
+
+def test_detect_reference_issues_accepts_numbered_lists():
+    """Numbered reference lists (1. [Title](https://...)) must not trigger false missing-ref errors."""
+    from app.services.hotspot_pipeline.writer import detect_reference_issues
+
+    md_ok = (
+        "## 正文\n\n内容。\n\n## 参考资料\n\n"
+        "1. [DistServe Paper](https://arxiv.org/abs/2401.09670)\n"
+        "2. [vLLM Docs](https://docs.vllm.ai/en/latest/)\n"
+    )
+    assert detect_reference_issues(md_ok) == []
+
+    md_bad = (
+        "## 正文\n\n内容。\n\n## 参考资料\n\n"
+        "1. [Fake Local](curriculum://invalid-link)\n"
+    )
+    errs = detect_reference_issues(md_bad)
+    assert any("无效链接" in e for e in errs)
+    assert any("缺少有效 HTTP(S)" in e for e in errs)
+
+
+def test_resolve_rework_model_auto_reverts_after_cutoff_and_llm_uses_high_effort(monkeypatch):
+    """Rework model routes until inclusive CST cutoff date, reverts on next day, and locks high effort."""
+    import datetime as dt
+    from app.core.config import settings
+    from app.services.hotspot_pipeline import graph as g
+
+    monkeypatch.setattr(settings, "PIPELINE_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "PIPELINE_MODEL", "group/blog-main")
+    monkeypatch.setattr(settings, "PIPELINE_REWORK_MODEL", "group/blog-rework")
+    monkeypatch.setattr(settings, "PIPELINE_REWORK_MODEL_UNTIL", "2026-12-26")
+    monkeypatch.setattr(settings, "PIPELINE_REASONING_EFFORT", "high")
+
+    cst = dt.timezone(dt.timedelta(hours=8))
+    assert g.resolve_rework_model(dt.datetime(2026, 12, 24, 18, 0, tzinfo=cst)) == "group/blog-rework"
+    assert g.resolve_rework_model(dt.datetime(2026, 12, 26, 23, 59, tzinfo=cst)) == "group/blog-rework"
+    # Dec 27 00:00 CST automatically reverts to empty (falls back to PIPELINE_MODEL)
+    assert g.resolve_rework_model(dt.datetime(2026, 12, 27, 0, 0, tzinfo=cst)) == ""
+
+    llm_default = g._llm(temperature=0.2)
+    assert llm_default.model_name == "group/blog-main"
+    assert llm_default.reasoning_effort == "high"
+
+    tok = g.RUN_CTX.set_task_ctx({"model_override": "group/blog-rework"})
+    try:
+        llm_rw = g._llm(temperature=0.35)
+        assert llm_rw.model_name == "group/blog-rework"
+        assert llm_rw.reasoning_effort == "high"
+    finally:
+        g.RUN_CTX.reset_task_ctx(tok)
