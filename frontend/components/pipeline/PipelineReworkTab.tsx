@@ -94,6 +94,11 @@ const PipelineReworkTab: React.FC<PipelineReworkTabProps> = React.memo(
       });
     }, [recentReworkJobs, reworkFilter, reworkSearch]);
 
+    const loadedDoneCount = useMemo(
+      () => recentReworkJobs.filter((j) => j.status === 'done').length,
+      [recentReworkJobs]
+    );
+
     const selectableReworks = useMemo(
       () => filteredReworkJobs.filter((j) => j.status === 'failed' || (j.status === 'done' && Boolean(j.hotspot_id))),
       [filteredReworkJobs]
@@ -407,6 +412,11 @@ const PipelineReworkTab: React.FC<PipelineReworkTabProps> = React.memo(
                 })}
               </tbody>
             </table>
+            {(reworkFilter === 'all' || reworkFilter === 'done') && reworkCounts.done > loadedDoneCount && (
+              <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-400 dark:text-slate-500 text-center">
+                已完成记录仅展示最近 {loadedDoneCount} / {reworkCounts.done} 条；全部待跑 / 精修中 / 失败任务均已完整加载
+              </div>
+            )}
           </div>
         )}
       </section>

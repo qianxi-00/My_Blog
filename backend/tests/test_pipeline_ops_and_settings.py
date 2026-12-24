@@ -436,3 +436,111 @@ def test_materialize_hotspot_refreshes_series_siblings_and_neighbors(tmp_path: P
         await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_pipeline_overview_keeps_older_failed_and_pending_reworks(tmp_path: Path):
+    """Older failed/pending rework jobs must never be truncated by >60 newer done rows."""
+    db_file = tmp_path / "test_rework_truncation.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_file}", future=True)
+    SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+    app = FastAPI()
+    app.include_router(admin_ops.router, prefix="/api/v1/admin/ops")
+
+    async def _override_db():
+        async with SessionLocal() as db:
+            yield db
+
+    app.dependency_overrides[get_db] = _override_db
+
+    async def _run():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        async with SessionLocal() as db:
+            admin = User(
+                username="admin_rw",
+                email="admin_rw@example.com",
+                display_name="Admin RW",
+                password_hash="x",
+                role="super_admin",
+                status="active",
+            )
+            db.add(admin)
+            await db.flush()
+
+            ht = HotTopic(
+                topic_date=datetime.now(CST).date(),
+                title="Older Rework Target",
+                slug="older-rework-target",
+                summary="sum",
+                analysis_md="body",
+                status="published",
+            )
+            db.add(ht)
+            await db.flush()
+
+            # Insert 2 older failed + 1 older pending rework jobs first
+            older_failed_1 = HotspotReworkJob(
+                hotspot_id=ht.id,
+                mode="admin_polish",
+                priority=10,
+                status="failed",
+                attempts=4,
+                error="score=78 below 85",
+            )
+            older_failed_2 = HotspotReworkJob(
+                hotspot_id=ht.id,
+                mode="auto_polish_draft",
+                priority=5,
+                status="failed",
+                attempts=4,
+                error="score=82 below 85",
+            )
+            older_pending = HotspotReworkJob(
+                hotspot_id=ht.id,
+                mode="admin_polish",
+                priority=8,
+                status="pending",
+                attempts=0,
+            )
+            db.add_all([older_failed_1, older_failed_2, older_pending])
+            await db.flush()
+            expected_ids = {older_failed_1.id, older_failed_2.id, older_pending.id}
+
+            # Insert 65 newer done rework jobs (would push older rows past LIMIT 60)
+            db.add_all(
+                [
+                    HotspotReworkJob(
+                        hotspot_id=ht.id,
+                        mode="legacy_auto_polish",
+                        priority=1,
+                        status="done",
+                        before_score=72,
+                        after_score=89,
+                    )
+                    for _ in range(65)
+                ]
+            )
+            await db.commit()
+            token = create_access_token({"sub": str(admin.id), "role": admin.role})
+
+        headers = {"Authorization": f"Bearer {token}"}
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/api/v1/admin/ops/pipeline-overview", headers=headers)
+            assert r.status_code == 200
+            ov = r.json()
+            assert ov["rework_counts"]["failed"] == 2
+            assert ov["rework_counts"]["pending"] == 1
+            assert ov["rework_counts"]["done"] == 65
+            returned = ov["recent_rework_jobs"]
+            returned_ids = {j["id"] for j in returned}
+            assert expected_ids.issubset(returned_ids)
+            assert sum(1 for j in returned if j["status"] == "failed") == 2
+            assert sum(1 for j in returned if j["status"] == "pending") == 1
+            assert sum(1 for j in returned if j["status"] == "done") == 60
+
+        await engine.dispose()
+
+    asyncio.run(_run())

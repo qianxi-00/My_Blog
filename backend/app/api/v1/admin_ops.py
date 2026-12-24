@@ -476,18 +476,37 @@ async def get_pipeline_overview(
         )
         rework_counts["legacy_auto_today"] = int(legacy_today)
 
-        recent_rw_rows = (
+        base_rw_query = (
+            select(HotspotReworkJob, HotTopic.title, HotspotTopicBank.title)
+            .outerjoin(HotTopic, HotspotReworkJob.hotspot_id == HotTopic.id)
+            .outerjoin(HotspotTopicBank, HotspotReworkJob.topic_id == HotspotTopicBank.id)
+        )
+        # 始终完整返回所有可操作状态（running / pending / failed，上限 200），避免被更新的 done 记录挤出分页
+        active_rw_rows = (
             await db.execute(
-                select(HotspotReworkJob, HotTopic.title, HotspotTopicBank.title)
-                .outerjoin(HotTopic, HotspotReworkJob.hotspot_id == HotTopic.id)
-                .outerjoin(HotspotTopicBank, HotspotReworkJob.topic_id == HotspotTopicBank.id)
+                base_rw_query.where(HotspotReworkJob.status.in_(("running", "pending", "failed")))
+                .order_by(HotspotReworkJob.id.desc())
+                .limit(200)
+            )
+        ).all()
+        done_rw_rows = (
+            await db.execute(
+                base_rw_query.where(HotspotReworkJob.status == "done")
                 .order_by(HotspotReworkJob.id.desc())
                 .limit(60)
             )
         ).all()
+        seen_rw_ids: set[int] = set()
+        merged_rw_rows = []
+        for row in (*active_rw_rows, *done_rw_rows):
+            rw_id = int(row[0].id)
+            if rw_id not in seen_rw_ids:
+                seen_rw_ids.add(rw_id)
+                merged_rw_rows.append(row)
+        merged_rw_rows.sort(key=lambda r: int(r[0].id), reverse=True)
         recent_rework_jobs = [
             _serialize_rework_job(rw_job, hotspot_title=ht_title, topic_title=tb_title)
-            for rw_job, ht_title, tb_title in recent_rw_rows
+            for rw_job, ht_title, tb_title in merged_rw_rows
         ]
     except (OperationalError, ProgrammingError) as exc:
         logger.warning("pipeline-overview 精修队列查询降级: %s", exc)
