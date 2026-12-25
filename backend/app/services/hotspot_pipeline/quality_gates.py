@@ -806,7 +806,7 @@ def build_review_audit_addendum(
     if body_chars > max_body_chars_soft:
         blocks.append(
             f"【超长减脂提醒】当前正文中文字数为 {body_chars}（超过 {max_body_chars_soft} 字上限），"
-            "请严查重复铺垫、车轱辘话与注水段落，并扣分要求精简至 4000-5200 纯汉字（切勿砍穿 3200 字底线）！"
+            "请严查重复铺垫、车轱辘话与注水段落，并扣分要求精简至 5000-6200 纯汉字（切勿砍穿 4500 字底线）！"
         )
     audit = audit_antislop_signals(draft_md)
     if not audit["passed"]:
@@ -860,14 +860,14 @@ def apply_review_quality_gates(
                 out_fixes.append(sf)
                 existing_headings.add(sf["heading"])
 
-    # 2) 超长减脂硬扣分：超过软上限强制扣分并要求删冗减脂，同时提醒守住 3200 字底线
+    # 2) 超长减脂硬扣分：超过软上限强制扣分并要求删冗减脂，同时提醒守住 4500 字底线
     if body_chars > max_body_chars_soft:
         out_score = min(out_score, 82)
         if out_verdict == "pass":
             out_verdict = "revise"
         out_notes.insert(
             0,
-            f"【超长减脂】正文 {body_chars} 字超过 {max_body_chars_soft} 字上限，存在冗余注水，请保留核心推导、公式、代码与实测表，温和精简至 4000-5200 纯汉字区间（严禁过度压缩导致低于 3200 纯汉字底线）",
+            f"【超长减脂】正文 {body_chars} 字超过 {max_body_chars_soft} 字上限，存在冗余注水，请保留核心推导、公式、代码与实测表，温和精简至 5000-6200 纯汉字区间（严禁过度压缩导致低于 4500 纯汉字底线）",
         )
 
     # 3) 程序质量硬门槛：v2/v3 bulk/curriculum/polish 严格 >= 85 分

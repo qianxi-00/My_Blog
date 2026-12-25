@@ -1215,7 +1215,7 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
         issues.append(f"当前正文中文字数 {chars} < 体裁底线 {min_chars}，请补充一手证据与机制细节")
     elif chars > MAX_BODY_CHARS_SOFT:
         issues.append(
-            f"当前正文中文字数 {chars} > {MAX_BODY_CHARS_SOFT}（严重超长注水），请保留核心推导、公式、代码与实测表，温和精简至 4000-5200 纯汉字（严禁过度删减导致低于 3200 纯汉字底线）"
+            f"当前正文中文字数 {chars} > {MAX_BODY_CHARS_SOFT}（严重超长注水），请保留核心推导、公式、代码与实测表，温和精简至 5000-6200 纯汉字（严禁过度删减导致低于 4500 纯汉字底线）"
         )
 
     issues.extend(detect_title_issues(str(fm.get("title") or ""), max_chars=28))

@@ -144,14 +144,14 @@ def resolve_length_budget(
 ) -> tuple[int, int, int]:
     """按体裁分层返回 (min_chars, target_low, target_high)。
 
-    - 深度论文 / 教学专栏：常规 min=2400, target=3600~4800；精修模式（_polish）min=3200, target=3600~5200
-    - 工具 / 框架 / 开源动态：常规 min=1800, target=1800~3000；精修模式（_polish）min=2200, target=2400~3600
+    - 深度论文 / 教学专栏：常规 min=2400, target=3600~4800；精修模式（_polish）min=4500, target=4800~6200（对齐体检 >=4500 字标准）
+    - 工具 / 框架 / 开源动态：常规 min=1800, target=1800~3000；精修模式（_polish）min=3600, target=4500~5600
     """
     p = plan or {}
     t = topic or {}
     is_polish = bool(p.get("_polish"))
-    deep_budget = (3200, 3600, 5200) if is_polish else (2400, 3600, 4800)
-    tool_budget = (2200, 2400, 3600) if is_polish else (1800, 1800, 3000)
+    deep_budget = (4500, 4800, 6200) if is_polish else (2400, 3600, 4800)
+    tool_budget = (3600, 4500, 5600) if is_polish else (1800, 1800, 3000)
 
     is_curriculum = bool(
         p.get("_curriculum")

@@ -227,8 +227,8 @@ def test_polish_length_budget_and_strip_thinking_blocks():
         strip_thinking_blocks,
     )
 
-    assert resolve_length_budget({"_polish": True}, {}) == (3200, 3600, 5200)
-    assert resolve_length_budget({"_polish": True, "content_tier": "tool"}, {}) == (2200, 2400, 3600)
+    assert resolve_length_budget({"_polish": True}, {}) == (4500, 4800, 6200)
+    assert resolve_length_budget({"_polish": True, "content_tier": "tool"}, {}) == (3600, 4500, 5600)
     assert resolve_length_budget({}, {}) == (2400, 3600, 4800)
 
     leaked = (
@@ -271,7 +271,7 @@ def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(
     assert "# code comment must remain intact" in cleaned
     assert postprocess_draft(cleaned) == cleaned
 
-    # Polish mode soft cap is 6200 (blocks 6500-char bloat even when LLM returns 91 pass)
+    # Polish mode soft cap is 7500 (blocks 7800-char bloat even when LLM returns 91 pass, while warning not to cut below 4500)
     async def fake_guarded(llm, messages, **kw):
         return SimpleNamespace(
             content='{"verdict": "pass", "score": 91, "topic_tag": "研究论文", "notes": ["ok"], "section_fixes": [], "summary": "ok"}'
@@ -280,7 +280,7 @@ def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(
     monkeypatch.setattr(g, "ainvoke_llm_guarded", fake_guarded)
     monkeypatch.setattr(g, "_llm", lambda temperature=0: object())
 
-    bloated_body = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程特征。" * 210  # ~6510 CN chars
+    bloated_body = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程特征。" * 255  # ~7905 CN chars
     bloated = f"---\ntitle: 稀疏注意力机制\n---\n\n## 核心机制\n\n{bloated_body}\n"
     tok = g.RUN_CTX.set_task_ctx({"profile": "polish"})
     try:
@@ -291,8 +291,8 @@ def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(
         g.RUN_CTX.reset_task_ctx(tok)
     assert out["review_verdict"] == "revise"
     assert out["review_score"] <= 82
-    assert "6200" in out["review_notes"]
-    assert "3200" in out["review_notes"]
+    assert "7500" in out["review_notes"]
+    assert "4500" in out["review_notes"]
 
     # Stale slimming instructions are cleared once a polish round cuts below floor
     from app.services.hotspot_pipeline.harness import _strip_stale_slimming_notes

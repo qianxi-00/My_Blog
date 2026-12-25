@@ -83,7 +83,7 @@ MAX_RESEARCH_TOOL_CALLS = 24
 MIN_BODY_CHARS = 2400      # 分层硬底（深度论文/专栏 2400，工具/动态 1800）
 DEFAULT_TARGET_CHARS = 4000  # 规划层没给目标时的兜底锚点
 MAX_BODY_CHARS_SOFT = 7500   # 超过此字数在审稿侧扣分减脂，终结万字车轱辘话
-MAX_POLISH_BODY_CHARS_SOFT = 6200  # 精修模式超长减脂上限（目标 3600-5200，防止翻新稿膨胀破 7000）
+MAX_POLISH_BODY_CHARS_SOFT = 7500  # 精修模式超长减脂上限（硬底 4500、目标 4800-6200，超过 7500 才减脂）
 MAX_TITLE_CHARS = 28         # 标题长度硬上限（≤28 字，禁反问句与双冒号）
 MAX_RETRY = 1
 # 二十期质量门槛：审稿 pass 但分数低于此线强制 revise（每天 3 篇自动发布，
