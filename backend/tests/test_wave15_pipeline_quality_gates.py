@@ -299,7 +299,7 @@ def test_audit_antislop_zero_false_positives_on_clean_hardcore_technical_article
 
 
 def test_graph_check_mermaid_heals_math_table_and_fake_links_before_gating():
-    prose = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程依赖特征。" * 100
+    prose = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程依赖特征。" * 155
     # 故意包含 3 类可自愈瑕疵：未闭合 $$、表头 3 列但分隔行 2 列、参考资料混入假链接
     draft_with_fixable_defects = (
         "---\n"
@@ -475,3 +475,9 @@ def test_contrast_cliche_limit_in_audit_and_detect_slop():
     assert audit["penalty"] >= 9
     assert any("对立排比套话堆砌" in i for i in audit["issues"])
     assert any("二级标题含对立排比套话" in i for i in audit["issues"])
+
+    meta_leak = "## 核心机制\n\n本次精修在原稿基础上补充了量化推导，按审稿意见删掉了重复段。\n"
+    assert any("元话术" in e for e in writer.detect_slop_issues(meta_leak))
+    meta_audit = quality_gates.audit_antislop_signals(meta_leak)
+    assert meta_audit["passed"] is False
+    assert any("元话术" in i for i in meta_audit["issues"])

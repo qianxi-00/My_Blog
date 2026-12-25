@@ -33,7 +33,7 @@ SECTION_WRITER_SYSTEM_PROMPT = """你是《千禧 DevLog》的技术作者，负
 
 # 这一节怎么写
 - **零寒暄直击痛点**：开头直接进技术正文，**严禁任何时代宏大叙事或寒暄开场**（如「在当今 AI 时代」「随着大模型飞速发展」「本节将介绍…」「综上所述」「总而言之」「首先/其次/最后」「值得注意的是」「不难发现」「由此可见」「值得一提的是」「范式转移」「护城河」「赋能」等 AI 模板套话）；**首句必须直击技术痛点、数学定义或量化瓶颈**；严控高频口头禅（全篇「账本」「闭环」「不只是」「本质上」「换句话说」均不得超过 2 次，「生态」不超过 3 次，「不是/并非……而是…… / 与其说……不如说……」全篇合计不超过 3 次且禁止用于小标题）
-- **数学公式统一 `$` 定界符**：行内公式一律用 `$...$`、块级公式一律用 `$$...$$`（禁止输出 `\(...\)` / `\[...\]` 或用裸代码块包公式）
+- **数学公式统一 `$` 定界符**：行内公式一律用 `$...$`、块级公式一律用 `$$...$$`（禁止输出 `\\(...\\)` / `\\[...\\]` 或用裸代码块包公式）
 - 严禁注水凑字！按 target_chars 写清机制与证据即可（达标即止，切忌反复换词复述）；讲清「为什么这样设计、代价是什么、边界在哪里」
 - 用 Markdown，可用：段落、列表、**加粗**、代码/伪代码/配置块（`python`/`typescript`/`rust`/`bash`/`yaml` 等）、真实数据表格（| --- |）、mermaid 图
 - **代码/伪代码优先**：涉及算法、架构、调度或工程实现时，优先用精炼的真实代码、核心伪代码或配置块讲透机制（带清晰语言标识如 ```python / ```yaml / ```bash），不要只用散文空谈
@@ -96,6 +96,9 @@ CONTRAST_CLICHE_LIMIT = 3
 _CONTRAST_CLICHE_RE = re.compile(
     r"(?:不是|并非)[^。\n！？]{1,36}?而是|与其说[^。\n！？]{1,36}?不如说"
 )
+_META_EDITING_RE = re.compile(
+    r"(?:原稿|上一稿|初稿中|本次精修|精修后|按审稿意见|审稿意见要求)"
+)
 
 REAL_CODE_LANGUAGES: frozenset[str] = frozenset({
     "python", "py", "typescript", "ts", "javascript", "js", "tsx", "jsx",
@@ -144,14 +147,15 @@ def resolve_length_budget(
 ) -> tuple[int, int, int]:
     """按体裁分层返回 (min_chars, target_low, target_high)。
 
-    - 深度论文 / 教学专栏：常规 min=2400, target=3600~4800；精修模式（_polish）min=4500, target=4800~6200（对齐体检 >=4500 字标准）
-    - 工具 / 框架 / 开源动态：常规 min=1800, target=1800~3000；精修模式（_polish）min=3600, target=4500~5600
+    统一对齐站内体检线（HOTSPOT_SHORT_BODY_CHARS = 4500）：
+    - 深度论文 / 教学专栏：常规 min=4500, target=4800~6000；精修模式（_polish）min=4500, target=4800~6200
+    - 工具 / 框架 / 开源动态：常规 min=3600, target=4500~5200；精修模式（_polish）min=3600, target=4500~5600
     """
     p = plan or {}
     t = topic or {}
     is_polish = bool(p.get("_polish"))
-    deep_budget = (4500, 4800, 6200) if is_polish else (2400, 3600, 4800)
-    tool_budget = (3600, 4500, 5600) if is_polish else (1800, 1800, 3000)
+    deep_budget = (4500, 4800, 6200) if is_polish else (4500, 4800, 6000)
+    tool_budget = (3600, 4500, 5600) if is_polish else (3600, 4500, 5200)
 
     is_curriculum = bool(
         p.get("_curriculum")
@@ -346,6 +350,12 @@ def detect_slop_issues(body: str) -> list[str]:
             f"二级标题「{cliche_h2[0][:28]}」含「不是/并非……而是……」套话句式，请改为简洁客观的技术小标题"
         )
 
+    meta_hits = list(dict.fromkeys(_META_EDITING_RE.findall(prose)))
+    if meta_hits:
+        issues.append(
+            f"正文残留内部编辑/精修元话术（{'/'.join(meta_hits[:4])}）——请改为面向读者的独立技术文章叙述"
+        )
+
     fab_hits = [m for m in FABRICATED_ARITHMETIC_MARKERS if m in prose]
     if fab_hits:
         issues.append(
@@ -429,38 +439,41 @@ def detect_truncation_issues(body: str) -> list[str]:
 
 
 def detect_reference_issues(draft_md: str) -> list[str]:
-    """参考资料真伪门禁：严禁「来源待补」与无效/非 HTTP(S) 链接。"""
+    """参考资料真伪门禁：必含「## 参考资料」段，严禁「来源待补」与无效/非 HTTP(S) 链接。"""
     issues: list[str] = []
     if "来源待补" in (draft_md or ""):
         issues.append("参考资料包含禁止的占位条目「来源待补」，请仅保留真实引用过的有效 HTTP(S) 链接")
 
-    m = re.search(r"(?m)^##\s*参考资料[^\n]*\r?\n([\s\S]*)$", draft_md or "")
-    if m:
-        tail = m.group(1)
-        nxt = re.search(r"(?m)^##\s+", tail)
-        ref_chunk = tail[: nxt.start()] if nxt else tail
-        valid_cnt = 0
-        invalid_urls: list[str] = []
-        for raw in ref_chunk.splitlines():
-            s = raw.strip()
-            if not s or not re.match(r"^(?:[-*]|\d+[.)])\s+", s):
-                continue
-            lm = re.match(r"^(?:[-*]|\d+[.)])\s+\[(.+)\]\(([^)\s]+)\)", s)
-            if lm:
-                url = lm.group(2).strip()
-                if is_valid_reference_url(url):
-                    valid_cnt += 1
-                else:
-                    invalid_urls.append(url[:50])
+    m = re.search(r"(?m)^##\s*(?:参考资料|参考文献|参考来源|References)[^\n]*\r?\n([\s\S]*)$", draft_md or "", re.I)
+    if not m:
+        issues.append("缺少「## 参考资料」章节（必须保留正文引用的有效 HTTP(S) 参考资料列表）")
+        return issues
+
+    tail = m.group(1)
+    nxt = re.search(r"(?m)^##\s+", tail)
+    ref_chunk = tail[: nxt.start()] if nxt else tail
+    valid_cnt = 0
+    invalid_urls: list[str] = []
+    for raw in ref_chunk.splitlines():
+        s = raw.strip()
+        if not s or not re.match(r"^(?:[-*]|\d+[.)])\s+", s):
+            continue
+        lm = re.match(r"^(?:[-*]|\d+[.)])\s+\[(.+)\]\(([^)\s]+)\)", s)
+        if lm:
+            url = lm.group(2).strip()
+            if is_valid_reference_url(url):
+                valid_cnt += 1
             else:
-                if "http://" in s or "https://" in s:
-                    valid_cnt += 1
-                else:
-                    invalid_urls.append(s[:50])
-        if invalid_urls:
-            issues.append(f"参考资料存在无效链接（{', '.join(invalid_urls[:3])}），仅允许有效 HTTP(S) 或站内路径")
-        if valid_cnt == 0:
-            issues.append("参考资料段缺少有效 HTTP(S) 引用链接")
+                invalid_urls.append(url[:50])
+        else:
+            if "http://" in s or "https://" in s:
+                valid_cnt += 1
+            else:
+                invalid_urls.append(s[:50])
+    if invalid_urls:
+        issues.append(f"参考资料存在无效链接（{', '.join(invalid_urls[:3])}），仅允许有效 HTTP(S) 或站内路径")
+    if valid_cnt == 0:
+        issues.append("参考资料段缺少有效 HTTP(S) 引用链接")
     return issues
 
 

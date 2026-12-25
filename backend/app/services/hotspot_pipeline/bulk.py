@@ -36,10 +36,10 @@ from .writer import (
     resolve_length_budget,
 )
 
-BULK_MIN_CHARS = 2400
-BULK_TARGET_CHARS = 4000
-TOOL_MIN_CHARS = 1800
-TOOL_TARGET_CHARS = 2400
+BULK_MIN_CHARS = 4500
+BULK_TARGET_CHARS = 5400
+TOOL_MIN_CHARS = 3600
+TOOL_TARGET_CHARS = 4500
 BULK_MAX_MERMAID = 4
 
 _SVG_KIND_ALIASES = {
@@ -66,8 +66,8 @@ BULK_PLAN_PROMPT = """你是《千禧 DevLog》v3 反水文技术主编。根据
 2. slug 用小写 kebab-case（英文，≤44 字符），禁止 auto / placeholder。
 3. **动态蓝图、按体裁分层控字数（严禁注水凑字）**：
    - sections **4–7 节**，严格贴合给定 `blueprint` 自然命名标题，严禁套用老式八股标题；
-   - **深度论文 / 教学专栏**：各节 `target_chars` 加总 **3600–4800** 汉字（硬底 >= 2400）；
-   - **开源工具 / 框架 / 工程动态**：各节 `target_chars` 加总 **1800–3000** 汉字（硬底 >= 1800）；
+   - **深度论文 / 教学专栏**：各节 `target_chars` 加总 **4800–6000** 汉字（硬底 >= 4500）；
+   - **开源工具 / 框架 / 工程动态**：各节 `target_chars` 加总 **4500–5200** 汉字（硬底 >= 3600）；
    - 严禁虚高字数预算，超过 7500 字会被审稿扣分减脂。
 4. **结构化硬核资产（宁缺毋滥，绝不造假）**：
    - 至少 **1 节** `figure.kind="table"`（必须是基于一手实验/基准/参数数据的真实对比表）；

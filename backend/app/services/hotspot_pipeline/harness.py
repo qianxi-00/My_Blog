@@ -1234,6 +1234,50 @@ def _deterministic_audit_issues(draft_md: str, plan: dict[str, Any] | None = Non
     return issues
 
 
+_POLISH_IMG_RE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
+
+
+def extract_valid_polish_images(md: str) -> list[tuple[str, str]]:
+    """提取原稿中所有合法真实图片 `(url, full_md_tag)`（排除代码块与假占位链接），用于精修保图校验。"""
+    no_code = re.sub(r"(?s)```.*?```", "", str(md or ""))
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for m in _POLISH_IMG_RE.finditer(no_code):
+        url = m.group(2).strip()
+        if not url or url in seen:
+            continue
+        low = url.lower()
+        if any(bad in low for bad in ("example.com", "placeholder", "curriculum://", "0000.00000")):
+            continue
+        if url.startswith(("/figures/", "/uploads/", "http://", "https://")):
+            seen.add(url)
+            out.append((url, m.group(0)))
+    return out
+
+
+def detect_dropped_polish_images(orig_md: str, candidate_md: str) -> list[str]:
+    """精修保图护栏：原稿若含真实配图，严禁精修稿把全部配图删光或丢弃任意 `/figures/` 论文原图。"""
+    orig_imgs = extract_valid_polish_images(orig_md)
+    if not orig_imgs:
+        return []
+    cand_urls = {u for u, _ in extract_valid_polish_images(candidate_md)}
+    missing_all = [tag for u, tag in orig_imgs if u not in cand_urls]
+    if not missing_all:
+        return []
+    kept_any = any(u in cand_urls for u, _ in orig_imgs)
+    missing_paper_figs = [tag for u, tag in orig_imgs if u.startswith("/figures/") and u not in cand_urls]
+    issues: list[str] = []
+    if not kept_any:
+        issues.append(
+            "精修删除了原稿全部合法配图，必须原样保留原稿配图：" + " ； ".join(missing_all[:3])
+        )
+    elif missing_paper_figs:
+        issues.append(
+            "精修丢失了原稿论文原图，必须原样保留：" + " ； ".join(missing_paper_figs[:3])
+        )
+    return issues
+
+
 def _strip_stale_slimming_notes(notes: str) -> str:
     """当上一轮精修已将稿件压短甚至低于底线时，清掉诊断里残留的旧“超长减脂”指令，避免与扩写指令互相矛盾。"""
     if not notes:
@@ -1328,6 +1372,12 @@ async def _polish_loop(
         )
 
     cur_draft = draft_md
+    orig_valid_images = extract_valid_polish_images(draft_md)
+    orig_images_block = (
+        "\n".join(f"- {tag}" for _, tag in orig_valid_images[:6])
+        if orig_valid_images
+        else ""
+    )
     last_score = int(cur_score or 0)
     last_tag = str(plan.get("topic_tag") or fm0.get("topic_tag") or "技术")
     last_cat = str(plan.get("primary_category") or fm0.get("primary_category") or "AI模型")
@@ -1339,6 +1389,8 @@ async def _polish_loop(
         ]
         if instruction:
             human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
+        if orig_images_block:
+            human_parts.append(f"【原稿已有合法配图（精修必须原样保留，严禁删除）】\n{orig_images_block}")
         if cur_notes:
             human_parts.append(f"【审稿/体检诊断意见（逐条修复）】\n{cur_notes}")
         if last_errors:
@@ -1385,6 +1437,7 @@ async def _polish_loop(
         })  # type: ignore[arg-type]
         cur_draft = str(chk.get("draft_md") or candidate)
         last_errors = list(chk.get("mermaid_errors") or [])
+        last_errors.extend(detect_dropped_polish_images(draft_md, cur_draft))
         if last_errors:
             if any("< 体裁底线" in e for e in last_errors):
                 cur_notes = _strip_stale_slimming_notes(cur_notes)

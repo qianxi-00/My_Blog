@@ -545,6 +545,10 @@ ANTISLOP_CONTRAST_LIMIT = 3
 ANTISLOP_CONTRAST_RE = re.compile(
     r"(?:不是|并非)[^。\n！？]{1,36}?而是|与其说[^。\n！？]{1,36}?不如说"
 )
+# 内部编辑/精修元话术残留（不得出现在面向读者的成稿中）
+ANTISLOP_META_EDITING_RE = re.compile(
+    r"(?:原稿|上一稿|初稿中|本次精修|精修后|按审稿意见|审稿意见要求)"
+)
 
 
 def _strip_code_and_urls_for_audit(markdown_text: str) -> str:
@@ -660,7 +664,17 @@ def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
         issues.append(f"二级标题含对立排比套话：{joined_h2}")
         directives.append(f"改写二级标题 {joined_h2}，去掉「不是……而是……」句式，改为简洁客观的技术小标题。")
 
-    # 6) 伪造占位符与未填数据检测
+    # 6) 内部编辑/精修过程元话术残留检测
+    meta_hits = list(dict.fromkeys(ANTISLOP_META_EDITING_RE.findall(prose)))
+    if meta_hits:
+        penalty += min(10, 5 * len(meta_hits))
+        joined_meta = " / ".join(f"「{m}」" for m in meta_hits[:4])
+        issues.append(f"正文残留内部编辑/精修元话术：{joined_meta}")
+        directives.append(
+            f"删除内部编辑过程措辞 {joined_meta}，改为面向读者的自然独立技术文章叙述。"
+        )
+
+    # 7) 伪造占位符与未填数据检测
     placeholder_hits: list[str] = []
     for label, pat in ANTISLOP_PLACEHOLDER_PATTERNS:
         m = pat.search(prose)

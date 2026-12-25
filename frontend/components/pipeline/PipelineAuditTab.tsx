@@ -117,7 +117,7 @@ const PipelineAuditTab: React.FC<PipelineAuditTabProps> = React.memo(
                 [
                   { key: 'all', label: '全部已发布', count: auditSummary?.total_scanned },
                   { key: 'low_score', label: '低分/未评分', count: auditSummary?.low_score_count },
-                  { key: 'missing_media', label: '缺图/表/Mermaid', count: auditSummary?.missing_media_count },
+                  { key: 'missing_media', label: '缺图/表/代码/参考', count: auditSummary?.missing_media_count },
                   { key: 'short_body', label: '正文偏短 (<4500字)', count: auditSummary?.short_body_count },
                 ] as Array<{ key: QualityAuditFilter; label: string; count?: number }>
               ).map((opt) => (

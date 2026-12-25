@@ -229,7 +229,7 @@ def test_polish_length_budget_and_strip_thinking_blocks():
 
     assert resolve_length_budget({"_polish": True}, {}) == (4500, 4800, 6200)
     assert resolve_length_budget({"_polish": True, "content_tier": "tool"}, {}) == (3600, 4500, 5600)
-    assert resolve_length_budget({}, {}) == (2400, 3600, 4800)
+    assert resolve_length_budget({}, {}) == (4500, 4800, 6000)
 
     leaked = (
         "<think>\nLet me analyze the review notes carefully before writing...\n</think>\n"
@@ -306,3 +306,30 @@ def test_postprocess_strips_redundant_body_h1_and_polish_enforces_6200_soft_cap(
     assert "超长减脂" not in cleaned_notes
     assert "严重超长注水" not in cleaned_notes
     assert "全文缺少真实代码块" in cleaned_notes
+
+
+def test_mandatory_references_section_and_polish_image_preservation():
+    """detect_reference_issues requires ## 参考资料; detect_dropped_polish_images blocks dropping original figures."""
+    from app.services.hotspot_pipeline.harness import detect_dropped_polish_images
+    from app.services.hotspot_pipeline.writer import detect_reference_issues
+
+    no_ref_md = "---\ntitle: 测试\n---\n\n## 正文\n\n内容。\n"
+    assert any("缺少「## 参考资料」" in e for e in detect_reference_issues(no_ref_md))
+
+    orig_md = (
+        "## 正文\n\n"
+        "![论文图1](/figures/2026-12/demo/fig1.webp)\n\n"
+        "![架构图](https://raw.githubusercontent.com/qianxi-00/My_image/main/image/demo.png)\n"
+    )
+    dropped_all = "## 正文\n\n只有文字和 mermaid，没有图片。\n"
+    assert any("删除了原稿全部合法配图" in e for e in detect_dropped_polish_images(orig_md, dropped_all))
+
+    dropped_paper = "## 正文\n\n![架构图](https://raw.githubusercontent.com/qianxi-00/My_image/main/image/demo.png)\n"
+    assert any("丢失了原稿论文原图" in e for e in detect_dropped_polish_images(orig_md, dropped_paper))
+
+    kept_both = (
+        "## 正文\n\n"
+        "![论文图1](/figures/2026-12/demo/fig1.webp)\n"
+        "![架构图](https://raw.githubusercontent.com/qianxi-00/My_image/main/image/demo.png)\n"
+    )
+    assert detect_dropped_polish_images(orig_md, kept_both) == []

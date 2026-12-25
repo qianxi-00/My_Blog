@@ -262,12 +262,12 @@ def test_reference_gate_and_assemble_never_emits_placeholder_source():
 
 
 def test_tiered_length_budget_and_check_mermaid_requires_real_code_block():
-    assert writer.resolve_length_budget({"_bulk": True}, {"source": "arxiv_list", "external_id": "2612.01234"}) == (2400, 3600, 4800)
-    assert writer.resolve_length_budget({"_curriculum": True}, {"source": "curriculum"}) == (2400, 3600, 4800)
-    assert writer.resolve_length_budget({"_bulk": True}, {"source": "github_radar", "external_id": "gh:org/repo"}) == (1800, 1800, 3000)
-    assert writer.resolve_length_budget({"_bulk": True}, {"source": "aihot", "external_id": "aihot:123"}) == (1800, 1800, 3000)
+    assert writer.resolve_length_budget({"_bulk": True}, {"source": "arxiv_list", "external_id": "2612.01234"}) == (4500, 4800, 6000)
+    assert writer.resolve_length_budget({"_curriculum": True}, {"source": "curriculum"}) == (4500, 4800, 6000)
+    assert writer.resolve_length_budget({"_bulk": True}, {"source": "github_radar", "external_id": "gh:org/repo"}) == (3600, 4500, 5200)
+    assert writer.resolve_length_budget({"_bulk": True}, {"source": "aihot", "external_id": "aihot:123"}) == (3600, 4500, 5200)
 
-    prose = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程依赖特征。" * 100  # ~3200 CN chars
+    prose = "块稀疏注意力通过分块索引降低高带宽显存访问延迟并保留长程依赖特征。" * 155  # ~4960 CN chars
     table_md = "| 方法 | 准确率 | 显存 |\n| --- | --- | --- |\n| Full | 90.2% | 16.8GB |\n| Sparse | 89.4% | 4.0GB |\n"
     mermaid_md = "```mermaid\nflowchart LR\n  A[\"输入序列\"] --> B[\"块稀疏路由\"]\n```\n"
     py_code = "```python\ndef select_blocks(scores, k=16):\n    return scores.topk(k, dim=-1).indices\n```\n"
@@ -281,7 +281,7 @@ def test_tiered_length_budget_and_check_mermaid_requires_real_code_block():
     res_no_code = asyncio.run(graph.check_mermaid({"draft_md": no_code_draft, "plan": {"_bulk": True}}))
     assert any("真实代码/伪代码/配置块" in e for e in res_no_code["mermaid_errors"])
 
-    # With 1 mermaid + 1 table + 1 python code block + ~3200 chars -> PASS (no forced 2 imgs / 2 tables / 4800 chars!)
+    # With 1 mermaid + 1 table + 1 python code block + ~4960 chars + refs -> PASS
     good_draft = (
         "---\ntitle: 块稀疏注意力长上下文加速机制\n---\n\n"
         f"## 核心机制\n\n{prose}\n\n{table_md}\n\n{mermaid_md}\n\n{py_code}\n\n{refs}"

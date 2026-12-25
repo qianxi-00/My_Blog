@@ -197,7 +197,21 @@ def test_quality_audit_service_pure_scanning_and_scoring(tmp_path: Path, monkeyp
     assert diag["img_count"] == 0
     assert diag["table_count"] == 0
     assert diag["mermaid_count"] == 0
-    assert len(diag["issues"]) == 5
+    assert diag["code_block_count"] == 0
+    assert diag["has_references"] is False
+    assert len(diag["issues"]) == 6
+
+    # v3 Anti-Slop compliant article (>=4500 CN chars, >=1 visual, >=1 table, >=1 code, ## 参考资料, score>=85) -> 0 issues
+    v3_ok_md = (
+        "## 核心机制\n\n"
+        + ("大模型块稀疏注意力推理优化与显存带宽工程拆解实测分析。" * 180)
+        + "\n\n| 方法 | 延迟 |\n| --- | --- |\n| FlashSparse | 12ms |\n\n"
+        + "```mermaid\nflowchart LR\n  A[\"输入\"] --> B[\"稀疏路由\"]\n```\n\n"
+        + "```python\ndef route(q, k):\n    return q @ k.T\n```\n\n"
+        + "## 参考资料\n\n- [FlashSparse](https://arxiv.org/abs/2612.01234)\n"
+    )
+    diag_ok = quality_audit_service.diagnose_hotspot_quality(v3_ok_md, 91)
+    assert diag_ok["issues"] == []
 
     ht_good = SimpleNamespace(
         id=1,

@@ -508,9 +508,9 @@ def test_validate_published_artifact_contract_polish_pending_vs_revise_routing()
 
 def test_harness_plan_sources_assemble_node_and_backward_compat_exports(monkeypatch):
     # 1) 关键导出符号、常量与 CST _now_bj() / RUN_CTX 契约 100% 保持向后兼容
-    assert bulk.BULK_MIN_CHARS == 2400
-    assert bulk.BULK_TARGET_CHARS == 4000
-    assert bulk.TOOL_MIN_CHARS == 1800
+    assert bulk.BULK_MIN_CHARS == 4500
+    assert bulk.BULK_TARGET_CHARS == 5400
+    assert bulk.TOOL_MIN_CHARS == 3600
     assert bulk.BULK_MAX_MERMAID == 4
     assert harness.LOCK_STALE_SECONDS == 3 * 3600
     bj_now = harness._now_bj()

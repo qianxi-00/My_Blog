@@ -798,26 +798,27 @@ def test_quality_gate_85_no_76_fallback_and_v2_media_gate():
         assert pq_res["polish_pending"] is True
         assert pq_res["failed_reason"] == ""
 
-        # Anti-slop v3 media & code gate: requires >=1 diagram/mermaid, >=1 table, >=1 real code block, >=2400 CN chars
-        cn_block = "具身智能机械臂感知规划控制链路实例实验剖析。" * 160  # 3200 CN chars (avoids slop word frequency cap)
+        # Anti-slop v3 media & code gate: requires >=1 diagram/mermaid, >=1 table, >=1 real code block, >=4500 CN chars, ## 参考资料
+        cn_block = "具身智能机械臂感知规划控制链路实例实验剖析。" * 230  # ~4830 CN chars (avoids slop word frequency cap)
         table_md = "| 方案 | 延迟 |\n| --- | --- |\n| A | 10ms |\n| B | 20ms |\n"
         mermaid_md = "```mermaid\nflowchart LR\n  A[输入] --> B[输出]\n```\n"
         code_md = "```python\ndef step_control(obs, kp=0.8):\n    return kp * (obs['target'] - obs['state'])\n```\n"
+        refs_md = "## 参考资料\n\n- [Embodied Control Paper](https://arxiv.org/abs/2612.01234)\n"
 
         # Missing real code block -> FAIL
         bad_draft = (
             "---\ntitle: 具身智能架构深度拆解\n---\n\n"
             "![图1](/figures/a.svg)\n\n"
-            f"{table_md}\n{mermaid_md}\n{cn_block}\n"
+            f"{table_md}\n{mermaid_md}\n{cn_block}\n\n{refs_md}"
         )
         res_bad = asyncio.run(graph.check_mermaid({"draft_md": bad_draft, "plan": {"_bulk": True}}))
         assert any("代码" in e or "伪代码" in e for e in res_bad["mermaid_errors"])
 
-        # >=1 diagram + >=1 table + >=1 real code block + >=2400 CN chars -> PASS
+        # >=1 diagram + >=1 table + >=1 real code block + >=4500 CN chars + refs -> PASS
         good_draft = (
             "---\ntitle: 具身智能架构深度拆解\n---\n\n"
             "![图1](/figures/a.svg)\n\n"
-            f"{table_md}\n{mermaid_md}\n{code_md}\n{cn_block}\n"
+            f"{table_md}\n{mermaid_md}\n{code_md}\n{cn_block}\n\n{refs_md}"
         )
         res_good = asyncio.run(graph.check_mermaid({"draft_md": good_draft, "plan": {"_bulk": True}}))
         assert res_good["mermaid_errors"] == []

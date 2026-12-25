@@ -70,12 +70,17 @@ def _iso_or_none(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() if value is not None else None
 
 
+_REFS_HEADING_RE = re.compile(r"(?m)^##\s*(?:参考资料|参考文献|参考来源|References)\b", re.IGNORECASE)
+
+
 def diagnose_hotspot_quality(body_md: Optional[str], review_score: Optional[int]) -> Dict[str, Any]:
-    """诊断单篇热点的配图/表格/Mermaid/字数与审稿分达标情况。"""
+    """按 v3 反 Slop 标准诊断单篇热点的审稿分/视觉图/真表格/真代码/参考资料与字数达标情况。"""
     text_md = body_md or ""
     img_count = len(_IMG_MD_RE.findall(text_md)) + len(_IMG_HTML_RE.findall(text_md))
     table_count = len(_TABLE_SEP_RE.findall(text_md))
     mermaid_count = len(_MERMAID_RE.findall(text_md))
+    code_block_count = count_non_mermaid_code_blocks(text_md)
+    has_references = bool(_REFS_HEADING_RE.search(text_md))
     cjk_count = len(_CJK_RE.findall(text_md))
     char_count = cjk_count if cjk_count > 0 else len(re.sub(r"\s+", "", text_md))
 
@@ -85,19 +90,23 @@ def diagnose_hotspot_quality(body_md: Optional[str], review_score: Optional[int]
     elif review_score < 85:
         issues.append(f"审稿分低于 85 ({review_score})")
 
-    if img_count < 2:
-        issues.append(f"配图不足 ({img_count}/2)")
-    if table_count < 2:
-        issues.append(f"表格不足 ({table_count}/2)")
-    if mermaid_count < 2:
-        issues.append(f"Mermaid 图不足 ({mermaid_count}/2)")
-    if char_count < 4500:
+    if (img_count + mermaid_count) < 1:
+        issues.append("缺少架构图/配图 (0/1)")
+    if table_count < 1:
+        issues.append("缺少数据对比表 (0/1)")
+    if code_block_count < 1:
+        issues.append("缺少真实代码块 (0/1)")
+    if not has_references:
+        issues.append("缺少参考资料章节")
+    if char_count < HOTSPOT_SHORT_BODY_CHARS:
         issues.append(f"正文偏短 ({char_count} 字)")
 
     return {
         "img_count": img_count,
         "table_count": table_count,
         "mermaid_count": mermaid_count,
+        "code_block_count": code_block_count,
+        "has_references": has_references,
         "char_count": char_count,
         "review_score": review_score,
         "issues": issues,
@@ -330,9 +339,12 @@ def build_hotspot_quality_audit_page(
 
         is_low_score = diag["review_score"] is None or diag["review_score"] < 85
         is_missing_media = (
-            diag["img_count"] < 2 or diag["table_count"] < 2 or diag["mermaid_count"] < 2
+            (diag["img_count"] + diag["mermaid_count"]) < 1
+            or diag["table_count"] < 1
+            or diag["code_block_count"] < 1
+            or not diag["has_references"]
         )
-        is_short_body = diag["char_count"] < 4500
+        is_short_body = diag["char_count"] < HOTSPOT_SHORT_BODY_CHARS
 
         if is_low_score:
             low_score_count += 1
@@ -364,6 +376,7 @@ def build_hotspot_quality_audit_page(
                 "img_count": diag["img_count"],
                 "table_count": diag["table_count"],
                 "mermaid_count": diag["mermaid_count"],
+                "code_block_count": diag["code_block_count"],
                 "char_count": diag["char_count"],
                 "review_score": diag["review_score"],
                 "issues": diag["issues"],
