@@ -368,7 +368,8 @@ def test_wave16_five_endpoints_weak_etag_304_zero_sql_zero_json(tmp_path: Path):
                 (
                     "/api/v1/deck/cards",
                     EXPECTED_CC_120,
-                    lambda d: d["stats"]["foundations"] == 16 and d["stats"]["curriculum"] == 236,
+                    lambda d: d["stats"]["foundations"] == len(deck_module.FOUNDATION_CARDS) == 60
+                    and d["stats"]["curriculum"] == 236,
                 ),
                 (
                     "/api/v1/deck/cards?track=rl",
@@ -724,7 +725,7 @@ def test_wave16_query_bucket_isolation_normalization_and_error_no_cache(tmp_path
                     r_deck_lim.headers["etag"],
                 }
                 assert len(etags_deck) == 4, "Distinct deck query buckets must produce distinct ETags"
-                assert len(r_deck_found.json()["cards"]) == 16
+                assert len(r_deck_found.json()["cards"]) == len(deck_module.FOUNDATION_CARDS) == 60
                 assert all(c["source_type"] == "article" for c in r_deck_art.json()["cards"])
                 assert len(r_deck_lim.json()["cards"]) == 3
 

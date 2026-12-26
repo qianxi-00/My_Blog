@@ -8,6 +8,8 @@ import {
   Bot,
   Brain,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   Flame,
@@ -63,7 +65,7 @@ import {
 } from '../utils/srsScheduler';
 import { usePageMeta } from '../utils/pageMeta';
 
-type DeckFilterKey =
+type StaticDeckFilterKey =
   | 'due'
   | 'all'
   | 'foundations'
@@ -76,9 +78,17 @@ type DeckFilterKey =
   | 'multimodal-world-models'
   | 'custom';
 
+type DeckFilterKey = StaticDeckFilterKey | (string & {});
+
+interface DeckApiTrack {
+  key: string;
+  label: string;
+  count: number;
+}
+
 interface DeckApiResponse {
   cards: FlashcardItem[];
-  tracks: { key: string; label: string; count: number }[];
+  tracks: DeckApiTrack[];
   stats?: {
     total: number;
     foundations: number;
@@ -88,7 +98,7 @@ interface DeckApiResponse {
   generated_at?: string;
 }
 
-const FILTER_TABS: { key: DeckFilterKey; label: string; shortLabel: string; accent?: string }[] = [
+const FILTER_TABS: { key: StaticDeckFilterKey; label: string; shortLabel: string; accent?: string }[] = [
   { key: 'due', label: '🔥 今日待复习 (Due)', shortLabel: '今日待复习' },
   { key: 'all', label: '全部卡组', shortLabel: '全部' },
   { key: 'foundations', label: '基石公式', shortLabel: '基石公式' },
@@ -171,8 +181,10 @@ const RATING_CONFIG: {
 ];
 
 const QUIZ_ROUND_SIZE = 10;
+const QUIZ_SIZE_OPTIONS = [10, 20, 30] as const;
+type QuizRoundSizeOption = (typeof QUIZ_SIZE_OPTIONS)[number];
 
-const VALID_FILTER_KEYS = new Set<DeckFilterKey>(FILTER_TABS.map((t) => t.key));
+const STATIC_FILTER_KEYS = new Set<string>(FILTER_TABS.map((t) => t.key));
 
 interface QuizAttemptRecord {
   question: QuizQuestion;
@@ -251,19 +263,22 @@ const KnowledgeDeck: React.FC = () => {
   });
 
   const urlModeParam = searchParams.get('mode');
-  const urlFilterParam = searchParams.get('filter') as DeckFilterKey | null;
+  const urlFilterParam = searchParams.get('filter')?.trim() || null;
   const urlTrackParam = searchParams.get('track');
   const resolvedUrlExamTrack: ExamTrackId | null = isValidExamTrackId(urlTrackParam)
     ? urlTrackParam
     : null;
-  const initialFilter: DeckFilterKey =
-    urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam)
-      ? urlFilterParam
-      : urlModeParam === 'quiz'
-        ? 'all'
-        : 'due';
+  const initialFilter: DeckFilterKey = urlFilterParam
+    ? urlFilterParam
+    : urlModeParam === 'quiz'
+      ? 'all'
+      : 'due';
 
   const [serverCards, setServerCards] = useState<FlashcardItem[]>([]);
+  const [serverTracks, setServerTracks] = useState<DeckApiTrack[]>([]);
+  const [extraTracksOpen, setExtraTracksOpen] = useState<boolean>(
+    () => Boolean(urlFilterParam && !STATIC_FILTER_KEYS.has(urlFilterParam)),
+  );
   const [customCards, setCustomCards] = useState<FlashcardItem[]>(() => readCustomCards());
   const [progressMap, setProgressMap] = useState<SrsProgressMap>(() => readSrsProgress());
   const [dailyStats, setDailyStats] = useState<SrsDailyStats>(() => readSrsStats());
@@ -285,6 +300,7 @@ const KnowledgeDeck: React.FC = () => {
   const [sessionReviewedCount, setSessionReviewedCount] = useState<number>(0);
 
   // 极速四选一闯关测验状态（Quiz Arena）
+  const [quizRoundSize, setQuizRoundSize] = useState<QuizRoundSizeOption>(QUIZ_ROUND_SIZE);
   const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
   const [quizIndex, setQuizIndex] = useState<number>(0);
   const [quizSelectedIndex, setQuizSelectedIndex] = useState<number | null>(null);
@@ -298,6 +314,7 @@ const KnowledgeDeck: React.FC = () => {
   const [quizRoundSeq, setQuizRoundSeq] = useState<number>(1);
   const [quizPoolLabel, setQuizPoolLabel] = useState<string>('全部卡组');
   const quizAutoStartedRef = useRef<boolean>(false);
+  const quizRoundSizeSeqRef = useRef<number>(1);
   const lastSearchSigRef = useRef<string>(
     `${urlModeParam || ''}|${urlFilterParam || ''}|${urlTrackParam || ''}`,
   );
@@ -342,7 +359,9 @@ const KnowledgeDeck: React.FC = () => {
       const res = await api.get<DeckApiResponse>('/deck/cards');
       if (!mountedRef.current) return;
       const incoming = Array.isArray(res.data?.cards) ? res.data.cards : [];
+      const incomingTracks = Array.isArray(res.data?.tracks) ? res.data.tracks : [];
       setServerCards(incoming);
+      setServerTracks(incomingTracks);
       setNowTick(Date.now());
     } catch {
       if (!mountedRef.current) return;
@@ -370,9 +389,9 @@ const KnowledgeDeck: React.FC = () => {
     [allCards, progressMap, dailyStats, nowTick],
   );
 
-  // 各筛选器数量徽标
+  // 各筛选器数量徽标（含动态 Phase 2–4 前沿专栏）
   const filterCounts = useMemo(() => {
-    const counts: Record<DeckFilterKey, number> = {
+    const counts: Record<string, number> = {
       due: 0,
       all: allCards.length,
       foundations: 0,
@@ -394,12 +413,56 @@ const KnowledgeDeck: React.FC = () => {
       ) {
         counts['rl-combo'] += 1;
       }
-      if (card.deck_track in counts && card.deck_track !== 'all' && card.deck_track !== 'due' && card.deck_track !== 'rl-combo') {
-        counts[card.deck_track as DeckFilterKey] += 1;
+      if (
+        card.deck_track &&
+        card.deck_track !== 'all' &&
+        card.deck_track !== 'due' &&
+        card.deck_track !== 'rl-combo' &&
+        card.deck_track !== 'custom'
+      ) {
+        counts[card.deck_track] = (counts[card.deck_track] ?? 0) + 1;
       }
     }
     return counts;
   }, [allCards, progressMap, nowTick]);
+
+  // 动态发现 Phase 2–4 前沿专栏（来自 API tracks 与卡片 deck_track）
+  const extraTracks = useMemo<DeckApiTrack[]>(() => {
+    const map = new Map<string, DeckApiTrack>();
+    for (const t of serverTracks) {
+      if (!t?.key || STATIC_FILTER_KEYS.has(t.key)) continue;
+      map.set(t.key, {
+        key: t.key,
+        label: (t.label || t.key).trim(),
+        count: filterCounts[t.key] ?? t.count ?? 0,
+      });
+    }
+    for (const card of allCards) {
+      const k = card.deck_track;
+      if (!k || STATIC_FILTER_KEYS.has(k)) continue;
+      const existing = map.get(k);
+      if (existing) {
+        existing.count = filterCounts[k] ?? existing.count;
+      } else {
+        map.set(k, {
+          key: k,
+          label: (card.deck_track_label || k).trim(),
+          count: filterCounts[k] ?? 1,
+        });
+      }
+    }
+    return Array.from(map.values()).filter((t) => t.count > 0);
+  }, [allCards, filterCounts, serverTracks]);
+
+  const resolveFilterLabel = useCallback(
+    (key: DeckFilterKey): string => {
+      const staticTab = FILTER_TABS.find((t) => t.key === key);
+      if (staticTab) return staticTab.shortLabel;
+      const extra = extraTracks.find((t) => t.key === key);
+      return extra?.label || key || '全部卡组';
+    },
+    [extraTracks],
+  );
 
   // 当前过滤后并排序的活跃卡组（到期卡优先，其次新卡，其次按间隔升序）
   const filteredCards = useMemo(() => {
@@ -448,8 +511,10 @@ const KnowledgeDeck: React.FC = () => {
       preferredPool?: FlashcardItem[],
       labelOverride?: string,
       roundSeqOverride?: number,
+      sizeOverride?: QuizRoundSizeOption,
     ) => {
-      const seq = roundSeqOverride ?? quizRoundSeq;
+      const seq = roundSeqOverride ?? quizRoundSizeSeqRef.current;
+      const targetSize = sizeOverride ?? quizRoundSize;
       const basePool =
         preferredPool && preferredPool.length > 0
           ? preferredPool
@@ -457,11 +522,8 @@ const KnowledgeDeck: React.FC = () => {
             ? filteredCards
             : allCards;
       const sourcePool = basePool.length >= 2 ? basePool : allCards;
-      const questions = generateQuizRound(sourcePool, QUIZ_ROUND_SIZE, `quiz-round-${seq}`, allCards);
-      const resolvedLabel =
-        labelOverride ||
-        FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel ||
-        '全部卡组';
+      const questions = generateQuizRound(sourcePool, targetSize, `quiz-round-${seq}`, allCards);
+      const resolvedLabel = labelOverride || resolveFilterLabel(activeFilter);
       const now = Date.now();
       setQuizQuestions(questions);
       setQuizIndex(0);
@@ -474,11 +536,12 @@ const KnowledgeDeck: React.FC = () => {
       setQuizFinishedAt(null);
       setQuizElapsedSec(0);
       setQuizPoolLabel(resolvedLabel);
+      quizRoundSizeSeqRef.current = seq + 1;
       setQuizRoundSeq(seq + 1);
       setIsFlipped(false);
       setViewMode('quiz');
     },
-    [activeFilter, allCards, filteredCards, quizRoundSeq],
+    [activeFilter, allCards, filteredCards, quizRoundSize, resolveFilterLabel],
   );
 
   // 响应 URL 参数变化（支持 ?mode=quiz&filter=... 与 ?mode=exam&track=... 深链直达）
@@ -492,9 +555,11 @@ const KnowledgeDeck: React.FC = () => {
       return;
     }
     if (urlModeParam === 'quiz') {
-      const targetFilter: DeckFilterKey =
-        urlFilterParam && VALID_FILTER_KEYS.has(urlFilterParam) ? urlFilterParam : 'all';
+      const targetFilter: DeckFilterKey = urlFilterParam || 'all';
       setActiveFilter(targetFilter);
+      if (urlFilterParam && !STATIC_FILTER_KEYS.has(urlFilterParam)) {
+        setExtraTracksOpen(true);
+      }
       setViewMode('quiz');
       setQuizQuestions([]);
       setQuizFinished(false);
@@ -543,8 +608,7 @@ const KnowledgeDeck: React.FC = () => {
     if (allCards.length >= 2) {
       quizAutoStartedRef.current = true;
       const pool = filteredCards.length >= 2 ? filteredCards : allCards;
-      const label =
-        FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组';
+      const label = resolveFilterLabel(activeFilter);
       startQuizRound(pool, label, quizRoundSeq);
     }
   }, [
@@ -556,6 +620,7 @@ const KnowledgeDeck: React.FC = () => {
     quizQuestions.length,
     quizFinished,
     quizRoundSeq,
+    resolveFilterLabel,
     startQuizRound,
   ]);
 
@@ -592,7 +657,7 @@ const KnowledgeDeck: React.FC = () => {
           .toLowerCase()
           .includes(kw);
       });
-      const label = FILTER_TABS.find((t) => t.key === next)?.shortLabel || '全部卡组';
+      const label = resolveFilterLabel(next);
       const pool = nextList.length >= 2 ? nextList : allCards;
       if (nextList.length < 2 && allCards.length >= 2) {
         showToast(`「${label}」当前卡片不足 2 张，已自动扩展至全部卡组出题`, 'info');
@@ -601,6 +666,18 @@ const KnowledgeDeck: React.FC = () => {
       startQuizRound(pool, nextList.length >= 2 ? label : '全部卡组');
     }
   };
+
+  const handleSelectQuizRoundSize = useCallback(
+    (nextSize: QuizRoundSizeOption) => {
+      setQuizRoundSize(nextSize);
+      if (viewMode === 'quiz' && allCards.length >= 2) {
+        const pool = filteredCards.length >= 2 ? filteredCards : allCards;
+        const label = filteredCards.length >= 2 ? resolveFilterLabel(activeFilter) : '全部卡组';
+        startQuizRound(pool, label, undefined, nextSize);
+      }
+    },
+    [activeFilter, allCards, filteredCards, resolveFilterLabel, startQuizRound, viewMode],
+  );
 
   const handlePrev = useCallback(() => {
     if (filteredCards.length <= 1) return;
@@ -889,7 +966,7 @@ const KnowledgeDeck: React.FC = () => {
       showToast('当前筛选卡组为空，无法导出', 'info');
       return;
     }
-    const label = FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel ?? activeFilter;
+    const label = resolveFilterLabel(activeFilter);
     const md = exportDeckToObsidianMarkdown(filteredCards, `DevLog 主动回忆闪卡 · ${label}`);
     triggerTextFileDownload(`devlog-deck-${activeFilter}.md`, md, 'text/markdown;charset=utf-8');
     showToast(`已导出 ${filteredCards.length} 张 Obsidian Flashcards (.md)`, 'success');
@@ -951,6 +1028,12 @@ const KnowledgeDeck: React.FC = () => {
                   <Brain className="w-3.5 h-3.5" />
                   SM-2 间隔重复引擎
                 </span>
+                <span
+                  data-testid="deck-pool-count-badge"
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60"
+                >
+                  卡池共 {allCards.length} 张闪卡
+                </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   Mnemonic Medium · 读完真正记得住的技术博客
                 </span>
@@ -959,7 +1042,7 @@ const KnowledgeDeck: React.FC = () => {
                 AI 知识闪卡与主动回忆训练营
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 max-w-2xl leading-relaxed">
-                自动提炼站内原创长文导读、一至四期 20 条 AI 教学专栏（236 讲）要点与 16 张核心数学公式基石卡；所有复习轨迹存本地浏览器，零延迟、零打扰，支持一键导出至 Anki 与 Obsidian。
+                自动提炼站内原创长文导读、一至四期 20 条 AI 教学专栏（236 讲）要点与 60 张核心数学公式与系统基石卡；所有复习轨迹存本地浏览器，零延迟、零打扰，支持一键导出至 Anki 与 Obsidian。
               </p>
             </div>
 
@@ -1044,9 +1127,7 @@ const KnowledgeDeck: React.FC = () => {
                     quizAutoStartedRef.current = true;
                     const pool = filteredCards.length >= 2 ? filteredCards : allCards;
                     const label =
-                      filteredCards.length >= 2
-                        ? FILTER_TABS.find((t) => t.key === activeFilter)?.shortLabel || '全部卡组'
-                        : '全部卡组';
+                      filteredCards.length >= 2 ? resolveFilterLabel(activeFilter) : '全部卡组';
                     startQuizRound(pool, label);
                   }
                 }}
@@ -1057,7 +1138,7 @@ const KnowledgeDeck: React.FC = () => {
                 }`}
               >
                 <Target className="w-3.5 h-3.5" />
-                {viewMode === 'quiz' ? '3D 翻转记忆卡' : '🎯 10 题极速闯关测验'}
+                {viewMode === 'quiz' ? '3D 翻转记忆卡' : `🎯 ${quizRoundSize} 题极速闯关测验`}
               </button>
               <button
                 type="button"
@@ -1229,7 +1310,71 @@ const KnowledgeDeck: React.FC = () => {
                 </button>
               );
             })}
+
+            {extraTracks.length > 0 && (
+              <button
+                type="button"
+                data-testid="deck-extra-tracks-toggle"
+                aria-expanded={extraTracksOpen}
+                onClick={() => setExtraTracksOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
+                  extraTracksOpen || extraTracks.some((t) => t.key === activeFilter)
+                    ? 'bg-indigo-50 text-indigo-700 border-indigo-300 dark:bg-indigo-950/50 dark:text-indigo-300 dark:border-indigo-700'
+                    : 'bg-white/90 text-indigo-700 border-indigo-200/80 hover:border-indigo-400 dark:bg-slate-900/90 dark:text-indigo-300 dark:border-indigo-900/60'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>更多前沿专栏</span>
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-200">
+                  {extraTracks.length}
+                </span>
+                {extraTracksOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
           </div>
+
+          {extraTracks.length > 0 && extraTracksOpen && (
+            <div
+              data-testid="deck-extra-tracks-panel"
+              className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 flex flex-wrap gap-2"
+              role="group"
+              aria-label="更多前沿教学专栏筛选"
+            >
+              {extraTracks.map((track) => {
+                const active = activeFilter === track.key;
+                const count = filterCounts[track.key] ?? track.count ?? 0;
+                return (
+                  <button
+                    key={track.key}
+                    type="button"
+                    data-testid={`deck-extra-track-${track.key}`}
+                    aria-pressed={active}
+                    onClick={() => handleSelectFilter(track.key)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                      active
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-white/95 text-slate-700 border-slate-200/90 hover:border-indigo-400 dark:bg-slate-900/95 dark:text-slate-300 dark:border-slate-800 dark:hover:border-indigo-500'
+                    }`}
+                  >
+                    <span>{track.label}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </section>
         )}
 
@@ -1471,9 +1616,38 @@ const KnowledgeDeck: React.FC = () => {
                       <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
                         第 {quizIndex + 1} / {quizQuestions.length} 题
                       </span>
+                      <span className="hidden sm:inline text-[11px] font-mono text-slate-400 dark:text-slate-500">
+                        · 题池 {allCards.length} 张
+                      </span>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 sm:gap-3 font-mono tabular-nums">
+                      <div
+                        data-testid="quiz-size-selector"
+                        role="group"
+                        aria-label="随机抽考题量选择"
+                        className="inline-flex items-center gap-0.5 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-950/70 font-sans"
+                      >
+                        {QUIZ_SIZE_OPTIONS.map((sz) => {
+                          const active = quizRoundSize === sz;
+                          return (
+                            <button
+                              key={sz}
+                              type="button"
+                              data-testid={`quiz-size-${sz}`}
+                              aria-pressed={active}
+                              onClick={() => handleSelectQuizRoundSize(sz)}
+                              className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-colors ${
+                                active
+                                  ? 'bg-amber-500 text-white shadow-sm'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {sz} 题
+                            </button>
+                          );
+                        })}
+                      </div>
                       <span
                         data-testid="quiz-streak-badge"
                         className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors ${
