@@ -144,7 +144,12 @@ vi.mock('../api/hotspots', () => ({
     tag_counts: [],
     source_type_counts: [],
     source_domain_counts: [{ name: 'arxiv.org', count: 3 }],
-    archive_month_counts: [{ month: '2026-12', count: 3 }],
+    archive_month_counts: [
+      { month: '2026-12', count: 3 },
+      { month: '2026-02', count: 48 },
+      { month: '2026-01', count: 51 },
+      { month: '2025-12', count: 10 },
+    ],
   })),
   getFeaturedHotspots: vi.fn(async () => []),
   getLearningPaths: vi.fn(async () => ({
@@ -581,6 +586,13 @@ describe('Wave 14 HotspotsList & ArticleList interactive DOM tests', () => {
     // Preserves Wave 7 quick pills
     expect(host.textContent).toContain('🏆 90+ 殿堂高分');
     expect(host.textContent).toContain('📚 五维教学专栏');
+
+    // Renders full monthly archive history including months earlier than 2026-03
+    const archiveText = host.querySelector('#hotspot-archive')?.textContent || '';
+    expect(archiveText).toContain('2026 年 12 月');
+    expect(archiveText).toContain('2026 年 02 月');
+    expect(archiveText).toContain('2026 年 01 月');
+    expect(archiveText).toContain('2025 年 12 月');
 
     // Shows reading minutes capsules and ✅ 已读 badge on completed lesson
     expect(host.querySelectorAll('[data-testid="card-read-minutes"]').length).toBe(3);

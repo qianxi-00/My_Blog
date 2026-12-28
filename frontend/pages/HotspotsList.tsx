@@ -96,7 +96,8 @@ interface HotspotArchiveSidebarProps {
 }
 
 const PAGE_SIZE = 12;
-const ARCHIVE_MIN_MONTH = '2026-03';
+const ARCHIVE_COLLAPSE_THRESHOLD = 14;
+const ARCHIVE_COLLAPSED_COUNT = 12;
 const SEARCH_DEBOUNCE_MS = 300;
 
 const parsePositiveInt = (value: string | null, fallback = 1) => {
@@ -708,6 +709,19 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
   selectedArchive,
   onArchiveChange,
 }) => {
+  const [showAllMonths, setShowAllMonths] = useState(false);
+
+  const hasOverflow = monthOptions.length > ARCHIVE_COLLAPSE_THRESHOLD;
+  const visibleMonths = useMemo(() => {
+    if (!hasOverflow || showAllMonths) return monthOptions;
+    const base = monthOptions.slice(0, ARCHIVE_COLLAPSED_COUNT);
+    if (selectedArchive !== 'all' && !base.some((m) => m.value === selectedArchive)) {
+      const active = monthOptions.find((m) => m.value === selectedArchive);
+      if (active) return [...base, active];
+    }
+    return base;
+  }, [hasOverflow, monthOptions, selectedArchive, showAllMonths]);
+
   return (
     <div
       id="hotspot-archive"
@@ -734,7 +748,7 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
           全部时段
         </button>
 
-        {monthOptions.map((month) => {
+        {visibleMonths.map((month) => {
           const count = archiveCounts.get(month.value) || 0;
           return (
             <button
@@ -752,6 +766,18 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
             </button>
           );
         })}
+
+        {hasOverflow && (
+          <button
+            type="button"
+            onClick={() => setShowAllMonths((prev) => !prev)}
+            className="w-full text-center px-3 py-1.5 mt-1 rounded-lg text-[11px] font-medium text-primary-600 dark:text-primary-400 hover:bg-primary-50/60 dark:hover:bg-primary-500/10 transition-colors"
+          >
+            {showAllMonths
+              ? '收起更早月份'
+              : `展开更早月份（共 ${monthOptions.length} 个月）`}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -1095,7 +1121,7 @@ const HotspotsList: React.FC = () => {
     const options: MonthOption[] = [];
 
     const archiveList = (meta?.archive_month_counts || [])
-      .filter((entry) => entry.month >= ARCHIVE_MIN_MONTH)
+      .filter((entry) => Boolean(entry.month) && Number(entry.count || 0) > 0)
       .sort((a, b) => b.month.localeCompare(a.month));
 
     archiveList.forEach((entry) => {
