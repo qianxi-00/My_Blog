@@ -349,23 +349,61 @@ def main() -> int:
     ap.add_argument("--end", default="23:30")
     ap.add_argument("--date", default="")
     ap.add_argument("--db", default="")
+    ap.add_argument(
+        "--stop-after",
+        default="",
+        help="CST 截止日 YYYY-MM-DD（含当日照常按 --quota 入队；次日起自动改用 --post-stop-quota，默认 0 即停产）",
+    )
+    ap.add_argument(
+        "--post-stop-quota",
+        type=int,
+        default=None,
+        help="超过 --stop-after 后的每日配额（默认 0 彻底停产；后续可改为 1 或 2 恢复低速日产；显式传参优先于环境变量）",
+    )
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    day = args.date or dt.date.today().isoformat()
+    cst = dt.timezone(dt.timedelta(hours=8))
+    day = args.date or dt.datetime.now(cst).date().isoformat()
     db_path = args.db or os.environ.get("BLOG_DB_PATH", DB)
+
+    stop_after = (args.stop_after or os.environ.get("BULK_ENQUEUE_STOP_AFTER", "")).strip()
+    env_post_quota = os.environ.get("BULK_POST_STOP_QUOTA", "").strip()
+    if args.post_stop_quota is not None:
+        post_stop_quota = max(0, args.post_stop_quota)
+    elif env_post_quota:
+        try:
+            post_stop_quota = max(0, int(env_post_quota))
+        except ValueError:
+            print(f"[warn] 忽略非法 BULK_POST_STOP_QUOTA={env_post_quota!r}，回退为 0")
+            post_stop_quota = 0
+    else:
+        post_stop_quota = 0
+
+    effective_quota = args.quota
+    effective_curr_quota = args.curriculum_quota
+    if stop_after:
+        try:
+            if dt.date.fromisoformat(day) > dt.date.fromisoformat(stop_after):
+                effective_quota = max(0, post_stop_quota)
+                effective_curr_quota = min(effective_curr_quota, effective_quota)
+                if effective_quota == 0:
+                    print(f"{day} 已超过高产截止日 {stop_after}，高产入队已自动暂停（post-stop-quota=0）")
+                    return 0
+        except ValueError:
+            print(f"[warn] 忽略非法 --stop-after={stop_after!r}，维持原配额")
 
     con = sqlite3.connect(db_path, timeout=30)
     con.execute("PRAGMA busy_timeout=15000")
     try:
         have = con.execute("SELECT COUNT(*) FROM hotspot_gen_jobs WHERE date(scheduled_at)=?", (day,)).fetchone()[0]
-        need = max(0, args.quota - have)
+        need = max(0, effective_quota - have)
         if need == 0:
             print(f"{day} 已有 {have} 个任务，无需入队")
             return 0
 
         # 1) 先按专栏严格 lesson_order ASC 挑选当日教学讲次
-        curr_cap = min(need, max(0, args.curriculum_quota))
+        curr_cap = min(need, max(0, effective_curr_quota))
         picked_curriculum = _pick_curriculum_lessons(con, curr_cap)
 
         # 2) 一期完结自动回补：未用完的教学配额全部划归前沿深度拆解
