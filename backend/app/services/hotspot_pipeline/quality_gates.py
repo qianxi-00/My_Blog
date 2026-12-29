@@ -562,8 +562,13 @@ def _strip_code_and_urls_for_audit(markdown_text: str) -> str:
     return text
 
 
-def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
-    """2026 扩展版 Anti-Slop 八股套话与伪证据探测器。
+def audit_antislop_signals(
+    markdown_text: str,
+    *,
+    plan: dict[str, Any] | None = None,
+    bulk_topic: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """2026 扩展版 Anti-Slop 八股套话与伪证据探测器（支持闭环领域术语与教学算例豁免）。
 
     返回契约：
         {
@@ -573,9 +578,17 @@ def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
             "revision_directives": list[str],
         }
     """
+    from .writer import is_closed_loop_topic, is_curriculum_context
+
     prose = _strip_code_and_urls_for_audit(markdown_text)
     if not prose.strip():
         return {"passed": True, "penalty": 0, "issues": [], "revision_directives": []}
+
+    fm_meta, _ = _parse_frontmatter_safe(markdown_text)
+    closed_loop_domain = is_closed_loop_topic(
+        plan, bulk_topic, title=str(fm_meta.get("title") or "")
+    )
+    curriculum_ctx = is_curriculum_context(plan, bulk_topic)
 
     issues: list[str] = []
     directives: list[str] = []
@@ -629,10 +642,10 @@ def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
     catch_violations: list[tuple[str, int, int]] = []
     covered_subphrases: set[str] = set()
     for phrase, limit in ANTISLOP_CATCHPHRASE_LIMITS.items():
-        # 若已命更长具体短语（如「核心账本」），仅在泛词「账本」超出自身上限时照常统计，避免漏报也保持清晰
+        eff_limit = 12 if (phrase == "闭环" and closed_loop_domain) else limit
         cnt = prose.count(phrase)
-        if cnt > limit:
-            catch_violations.append((phrase, cnt, limit))
+        if cnt > eff_limit:
+            catch_violations.append((phrase, cnt, eff_limit))
             covered_subphrases.add(phrase)
     if catch_violations:
         penalty += min(12, 4 * len(catch_violations))
@@ -674,12 +687,19 @@ def audit_antislop_signals(markdown_text: str) -> dict[str, Any]:
             f"删除内部编辑过程措辞 {joined_meta}，改为面向读者的自然独立技术文章叙述。"
         )
 
-    # 7) 伪造占位符与未填数据检测
+    # 7) 伪造占位符与未填数据检测（系统教学专栏诚实标注「非论文实测」的算例推演不误杀）
     placeholder_hits: list[str] = []
     for label, pat in ANTISLOP_PLACEHOLDER_PATTERNS:
         m = pat.search(prose)
         if m:
-            placeholder_hits.append(m.group(0).strip())
+            matched_txt = m.group(0).strip()
+            if curriculum_ctx and label == "虚构推演算术" and matched_txt in (
+                "非论文实测",
+                "示例设定，非论文实测",
+                "示例设定,非论文实测",
+            ):
+                continue
+            placeholder_hits.append(matched_txt)
     if placeholder_hits:
         dedup = list(dict.fromkeys(placeholder_hits))
         penalty += min(18, 6 * len(dedup))
@@ -785,8 +805,8 @@ def run_structural_quality_gates(
     title = str(fm.get("title") or "").strip()
     errors += detect_title_issues(title, max_chars=max_title_chars)
 
-    # 闸 6：反 Slop 词频硬熔断 + 传统套话 + 虚构算术拦截
-    errors += detect_slop_issues(body)
+    # 闸 6：反 Slop 词频硬熔断 + 传统套话 + 虚构算术拦截（领域术语与教学算例感知）
+    errors += detect_slop_issues(body, plan=plan, bulk_topic=bulk_topic, title=title)
 
     # 闸 7：防截断门禁（未闭合代码块/公式块/半截句子/半截链接）
     errors += detect_truncation_issues(body)
@@ -814,18 +834,20 @@ def build_review_audit_addendum(
     *,
     body_chars: int,
     max_body_chars_soft: int = 7500,
+    plan: dict[str, Any] | None = None,
+    bulk_topic: dict[str, Any] | None = None,
 ) -> tuple[list[str], dict[str, Any]]:
-    """为审稿 LLM 生成确定性审计附加提示块（超长减脂 + Anti-Slop 2026 预警）。"""
+    """为审稿 LLM 生成确定性审计附加提示块（超长减脂 + Anti-Slop 2026 预警，防双重扣分）。"""
     blocks: list[str] = []
     if body_chars > max_body_chars_soft:
         blocks.append(
             f"【超长减脂提醒】当前正文中文字数为 {body_chars}（超过 {max_body_chars_soft} 字上限），"
             "请严查重复铺垫、车轱辘话与注水段落，并扣分要求精简至 5000-6200 纯汉字（切勿砍穿 4500 字底线）！"
         )
-    audit = audit_antislop_signals(draft_md)
+    audit = audit_antislop_signals(draft_md, plan=plan, bulk_topic=bulk_topic)
     if not audit["passed"]:
         lines = [
-            f"【确定性反八股与伪证据审计预警（建议扣分 -{audit['penalty']}）】",
+            "【确定性反八股与伪证据审计预警（程序将自动执行门禁扣分，请核查并在 section_fixes 指出精确修改位置，勿在你的打分中重复叠加扣分）】",
             *[f"- 问题：{iss}" for iss in audit["issues"]],
             *[f"- 修订指令：{d}" for d in audit["revision_directives"]],
         ]

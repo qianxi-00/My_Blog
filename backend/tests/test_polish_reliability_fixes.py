@@ -420,3 +420,207 @@ def test_polish_loop_uses_surgical_section_fixes_from_reviewer():
     assert labels_seen == ["polish-r1", "polish-r2-sec2"]
     assert "问题背景原样保留内容用于验证未修改章节零损耗" in published[0]
     assert "内核实现已完成精确局部重修并消除所有虚构数字" in published[0]
+
+
+def test_closed_loop_domain_curriculum_disclosure_and_enum_slop_precision():
+    from app.services.hotspot_pipeline import quality_gates, writer
+
+    sdl_plan = {
+        "title": "自动化闭环实验室 24 轮预算下的批量贝叶斯优化",
+        "series_key": "ai-for-science-math",
+        "_curriculum": True,
+    }
+    sdl_body = (
+        "## 自动化闭环实验室的样本效率\n\n"
+        "自动化闭环实验室通过闭环实验调度、闭环反馈采集与闭环约束更新完成 24 轮材料合成，"
+        "本节 96 组配比推演为算例设定，非论文实测，用于演示最后一层代理方差更新与最后一个候选点选取。\n"
+    )
+    assert writer.detect_slop_issues(sdl_body, plan=sdl_plan, title=sdl_plan["title"]) == []
+    assert quality_gates.audit_antislop_signals(sdl_body, plan=sdl_plan)["passed"] is True
+
+    # On a non-closed-loop regular paper, 4x 闭环 and 非论文实测 MUST still be caught
+    reg_plan = {"title": "稀疏注意力长上下文加速机制", "_bulk": True}
+    reg_errs = writer.detect_slop_issues(sdl_body, plan=reg_plan, title=reg_plan["title"])
+    assert any("「闭环」" in e for e in reg_errs)
+    assert any("虚构推演算术" in e for e in reg_errs)
+
+    # Normal technical phrases ("最后一层", "最后一个") must NOT trigger AI slop, while leading "最后，" x2 MUST trigger
+    normal_last = "模型在最后一层输出隐藏状态，并取最后一个 token 的表征做线性投影。"
+    assert writer.detect_slop_issues(normal_last) == []
+    cliche_last = "最后，我们总结该架构的收益。\n最后，该方案也存在显存开销。"
+    assert any("AI 套话" in e for e in writer.detect_slop_issues(cliche_last))
+
+
+def test_evidence_pack_prioritizes_abstract_clean_truncation_and_full_series_tag():
+    from app.services.hotspot_pipeline import writer
+
+    plan = {
+        "title": "RAPID 极速 KV Cache 压缩解析",
+        "series_title": "AI for Science 与形式化自动推理",
+        "_bulk_topic": {
+            "abstract": (
+                "RAPID achieves near-full-cache accuracy across LongHealth and RULER 13 tasks "
+                "on four models including GLM-4.7-Flash while compressing KV cache by 20x. "
+                "Experimental benches combine parallel synthesis with inherently serial characterization."
+            ),
+        },
+    }
+    big_table = "| Method | Score |\n| --- | --- |\n" + ("| Baseline | 91.2 |\n" * 12)
+    ev = writer.build_evidence_pack(plan, big_table, max_chars=8500)
+    assert "LongHealth and RULER 13 tasks" in ev
+    assert "GLM-4.7-Flash" in ev
+    # Clean truncation must never cut mid-word
+    cut = writer._clean_truncate("alpha beta gamma combine parallel synthesis", 21)
+    assert not cut.endswith("comb")
+
+    # Series title tag up to 28 chars stays intact (no more 20-char mid-phrase cut!)
+    tags = writer.extract_topic_tags({}, plan, {}, title=plan["title"])
+    assert "AI for Science 与形式化自动推理" in tags
+
+
+def test_select_surgical_targets_pinpoints_slop_and_truncation_sections():
+    from app.services.hotspot_pipeline import writer
+
+    plan = {
+        "_bulk": True,
+        "sections": [
+            {"heading": "背景动机"},
+            {"heading": "核心机制"},
+            {"heading": "工程代价"},
+            {"heading": "边界与结论"},
+        ],
+    }
+    prev_results = [
+        {"md": "背景动机内容正常，没有触发词。"},
+        {"md": "这里重复写了三次不只是：不只是快，不只是省显存，不只是易部署。"},
+        {"md": "工程代价部分分析吞吐与带宽。"},
+        {"md": "边界与结论段落清晰收束。"},
+    ]
+    targets = writer.select_surgical_targets(
+        plan=plan,
+        prev_results=prev_results,
+        mermaid_errors=["触发反 Slop 词频硬熔断：「不只是」3次(上限<=2)——请删除空洞复用词"],
+        is_bulk=True,
+    )
+    assert targets is not None
+    assert list(targets.keys()) == [1]
+
+
+def test_postprocess_dedupes_internal_links_and_fixes_heading_skips():
+    from app.services.hotspot_pipeline import writer
+
+    raw = (
+        "---\n"
+        "title: 容错存盘与内部链接去重测试\n"
+        "---\n\n"
+        "## 一、容错机制\n\n"
+        "#### 直接跳级小节\n\n"
+        "详见[历史文](/hotspots/497)、再看[历史文](/hotspots/497)、三次[历史文](/hotspots/497)、四次[历史文](/hotspots/497)。\n\n"
+        "```python\n"
+        "# #### 代码内注释不改\n"
+        'url = "[保留](/hotspots/497)"\n'
+        "```\n\n"
+        "## 参考资料\n\n"
+        "- [历史文参考](/hotspots/497)\n"
+    )
+    out = writer.postprocess_draft(raw)
+    assert "### 直接跳级小节" in out
+    assert "# #### 代码内注释不改" in out
+    # Prose section keeps at most 2 clickable links to /hotspots/497; code block + refs stay untouched
+    prose_part = out.split("```python")[0]
+    assert prose_part.count("](/hotspots/497)") == 2
+    assert "三次历史文、四次历史文" in prose_part
+    assert "- [历史文参考](/hotspots/497)" in out
+
+
+def test_polish_loop_surgically_fixes_frontmatter_summary_and_grants_near_pass_closing_round():
+    labels_seen: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, text: str):
+            self.content = text
+
+    orig_draft = (
+        "---\n"
+        "title: RAPID 长上下文 KV 压缩拆解\n"
+        "slug: rapid-kv-demo\n"
+        "summary: 四模型上 LongHealth 与 RULER 质量接近全缓存的 KV 压缩方案。\n"
+        "primary_category: AI基础设施\n"
+        "sources:\n"
+        "- name: RAPID Paper\n"
+        "  url: https://arxiv.org/abs/2612.32443\n"
+        "---\n\n"
+        "## 背景痛点\n\n![系统图](/figures/2026-12/demo/fig1.webp)\n\n"
+        + ("长上下文推理中的显存带宽瓶颈分析与实测对照内容。" * 95)
+        + "\n\n## 核心组件\n\n"
+        + ("变秩潜空间与跨层比特分配机制拆解与代码实现细节。" * 95)
+        + "\n\n## 参考资料\n\n- [RAPID Paper](https://arxiv.org/abs/2612.32443)\n"
+    )
+
+    async def _fake_ainvoke(_llm_obj, _messages, **kwargs):
+        lbl = str(kwargs.get("label") or "")
+        labels_seen.append(lbl)
+        if lbl == "polish-r1":
+            return _FakeResp(orig_draft)
+        if lbl.endswith("-summary"):
+            return _FakeResp("解析 RAPID 通过变秩潜空间与跨层比特分配实现 20x KV 缓存压缩的核心机制与 GPT-OSS-120B 实测表现。")
+        return _FakeResp("## 核心组件\n\n" + ("修订后的核心组件章节完整对齐一手证据包并消除重复段落。" * 95))
+
+    rev_calls = iter([
+        {
+            "review_score": 82,
+            "review_verdict": "revise",
+            "review_notes": "- frontmatter summary 写四模型上 LongHealth 在证据包无出处，须改写摘要\n- 核心组件一节需去重",
+            "review_section_fixes": [{"heading": "核心组件", "issue": "去重机制说明"}],
+            "topic_tag": "推理与部署",
+        },
+        {
+            "review_score": 88,
+            "review_verdict": "pass",
+            "review_notes": "- 摘要与正文完全一致，达标",
+            "review_section_fixes": [],
+            "topic_tag": "推理与部署",
+        },
+    ])
+
+    async def _fake_review(_st):
+        return next(rev_calls)
+
+    async def _fake_check_mermaid(st):
+        return {"draft_md": st["draft_md"], "mermaid_errors": []}
+
+    published: list[str] = []
+
+    async def _fake_publish(st):
+        published.append(str(st["draft_md"]))
+        return {"hotspot_id": 9903, "failed_reason": ""}
+
+    # max_rounds=1: Round 1 hits 82 with errs=0 & 1 section_fix -> bonus round 2 fires surgical summary + section fix -> 88 PASS!
+    with (
+        patch.object(harness, "_prefetch_related_blog_refs", new=AsyncMock(return_value=None)),
+        patch.object(harness, "_llm", return_value=object()),
+        patch.object(harness, "ainvoke_llm_guarded", new=AsyncMock(side_effect=_fake_ainvoke)),
+        patch.object(harness, "_ensure_min_svg_images", side_effect=lambda d, *a, **kw: (d, [])),
+        patch.object(harness, "check_mermaid", new=AsyncMock(side_effect=_fake_check_mermaid)),
+        patch.object(harness, "review", new=AsyncMock(side_effect=_fake_review)),
+        patch.object(harness, "enqueue", new=AsyncMock(return_value={})),
+        patch.object(harness, "publish", new=AsyncMock(side_effect=_fake_publish)),
+    ):
+        res = asyncio.run(
+            harness._polish_loop(
+                draft_md=orig_draft,
+                plan={"title": "RAPID 长上下文 KV 压缩拆解", "slug": "rapid-kv-demo", "_evidence_pack": "GPT-OSS-120B 20x 压缩实测表"},
+                sources=[{"name": "RAPID Paper", "url": "https://arxiv.org/abs/2612.32443"}] * 4,
+                instruction="对齐证据包",
+                target_hotspot_id=None,
+                publish_at="2026-12-29 17:30:00",
+                before_score=79,
+                max_rounds=1,
+            )
+        )
+
+    assert res["hotspot_id"] == 9903
+    assert "polish-r2-summary" in labels_seen
+    assert "polish-r2-sec2" in labels_seen
+    assert "GPT-OSS-120B 实测表现" in published[0]
+    assert "LongHealth" not in published[0]

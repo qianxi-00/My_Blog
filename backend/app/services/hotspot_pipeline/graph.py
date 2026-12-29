@@ -847,7 +847,7 @@ async def review(state: PipelineState) -> dict:
             plan,
             str(plan.get("_paper_material") or ""),
             state.get("sources") or plan.get("_research_sources") or [],
-            max_chars=4500,
+            max_chars=8500,
         )
 
     is_polish = bool(plan.get("_polish") or RUN_CTX.get("profile") == "polish" or state.get("mode") == "polish")
@@ -857,12 +857,14 @@ async def review(state: PipelineState) -> dict:
         state["draft_md"],
         body_chars=body_chars,
         max_body_chars_soft=soft_limit,
+        plan=plan,
+        bulk_topic=RUN_CTX.get("bulk_topic"),
     )
     payload_blocks.extend(audit_blocks)
     if evidence_pack:
         payload_blocks.append(
             "【一手事实证据包（请逐条对照核验成稿中的实验数字、公式、表格与代码出处，发现编造立即扣分判 revise）】\n"
-            + evidence_pack[:4800]
+            + evidence_pack[:8500]
         )
     payload_blocks.append("【待审成稿】\n" + state["draft_md"])
     review_payload = "\n\n".join(payload_blocks)

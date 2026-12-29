@@ -194,11 +194,23 @@ def _serializable_plan(plan: Any) -> str:
 
     ev_raw = str(plan.get("_evidence_pack") or "").strip()
     if ev_raw:
-        keep["_evidence_pack"] = ev_raw[:6500]
+        keep["_evidence_pack"] = ev_raw[:8500]
 
-    # 严格保证返回合法 JSON；若超出 24KB 预算则逐级收敛非关键字段，绝不截断 JSON 文本
+    # 严格保证返回合法 JSON；优先保住完整 8500 字 _evidence_pack，超 24KB 时先裁冗余字段再收敛证据包
     max_bytes = 24000
-    for ev_cap in (6500, 4800, 3200, 1800, 0):
+    stages: list[tuple[int, str | None]] = [
+        (8500, None),
+        (8500, "_research_sources"),
+        (8500, "sections"),
+        (6500, None),
+        (4800, None),
+        (3200, None),
+        (1800, None),
+        (0, None),
+    ]
+    for ev_cap, drop_key in stages:
+        if drop_key:
+            keep.pop(drop_key, None)
         if ev_raw:
             if ev_cap > 0:
                 keep["_evidence_pack"] = ev_raw[:ev_cap]
@@ -210,10 +222,6 @@ def _serializable_plan(plan: Any) -> str:
             return "{}"
         if len(dumped) <= max_bytes:
             return dumped
-        if ev_cap == 4800:
-            keep.pop("_research_sources", None)
-        elif ev_cap == 3200:
-            keep.pop("sections", None)
     return json.dumps(
         {k: keep[k] for k in ("title", "slug", "blueprint", "primary_category", "series_key", "lesson_order") if k in keep},
         ensure_ascii=False,

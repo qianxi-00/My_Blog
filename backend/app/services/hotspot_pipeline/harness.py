@@ -1498,6 +1498,67 @@ def _select_polish_section_targets(
     return {i: fallback_note for i in sorted(ranked)}
 
 
+_SUMMARY_FLAG_RE = re.compile(
+    r"(?:frontmatter|summary|摘要)[^\n]{0,36}(?:矛盾|出处|证据包|核对|删|改|脱节|不符|查无|未出现|缺失)",
+    re.I,
+)
+
+
+async def _polish_preamble_summary_if_needed(
+    *,
+    preamble: str,
+    notes: str,
+    instruction: str,
+    evidence_pack: str,
+    rnd: int,
+) -> tuple[str, bool]:
+    """当审稿指出 YAML frontmatter.summary 与证据包/正文脱节时，手术刀式只重写 summary 字段，零影响其他元数据。"""
+    if not preamble or not preamble.lstrip().startswith("---"):
+        return preamble, False
+    combined = f"{instruction}\n{notes}"
+    if not _SUMMARY_FLAG_RE.search(combined):
+        return preamble, False
+    m = re.match(r"\A---\r?\n([\s\S]*?)\r?\n---([\s\S]*)\Z", preamble)
+    if not m:
+        return preamble, False
+    try:
+        fm = yaml.safe_load(m.group(1))
+    except Exception:
+        return preamble, False
+    if not isinstance(fm, dict) or not fm.get("summary"):
+        return preamble, False
+
+    cur_summary = str(fm.get("summary") or "").strip()
+    resp = await ainvoke_llm_guarded(
+        _llm(temperature=0.2, max_tokens=1024),
+        [
+            SystemMessage(
+                content=(
+                    "你是技术编辑。请只重写 YAML frontmatter 的 summary 一段中文摘要（70-115字，单行纯文本，不要引号、不要前缀、不要解释）。"
+                    "所有数字、模型名、基准名严格以【一手事实证据包】为准，删除证据包未收录的具体基准名/数字/算法名。"
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"【当前 summary】\n{cur_summary}\n\n"
+                    f"【审稿指出的问题】\n{combined[:1500]}\n\n"
+                    f"【一手事实证据包】\n{(evidence_pack or '')[:6000]}"
+                )
+            ),
+        ],
+        attempts=2,
+        label=f"polish-r{rnd}-summary",
+    )
+    new_sum = _strip_markdown_fences(resp.content if isinstance(resp.content, str) else str(resp.content))
+    new_sum = re.sub(r"\s+", " ", new_sum).strip().strip('"').strip("'")
+    if not new_sum or len(new_sum) < 20 or len(new_sum) > 220:
+        return preamble, False
+    fm["summary"] = new_sum
+    new_yaml = yaml.safe_dump(fm, allow_unicode=True, sort_keys=False, width=10000).rstrip("\n")
+    _log(f"[polish-r{rnd}] 手术刀同步修正 frontmatter.summary ({len(cur_summary)}->{len(new_sum)}字)")
+    return f"---\n{new_yaml}\n---{m.group(2)}", True
+
+
 async def _polish_sections_surgically(
     *,
     preamble: str,
@@ -1506,10 +1567,11 @@ async def _polish_sections_surgically(
     targets: dict[int, str],
     evidence_pack: str,
     instruction: str,
+    notes: str = "",
     allow_dedup: bool,
     rnd: int,
 ) -> tuple[str, int]:
-    """手术刀式并发精修 1-3 个被点名的 `##` 章节，其余章节与 frontmatter/参考资料零损耗原样保留。"""
+    """手术刀式并发精修 1-3 个被点名的 `##` 章节（必要时同步对齐 frontmatter.summary），其余章节与参考资料零损耗原样保留。"""
     updated = list(sections)
     target_names = [sections[i][0][:18] for i in targets]
     _log(f"[polish-r{rnd}] 启用手术刀局部章节精修: {len(targets)}/{len(sections)} 节 -> {target_names}")
@@ -1524,7 +1586,7 @@ async def _polish_sections_surgically(
         if instruction:
             parts.append(f"【人工定向指令（若涉及本节请一并落实）】\n{instruction[:1200]}")
         if evidence_pack:
-            parts.append(f"【一手事实证据包（所有数字/指标/节号严格以此为准）】\n{evidence_pack[:4800]}")
+            parts.append(f"【一手事实证据包（所有数字/指标/节号严格以此为准）】\n{evidence_pack[:8500]}")
         if allow_dedup:
             parts.append("【配图去重提示】若本节存在审稿明确指出的重复/冗余自绘 SVG 图，可删去重复项。")
         parts.append(f"【本节当前原文】\n{orig_sec}")
@@ -1552,8 +1614,15 @@ async def _polish_sections_surgically(
             return idx, None
         return idx, out
 
+    preamble_new, summary_patched = await _polish_preamble_summary_if_needed(
+        preamble=preamble,
+        notes=notes,
+        instruction=instruction,
+        evidence_pack=evidence_pack,
+        rnd=rnd,
+    )
     results = await asyncio.gather(*[_patch_one(i, note) for i, note in targets.items()])
-    patched = 0
+    patched = 1 if summary_patched else 0
     for idx, new_md in results:
         if new_md:
             first_line = new_md.splitlines()[0].strip()
@@ -1561,7 +1630,7 @@ async def _polish_sections_surgically(
             updated[idx] = (new_heading, new_md)
             patched += 1
 
-    blocks = [b for b in [preamble, *(smd for _, smd in updated), refs_tail] if b]
+    blocks = [b for b in [preamble_new, *(smd for _, smd in updated), refs_tail] if b]
     return "\n\n".join(blocks).strip() + "\n", patched
 
 
@@ -1621,7 +1690,7 @@ async def _polish_loop(
             plan,
             str(plan.get("_paper_material") or ""),
             sources or plan.get("_research_sources") or [],
-            max_chars=4800,
+            max_chars=8500,
         )
         if evidence_pack:
             plan["_evidence_pack"] = evidence_pack
@@ -1671,8 +1740,12 @@ async def _polish_loop(
     best_notes = cur_notes
     has_clean_candidate = False
     use_section_patch = False
+    bonus_round_used = False
+    effective_max_rounds = max_rounds
+    rnd = 0
 
-    for rnd in range(1, max_rounds + 1):
+    while rnd < effective_max_rounds:
+        rnd += 1
         allow_dedup = bool(_DEDUP_IMAGE_HINT_RE.search(f"{instruction}\n{cur_notes}"))
         candidate = ""
         used_surgical = False
@@ -1694,6 +1767,7 @@ async def _polish_loop(
                     targets=surgical_targets,
                     evidence_pack=evidence_pack,
                     instruction=instruction,
+                    notes=cur_notes,
                     allow_dedup=allow_dedup,
                     rnd=rnd,
                 )
@@ -1703,7 +1777,7 @@ async def _polish_loop(
 
         if not used_surgical:
             human_parts = [
-                f"当前精修轮次：第 {rnd}/{max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
+                f"当前精修轮次：第 {rnd}/{effective_max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
             ]
             if instruction:
                 human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
@@ -1711,7 +1785,7 @@ async def _polish_loop(
                 human_parts.append(
                     "【一手事实证据包（与审稿总编同源，所有实验数字/指标/节号/表格严格以此为准；"
                     "证据包未收录的具体数字或节号直接删除或改为机制分析，严禁编造，也严禁写「需回原文核对」「本节不代填」「笔者推断」）】\n"
-                    + evidence_pack[:4800]
+                    + evidence_pack[:8500]
                 )
             if orig_images_block:
                 img_rule = (
@@ -1839,6 +1913,19 @@ async def _polish_loop(
                 "draft_md": cur_draft,
                 "failed_reason": str(pub_out.get("failed_reason") or ""),
             }
+
+        # 准过线外科收口：满轮次已达 >= 82 分且 0 结构错误、仅剩 1-2 个精确 section_fixes 时，追加 1 轮极速手术刀收口
+        if (
+            rnd == effective_max_rounds
+            and not bonus_round_used
+            and not last_errors
+            and last_score >= 82
+            and 1 <= len(cur_section_fixes) <= 2
+        ):
+            bonus_round_used = True
+            effective_max_rounds += 1
+            use_section_patch = True
+            _log(f"[polish] 第 {rnd} 轮准过线（score={last_score}, errs=0, fixes={len(cur_section_fixes)}），追加 1 轮手术刀收口")
 
     reason = (
         f"精修 {max_rounds} 轮后仍未达 85 分发布线（score={last_score}, errs={len(last_errors)}），拒绝覆盖/发布"
