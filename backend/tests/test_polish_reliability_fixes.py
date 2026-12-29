@@ -181,5 +181,242 @@ def test_polish_loop_passes_evidence_pack_and_returns_best_draft_on_retry():
 def test_prompts_ban_meta_prose_and_calibrate_85_pass_band():
     assert "需回原文核对" in prompts.POLISH_SYSTEM_PROMPT
     assert "笔者推断" in prompts.POLISH_SYSTEM_PROMPT
+    assert "严禁中途截断" in prompts.POLISH_SYSTEM_PROMPT
     assert "83-84" in prompts.BULK_REVIEWER_SYSTEM_PROMPT
     assert "85-88" in prompts.BULK_REVIEWER_SYSTEM_PROMPT
+    assert prompts.GROK_DEFAULT_MAX_TOKENS >= 24576
+    assert prompts.POLISH_MAX_TOKENS >= 32768
+
+
+def test_truncation_guard_and_reference_recovery_preserve_slimming_and_block_collapse():
+    long_sec = "深入分析推理调度延迟与显存带宽瓶颈的关键工程参数与实测机制。" * 160  # ~4800 cn
+    full_draft = (
+        "---\n"
+        "title: 推理引擎内存调度深析\n"
+        "slug: inference-mem-sched\n"
+        "summary: 摘要\n"
+        "primary_category: AI基础设施\n"
+        "---\n\n"
+        f"## 核心机制\n\n{long_sec}\n\n"
+        "## 参考资料\n\n- [ArXiv Paper](https://arxiv.org/abs/2610.55555)\n"
+    )
+
+    # 1) Severe truncation (561 cn / 3051 cn << 4800 cn) must be caught
+    trunc_561 = "---\ntitle: 推理引擎内存调度深析\n---\n\n## 核心机制\n\n" + ("截断内容测试。" * 80)
+    is_t, c_cn, p_cn = harness._is_truncated_polish_output(full_draft, trunc_561)
+    assert is_t is True and c_cn < 700 and p_cn >= 4500
+
+    trunc_3051 = "---\ntitle: 推理引擎内存调度深析\n---\n\n## 核心机制\n\n" + ("截断到一半的推理调度文本内容测试。" * 180)
+    is_t2, _, _ = harness._is_truncated_polish_output(full_draft, trunc_3051)
+    assert is_t2 is True
+
+    # 2) Legitimate slimming of an oversized 10,000-char old draft down to ~5,100 chars must NOT false-trigger
+    overlong_draft = "---\ntitle: 超长旧稿\n---\n\n## 核心机制\n\n" + ("超长车轱辘旧文内容需要精简压实。" * 650)
+    slimmed_ok = "---\ntitle: 超长旧稿\n---\n\n## 核心机制\n\n" + ("精简压实后的高质量核心技术正文。" * 320)
+    is_t3, _, _ = harness._is_truncated_polish_output(overlong_draft, slimmed_ok)
+    assert is_t3 is False
+
+    # 3) Tail reference recovery restores missing or empty `## 参考资料`
+    no_refs = full_draft.split("## 参考资料")[0].strip()
+    restored, flag = harness._restore_missing_references(no_refs, full_draft)
+    assert flag is True and "https://arxiv.org/abs/2610.55555" in restored
+
+    empty_refs = no_refs + "\n\n## 参考资料\n- "
+    restored2, flag2 = harness._restore_missing_references(empty_refs, full_draft)
+    assert flag2 is True and "https://arxiv.org/abs/2610.55555" in restored2
+
+    # Already intact references stay untouched
+    untouched, flag3 = harness._restore_missing_references(full_draft, full_draft)
+    assert flag3 is False and untouched == full_draft
+
+
+def test_polish_loop_recovers_from_truncation_via_surgical_section_patch():
+    """Simulate deepseek-v4.1-flash:high truncating Round 1 to 600 chars:
+    cur_draft MUST NOT be overwritten; Round 2 must switch to surgical section patch and publish cleanly."""
+    llm_max_tokens_seen: list[int] = []
+    labels_seen: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, text: str):
+            self.content = text
+
+    sec1_body = "背景动机段落详细梳理了存量系统在长上下文吞吐与显存碎片上的工程瓶颈。" * 80  # ~2400 cn
+    sec2_body = "核心架构章节拆解了双队列调度、页表复用以及跨卡通信重叠的实测机制。" * 85  # ~2550 cn
+    orig_draft = (
+        "---\n"
+        "title: 页表复用与调度架构解析\n"
+        "slug: paged-sched-demo\n"
+        "summary: 摘要内容\n"
+        "primary_category: AI基础设施\n"
+        "sources:\n"
+        "- name: Paper B\n"
+        "  url: https://arxiv.org/abs/2610.77777\n"
+        "---\n\n"
+        f"## 背景动机\n\n![系统图](/figures/2026-12/demo/fig1.webp)\n\n{sec1_body}\n\n"
+        f"## 核心架构\n\n{sec2_body}\n\n"
+        "## 参考资料\n\n- [Paper B](https://arxiv.org/abs/2610.77777)\n"
+    )
+
+    def _fake_llm(temperature: float = 0.0, max_tokens: int = prompts.GROK_DEFAULT_MAX_TOKENS):
+        llm_max_tokens_seen.append(max_tokens)
+        return object()
+
+    async def _fake_ainvoke(_llm_obj, _messages, **kwargs):
+        lbl = str(kwargs.get("label") or "")
+        labels_seen.append(lbl)
+        if lbl == "polish-r1":
+            # Catastrophic truncation (like real live log cn=561, http_refs=0)
+            return _FakeResp("---\ntitle: 页表复用与调度架构解析\n---\n\n## 背景动机\n\n" + ("半截输出。" * 150))
+        # Round 2 surgical patch returns clean revised section
+        return _FakeResp(
+            "## 核心架构\n\n"
+            + ("手术刀精修后的核心架构章节严格对齐一手实测指标，消除套话并补齐实现细节。" * 75)
+        )
+
+    async def _fake_check_mermaid(st):
+        return {"draft_md": st["draft_md"], "mermaid_errors": []}
+
+    async def _fake_review(_st):
+        return {
+            "review_score": 89,
+            "review_verdict": "pass",
+            "review_notes": "- 达标",
+            "review_section_fixes": [],
+            "topic_tag": "推理与部署",
+        }
+
+    published_drafts: list[str] = []
+
+    async def _fake_publish(st):
+        published_drafts.append(str(st["draft_md"]))
+        return {"hotspot_id": 9901, "failed_reason": ""}
+
+    plan = {
+        "title": "页表复用与调度架构解析",
+        "slug": "paged-sched-demo",
+        "_evidence_pack": "实测吞吐提升 1.42x，显存碎片率降至 3.8%。",
+    }
+
+    with (
+        patch.object(harness, "_prefetch_related_blog_refs", new=AsyncMock(return_value=None)),
+        patch.object(harness, "_llm", side_effect=_fake_llm),
+        patch.object(harness, "ainvoke_llm_guarded", new=AsyncMock(side_effect=_fake_ainvoke)),
+        patch.object(harness, "_ensure_min_svg_images", side_effect=lambda d, *a, **kw: (d, [])),
+        patch.object(harness, "check_mermaid", new=AsyncMock(side_effect=_fake_check_mermaid)),
+        patch.object(harness, "review", new=AsyncMock(side_effect=_fake_review)),
+        patch.object(harness, "enqueue", new=AsyncMock(return_value={})),
+        patch.object(harness, "publish", new=AsyncMock(side_effect=_fake_publish)),
+    ):
+        res = asyncio.run(
+            harness._polish_loop(
+                draft_md=orig_draft,
+                plan=plan,
+                sources=[{"name": "Paper B", "url": "https://arxiv.org/abs/2610.77777"}] * 4,
+                instruction="请修订「核心架构」一节中的指标描述",
+                target_hotspot_id=None,
+                publish_at="2026-12-29 15:30:00",
+                before_score=82,
+                max_rounds=3,
+            )
+        )
+
+    assert res["hotspot_id"] == 9901
+    assert res["after_score"] == 89
+    assert llm_max_tokens_seen[0] == prompts.POLISH_MAX_TOKENS
+    assert any(lbl.startswith("polish-r2-sec") for lbl in labels_seen)
+    assert published_drafts
+    # Untouched section 1, original figure, and references MUST survive intact!
+    assert "背景动机段落详细梳理" in published_drafts[0]
+    assert "/figures/2026-12/demo/fig1.webp" in published_drafts[0]
+    assert "https://arxiv.org/abs/2610.77777" in published_drafts[0]
+    assert "手术刀精修后的核心架构章节" in published_drafts[0]
+
+
+def test_polish_loop_uses_surgical_section_fixes_from_reviewer():
+    """When Round 1 review returns structured `review_section_fixes`, Round 2 MUST surgically rewrite only that section."""
+    labels_seen: list[str] = []
+
+    class _FakeResp:
+        def __init__(self, text: str):
+            self.content = text
+
+    orig_draft = (
+        "---\n"
+        "title: 稀疏注意力内核拆解\n"
+        "slug: sparse-attn-demo\n"
+        "summary: 摘要\n"
+        "primary_category: AI模型\n"
+        "sources:\n"
+        "- name: Paper C\n"
+        "  url: https://arxiv.org/abs/2610.88888\n"
+        "---\n\n"
+        "## 问题背景\n\n![图1](/figures/2026-12/demo/fig1.webp)\n\n"
+        + ("问题背景原样保留内容用于验证未修改章节零损耗。" * 80)
+        + "\n\n## 内核实现\n\n"
+        + ("内核实现初稿内容等待审稿点名精修。" * 85)
+        + "\n\n## 参考资料\n\n- [Paper C](https://arxiv.org/abs/2610.88888)\n"
+    )
+
+    async def _fake_ainvoke(_llm_obj, _messages, **kwargs):
+        lbl = str(kwargs.get("label") or "")
+        labels_seen.append(lbl)
+        if lbl == "polish-r1":
+            return _FakeResp(orig_draft)
+        return _FakeResp("## 内核实现\n\n" + ("内核实现已完成精确局部重修并消除所有虚构数字。" * 85))
+
+    rev_calls = iter([
+        {
+            "review_score": 83,
+            "review_verdict": "revise",
+            "review_notes": "- 内核实现一节需修正延迟指标",
+            "review_section_fixes": [{"heading": "内核实现", "issue": "修正未核实延迟数字"}],
+            "topic_tag": "推理与部署",
+        },
+        {
+            "review_score": 88,
+            "review_verdict": "pass",
+            "review_notes": "- 已达标",
+            "review_section_fixes": [],
+            "topic_tag": "推理与部署",
+        },
+    ])
+
+    async def _fake_review(_st):
+        return next(rev_calls)
+
+    async def _fake_check_mermaid(st):
+        return {"draft_md": st["draft_md"], "mermaid_errors": []}
+
+    published: list[str] = []
+
+    async def _fake_publish(st):
+        published.append(str(st["draft_md"]))
+        return {"hotspot_id": 9902, "failed_reason": ""}
+
+    with (
+        patch.object(harness, "_prefetch_related_blog_refs", new=AsyncMock(return_value=None)),
+        patch.object(harness, "_llm", return_value=object()),
+        patch.object(harness, "ainvoke_llm_guarded", new=AsyncMock(side_effect=_fake_ainvoke)),
+        patch.object(harness, "_ensure_min_svg_images", side_effect=lambda d, *a, **kw: (d, [])),
+        patch.object(harness, "check_mermaid", new=AsyncMock(side_effect=_fake_check_mermaid)),
+        patch.object(harness, "review", new=AsyncMock(side_effect=_fake_review)),
+        patch.object(harness, "enqueue", new=AsyncMock(return_value={})),
+        patch.object(harness, "publish", new=AsyncMock(side_effect=_fake_publish)),
+    ):
+        res = asyncio.run(
+            harness._polish_loop(
+                draft_md=orig_draft,
+                plan={"title": "稀疏注意力内核拆解", "slug": "sparse-attn-demo", "_evidence_pack": "实测数据"},
+                sources=[{"name": "Paper C", "url": "https://arxiv.org/abs/2610.88888"}] * 4,
+                instruction="提升内容准确度",
+                target_hotspot_id=None,
+                publish_at="2026-12-29 15:30:00",
+                before_score=80,
+                max_rounds=3,
+            )
+        )
+
+    assert res["hotspot_id"] == 9902
+    assert labels_seen == ["polish-r1", "polish-r2-sec2"]
+    assert "问题背景原样保留内容用于验证未修改章节零损耗" in published[0]
+    assert "内核实现已完成精确局部重修并消除所有虚构数字" in published[0]

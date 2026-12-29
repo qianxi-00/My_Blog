@@ -53,7 +53,7 @@ from .graph import (
     RUN_CTX,
 )
 from .planner import plan_article, validate_plan
-from .prompts import KNOWLEDGE_TRACKS, POLISH_SYSTEM_PROMPT
+from .prompts import KNOWLEDGE_TRACKS, POLISH_MAX_TOKENS, POLISH_SYSTEM_PROMPT
 from .tools import search_aihot
 from .writer import (
     MAX_BODY_CHARS_SOFT,
@@ -1323,6 +1323,248 @@ def _strip_markdown_fences(raw: str) -> str:
     return strip_thinking_blocks(text).strip()
 
 
+_POLISH_SECTION_SYSTEM_PROMPT = """你是《千禧 DevLog》v3 反水文精修主编（手术刀局部章节模式）。你只需精修给定的单个 `##` 二级章节，严格解决指出的问题，同时保持与全文连贯。
+
+硬要求：
+1. 只输出修改后的该单个 `## 章节标题` 完整 Markdown（以 `## ` 开头），不要输出 YAML frontmatter、不要输出其他章节、不要输出 `## 参考资料`，也不要输出任何 `<think>` 思考过程或修改说明。
+2. 所有实验数字/指标/节号严格以【一手事实证据包】为准；未收录的数字直接删改或降级为客观机制分析，严禁编造，严禁写「原稿」「上一稿」「本次精修」「需回原文核对」「本节不代填」「笔者推断」。
+3. 严控 AI 套话与高频词，保留真实代码/表格/合法 Mermaid 与原文有效配图链接（除非明确要求删去重复图）；公式仅用 `$...$` / `$$...$$`，正文禁用 `# 一级标题`；保持实质深度不缩水。"""
+
+
+def _extract_references_section(md: str) -> str:
+    """提取末尾 `## 参考资料` 章节（若存在）。"""
+    m = re.search(r"(?m)^##\s*参考资料\s*$", md or "")
+    if not m:
+        return ""
+    return (md or "")[m.start():].strip()
+
+
+def _restore_missing_references(candidate: str, prev_draft: str) -> tuple[str, bool]:
+    """若候选稿在尾部截断丢失 `## 参考资料`（或参考资料中 0 条 http 链接），确定性回补上一稿有效参考资料。"""
+    prev_refs = _extract_references_section(prev_draft)
+    if not prev_refs or not re.search(r"https?://", prev_refs):
+        return candidate, False
+    cand_refs = _extract_references_section(candidate)
+    if cand_refs and re.search(r"https?://", cand_refs):
+        return candidate, False
+    # 清理候选稿尾部残留的空/残缺 `## 参考资料`
+    cleaned = re.sub(r"(?ms)\n*##\s*参考资料\s*[\s\S]*$", "", candidate or "").rstrip()
+    return f"{cleaned}\n\n{prev_refs}\n", True
+
+
+def _restore_missing_frontmatter(candidate: str, prev_draft: str) -> tuple[str, bool]:
+    """若候选稿漏掉了开头的 YAML frontmatter，确定性回补上一稿 frontmatter。"""
+    if (candidate or "").lstrip().startswith("---\n"):
+        return candidate, False
+    m = re.match(r"\A(---\r?\n[\s\S]*?\r?\n---)\s*\r?\n", prev_draft or "")
+    if not m:
+        return candidate, False
+    return f"{m.group(1)}\n\n{(candidate or '').lstrip()}", True
+
+
+def _is_truncated_polish_output(prev_draft: str, candidate: str) -> tuple[bool, int, int]:
+    """判断精修模型输出是否因思考 token 吃满 max_tokens 而发生大幅截断。
+
+    注意：合法的“超长旧文减脂”（如 10000 字压至 5200 字）不能误判为截断，
+    因此对比基线封顶在 5200 汉字，既拦死 5200->3051/561 截断死循环，又放行合法减脂。
+    """
+    prev_cn = _chinese_chars(_parse_frontmatter(prev_draft)[1])
+    cand_cn = _chinese_chars(_parse_frontmatter(candidate)[1])
+    if prev_cn < 1800:
+        return False, cand_cn, prev_cn
+    baseline = min(prev_cn, 5200)
+    if prev_cn >= 4200:
+        min_ok = max(3600, int(baseline * 0.75))
+    elif prev_cn >= 3400:
+        min_ok = max(2600, int(baseline * 0.72))
+    else:
+        min_ok = max(1200, int(baseline * 0.68))
+    return (cand_cn < min_ok), cand_cn, prev_cn
+
+
+def _split_markdown_h2_sections(md: str) -> tuple[str, list[tuple[str, str]], str]:
+    """按顶层 `## ` 二级标题切分完整 Markdown（自动跳过代码块内的 `## ` 注释），分离 preamble、正文章节与末尾参考资料。"""
+    lines = (md or "").splitlines()
+    in_fence = False
+    preamble_lines: list[str] = []
+    raw_sections: list[tuple[str, list[str]]] = []
+
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+        if not in_fence and re.match(r"^##\s+\S", ln):
+            heading = ln[2:].strip()
+            raw_sections.append((heading, [ln]))
+        elif raw_sections:
+            raw_sections[-1][1].append(ln)
+        else:
+            preamble_lines.append(ln)
+
+    preamble = "\n".join(preamble_lines).rstrip()
+    content_sections: list[tuple[str, str]] = []
+    refs_tail = ""
+    for heading, sec_lines in raw_sections:
+        sec_md = "\n".join(sec_lines).strip()
+        if heading.strip() == "参考资料" and not refs_tail:
+            refs_tail = sec_md
+        else:
+            content_sections.append((heading, sec_md))
+    return preamble, content_sections, refs_tail
+
+
+def _match_polish_heading(query: str, headings: list[str]) -> int | None:
+    import difflib as _difflib
+
+    q = (query or "").strip().lstrip("#").strip()
+    if not q:
+        return None
+    for idx, h in enumerate(headings):
+        hc = h.strip()
+        if q == hc or q in hc or hc in q:
+            return idx
+    best_i, best_r = None, 0.0
+    for idx, h in enumerate(headings):
+        r = _difflib.SequenceMatcher(None, q, h.strip()).ratio()
+        if r > best_r:
+            best_i, best_r = idx, r
+    return best_i if best_r >= 0.6 else None
+
+
+def _select_polish_section_targets(
+    sections: list[tuple[str, str]],
+    *,
+    section_fixes: list[dict[str, Any]] | None = None,
+    notes: str = "",
+    instruction: str = "",
+    last_errors: list[str] | None = None,
+    force_fallback: bool = False,
+) -> dict[int, str]:
+    """为 `_polish_loop` 选出 1-3 个需要手术刀式局部精修的 `##` 章节；不可适用时返回 `{}`。"""
+    if not sections:
+        return {}
+    if not force_fallback and "【重写】" in (notes or ""):
+        return {}
+    errs = [str(e) for e in (last_errors or []) if str(e).strip()]
+    if not force_fallback and errs:
+        global_markers = ("标题", "frontmatter", "正文中文字数", "体裁底线", "删除了原稿全部合法配图")
+        if any(any(mk in e for mk in global_markers) for e in errs):
+            return {}
+
+    headings = [h for h, _ in sections]
+    targeted: dict[int, list[str]] = {}
+
+    for item in (section_fixes or []):
+        if not isinstance(item, dict):
+            continue
+        idx = _match_polish_heading(str(item.get("heading") or ""), headings)
+        issue = str(item.get("issue") or item.get("note") or "").strip()
+        if idx is not None and issue:
+            targeted.setdefault(idx, []).append(issue)
+
+    combined_notes = "\n".join(p for p in (notes, instruction) if p)
+    for raw_ln in combined_notes.splitlines():
+        ln = raw_ln.strip().lstrip("-*• ").strip()
+        if not ln:
+            continue
+        for idx, h in enumerate(headings):
+            hc = h.strip()
+            if len(hc) < 2:
+                continue
+            if hc in ln or f"「{hc}」" in ln or f"## {hc}" in ln:
+                if ln not in targeted.get(idx, []):
+                    targeted.setdefault(idx, []).append(ln)
+
+    if 1 <= len(targeted) <= 3:
+        return {i: "\n".join(f"- {n}" for n in ns) for i, ns in sorted(targeted.items())}
+
+    if not force_fallback:
+        return {}
+
+    # 兜底模式（上一轮整篇重写已触发截断）：宁可局部修 1-2 个关键节，绝不再赌整篇截断！
+    fallback_note = "\n".join(
+        p for p in (instruction.strip(), notes.strip(), "\n".join(f"- {e}" for e in errs if "截断" not in e)) if p
+    ).strip() or "按审稿意见核对事实证据、去 AI 套话并修复语法/代码/图表瑕疵。"
+    if targeted:
+        top_idxs = sorted(targeted.keys(), key=lambda i: len(targeted[i]), reverse=True)[:2]
+        return {i: "\n".join(f"- {n}" for n in targeted[i]) for i in sorted(top_idxs)}
+
+    # 优先选含 mermaid 报错的章节，否则选正文最长的 2 节
+    if any("mermaid" in e.lower() for e in errs):
+        mm_idxs = [i for i, (_, smd) in enumerate(sections) if "```mermaid" in smd][:2]
+        if mm_idxs:
+            return {i: fallback_note for i in mm_idxs}
+    ranked = sorted(range(len(sections)), key=lambda i: _chinese_chars(sections[i][1]), reverse=True)[:2]
+    return {i: fallback_note for i in sorted(ranked)}
+
+
+async def _polish_sections_surgically(
+    *,
+    preamble: str,
+    sections: list[tuple[str, str]],
+    refs_tail: str,
+    targets: dict[int, str],
+    evidence_pack: str,
+    instruction: str,
+    allow_dedup: bool,
+    rnd: int,
+) -> tuple[str, int]:
+    """手术刀式并发精修 1-3 个被点名的 `##` 章节，其余章节与 frontmatter/参考资料零损耗原样保留。"""
+    updated = list(sections)
+    target_names = [sections[i][0][:18] for i in targets]
+    _log(f"[polish-r{rnd}] 启用手术刀局部章节精修: {len(targets)}/{len(sections)} 节 -> {target_names}")
+
+    async def _patch_one(idx: int, fix_note: str) -> tuple[int, str | None]:
+        heading, orig_sec = sections[idx]
+        orig_cn = _chinese_chars(orig_sec)
+        parts = [
+            f"目标章节：`## {heading}`（请保持原标题或仅微调去除禁用句式，只输出本节完整 Markdown）",
+            f"【本节必须修复的问题】\n{fix_note}",
+        ]
+        if instruction:
+            parts.append(f"【人工定向指令（若涉及本节请一并落实）】\n{instruction[:1200]}")
+        if evidence_pack:
+            parts.append(f"【一手事实证据包（所有数字/指标/节号严格以此为准）】\n{evidence_pack[:4800]}")
+        if allow_dedup:
+            parts.append("【配图去重提示】若本节存在审稿明确指出的重复/冗余自绘 SVG 图，可删去重复项。")
+        parts.append(f"【本节当前原文】\n{orig_sec}")
+
+        resp = await ainvoke_llm_guarded(
+            _llm(temperature=0.35, max_tokens=12288),
+            [
+                SystemMessage(content=_POLISH_SECTION_SYSTEM_PROMPT),
+                HumanMessage(content="\n\n".join(parts)),
+            ],
+            attempts=3,
+            label=f"polish-r{rnd}-sec{idx + 1}",
+        )
+        out = _strip_markdown_fences(resp.content if isinstance(resp.content, str) else str(resp.content))
+        if not out:
+            return idx, None
+        # 剔除模型误附带的 frontmatter 或参考资料尾巴
+        out = re.sub(r"\A---\r?\n[\s\S]*?\r?\n---\s*\r?\n", "", out).strip()
+        out = re.sub(r"(?ms)\n*##\s*参考资料\s*[\s\S]*$", "", out).strip()
+        if not out.startswith("## "):
+            out = f"## {heading}\n\n{out}"
+        new_cn = _chinese_chars(out)
+        if orig_cn >= 400 and new_cn < max(200, int(orig_cn * 0.45)):
+            _log(f"[polish-r{rnd}-sec{idx + 1}] 局部精修返回过短({new_cn}<<{orig_cn})，保留该节原文")
+            return idx, None
+        return idx, out
+
+    results = await asyncio.gather(*[_patch_one(i, note) for i, note in targets.items()])
+    patched = 0
+    for idx, new_md in results:
+        if new_md:
+            first_line = new_md.splitlines()[0].strip()
+            new_heading = first_line[2:].strip() if first_line.startswith("## ") else sections[idx][0]
+            updated[idx] = (new_heading, new_md)
+            patched += 1
+
+    blocks = [b for b in [preamble, *(smd for _, smd in updated), refs_tail] if b]
+    return "\n\n".join(blocks).strip() + "\n", patched
+
+
 async def _polish_loop(
     *,
     draft_md: str,
@@ -1387,6 +1629,7 @@ async def _polish_loop(
     # 2) 若无初始分，先跑一次体检诊断（不浪费修订轮次）
     audit_issues = _deterministic_audit_issues(draft_md, plan=plan)
     cur_notes = "\n".join(f"- {x}" for x in audit_issues)
+    cur_section_fixes: list[dict[str, Any]] = []
     cur_score = before_score
     if cur_score is None:
         diag = await review({
@@ -1401,6 +1644,8 @@ async def _polish_loop(
             before_score = cur_score
         if diag.get("review_notes"):
             cur_notes = (cur_notes + "\n" + str(diag["review_notes"])).strip()
+        if diag.get("review_section_fixes"):
+            cur_section_fixes = list(diag["review_section_fixes"] or [])
 
     related_refs_text = ""
     if plan.get("related_refs"):
@@ -1425,50 +1670,99 @@ async def _polish_loop(
     best_score = int(cur_score or 0)
     best_notes = cur_notes
     has_clean_candidate = False
+    use_section_patch = False
 
     for rnd in range(1, max_rounds + 1):
         allow_dedup = bool(_DEDUP_IMAGE_HINT_RE.search(f"{instruction}\n{cur_notes}"))
-        human_parts = [
-            f"当前精修轮次：第 {rnd}/{max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
-        ]
-        if instruction:
-            human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
-        if evidence_pack:
-            human_parts.append(
-                "【一手事实证据包（与审稿总编同源，所有实验数字/指标/节号/表格严格以此为准；"
-                "证据包未收录的具体数字或节号直接删除或改为机制分析，严禁编造，也严禁写「需回原文核对」「本节不代填」「笔者推断」）】\n"
-                + evidence_pack[:4800]
+        candidate = ""
+        used_surgical = False
+        preamble, h2_sections, refs_tail = _split_markdown_h2_sections(cur_draft)
+        if h2_sections and (use_section_patch or cur_section_fixes):
+            surgical_targets = _select_polish_section_targets(
+                h2_sections,
+                section_fixes=cur_section_fixes,
+                notes=cur_notes,
+                instruction=instruction,
+                last_errors=last_errors,
+                force_fallback=use_section_patch,
             )
-        if orig_images_block:
-            img_rule = (
-                "【原稿已有合法配图（全篇至少保留 1 张真实配图；若审稿指令明确要求删除重复/无效图，可只删重复项，严禁把全部合法配图删光）】"
-                if allow_dedup
-                else "【原稿已有合法配图（论文原图优先保留，严禁删除全部合法配图）】"
-            )
-            human_parts.append(f"{img_rule}\n{orig_images_block}")
-        if cur_notes:
-            human_parts.append(f"【审稿/体检诊断意见（逐条修复）】\n{cur_notes}")
-        if last_errors:
-            human_parts.append("【上一轮程序闸未通过项（必须全部修平）】\n" + "\n".join(f"- {e}" for e in last_errors))
-        if extra_research_block:
-            human_parts.append(f"【补充调研资料（可用于充实事实与参考资料段）】\n{extra_research_block[:4500]}")
-        if related_refs_text:
-            human_parts.append(f"【站内延伸参考（自然引用 1-2 篇，使用干净路径）】\n{related_refs_text}")
-        human_parts.append(f"【当前待精修完整稿件】\n{cur_draft}")
+            if surgical_targets:
+                cand_s, patched_cnt = await _polish_sections_surgically(
+                    preamble=preamble,
+                    sections=h2_sections,
+                    refs_tail=refs_tail,
+                    targets=surgical_targets,
+                    evidence_pack=evidence_pack,
+                    instruction=instruction,
+                    allow_dedup=allow_dedup,
+                    rnd=rnd,
+                )
+                if patched_cnt > 0:
+                    candidate = cand_s
+                    used_surgical = True
 
-        resp = await ainvoke_llm_guarded(
-            _llm(temperature=0.35),
-            [
-                SystemMessage(content=POLISH_SYSTEM_PROMPT),
-                HumanMessage(content="\n\n".join(human_parts)),
-            ],
-            attempts=3,
-            label=f"polish-r{rnd}",
-        )
-        candidate = _strip_markdown_fences(resp.content if isinstance(resp.content, str) else str(resp.content))
+        if not used_surgical:
+            human_parts = [
+                f"当前精修轮次：第 {rnd}/{max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
+            ]
+            if instruction:
+                human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
+            if evidence_pack:
+                human_parts.append(
+                    "【一手事实证据包（与审稿总编同源，所有实验数字/指标/节号/表格严格以此为准；"
+                    "证据包未收录的具体数字或节号直接删除或改为机制分析，严禁编造，也严禁写「需回原文核对」「本节不代填」「笔者推断」）】\n"
+                    + evidence_pack[:4800]
+                )
+            if orig_images_block:
+                img_rule = (
+                    "【原稿已有合法配图（全篇至少保留 1 张真实配图；若审稿指令明确要求删除重复/无效图，可只删重复项，严禁把全部合法配图删光）】"
+                    if allow_dedup
+                    else "【原稿已有合法配图（论文原图优先保留，严禁删除全部合法配图）】"
+                )
+                human_parts.append(f"{img_rule}\n{orig_images_block}")
+            if cur_notes:
+                human_parts.append(f"【审稿/体检诊断意见（逐条修复）】\n{cur_notes}")
+            if last_errors:
+                human_parts.append("【上一轮程序闸未通过项（必须全部修平）】\n" + "\n".join(f"- {e}" for e in last_errors))
+            if extra_research_block:
+                human_parts.append(f"【补充调研资料（可用于充实事实与参考资料段）】\n{extra_research_block[:4500]}")
+            if related_refs_text:
+                human_parts.append(f"【站内延伸参考（自然引用 1-2 篇，使用干净路径）】\n{related_refs_text}")
+            human_parts.append(f"【当前待精修完整稿件】\n{cur_draft}")
+
+            resp = await ainvoke_llm_guarded(
+                _llm(temperature=0.35, max_tokens=POLISH_MAX_TOKENS),
+                [
+                    SystemMessage(content=POLISH_SYSTEM_PROMPT),
+                    HumanMessage(content="\n\n".join(human_parts)),
+                ],
+                attempts=3,
+                label=f"polish-r{rnd}",
+            )
+            candidate = _strip_markdown_fences(resp.content if isinstance(resp.content, str) else str(resp.content))
+
         if not candidate or len(candidate) < 800:
-            last_errors = ["精修模型输出过短或为空"]
+            use_section_patch = True
+            last_errors = ["精修模型输出过短或为空，保留原稿并切换局部章节精修"]
             continue
+
+        is_trunc, cand_cn, prev_cn = _is_truncated_polish_output(cur_draft, candidate)
+        if is_trunc:
+            _log(
+                f"[polish-r{rnd}] 检测到输出截断 (cand_cn={cand_cn} << prev_cn={prev_cn})，保留原稿不覆盖并切换局部章节精修"
+            )
+            use_section_patch = True
+            last_errors = [
+                f"精修输出截断（{cand_cn} 汉字 << 原稿 {prev_cn} 汉字），已保留原稿改用局部章节精修"
+            ]
+            continue
+
+        candidate, fm_restored = _restore_missing_frontmatter(candidate, cur_draft)
+        if fm_restored:
+            _log(f"[polish-r{rnd}] 检测到 frontmatter 缺失，已确定性回补原稿 frontmatter")
+        candidate, refs_restored = _restore_missing_references(candidate, cur_draft)
+        if refs_restored:
+            _log(f"[polish-r{rnd}] 检测到末尾参考资料缺失，已确定性恢复原稿参考资料段")
 
         # 若 0 配图且存在真实数值对比表，才补绘 1 张数据条形图（绝不造假 SVG）
         candidate, extra_staged = _ensure_min_svg_images(candidate, slug0, plan, min_imgs=1)
@@ -1509,6 +1803,8 @@ async def _polish_loop(
         last_score = int(rev.get("review_score") or 0)
         verdict = str(rev.get("review_verdict") or "revise")
         cur_notes = str(rev.get("review_notes") or "")
+        cur_section_fixes = list(rev.get("review_section_fixes") or [])
+        use_section_patch = False
         if rev.get("topic_tag"):
             last_tag = str(rev["topic_tag"])
         if last_score >= best_score or not has_clean_candidate:
