@@ -1255,8 +1255,28 @@ def extract_valid_polish_images(md: str) -> list[tuple[str, str]]:
     return out
 
 
-def detect_dropped_polish_images(orig_md: str, candidate_md: str) -> list[str]:
-    """精修保图护栏：原稿若含真实配图，严禁精修稿把全部配图删光或丢弃任意 `/figures/` 论文原图。"""
+_DEDUP_IMAGE_HINT_RE = re.compile(
+    r"重复|去重|冗余|保留其一|删除其中一张|无法核验|断链|无效图|同内容|信息重叠|同名同内容|插在无关小节",
+    re.IGNORECASE,
+)
+
+
+def _is_auto_svg_chart_url(url: str) -> bool:
+    low = (url or "").split("?", 1)[0].lower()
+    return low.startswith("/figures/") and low.endswith(".svg")
+
+
+def detect_dropped_polish_images(
+    orig_md: str,
+    candidate_md: str,
+    *,
+    allow_dedup: bool = False,
+) -> list[str]:
+    """精修保图护栏：原稿若含真实配图，严禁精修稿把全部配图删光或无故丢弃论文原图。
+
+    当 `allow_dedup=True`（审稿明确要求去重/清理重复或无效配图）或被删项为自绘 `.svg` 统计图
+    且正文仍保留 >=1 张合法配图时，放行局部去重，彻底消除“审稿让删重复图 vs 程序闸禁删”死锁。
+    """
     orig_imgs = extract_valid_polish_images(orig_md)
     if not orig_imgs:
         return []
@@ -1264,18 +1284,23 @@ def detect_dropped_polish_images(orig_md: str, candidate_md: str) -> list[str]:
     missing_all = [tag for u, tag in orig_imgs if u not in cand_urls]
     if not missing_all:
         return []
-    kept_any = any(u in cand_urls for u, _ in orig_imgs)
-    missing_paper_figs = [tag for u, tag in orig_imgs if u.startswith("/figures/") and u not in cand_urls]
-    issues: list[str] = []
+    kept_any = any(u in cand_urls for u, _ in orig_imgs) or bool(cand_urls)
     if not kept_any:
-        issues.append(
+        return [
             "精修删除了原稿全部合法配图，必须原样保留原稿配图：" + " ； ".join(missing_all[:3])
-        )
-    elif missing_paper_figs:
-        issues.append(
+        ]
+    if allow_dedup:
+        return []
+    missing_paper_figs = [
+        tag
+        for u, tag in orig_imgs
+        if u.startswith("/figures/") and u not in cand_urls and not _is_auto_svg_chart_url(u)
+    ]
+    if missing_paper_figs:
+        return [
             "精修丢失了原稿论文原图，必须原样保留：" + " ； ".join(missing_paper_figs[:3])
-        )
-    return issues
+        ]
+    return []
 
 
 def _strip_stale_slimming_notes(notes: str) -> str:
@@ -1345,6 +1370,20 @@ async def _polish_loop(
         except Exception as exc:  # noqa: BLE001
             _log(f"[polish] 补充调研异常（继续精修）: {str(exc)[:80]}")
 
+    # 1b) 组装与审稿总编完全同源的一手事实证据包，彻底终结“审稿看证据包、精修盲修”脱节
+    from .writer import build_evidence_pack as _build_evidence_pack
+
+    evidence_pack = str(plan.get("_evidence_pack") or "").strip()
+    if not evidence_pack:
+        evidence_pack = _build_evidence_pack(
+            plan,
+            str(plan.get("_paper_material") or ""),
+            sources or plan.get("_research_sources") or [],
+            max_chars=4800,
+        )
+        if evidence_pack:
+            plan["_evidence_pack"] = evidence_pack
+
     # 2) 若无初始分，先跑一次体检诊断（不浪费修订轮次）
     audit_issues = _deterministic_audit_issues(draft_md, plan=plan)
     cur_notes = "\n".join(f"- {x}" for x in audit_issues)
@@ -1382,15 +1421,31 @@ async def _polish_loop(
     last_tag = str(plan.get("topic_tag") or fm0.get("topic_tag") or "技术")
     last_cat = str(plan.get("primary_category") or fm0.get("primary_category") or "AI模型")
     last_errors: list[str] = []
+    best_draft = cur_draft
+    best_score = int(cur_score or 0)
+    best_notes = cur_notes
+    has_clean_candidate = False
 
     for rnd in range(1, max_rounds + 1):
+        allow_dedup = bool(_DEDUP_IMAGE_HINT_RE.search(f"{instruction}\n{cur_notes}"))
         human_parts = [
             f"当前精修轮次：第 {rnd}/{max_rounds} 轮（目标：审稿分 >= 85 且通过全部结构程序闸）",
         ]
         if instruction:
             human_parts.append(f"【人工定向修改指令（最高优先级，必须逐条落实）】\n{instruction}")
+        if evidence_pack:
+            human_parts.append(
+                "【一手事实证据包（与审稿总编同源，所有实验数字/指标/节号/表格严格以此为准；"
+                "证据包未收录的具体数字或节号直接删除或改为机制分析，严禁编造，也严禁写「需回原文核对」「本节不代填」「笔者推断」）】\n"
+                + evidence_pack[:4800]
+            )
         if orig_images_block:
-            human_parts.append(f"【原稿已有合法配图（精修必须原样保留，严禁删除）】\n{orig_images_block}")
+            img_rule = (
+                "【原稿已有合法配图（全篇至少保留 1 张真实配图；若审稿指令明确要求删除重复/无效图，可只删重复项，严禁把全部合法配图删光）】"
+                if allow_dedup
+                else "【原稿已有合法配图（论文原图优先保留，严禁删除全部合法配图）】"
+            )
+            human_parts.append(f"{img_rule}\n{orig_images_block}")
         if cur_notes:
             human_parts.append(f"【审稿/体检诊断意见（逐条修复）】\n{cur_notes}")
         if last_errors:
@@ -1437,7 +1492,7 @@ async def _polish_loop(
         })  # type: ignore[arg-type]
         cur_draft = str(chk.get("draft_md") or candidate)
         last_errors = list(chk.get("mermaid_errors") or [])
-        last_errors.extend(detect_dropped_polish_images(draft_md, cur_draft))
+        last_errors.extend(detect_dropped_polish_images(draft_md, cur_draft, allow_dedup=allow_dedup))
         if last_errors:
             if any("< 体裁底线" in e for e in last_errors):
                 cur_notes = _strip_stale_slimming_notes(cur_notes)
@@ -1456,6 +1511,11 @@ async def _polish_loop(
         cur_notes = str(rev.get("review_notes") or "")
         if rev.get("topic_tag"):
             last_tag = str(rev["topic_tag"])
+        if last_score >= best_score or not has_clean_candidate:
+            best_score = last_score
+            best_draft = cur_draft
+            best_notes = cur_notes
+            has_clean_candidate = True
 
         if verdict == "pass" and last_score >= 85:
             fm_final, _ = _parse_frontmatter(cur_draft)
@@ -1491,8 +1551,10 @@ async def _polish_loop(
     return {
         "hotspot_id": None,
         "before_score": before_score,
-        "after_score": last_score,
+        "after_score": best_score if has_clean_candidate else last_score,
         "draft_md": cur_draft,
+        "best_draft_md": best_draft if has_clean_candidate else "",
+        "review_notes": best_notes if has_clean_candidate else cur_notes,
         "failed_reason": reason,
     }
 

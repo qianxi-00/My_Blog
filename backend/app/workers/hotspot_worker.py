@@ -110,18 +110,115 @@ def _retry_backoff_until(attempts: int, *, is_403: bool = False) -> dt.datetime:
 
 
 def _serializable_plan(plan: Any) -> str:
-    """把 plan 中可序列化且有价值的字段压成 JSON（剔除超大原始全文）。"""
+    """把 plan 中可序列化且有价值的字段压成严格合法 JSON（绝不暴力切片破坏 JSON 语法）。
+
+    历史根因（2026-12-29 实测 114/129 = 88.4% 失败精修工单命中）：
+    旧实现直接 `json.dumps(keep)[:16000]` 会在字符串中间截断，导致精修侧
+    `json.loads` 抛错并静默回退为空 dict `{}`，连带丢失 `_evidence_pack`、`series_key`
+    与 `blueprint`，引发盲修与反复打回。
+    """
     if not isinstance(plan, dict):
         return "{}"
+
+    def _compact_sources(raw: Any, limit: int = 12, fact_chars: int = 240) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not isinstance(raw, list):
+            return out
+        for item in raw[:limit]:
+            if not isinstance(item, dict):
+                continue
+            entry: dict[str, Any] = {}
+            for sk in ("name", "title", "url", "kind", "source"):
+                val = item.get(sk)
+                if val:
+                    entry[sk] = str(val)[:300]
+            facts = item.get("facts")
+            if isinstance(facts, list) and facts:
+                entry["facts"] = [str(f)[:fact_chars] for f in facts[:4] if f]
+            elif item.get("snippet"):
+                entry["snippet"] = str(item["snippet"])[:fact_chars]
+            if entry:
+                out.append(entry)
+        return out
+
+    def _compact_sections(raw: Any) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if not isinstance(raw, list):
+            return out
+        for sec in raw[:12]:
+            if not isinstance(sec, dict):
+                continue
+            item: dict[str, Any] = {}
+            for k in ("heading", "purpose", "target_chars", "needs_code"):
+                if k in sec:
+                    item[k] = sec[k]
+            kps = sec.get("key_points")
+            if isinstance(kps, list):
+                item["key_points"] = [str(x)[:160] for x in kps[:5]]
+            out.append(item)
+        return out
+
     keep: dict[str, Any] = {}
-    for k, v in plan.items():
-        if k in ("_paper_material", "_research_materials"):
-            continue
-        keep[k] = v
-    try:
-        return json.dumps(keep, ensure_ascii=False)[:16000]
-    except Exception:
-        return "{}"
+    for k in (
+        "title",
+        "slug",
+        "summary",
+        "goal",
+        "blueprint",
+        "primary_category",
+        "topic_tag",
+        "series_key",
+        "series_title",
+        "lesson_order",
+        "difficulty_level",
+        "related_ids",
+        "related_refs",
+        "_bulk",
+        "_polish",
+    ):
+        if k in plan and plan[k] is not None:
+            keep[k] = plan[k]
+
+    if isinstance(plan.get("_bulk_topic"), dict):
+        bt = dict(plan["_bulk_topic"])
+        if bt.get("abstract"):
+            bt["abstract"] = str(bt["abstract"])[:1200]
+        if bt.get("syllabus_json"):
+            bt["syllabus_json"] = str(bt["syllabus_json"])[:2000]
+        keep["_bulk_topic"] = bt
+
+    if plan.get("sections"):
+        keep["sections"] = _compact_sections(plan.get("sections"))
+    if plan.get("_research_sources"):
+        keep["_research_sources"] = _compact_sources(plan.get("_research_sources"))
+
+    ev_raw = str(plan.get("_evidence_pack") or "").strip()
+    if ev_raw:
+        keep["_evidence_pack"] = ev_raw[:6500]
+
+    # 严格保证返回合法 JSON；若超出 24KB 预算则逐级收敛非关键字段，绝不截断 JSON 文本
+    max_bytes = 24000
+    for ev_cap in (6500, 4800, 3200, 1800, 0):
+        if ev_raw:
+            if ev_cap > 0:
+                keep["_evidence_pack"] = ev_raw[:ev_cap]
+            else:
+                keep.pop("_evidence_pack", None)
+        try:
+            dumped = json.dumps(keep, ensure_ascii=False, default=str)
+        except Exception:
+            return "{}"
+        if len(dumped) <= max_bytes:
+            return dumped
+        if ev_cap == 4800:
+            keep.pop("_research_sources", None)
+        elif ev_cap == 3200:
+            keep.pop("sections", None)
+    return json.dumps(
+        {k: keep[k] for k in ("title", "slug", "blueprint", "primary_category", "series_key", "lesson_order") if k in keep},
+        ensure_ascii=False,
+        default=str,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +618,8 @@ async def _finish_rework_job(
     before_score: int | None = None,
     after_score: int | None = None,
     error: str = "",
+    improved_draft_md: str = "",
+    updated_instruction: str = "",
 ) -> None:
     rid = int(rework_job["id"])
     mode = str(rework_job.get("mode") or "")
@@ -572,23 +671,52 @@ async def _finish_rework_job(
                     f"rework#{rid} {'命中 HTTP 403' if is_403 else '精修失败'}，"
                     f"自动安排重试（{attempts}/{max_total}，next={next_retry}）"
                 )
-            await db.execute(
-                text(
-                    "UPDATE hotspot_rework_jobs "
-                    "SET status=:st, before_score=COALESCE(before_score, :bs), after_score=:as, "
-                    "finished_at=:now, error=:err, next_retry_at=:nra "
-                    "WHERE id=:id"
-                ),
-                {
-                    "st": st,
-                    "bs": before_score,
-                    "as": after_score,
-                    "now": dt.datetime.now(),
-                    "err": (error or "")[:2000],
-                    "nra": next_retry,
-                    "id": rid,
-                },
+            carry_draft = (
+                st == "pending"
+                and mode == "auto_polish_draft"
+                and bool(improved_draft_md and len(improved_draft_md) >= 2000)
+                and after_score is not None
+                and int(after_score) >= int(before_score or 0)
             )
+            if carry_draft:
+                await db.execute(
+                    text(
+                        "UPDATE hotspot_rework_jobs "
+                        "SET status=:st, before_score=:bs_new, after_score=:as, "
+                        "draft_md=:dmd, instruction=COALESCE(NULLIF(:instr, ''), instruction), "
+                        "finished_at=:now, error=:err, next_retry_at=:nra "
+                        "WHERE id=:id"
+                    ),
+                    {
+                        "st": st,
+                        "bs_new": int(after_score),
+                        "as": after_score,
+                        "dmd": improved_draft_md,
+                        "instr": (updated_instruction or "")[:2000],
+                        "now": dt.datetime.now(),
+                        "err": (error or "")[:2000],
+                        "nra": next_retry,
+                        "id": rid,
+                    },
+                )
+            else:
+                await db.execute(
+                    text(
+                        "UPDATE hotspot_rework_jobs "
+                        "SET status=:st, before_score=COALESCE(before_score, :bs), after_score=:as, "
+                        "finished_at=:now, error=:err, next_retry_at=:nra "
+                        "WHERE id=:id"
+                    ),
+                    {
+                        "st": st,
+                        "bs": before_score,
+                        "as": after_score,
+                        "now": dt.datetime.now(),
+                        "err": (error or "")[:2000],
+                        "nra": next_retry,
+                        "id": rid,
+                    },
+                )
             if st == "failed" and topic_id and mode in ("auto_polish_draft", "admin_full_rework"):
                 await db.execute(
                     text(
@@ -699,7 +827,17 @@ async def _run_rework_job(job: dict, worker_id: str) -> None:
         bscore = res.get("before_score")
         ascore = res.get("after_score")
         err = str(res.get("failed_reason") or "")
-        await _finish_rework_job(job, hid, before_score=bscore, after_score=ascore, error=err)
+        best_md = str(res.get("best_draft_md") or "")
+        best_notes = str(res.get("review_notes") or "")
+        await _finish_rework_job(
+            job,
+            hid,
+            before_score=bscore,
+            after_score=ascore,
+            error=err,
+            improved_draft_md=best_md,
+            updated_instruction=best_notes,
+        )
         dur = int((dt.datetime.now() - t0).total_seconds())
         if hid:
             _log(f"{worker_id} done rework#{rid} [{mode}] -> hot_topic#{hid} {bscore}->{ascore} ({dur}s)")
