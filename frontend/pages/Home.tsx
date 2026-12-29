@@ -41,12 +41,11 @@ import { Icons } from '../components/Icons';
 import { Button, EmptyState } from '../components/Shared';
 import { CardSkeleton, Skeleton } from '../components/Skeleton';
 import { HomeQuotaResetsSection } from '../components/QuotaResetCards';
+import { HomeNewsletterHub } from '../components/HomeNewsletterHub';
 import { prefetchArticleDetail } from '../api/articles';
 import { prefetchHotspotDetail } from '../api/hotspots';
 import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { getFileUrl } from '../api/config';
-import { subscribe } from '../api/subscribe';
-import { errorText } from '../utils/errors';
 import { formatCompactNumber } from '../utils/helpers';
 
 const AIHOT_QUICK_TABS = [
@@ -398,11 +397,6 @@ const Home: React.FC = () => {
     };
   }, [settings?.site_title]);
 
-  // 订阅状态
-  const [subscribeEmail, setSubscribeEmail] = useState('');
-  const [subscribing, setSubscribing] = useState(false);
-  const [subscribeStatus, setSubscribeStatus] = useState<'idle' | 'success' | 'error'>('idle');
-  const [subscribeMessage, setSubscribeMessage] = useState('');
   const [ecosystemFilter, setEcosystemFilter] = useState<EcosystemCategory>('all');
   const [sectionsState, setSectionsState] = useState<HomeSectionsState>(readHomeSectionsState);
 
@@ -488,29 +482,6 @@ const Home: React.FC = () => {
 
   const openCommandPalette = () => {
     window.dispatchEvent(new CustomEvent('cmd-palette-open'));
-  };
-
-  const handleSubscribe = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!subscribeEmail.trim()) return;
-    setSubscribing(true);
-    setSubscribeStatus('idle');
-    try {
-      const result = await subscribe(subscribeEmail);
-      if (result.success) {
-        setSubscribeStatus('success');
-        setSubscribeMessage(result.message);
-        setSubscribeEmail('');
-      } else {
-        setSubscribeStatus('error');
-        setSubscribeMessage(result.message);
-      }
-    } catch (error: any) {
-      setSubscribeStatus('error');
-      setSubscribeMessage(errorText(error, '订阅失败'));
-    } finally {
-      setSubscribing(false);
-    }
   };
 
   return (
@@ -1401,135 +1372,11 @@ const Home: React.FC = () => {
         </div>
 
         {!sectionsState.collapsed.bottom && (
-        <div className="grid grid-cols-1 lg:grid-cols-5 gap-5 min-w-0">
-        {/* Newsletter Subscription */}
-        <div className="lg:col-span-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-7 flex flex-col justify-between gap-6 min-w-0 max-w-full overflow-hidden">
-          <div className="flex items-start gap-3.5 sm:gap-4 min-w-0">
-            <div className="w-10 h-10 rounded-lg bg-primary-50 dark:bg-primary-500/10 border border-primary-200/70 dark:border-primary-500/20 text-primary-600 dark:text-primary-400 flex items-center justify-center shrink-0">
-              <Icons.Mail className="w-5 h-5" />
-            </div>
-            <div className="space-y-1.5 min-w-0">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">周刊订阅</h3>
-              <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 leading-relaxed max-w-lg break-words">
-                每周精选 AI 前沿论文拆解、工程实战总结与开源工具测评，直达邮箱，拒绝噪音。
-              </p>
-            </div>
-          </div>
-
-          <form onSubmit={handleSubscribe} className="space-y-2.5 min-w-0">
-            <div className="flex flex-col sm:flex-row gap-2 min-w-0">
-              <div className="relative flex-1 min-w-0">
-                <Icons.Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-slate-500" />
-                <input
-                  type="email"
-                  value={subscribeEmail}
-                  onChange={(e) => setSubscribeEmail(e.target.value)}
-                  placeholder="输入您的邮箱地址..."
-                  className="w-full min-w-0 pl-9 pr-3 py-2.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-                />
-              </div>
-              <Button
-                type="submit"
-                size="md"
-                disabled={subscribing || subscribeStatus === 'success'}
-                className="sm:min-w-[120px] h-[42px] shrink-0"
-              >
-                {subscribing ? (
-                  <Icons.RefreshCw className="w-4 h-4 animate-spin" />
-                ) : subscribeStatus === 'success' ? (
-                  <Icons.Check className="w-4 h-4" />
-                ) : (
-                  <Icons.Send className="w-4 h-4" />
-                )}
-                {subscribing ? '提交中' : subscribeStatus === 'success' ? '已订阅' : '立即订阅'}
-              </Button>
-            </div>
-
-            {subscribeStatus === 'error' && (
-              <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-500/10 border border-rose-200/70 dark:border-rose-500/20 px-3 py-1.5 rounded-lg break-words">
-                {subscribeMessage}
-              </p>
-            )}
-            {subscribeStatus === 'success' && subscribeMessage && (
-              <p className="text-xs text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20 px-3 py-1.5 rounded-lg break-words">
-                {subscribeMessage}
-              </p>
-            )}
-          </form>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 dark:text-slate-500 pt-3 border-t border-slate-100 dark:border-slate-800">
-            <span>仅发送精选技术更新，绝无垃圾邮件</span>
-            <span className="inline-flex items-center gap-1">
-              <Icons.Check className="w-3.5 h-3.5 text-emerald-500" />
-              随时一键退订
-            </span>
-          </div>
-        </div>
-
-        {/* Sidebar: Tags & Quick Links */}
-        <div className="lg:col-span-2 flex flex-col gap-5 min-w-0 max-w-full">
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex-1 min-w-0">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5 flex items-center gap-1.5">
-              <Icons.Tags className="w-3.5 h-3.5 text-primary-500" />
-              热门标签
-            </h4>
-            <div className="flex flex-wrap gap-1.5">
-              {tags.length > 0 ? (
-                tags.map((tag) => (
-                  <Link
-                    key={tag.id}
-                    to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors max-w-full truncate"
-                  >
-                    #{tag.name}
-                  </Link>
-                ))
-              ) : (
-                <span className="text-xs text-slate-400 dark:text-slate-500">暂无标签</span>
-              )}
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3.5 flex items-center gap-1.5">
-              <Icons.Link className="w-3.5 h-3.5 text-primary-500" />
-              频道入口
-            </h4>
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                { to: '/articles', icon: Icons.FileText, label: '全部文章' },
-                { to: '/hotspots', icon: Icons.TrendingUp, label: 'AI 热点' },
-                { to: '/workspace', icon: FolderKanban, label: '科研工作台' },
-                { to: '/inspector', icon: Microscope, label: '机制显微镜' },
-                { to: '/briefings', icon: BookMarked, label: '精读周刊' },
-                { to: '/about', icon: Info, label: '关于与架构' },
-                { to: '/constellation', icon: Network, label: '神经星图' },
-                { to: '/lab', icon: FlaskConical, label: '算法实验室' },
-                { to: '/compare', icon: GitCompareArrows, label: '架构对决' },
-                { to: '/deck', icon: Layers, label: '记忆闪卡' },
-                { to: '/observatory', icon: Activity, label: '工程观测台' },
-                { to: '/digest', icon: Rss, label: '定制 RSS' },
-                { to: '/aihot', icon: Radio, label: 'AI 情报中心' },
-                { to: '/prompts', icon: Icons.Bot, label: '提示词库' },
-                { to: '/forum', icon: Icons.MessageSquare, label: '技术论坛' },
-                { to: '/archives', icon: Icons.Archive, label: '技术栈归档' },
-              ].map((entry) => {
-                const EntryIcon = entry.icon;
-                return (
-                  <Link
-                    key={entry.to}
-                    to={entry.to}
-                    className="flex items-center gap-2 px-2.5 sm:px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:no-underline transition-colors min-w-0"
-                  >
-                    <EntryIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                    <span className="truncate">{entry.label}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-        </div>
+          <HomeNewsletterHub
+            tags={tags}
+            featuredArticle={featuredArticle}
+            featuredHotspot={featuredHotspot}
+          />
         )}
       </section>
     </div>
