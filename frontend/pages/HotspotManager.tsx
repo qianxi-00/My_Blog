@@ -66,7 +66,7 @@ import { useConfirm } from '../components/ConfirmDialog';
 import { useToast } from '../components/Toast';
 import { TH, TD } from '../constants';
 
-type StatusFilter = 'all' | 'published' | 'draft' | 'hidden';
+type StatusFilter = 'all' | 'published' | 'scheduled' | 'draft' | 'hidden';
 export type HotspotQualityTier = 'all' | 'hall' | 'high' | 'needs_polish' | 'curriculum';
 
 export interface HotspotQualityStats {
@@ -250,9 +250,10 @@ const DEFAULT_CATEGORIES = ['AI模型', 'AI基础设施', 'AI应用', 'AI安全'
 
 const STATUS_META: Record<
   HotTopicListItem['status'],
-  { label: string; tone: 'emerald' | 'amber' | 'slate' }
+  { label: string; tone: 'emerald' | 'sky' | 'amber' | 'slate' }
 > = {
   published: { label: '已发布', tone: 'emerald' },
+  scheduled: { label: '待发排期', tone: 'sky' },
   draft: { label: '草稿', tone: 'amber' },
   hidden: { label: '已隐藏', tone: 'slate' },
 };
@@ -778,6 +779,7 @@ const HotspotManager: React.FC = () => {
     () => [
       { id: 'all', label: '全部', count: stats?.total },
       { id: 'published', label: '已发布', count: stats?.published },
+      { id: 'scheduled', label: '待发排期', count: stats?.scheduled },
       { id: 'draft', label: '草稿', count: stats?.draft },
       { id: 'hidden', label: '已隐藏', count: stats?.hidden },
     ],

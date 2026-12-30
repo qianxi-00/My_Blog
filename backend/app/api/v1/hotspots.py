@@ -574,6 +574,7 @@ async def get_hotspots_admin_stats(
                 func.sum(case((is_today_published, 1), else_=0)),
                 func.sum(case((is_curriculum, 1), else_=0)),
                 func.avg(HotTopic.review_score),
+                func.sum(case((HotTopic.status == "scheduled", 1), else_=0)),
             )
         )
     ).one()
@@ -639,6 +640,7 @@ async def get_hotspots_admin_stats(
     return HotTopicAdminStatsResponse(
         total=int(agg_row[0] or 0),
         published=int(agg_row[1] or 0),
+        scheduled=int(agg_row[7] or 0),
         draft=int(agg_row[2] or 0),
         hidden=int(agg_row[3] or 0),
         today_published=int(agg_row[4] or 0),

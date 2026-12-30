@@ -1442,7 +1442,7 @@ async def create_hot_topic(
             )
         )
 
-    final_status = payload.status if payload.status in {"draft", "published", "hidden"} else "draft"
+    final_status = payload.status if payload.status in {"draft", "published", "hidden", "scheduled"} else "draft"
     if payload.auto_publish:
         final_status = "published"
 

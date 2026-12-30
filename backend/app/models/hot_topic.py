@@ -33,7 +33,7 @@ class HotTopic(Base):
 
     heat_score: Mapped[float] = mapped_column(Numeric(6, 2), nullable=False, default=0)
     status: Mapped[str] = mapped_column(
-        Enum("draft", "published", "hidden", name="hot_topic_status_enum"),
+        Enum("draft", "published", "hidden", "scheduled", name="hot_topic_status_enum"),
         nullable=False,
         default="draft",
         index=True,

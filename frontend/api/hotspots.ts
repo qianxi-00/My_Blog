@@ -7,7 +7,7 @@ import {
   swrFetch,
 } from '../utils/swrCache';
 
-export type HotspotStatus = 'draft' | 'published' | 'hidden';
+export type HotspotStatus = 'draft' | 'published' | 'hidden' | 'scheduled';
 export type HotspotSort = 'latest' | 'hottest' | 'lesson';
 
 export interface TocItem {
@@ -229,6 +229,7 @@ export interface HotspotListParams {
 export interface HotspotAdminStats {
   total: number;
   published: number;
+  scheduled?: number;
   draft: number;
   hidden: number;
   today_published: number;

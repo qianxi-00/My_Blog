@@ -182,7 +182,7 @@ class HotTopicCreateRequest(BaseModel):
     primary_category: Optional[str] = Field(None, max_length=50)
     tag_names: List[str] = Field(default_factory=list)
     sources: List[HotTopicSourceCreateInput] = Field(default_factory=list)
-    status: str = Field("draft", description="draft/published/hidden")
+    status: str = Field("draft", description="draft/published/hidden/scheduled")
     published_at: Optional[datetime] = None
     auto_publish: bool = False
     upsert_strategy: str = Field("error", description="error/update")
@@ -196,7 +196,7 @@ class HotTopicUpdateRequest(BaseModel):
     heat_score: Optional[float] = Field(None, ge=0)
     primary_category: Optional[str] = Field(None, max_length=50)
     tag_names: Optional[List[str]] = None
-    status: Optional[str] = Field(None, description="draft/published/hidden")
+    status: Optional[str] = Field(None, description="draft/published/hidden/scheduled")
     published_at: Optional[datetime] = None
 
 
@@ -256,6 +256,7 @@ class HotTopicSeriesCount(BaseModel):
 class HotTopicAdminStatsResponse(BaseModel):
     total: int = 0
     published: int = 0
+    scheduled: int = 0
     draft: int = 0
     hidden: int = 0
     today_published: int = 0

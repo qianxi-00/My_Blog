@@ -348,14 +348,16 @@ function formatHotspotHealToast(stats: HotspotHealStats): string {
 
 const STANDARD_CATEGORIES = ['AI模型', 'AI基础设施', 'AI应用', 'AI安全', 'AI产品'];
 
-const STATUS_OPTIONS: Array<{ label: string; value: 'draft' | 'published' | 'hidden' }> = [
+const STATUS_OPTIONS: Array<{ label: string; value: 'draft' | 'published' | 'hidden' | 'scheduled' }> = [
   { label: '草稿', value: 'draft' },
+  { label: '待发排期', value: 'scheduled' },
   { label: '已发布', value: 'published' },
   { label: '已隐藏', value: 'hidden' },
 ];
 
 const STATUS_META = {
   draft: { label: '草稿', tone: 'amber' as const },
+  scheduled: { label: '待发排期', tone: 'sky' as const },
   published: { label: '已发布', tone: 'emerald' as const },
   hidden: { label: '已隐藏', tone: 'slate' as const },
 };
@@ -387,7 +389,7 @@ const HotspotEditor: React.FC = () => {
   const [title, setTitle] = useState('');
   const [summary, setSummary] = useState('');
   const [analysisMd, setAnalysisMd] = useState('');
-  const [status, setStatus] = useState<'draft' | 'published' | 'hidden'>('draft');
+  const [status, setStatus] = useState<'draft' | 'published' | 'hidden' | 'scheduled'>('draft');
   const [tagsInput, setTagsInput] = useState('');
   const [heatScore, setHeatScore] = useState('0');
   const [primaryCategory, setPrimaryCategory] = useState('');
@@ -475,7 +477,7 @@ const HotspotEditor: React.FC = () => {
     return detail.source_type || '-';
   }, [detail]);
 
-  const getPayload = (nextStatus?: 'draft' | 'published' | 'hidden') => ({
+  const getPayload = (nextStatus?: 'draft' | 'published' | 'hidden' | 'scheduled') => ({
     title: title.trim(),
     summary: summary.trim() || undefined,
     analysis_md: analysisMd,
@@ -496,7 +498,7 @@ const HotspotEditor: React.FC = () => {
     setTitle(updated.title || '');
   };
 
-  const handleSave = async (nextStatus?: 'draft' | 'published' | 'hidden') => {
+  const handleSave = async (nextStatus?: 'draft' | 'published' | 'hidden' | 'scheduled') => {
     if (!title.trim()) {
       showToast('请填写热点标题', 'error');
       return;
@@ -939,7 +941,7 @@ const HotspotEditor: React.FC = () => {
               </label>
               <select
                 value={status}
-                onChange={(e) => setStatus(e.target.value as 'draft' | 'published' | 'hidden')}
+                onChange={(e) => setStatus(e.target.value as 'draft' | 'published' | 'hidden' | 'scheduled')}
                 className={FIELD_CLS}
               >
                 {STATUS_OPTIONS.map((opt) => (
