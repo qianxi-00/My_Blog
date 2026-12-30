@@ -10,6 +10,7 @@
  * Linear / Vercel 极简工程风，100% 亮/暗双色适配，ZERO alert()。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as m from 'motion/react-m';
 import {
   AlertCircle,
   Brain,
@@ -38,6 +39,7 @@ import {
   uploadChatAttachment,
 } from '../../api/chat';
 import { errorText } from '../../utils/errors';
+import { SPRING_BOUNCE, useMotion } from '../motion';
 
 export const ACCEPTED_FILE_TYPES =
   'image/png,image/jpeg,image/webp,image/gif,.pdf,.md,.txt,.docx,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.csv,.sql,.html,.css,audio/mpeg,audio/wav,audio/mp4,audio/x-m4a,audio/ogg,audio/webm,audio/flac,.mp3,.wav,.m4a,.ogg,.webm,.flac';
@@ -690,6 +692,8 @@ export const ChatComposerExtras: React.FC<ChatComposerExtrasProps> = ({
   leftSlot,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isOff = effectiveLevel === 'off';
 
   // 麦克风录音与 ASR 状态
   const [recording, setRecording] = useState(false);
@@ -838,42 +842,64 @@ export const ChatComposerExtras: React.FC<ChatComposerExtrasProps> = ({
           {leftSlot}
 
           {/* 深度思考开关 */}
-          <button
+          <m.button
             type="button"
             disabled={disabled}
             onClick={onToggleThinking}
             aria-pressed={enableThinking}
+            whileTap={allowSpringLayout && !disabled ? { scale: 0.95 } : undefined}
+            transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
             title="开启深度思考（调用模型原生 reasoning 推理链，默认关闭以获得极速响应）"
             className={`inline-flex items-center gap-1 rounded-lg border font-medium transition-colors disabled:opacity-50 ${
               compact ? 'px-2 py-0.5 text-[10.5px]' : 'px-2.5 py-1 text-[11px]'
             } ${
               enableThinking
-                ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300'
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-300 shadow-[inset_0_0_0_1px_rgba(99,102,241,0.12)]'
                 : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
             <Brain className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
             <span>深度思考</span>
-          </button>
+            {enableThinking && (
+              <m.span
+                aria-hidden="true"
+                initial={isOff ? false : { scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
+                className="w-1.5 h-1.5 rounded-full bg-indigo-500 dark:bg-indigo-400 shrink-0"
+              />
+            )}
+          </m.button>
 
           {/* 联网搜索开关 */}
-          <button
+          <m.button
             type="button"
             disabled={disabled}
             onClick={onToggleWebSearch}
             aria-pressed={enableWebSearch}
+            whileTap={allowSpringLayout && !disabled ? { scale: 0.95 } : undefined}
+            transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
             title="开启实时联网搜索（在 SAG2 站内检索基础上动态挂载只读联网检索，默认关闭）"
             className={`inline-flex items-center gap-1 rounded-lg border font-medium transition-colors disabled:opacity-50 ${
               compact ? 'px-2 py-0.5 text-[10.5px]' : 'px-2.5 py-1 text-[11px]'
             } ${
               enableWebSearch
-                ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300'
+                ? 'border-sky-300 bg-sky-50 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300 shadow-[inset_0_0_0_1px_rgba(14,165,233,0.12)]'
                 : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
             }`}
           >
             <Globe className={compact ? 'w-3 h-3 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
             <span>联网搜索</span>
-          </button>
+            {enableWebSearch && (
+              <m.span
+                aria-hidden="true"
+                initial={isOff ? false : { scale: 0, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
+                className="w-1.5 h-1.5 rounded-full bg-sky-500 dark:bg-sky-400 shrink-0"
+              />
+            )}
+          </m.button>
 
           {/* 上传图片/文件 */}
           <input

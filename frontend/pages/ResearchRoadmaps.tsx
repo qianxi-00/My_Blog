@@ -42,6 +42,8 @@ import api from '../api/config';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 import {
   LEARNING_PROGRESS_EVENT,
   readCompletedLessonKeys,
@@ -243,6 +245,8 @@ const ResearchRoadmaps: React.FC = () => {
   });
 
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [payload, setPayload] = useState<RoadmapsApiResponse | null>(null);
@@ -728,7 +732,7 @@ const ResearchRoadmaps: React.FC = () => {
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-slate-700 dark:text-slate-200">全站研究通关进度</span>
               <span className="font-mono font-bold text-primary-600 dark:text-primary-400 tabular-nums">
-                {overallStats.percent}%
+                <RollingNumber value={overallStats.percent} suffix="%" />
               </span>
             </div>
             <div className="h-2 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -739,8 +743,8 @@ const ResearchRoadmaps: React.FC = () => {
             </div>
             <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
               <span>
-                已完成 <strong className="text-slate-800 dark:text-slate-200">{overallStats.completedNodes}</strong> /{' '}
-                {overallStats.totalNodes} 节点
+                已完成 <strong className="text-slate-800 dark:text-slate-200"><RollingNumber value={overallStats.completedNodes} /></strong> /{' '}
+                <RollingNumber value={overallStats.totalNodes} /> 节点
               </span>
               <span>双向同步中</span>
             </div>
@@ -779,17 +783,21 @@ const ResearchRoadmaps: React.FC = () => {
             const isSelected = track.id === activeTrack.id;
             const tier = prog?.badgeTier ?? 'locked';
             return (
-              <button
+              <SpotlightCard
                 key={track.id}
-                type="button"
-                data-track-card={track.id}
-                onClick={() => handleSelectTrack(track.id)}
-                className={`text-left rounded-2xl border p-4 transition-all duration-150 bg-white dark:bg-slate-900/90 hover:shadow-md ${
+                className={`relative rounded-2xl border transition-all duration-150 bg-white dark:bg-slate-900/90 hover:shadow-md ${
                   isSelected
                     ? `ring-2 ${accent.ring} shadow-sm`
                     : 'border-slate-200/80 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
+                {isSelected && <m.span layoutId={allowSpringLayout ? 'roadmap-track-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-2xl ring-2 ring-primary-500/30" />}
+                <button
+                  type="button"
+                  data-track-card={track.id}
+                  onClick={() => handleSelectTrack(track.id)}
+                  className="relative z-10 w-full text-left p-4 rounded-2xl"
+                >
                 <div className="flex items-start justify-between gap-2 mb-2.5">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
@@ -816,7 +824,7 @@ const ResearchRoadmaps: React.FC = () => {
                     </span>
                   ) : (
                     <span className="font-mono text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                      {prog?.percent ?? 0}%
+                      <RollingNumber value={prog?.percent ?? 0} suffix="%" />
                     </span>
                   )}
                 </div>
@@ -842,7 +850,8 @@ const ResearchRoadmaps: React.FC = () => {
                     </span>
                   </div>
                 </div>
-              </button>
+                </button>
+              </SpotlightCard>
             );
           })}
         </div>
@@ -1083,13 +1092,14 @@ const ResearchRoadmaps: React.FC = () => {
                           data-sprint-tier={tier.hours}
                           aria-pressed={active}
                           onClick={() => setSprintWeeklyHours(tier.hours)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                          className={`relative px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
                             active
-                              ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                              ? 'text-white border-slate-900 dark:text-slate-900 dark:border-white'
                               : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700 dark:hover:border-slate-600'
                           }`}
                         >
-                          {tier.label}
+                          {active && <m.span layoutId={allowSpringLayout ? 'roadmap-sprint-tier' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-[11px] bg-slate-900 dark:bg-white" />}
+                          <span className="relative z-10">{tier.label}</span>
                         </button>
                       );
                     })}

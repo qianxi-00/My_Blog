@@ -1,5 +1,9 @@
 import React, { useEffect } from 'react';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import { X } from 'lucide-react';
+import { useMotion } from '../contexts/MotionContext';
+import { EASE_EDITORIAL, SPRING_PANEL } from '../utils/motionTokens';
 
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger';
@@ -15,7 +19,7 @@ export const Button: React.FC<ButtonProps> = ({
   ...props
 }) => {
   const baseStyles =
-    'inline-flex items-center justify-center rounded-lg font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-950 disabled:opacity-50 disabled:pointer-events-none select-none';
+    'inline-flex items-center justify-center rounded-lg font-medium transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.98] active:duration-75 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-slate-950 disabled:opacity-50 disabled:pointer-events-none select-none';
 
   const variants = {
     primary:
@@ -121,6 +125,9 @@ export const Modal: React.FC<ModalProps> = ({
   footer,
   maxWidthClassName = 'max-w-lg',
 }) => {
+  const { effectiveLevel } = useMotion();
+  const isOff = effectiveLevel === 'off';
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -130,54 +137,65 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [open, onClose]);
 
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      role="dialog"
-      aria-modal="true"
-    >
-      <div
-        className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] transition-opacity"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <div
-        className={`relative z-10 w-full ${maxWidthClassName} rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden`}
-      >
-        {(title || description) && (
-          <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800">
-            <div className="min-w-0">
-              {title && (
-                <h3 className="text-base font-semibold text-slate-900 dark:text-white tracking-tight">
-                  {title}
-                </h3>
-              )}
-              {description && (
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  {description}
-                </p>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭"
-              className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-        <div className="px-5 py-4">{children}</div>
-        {footer && (
-          <div className="px-5 py-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-end gap-2">
-            {footer}
-          </div>
-        )}
-      </div>
-    </div>
+    <AnimatePresence>
+      {open && (
+        <div
+          key="shared-modal-root"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <m.div
+            initial={isOff ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={isOff ? undefined : { opacity: 0 }}
+            transition={isOff ? { duration: 0 } : { duration: 0.16, ease: EASE_EDITORIAL }}
+            className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px]"
+            onClick={onClose}
+            aria-hidden="true"
+          />
+          <m.div
+            initial={isOff ? false : { opacity: 0, scale: 0.96, y: 10 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={isOff ? undefined : { opacity: 0, scale: 0.97, y: 6, transition: { duration: 0.14, ease: EASE_EDITORIAL } }}
+            transition={isOff ? { duration: 0 } : SPRING_PANEL}
+            className={`relative z-10 w-full ${maxWidthClassName} rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden`}
+          >
+            {(title || description) && (
+              <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200/80 dark:border-slate-800">
+                <div className="min-w-0">
+                  {title && (
+                    <h3 className="text-base font-semibold text-slate-900 dark:text-white tracking-tight">
+                      {title}
+                    </h3>
+                  )}
+                  {description && (
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      {description}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="关闭"
+                  className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+            <div className="px-5 py-4">{children}</div>
+            {footer && (
+              <div className="px-5 py-3.5 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 flex items-center justify-end gap-2">
+                {footer}
+              </div>
+            )}
+          </m.div>
+        </div>
+      )}
+    </AnimatePresence>
   );
 };
 

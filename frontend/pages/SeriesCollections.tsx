@@ -36,6 +36,8 @@ import {
 import api from '../api/config';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 import {
   LEARNING_PROGRESS_EVENT,
   isLessonCompleted,
@@ -1802,6 +1804,8 @@ const MonographProgressRing: React.FC<MonographProgressRingProps> = ({
 
 const SeriesCollections: React.FC = () => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
 
   usePageMeta({
@@ -2420,10 +2424,10 @@ const SeriesCollections: React.FC = () => {
                 </div>
                 <div className="mt-1 flex items-baseline gap-1.5">
                   <span className="text-xl sm:text-2xl font-bold font-mono text-slate-900 dark:text-white">
-                    {summary?.total_monographs ?? 9}
+                    <RollingNumber value={summary?.total_monographs ?? 9} />
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    部（{summary?.original_monographs ?? 4} 原创 + {summary?.curriculum_monographs ?? 5} 专栏）
+                    部（<RollingNumber value={summary?.original_monographs ?? 4} /> 原创 + <RollingNumber value={summary?.curriculum_monographs ?? 5} /> 专栏）
                   </span>
                 </div>
               </div>
@@ -2437,7 +2441,7 @@ const SeriesCollections: React.FC = () => {
                     {summary?.total_words_label ?? '0 字'}
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    / {summary?.total_chapters ?? 0} 章
+                    / <RollingNumber value={summary?.total_chapters ?? 0} /> 章
                   </span>
                 </div>
               </div>
@@ -2460,11 +2464,11 @@ const SeriesCollections: React.FC = () => {
                 <div className="flex items-center justify-between text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
                   <span>本地已读进度</span>
                   <span className="font-semibold text-violet-600 dark:text-violet-400">
-                    {overallReadingStats.percent}%
+                    <RollingNumber value={overallReadingStats.percent} suffix="%" />
                   </span>
                 </div>
                 <div className="mt-1 text-sm font-semibold text-slate-900 dark:text-white font-mono">
-                  {overallReadingStats.completed} / {overallReadingStats.total} 章
+                  <RollingNumber value={overallReadingStats.completed} /> / <RollingNumber value={overallReadingStats.total} /> 章
                 </div>
                 <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   <div
@@ -2500,13 +2504,14 @@ const SeriesCollections: React.FC = () => {
                   type="button"
                   data-shelf-filter={tab.key}
                   onClick={() => setFilter(tab.key)}
-                  className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition ${
+                  className={`relative px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition ${
                     active
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-sm'
+                      ? 'text-white dark:text-slate-900 border-slate-900 dark:border-white shadow-sm'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
                   }`}
                 >
-                  {tab.label}
+                  {active && <m.span layoutId={allowSpringLayout ? 'collections-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-[11px] bg-slate-900 dark:bg-white" />}
+                  <span className="relative z-10">{tab.label}</span>
                 </button>
               );
             })}
@@ -2571,7 +2576,8 @@ const SeriesCollections: React.FC = () => {
               const isCompilingEbook = compilingEbookBookId === book.id;
 
               return (
-                <article
+                <SpotlightCard
+                  as="article"
                   key={book.id}
                   data-monograph-card={book.id}
                   className={`group relative flex flex-col rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden transition-all duration-200 hover:shadow-lg ${
@@ -2762,7 +2768,7 @@ const SeriesCollections: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                </article>
+                </SpotlightCard>
               );
             })}
           </section>

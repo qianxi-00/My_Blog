@@ -43,6 +43,8 @@ import { ListSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { AnimatedCopyButton, AnimatedSwitch, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 
 interface DigestConfig {
   includeOriginals: boolean;
@@ -532,6 +534,8 @@ export function buildFeedPollingSnippet(
 
 const CustomDigest: React.FC = () => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
   const [config, setConfig] = useState<DigestConfig>(() => parseInitialConfig(searchParams));
   const [meta, setMeta] = useState<HotTopicMeta | null>(null);
@@ -982,32 +986,32 @@ const CustomDigest: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <input
-                    type="checkbox"
+                  <AnimatedSwitch
+                    size="sm"
                     checked={config.curriculumOnly}
-                    onChange={(e) =>
-                      setConfig((prev) => ({ ...prev, curriculumOnly: e.target.checked }))
+                    ariaLabel="AI 精读部分仅保留系统教学专栏"
+                    onChange={(checked) =>
+                      setConfig((prev) => ({ ...prev, curriculumOnly: checked }))
                     }
-                    className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 shrink-0"
                   />
                 </label>
 
                 {/* 反 Slop 质量分滑块 */}
                 <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 p-3.5 space-y-3">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
+                    <div className="inline-flex items-center gap-2">
+                      <AnimatedSwitch
+                        size="sm"
                         checked={config.scoreEnabled}
-                        onChange={(e) =>
-                          setConfig((prev) => ({ ...prev, scoreEnabled: e.target.checked }))
+                        ariaLabel="启用反 Slop 最低质量分"
+                        onChange={(checked) =>
+                          setConfig((prev) => ({ ...prev, scoreEnabled: checked }))
                         }
-                        className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                       />
                       <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                         反 Slop 最低质量分
                       </span>
-                    </label>
+                    </div>
                     {config.scoreEnabled ? (
                       <div className="flex items-center gap-2">
                         <span className={`px-2 py-0.5 rounded-full border text-[11px] font-medium ${scoreTier.className}`}>
@@ -1300,14 +1304,14 @@ const CustomDigest: React.FC = () => {
                   onFocus={(e) => e.currentTarget.select()}
                   className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-[11.5px] text-slate-700 dark:text-slate-300 focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleCopy('rss', rssUrl, 'RSS 2.0 订阅链接')}
-                  className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-xs font-medium transition-colors"
-                >
-                  {copiedKey === 'rss' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  复制
-                </button>
+                <AnimatedCopyButton
+                  size="sm"
+                  variant="solid"
+                  label="复制"
+                  copiedLabel="已复制"
+                  onCopy={() => handleCopy('rss', rssUrl, 'RSS 2.0 订阅链接')}
+                  className="shrink-0 dark:bg-sky-500 dark:hover:bg-sky-400 dark:text-slate-950"
+                />
               </div>
             </div>
 
@@ -1336,14 +1340,14 @@ const CustomDigest: React.FC = () => {
                   onFocus={(e) => e.currentTarget.select()}
                   className="min-w-0 flex-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-mono text-[11.5px] text-slate-700 dark:text-slate-300 focus:outline-none"
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleCopy('json', jsonFeedUrl, 'JSON Feed 1.1 链接')}
-                  className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors"
-                >
-                  {copiedKey === 'json' ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  复制
-                </button>
+                <AnimatedCopyButton
+                  size="sm"
+                  variant="outline"
+                  label="复制"
+                  copiedLabel="已复制"
+                  onCopy={() => handleCopy('json', jsonFeedUrl, 'JSON Feed 1.1 链接')}
+                  className="shrink-0"
+                />
               </div>
             </div>
 
@@ -1408,7 +1412,8 @@ const CustomDigest: React.FC = () => {
           </section>
 
           {/* 4. 开发者 / Agent 自动化订阅集成台 */}
-          <section
+          <SpotlightCard
+            as="section"
             data-testid="developer-snippet-card"
             className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3.5"
           >
@@ -1422,25 +1427,21 @@ const CustomDigest: React.FC = () => {
                   {activeFilterSummary}
                 </p>
               </div>
-              <button
-                type="button"
-                data-testid="copy-snippet-btn"
-                onClick={() =>
-                  void handleCopy(
+              <AnimatedCopyButton
+                size="xs"
+                variant="outline"
+                label="一键复制"
+                copiedLabel="已复制"
+                testId="copy-snippet-btn"
+                onCopy={() =>
+                  handleCopy(
                     `snippet-${codeLang}`,
                     developerSnippet,
                     snippetLabelMap[codeLang],
                   )
                 }
-                className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium transition-colors"
-              >
-                {copiedKey === `snippet-${codeLang}` ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                一键复制
-              </button>
+                className="shrink-0"
+              />
             </div>
 
             <div
@@ -1465,14 +1466,15 @@ const CustomDigest: React.FC = () => {
                     aria-selected={active}
                     data-snippet-tab={tab.id}
                     onClick={() => setCodeLang(tab.id)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-colors ${
+                    className={`relative inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium transition-colors ${
                       active
-                        ? 'bg-slate-900 text-white dark:bg-sky-500 dark:text-slate-950'
+                        ? 'text-white dark:text-slate-950'
                         : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
                     }`}
                   >
-                    {tab.id === 'bot' && <Bot className="w-3 h-3" />}
-                    {tab.label}
+                    {active && <m.span layoutId={allowSpringLayout ? 'digest-code-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-md bg-slate-900 dark:bg-sky-500" />}
+                    {tab.id === 'bot' && <Bot className="relative z-10 w-3 h-3" />}
+                    <span className="relative z-10">{tab.label}</span>
                   </button>
                 );
               })}
@@ -1489,7 +1491,7 @@ const CustomDigest: React.FC = () => {
             <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
               4 套代码片段均实时同步左侧主题、质量分阈值与条目上限，可直接接入终端、群聊机器人、AI Agent 或 GitHub Actions 定时晨报。
             </p>
-          </section>
+          </SpotlightCard>
         </div>
 
         {/* 右栏：实时命中流预览 */}

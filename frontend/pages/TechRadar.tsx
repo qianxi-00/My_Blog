@@ -39,6 +39,8 @@ import {
 import api from '../api/config';
 import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 import {
   ComparePresetId,
   getComparePreset,
@@ -1700,6 +1702,8 @@ const TeamStackEvaluatorPanel: React.FC<TeamStackEvaluatorPanelProps> = ({
 const TechRadar: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // 从 URL 初始化视图、象限、环级与选中技术点
   const initialView: RadarViewMode = searchParams.get('view') === 'river' ? 'river' : 'radar';
@@ -2046,8 +2050,8 @@ const TechRadar: React.FC = () => {
                 2026 AI 技术雷达与范式演进编年史
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                覆盖 <strong className="text-slate-800 dark:text-slate-200">{RADAR_BLIPS.length}</strong> 个核心工程技术点与{' '}
-                <strong className="text-slate-800 dark:text-slate-200">{EVOLUTION_TRACKS.length}</strong> 条算法演进脉络，实时关联站内原创长文与高分论文精读，拒绝盲目追新，直给工程选型裁决。
+                覆盖 <strong className="text-slate-800 dark:text-slate-200"><RollingNumber value={RADAR_BLIPS.length} /></strong> 个核心工程技术点与{' '}
+                <strong className="text-slate-800 dark:text-slate-200"><RollingNumber value={EVOLUTION_TRACKS.length} /></strong> 条算法演进脉络，实时关联站内原创长文与高分论文精读，拒绝盲目追新，直给工程选型裁决。
               </p>
             </div>
 
@@ -2107,18 +2111,18 @@ const TechRadar: React.FC = () => {
 
           {/* 实证 KPI 指标条 */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5 pt-4 border-t border-slate-200/70 dark:border-slate-800">
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
+            <SpotlightCard className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">雷达技术点 / 环级</div>
               <div className="mt-0.5 flex items-baseline gap-1.5">
                 <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
-                  {RADAR_BLIPS.length}
+                  <RollingNumber value={RADAR_BLIPS.length} />
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
                   4 象限 · 4 环
                 </span>
               </div>
-            </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
+            </SpotlightCard>
+            <SpotlightCard className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">站内原创实证</div>
               <div className="mt-0.5 flex items-baseline gap-1.5">
                 <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
@@ -2126,8 +2130,8 @@ const TechRadar: React.FC = () => {
                 </span>
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">篇深度长文</span>
               </div>
-            </div>
-            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
+            </SpotlightCard>
+            <SpotlightCard className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">前沿论文精读库</div>
               <div className="mt-0.5 flex items-baseline gap-1.5">
                 <span className="text-lg font-bold font-mono text-slate-900 dark:text-white">
@@ -2137,7 +2141,7 @@ const TechRadar: React.FC = () => {
                   {avgReviewScore != null ? `均分 ${avgReviewScore}` : '持续入库'}
                 </span>
               </div>
-            </div>
+            </SpotlightCard>
             <div className="rounded-xl bg-slate-50 dark:bg-slate-800/50 px-3.5 py-2.5">
               <div className="text-[11px] text-slate-500 dark:text-slate-400">近 30 日研究动量</div>
               <div className="mt-0.5 flex items-baseline gap-1.5">
@@ -2173,13 +2177,14 @@ const TechRadar: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => handleFocusQuadrant('all')}
-                    className={`px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
+                    className={`relative px-2.5 py-1 rounded-full text-xs font-medium border transition-colors ${
                       focusedQuadrant === 'all'
-                        ? 'border-slate-900 dark:border-white bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                        ? 'border-slate-900 dark:border-white text-white dark:text-slate-900'
                         : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                     }`}
                   >
-                    全部四象限
+                    {focusedQuadrant === 'all' && <m.span layoutId={allowSpringLayout ? 'radar-quadrant-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-slate-900 dark:bg-white" />}
+                    <span className="relative z-10">全部四象限</span>
                   </button>
                   {RADAR_QUADRANTS.map((q) => {
                     const active = focusedQuadrant === q.id;
@@ -2189,18 +2194,19 @@ const TechRadar: React.FC = () => {
                         type="button"
                         data-quadrant-btn={q.id}
                         onClick={() => handleFocusQuadrant(active ? 'all' : q.id)}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-all ${
+                        className={`relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border transition-all ${
                           active
                             ? 'text-white border-transparent shadow-sm'
                             : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                         }`}
                         style={active ? { backgroundColor: q.color } : undefined}
                       >
+                        {active && <m.span layoutId={allowSpringLayout ? 'radar-quadrant-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full ring-1 ring-white/30" />}
                         <span
-                          className="w-2 h-2 rounded-full"
+                          className="relative z-10 w-2 h-2 rounded-full"
                           style={{ backgroundColor: active ? '#ffffff' : q.color }}
                         />
-                        {q.shortTitle}
+                        <span className="relative z-10">{q.shortTitle}</span>
                       </button>
                     );
                   })}

@@ -2,6 +2,7 @@ import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Activity, ArrowRight, CalendarPlus, Clock } from 'lucide-react';
 import { AiResetEvent, AiResetSource, AiResetsPayload, getAiResets } from '../api/aiExtras';
+import { RollingNumber, SpotlightCard } from './motion';
 import { Skeleton } from './Skeleton';
 
 export const STATUS_LABELS: Record<string, { text: string; tone: string; dot: string }> = {
@@ -424,9 +425,11 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
                   </div>
                 </div>
               </div>
-              <span className="shrink-0 font-mono text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
-                {count} 条
-              </span>
+              <RollingNumber
+                value={count}
+                suffix=" 条"
+                className="shrink-0 font-mono text-xs font-semibold text-slate-500 dark:text-slate-400"
+              />
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5">
@@ -477,7 +480,7 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
           </>
         );
 
-        const baseCardClass = `group block text-left rounded-xl border p-4 card-lift min-w-0 max-w-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/70 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-slate-950 ${
+        const outerCardClass = `rounded-xl border card-lift min-w-0 max-w-full overflow-hidden transition-colors ${
           isSelected
             ? 'border-primary-500 bg-primary-50/40 dark:bg-primary-950/20 dark:border-primary-500/80 ring-1 ring-primary-500/20'
             : freshness.level === 'archive'
@@ -485,30 +488,35 @@ export const QuotaResetCardGrid: React.FC<QuotaResetCardGridProps> = ({
               : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/80 dark:hover:border-primary-500/40'
         }`;
 
+        const innerInteractiveClass =
+          'group relative z-10 block w-full h-full text-left rounded-xl p-4 min-w-0 max-w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/70 focus-visible:ring-inset';
+
         if (mode === 'link') {
           return (
-            <Link
-              key={src.key}
-              to={`/aihot/resets?source=${encodeURIComponent(src.key)}`}
-              aria-label={`查看 ${src.label} 额度重置详情（${freshness.label}，${status.text}）`}
-              className={`${baseCardClass} no-underline hover:no-underline`}
-            >
-              {cardBody}
-            </Link>
+            <SpotlightCard key={src.key} className={outerCardClass}>
+              <Link
+                to={`/aihot/resets?source=${encodeURIComponent(src.key)}`}
+                aria-label={`查看 ${src.label} 额度重置详情（${freshness.label}，${status.text}）`}
+                className={`${innerInteractiveClass} no-underline hover:no-underline`}
+              >
+                {cardBody}
+              </Link>
+            </SpotlightCard>
           );
         }
 
         return (
-          <button
-            key={src.key}
-            type="button"
-            aria-pressed={isSelected}
-            aria-label={`筛选 ${src.label} 额度重置记录（${freshness.label}，${status.text}）`}
-            onClick={() => onSelect?.(src.key)}
-            className={baseCardClass}
-          >
-            {cardBody}
-          </button>
+          <SpotlightCard key={src.key} className={outerCardClass}>
+            <button
+              type="button"
+              aria-pressed={isSelected}
+              aria-label={`筛选 ${src.label} 额度重置记录（${freshness.label}，${status.text}）`}
+              onClick={() => onSelect?.(src.key)}
+              className={innerInteractiveClass}
+            >
+              {cardBody}
+            </button>
+          </SpotlightCard>
         );
       })}
     </div>

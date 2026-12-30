@@ -1,6 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
+import * as m from 'motion/react-m';
 import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { RollingNumber, SPRING_TABS, useMotion } from '../motion';
 
 // ============================================================================
 // Shared Body Scroll Lock (reference-counted for stacked modals / drawers)
@@ -79,6 +81,7 @@ export interface AdminTabsProps {
   activeId: string;
   onChange: (id: string) => void;
   variant?: 'pill' | 'underline';
+  layoutId?: string;
   className?: string;
 }
 
@@ -283,7 +286,11 @@ export const AdminStatCard: React.FC<AdminStatCardProps> = ({
           <div
             className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums leading-none ${styles.valueText}`}
           >
-            {value}
+            {typeof value === 'number' && Number.isFinite(value) ? (
+              <RollingNumber value={value} />
+            ) : (
+              value
+            )}
           </div>
           {subtext && (
             <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 truncate tabular-nums">
@@ -343,8 +350,15 @@ export const AdminTabs: React.FC<AdminTabsProps> = ({
   activeId,
   onChange,
   variant = 'pill',
+  layoutId,
   className = '',
 }) => {
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const autoId = useId();
+  const isOff = effectiveLevel === 'off';
+  const resolvedLayoutId =
+    layoutId || `admin-tabs-${variant}-${items.map((item) => item.id).join('-')}-${autoId}`;
+
   if (variant === 'underline') {
     return (
       <div
@@ -380,7 +394,12 @@ export const AdminTabs: React.FC<AdminTabsProps> = ({
                 </span>
               )}
               {isActive && (
-                <span className="absolute left-2 right-2 bottom-0 h-0.5 rounded-full bg-sky-600 dark:bg-sky-400" />
+                <m.span
+                  layoutId={allowSpringLayout ? resolvedLayoutId : undefined}
+                  transition={isOff ? { duration: 0 } : SPRING_TABS}
+                  aria-hidden="true"
+                  className="absolute left-2 right-2 bottom-0 h-0.5 rounded-full bg-sky-600 dark:bg-sky-400"
+                />
               )}
             </button>
           );
@@ -403,25 +422,35 @@ export const AdminTabs: React.FC<AdminTabsProps> = ({
             role="tab"
             aria-selected={isActive}
             onClick={() => onChange(item.id)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-all ${
+            className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium whitespace-nowrap transition-colors ${
               isActive
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700/80'
+                ? 'text-slate-900 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            {item.icon && <span className="shrink-0">{item.icon}</span>}
-            <span>{item.label}</span>
-            {typeof item.count === 'number' && (
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
-                  isActive
-                    ? 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-                    : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {item.count}
-              </span>
+            {isActive && (
+              <m.span
+                layoutId={allowSpringLayout ? resolvedLayoutId : undefined}
+                transition={isOff ? { duration: 0 } : SPRING_TABS}
+                aria-hidden="true"
+                className="absolute inset-0 rounded-lg bg-white dark:bg-slate-800 shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+              />
             )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">
+              {item.icon && <span className="shrink-0">{item.icon}</span>}
+              <span>{item.label}</span>
+              {typeof item.count === 'number' && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                    isActive
+                      ? 'bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                      : 'bg-slate-200/70 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {item.count}
+                </span>
+              )}
+            </span>
           </button>
         );
       })}

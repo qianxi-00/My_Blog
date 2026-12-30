@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   Activity,
   BookA,
@@ -31,6 +33,9 @@ import {
   X,
 } from 'lucide-react';
 import { withViewTransition } from '../utils/viewTransitions';
+import { useMotion } from '../contexts/MotionContext';
+import { MotionLevelSegmented } from './motion/MotionLevelButton';
+import { EASE_EDITORIAL, SPRING_PANEL } from '../utils/motionTokens';
 
 export const G_SEQUENCE_TIMEOUT_MS = 1200;
 
@@ -192,6 +197,8 @@ function hasOtherOpenModal(selfEl: HTMLElement | null): boolean {
 
 const KeyboardShortcutsModal: React.FC = () => {
   const navigate = useNavigate();
+  const { effectiveLevel } = useMotion();
+  const isOff = effectiveLevel === 'off';
   const [open, setOpen] = useState(false);
   const [gArmed, setGArmed] = useState(false);
 
@@ -350,11 +357,17 @@ const KeyboardShortcutsModal: React.FC = () => {
   return (
     <>
       {/* `g` 双键序列等待指示器 */}
+      <AnimatePresence>
       {gArmed && !open && (
-        <div
+        <m.div
+          key="g-sequence-indicator"
           role="status"
           aria-live="polite"
           data-testid="g-sequence-indicator"
+          initial={isOff ? false : { opacity: 0, y: 8, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={isOff ? undefined : { opacity: 0, y: 6, scale: 0.96, transition: { duration: 0.12, ease: EASE_EDITORIAL } }}
+          transition={isOff ? { duration: 0 } : SPRING_PANEL}
           className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-[65] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-sky-400/50 bg-slate-950/90 text-slate-100 shadow-lg backdrop-blur-md text-xs font-mono pointer-events-none"
         >
           <kbd className="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/40 text-sky-300 font-semibold">
@@ -362,12 +375,15 @@ const KeyboardShortcutsModal: React.FC = () => {
           </kbd>
           <span className="text-slate-400">▸</span>
           <span className="text-slate-200">等待目标键 (h/a/r/c/l/m/d/p/f/o/s/t/x/w/k/b/u/e/v/z/y/i/n/j)</span>
-        </div>
+        </m.div>
       )}
+      </AnimatePresence>
 
       {/* 赛博风快捷键指南 HUD */}
+      <AnimatePresence>
       {open && (
         <div
+          key="keyboard-shortcuts-dialog"
           ref={modalRef}
           role="dialog"
           aria-modal="true"
@@ -375,13 +391,23 @@ const KeyboardShortcutsModal: React.FC = () => {
           data-testid="keyboard-shortcuts-modal"
           className="fixed inset-0 z-[80] flex items-center justify-center p-3 sm:p-5"
         >
-          <div
+          <m.div
+            initial={isOff ? false : { opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={isOff ? undefined : { opacity: 0, transition: { duration: 0.14, ease: EASE_EDITORIAL } }}
+            transition={isOff ? { duration: 0 } : { duration: 0.18, ease: EASE_EDITORIAL }}
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-[3px]"
             onClick={() => setOpen(false)}
             aria-hidden="true"
           />
 
-          <div className="relative z-10 w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-white/95 dark:bg-slate-950/92 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-col max-h-[84vh]">
+          <m.div
+            initial={isOff ? false : { opacity: 0, scale: 0.96, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={isOff ? undefined : { opacity: 0, scale: 0.97, y: 8, transition: { duration: 0.14, ease: EASE_EDITORIAL } }}
+            transition={isOff ? { duration: 0 } : SPRING_PANEL}
+            className="relative z-10 w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-slate-700/80 bg-white/95 dark:bg-slate-950/92 backdrop-blur-xl shadow-2xl overflow-hidden flex flex-col max-h-[84vh]"
+          >
             {/* Header */}
             <div className="flex items-center justify-between gap-3 px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200/80 dark:border-slate-800/90 bg-slate-50/70 dark:bg-slate-900/60">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -409,6 +435,22 @@ const KeyboardShortcutsModal: React.FC = () => {
 
             {/* Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+              {/* 动效流畅度档位 (Alt+M) */}
+              <div
+                data-testid="shortcuts-motion-level-row"
+                className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/50"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-[13px] font-semibold text-slate-800 dark:text-slate-100">
+                    动效流畅度档位 (Alt+M)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    全效开启液态玻璃与环境光，精简保留弹簧交互，关闭瞬时零动画
+                  </div>
+                </div>
+                <MotionLevelSegmented testIdPrefix="shortcuts-motion" />
+              </div>
+
               {/* 双键导航序列 */}
               <section className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -589,9 +631,10 @@ const KeyboardShortcutsModal: React.FC = () => {
                 关闭
               </span>
             </div>
-          </div>
+          </m.div>
         </div>
       )}
+      </AnimatePresence>
     </>
   );
 };

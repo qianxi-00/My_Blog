@@ -50,6 +50,8 @@ import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_BOUNCE, useMotion } from '../components/motion';
 
 // ============================================================================
 // 类型契约（与 GET /api/v1/briefings/issues 精确对齐）
@@ -796,6 +798,8 @@ export function extractArchiveHotKeywords(
 
 const WeeklyBriefings: React.FC = () => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
 
   // 数据状态
@@ -1234,9 +1238,9 @@ const WeeklyBriefings: React.FC = () => {
             {summary && summary.total_issues > 0 && (
               <>
                 <span className="text-slate-300 dark:text-slate-700">|</span>
-                <span>共归档 {summary.total_issues} 期</span>
+                <span>共归档 <RollingNumber value={summary.total_issues} /> 期</span>
                 <span className="text-slate-300 dark:text-slate-700">|</span>
-                <span>90+ 殿堂 {summary.total_hall_of_fame_papers} 篇</span>
+                <span>90+ 殿堂 <RollingNumber value={summary.total_hall_of_fame_papers} /> 篇</span>
               </>
             )}
           </div>
@@ -1264,19 +1268,22 @@ const WeeklyBriefings: React.FC = () => {
               <ArrowUpRight className="w-3.5 h-3.5 opacity-60" />
             </Link>
             {activeIssue && (
-              <button
+              <m.button
                 type="button"
+                whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                 data-testid="copy-briefing-markdown"
                 onClick={() => void handleCopyMarkdown()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-amber-400 dark:hover:bg-amber-300 text-white dark:text-slate-950 text-xs font-semibold shadow-sm transition-colors"
               >
-                {copiedMd ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-800" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
+                <m.span key={copiedMd ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                  {copiedMd ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400 dark:text-emerald-800" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </m.span>
                 {copiedMd ? '已复制内参简报' : '一键复制本期 Markdown 团队内参简报'}
-              </button>
+              </m.button>
             )}
           </div>
         </div>
@@ -1568,7 +1575,7 @@ const WeeklyBriefings: React.FC = () => {
             {/* 右侧社论级数字周刊正刊 */}
             <main className="lg:col-span-8 space-y-6 min-w-0">
               {/* 期次头版刊头卡 */}
-              <article className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
+              <SpotlightCard as="article" className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
                 <div className="p-5 sm:p-8 border-b border-slate-100 dark:border-slate-800 space-y-5">
                   {/* 期号 + 日期 + 严选比率 */}
                   <div className="flex items-center justify-between gap-3 flex-wrap">
@@ -1583,8 +1590,8 @@ const WeeklyBriefings: React.FC = () => {
                     </div>
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-500/10 dark:text-emerald-300 dark:border-emerald-500/25">
                       <Sparkles className="w-3 h-3" />
-                      本周 {activeIssue.stats.total_published_in_week} 篇产出中严选{' '}
-                      {activeIssue.stats.curated_count} 篇
+                      本周 <RollingNumber value={activeIssue.stats.total_published_in_week} /> 篇产出中严选{' '}
+                      <RollingNumber value={activeIssue.stats.curated_count} /> 篇
                     </span>
                   </div>
 
@@ -1763,19 +1770,22 @@ const WeeklyBriefings: React.FC = () => {
                         <Download className="w-3.5 h-3.5" />
                         下载 .md
                       </button>
-                      <button
+                      <m.button
                         type="button"
+                        whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                         data-testid="copy-briefing-im"
                         onClick={() => void handleCopyImDigest()}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-sky-200 dark:border-sky-500/40 bg-sky-50/70 hover:bg-sky-100/80 dark:bg-sky-500/10 dark:hover:bg-sky-500/20 text-xs font-medium text-sky-700 dark:text-sky-300 transition-colors"
                       >
-                        {copiedIm ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                        ) : (
-                          <MessageSquare className="w-3.5 h-3.5" />
-                        )}
+                        <m.span key={copiedIm ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                          {copiedIm ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          ) : (
+                            <MessageSquare className="w-3.5 h-3.5" />
+                          )}
+                        </m.span>
                         {copiedIm ? '已复制 IM 晨报' : '💬 复制团队 IM 晨报 (飞书/Slack)'}
-                      </button>
+                      </m.button>
                       <button
                         type="button"
                         data-testid="download-briefing-html"
@@ -2201,7 +2211,7 @@ const WeeklyBriefings: React.FC = () => {
                     </span>
                   )}
                 </footer>
-              </article>
+              </SpotlightCard>
             </main>
           </div>
         </>

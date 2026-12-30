@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   BookMarked,
   Check,
@@ -9,6 +11,8 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
+import { useMotion } from '../contexts/MotionContext';
+import { EASE_EDITORIAL, SPRING_BOUNCE } from '../utils/motionTokens';
 import {
   CITATION_FORMAT_META,
   CitationFormat,
@@ -43,6 +47,8 @@ export const CitationModal: React.FC<CitationModalProps> = ({
   onClose,
   source,
 }) => {
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isOff = effectiveLevel === 'off';
   const [eventSource, setEventSource] = useState<CitationInput | null>(null);
   const [activeFormat, setActiveFormat] = useState<CitationFormat>('bibtex');
   const [copiedFormat, setCopiedFormat] = useState<CitationFormat | null>(null);
@@ -326,27 +332,43 @@ export const CitationModal: React.FC<CitationModalProps> = ({
             >
               关闭
             </button>
-            <button
+            <m.button
               type="button"
               onClick={handleCopyCurrent}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors ${
+              whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all duration-200 ${
                 isCopied
-                  ? 'bg-emerald-600 text-white'
+                  ? 'bg-emerald-600 text-white shadow-[0_0_0_3px_rgba(16,185,129,0.2)]'
                   : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100'
               }`}
             >
-              {isCopied ? (
-                <>
-                  <Check className="w-4 h-4" />
-                  <span>已复制 {activeMeta.shortLabel}</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-4 h-4" />
-                  <span>复制 {activeMeta.shortLabel}</span>
-                </>
-              )}
-            </button>
+              <AnimatePresence mode="wait" initial={false}>
+                {isCopied ? (
+                  <m.span
+                    key="check"
+                    initial={isOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                    animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                    exit={isOff ? undefined : { scale: 0.65, opacity: 0 }}
+                    transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
+                    className="inline-flex items-center justify-center"
+                  >
+                    <Check className="w-4 h-4" />
+                  </m.span>
+                ) : (
+                  <m.span
+                    key="copy"
+                    initial={isOff ? false : { scale: 0.75, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={isOff ? undefined : { scale: 0.75, opacity: 0 }}
+                    transition={isOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                    className="inline-flex items-center justify-center"
+                  >
+                    <Copy className="w-4 h-4" />
+                  </m.span>
+                )}
+              </AnimatePresence>
+              <span>{isCopied ? `已复制 ${activeMeta.shortLabel}` : `复制 ${activeMeta.shortLabel}`}</span>
+            </m.button>
           </div>
         </div>
       </div>

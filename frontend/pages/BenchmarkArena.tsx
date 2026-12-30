@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
 import {
   Activity,
   ArrowRight,
@@ -31,6 +32,14 @@ import {
 } from 'lucide-react';
 import api from '../api/config';
 import { useToast } from '../components/Toast';
+import {
+  RollingNumber,
+  SPRING_TABS,
+  SpotlightCard,
+  animateNumericValue,
+  evalChartEase,
+  useMotion,
+} from '../components/motion';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 import {
@@ -710,6 +719,8 @@ const TIER_FILTER_OPTIONS: ReadonlyArray<{ id: TierFilterMode; label: string }> 
 const BenchmarkArena: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // 所有 Hooks 严格集中在组件顶层（零早返回前条件 Hook）
   usePageMeta({
@@ -792,6 +803,16 @@ const BenchmarkArena: React.FC = () => {
   const [avgOutputTokens, setAvgOutputTokens] = useState<number>(800);
   const [billBaselineId, setBillBaselineId] = useState<string>('claude-sonnet-5-6');
   const [billHighTierOnly, setBillHighTierOnly] = useState<boolean>(false);
+  const [chartAnimProgress, setChartAnimProgress] = useState<number>(1);
+
+  // 帕累托轴切换时使用 evalChartEase 驱动平滑数值过渡
+  useEffect(() => {
+    if (isMotionOff) {
+      setChartAnimProgress(1);
+      return;
+    }
+    return animateNumericValue(0.25, 1, 360, setChartAnimProgress, evalChartEase);
+  }, [xAxis, yAxis, isMotionOff]);
 
   // 拉取后端实时矩阵（带站内原创深文与高分精读关联）
   useEffect(() => {
@@ -1246,46 +1267,54 @@ const BenchmarkArena: React.FC = () => {
 
           {/* 顶部 KPI 概览条 */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+            <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">入榜工程规格矩阵</div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {allModels.length}
-                </span>
+                <RollingNumber
+                  value={allModels.length}
+                  className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                />
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   开源 {openModels.length} · 闭源 {allModels.length - openModels.length}
                 </span>
               </div>
-            </div>
-            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+            </SpotlightCard>
+            <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">当前视角帕累托前沿</div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {frontier.frontierPoints.length}
-                </span>
+                <RollingNumber
+                  value={frontier.frontierPoints.length}
+                  className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400"
+                />
                 <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   款同档性价比最优王者
                 </span>
               </div>
-            </div>
-            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+            </SpotlightCard>
+            <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 {activeHardware.shortName} · {QUANTIZATION_SPECS[quantMode].shortLabel}
               </div>
               <div className="mt-1 flex items-baseline gap-2">
-                <span className="text-xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-                  {hardwareCounts.smooth} 满血
-                </span>
+                <RollingNumber
+                  value={hardwareCounts.smooth}
+                  suffix=" 满血"
+                  className="text-xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
+                />
                 <span className="text-xs text-slate-500 dark:text-slate-400">
                   {hardwareCounts.tight} 紧凑 · {hardwareCounts.oom} OOM
                 </span>
               </div>
-            </div>
-            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
+            </SpotlightCard>
+            <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">站内实证深度文章关联</div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="text-xl font-bold font-mono tabular-nums text-violet-600 dark:text-violet-400">
-                  {summary ? summary.linked_articles_count + summary.linked_hotspots_count : '—'}
+                  {summary ? (
+                    <RollingNumber value={summary.linked_articles_count + summary.linked_hotspots_count} />
+                  ) : (
+                    '—'
+                  )}
                 </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {summary
@@ -1295,7 +1324,7 @@ const BenchmarkArena: React.FC = () => {
                       : '离线基线模式'}
                 </span>
               </div>
-            </div>
+            </SpotlightCard>
           </div>
 
           {/* 实时多源同步状态横幅（AIHOT / Artificial Analysis / OpenRouter） */}
@@ -1384,21 +1413,32 @@ const BenchmarkArena: React.FC = () => {
                   X 轴开销
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {PARETO_X_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-x-axis-btn={opt.id}
-                      onClick={() => handleSelectXAxis(opt.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                        xAxis === opt.id
-                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
-                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
-                      }`}
-                    >
-                      {opt.shortLabel}
-                    </button>
-                  ))}
+                  {PARETO_X_OPTIONS.map((opt) => {
+                    const isActive = xAxis === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-x-axis-btn={opt.id}
+                        onClick={() => handleSelectXAxis(opt.id)}
+                        className={`relative px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                          isActive
+                            ? 'text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                            : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'
+                        }`}
+                      >
+                        {isActive && (
+                          <m.span
+                            layoutId={allowSpringLayout ? 'bench-tab-pill' : undefined}
+                            transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-[7px] bg-slate-900 dark:bg-white"
+                          />
+                        )}
+                        <span className="relative z-10">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1407,21 +1447,32 @@ const BenchmarkArena: React.FC = () => {
                   Y 轴能力
                 </span>
                 <div className="flex flex-wrap gap-1.5">
-                  {PARETO_Y_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-y-axis-btn={opt.id}
-                      onClick={() => handleSelectYAxis(opt.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                        yAxis === opt.id
-                          ? 'bg-primary-600 text-white border-primary-600'
-                          : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-primary-400'
-                      }`}
-                    >
-                      {opt.shortLabel}
-                    </button>
-                  ))}
+                  {PARETO_Y_OPTIONS.map((opt) => {
+                    const isActive = yAxis === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-y-axis-btn={opt.id}
+                        onClick={() => handleSelectYAxis(opt.id)}
+                        className={`relative px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                          isActive
+                            ? 'text-white border-primary-600'
+                            : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-primary-400'
+                        }`}
+                      >
+                        {isActive && (
+                          <m.span
+                            layoutId={allowSpringLayout ? 'bench-y-tab-pill' : undefined}
+                            transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-[7px] bg-primary-600"
+                          />
+                        )}
+                        <span className="relative z-10">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1621,7 +1672,10 @@ const BenchmarkArena: React.FC = () => {
                     </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                    <div className={`h-full rounded-full ${item.bar}`} style={{ width: `${Math.min(100, item.val)}%` }} />
+                    <div
+                      className={`h-full rounded-full ${item.bar}`}
+                      style={{ width: `${Math.min(100, item.val * chartAnimProgress)}%` }}
+                    />
                   </div>
                 </div>
               ))}
@@ -2386,7 +2440,7 @@ const BenchmarkArena: React.FC = () => {
 
           {/* 3 张月度账单核心洞察卡 */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
+            <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3.5 space-y-1">
               <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
                 月度业务吞吐总量（按 30 天计）
               </div>
@@ -2394,12 +2448,23 @@ const BenchmarkArena: React.FC = () => {
                 {formatCompactNumber(billSimulation.baselineBill.monthlyRequests)} 次请求
               </div>
               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                输入 {billSimulation.baselineBill.monthlyInputTokensM.toFixed(1)}M · 输出{' '}
-                {billSimulation.baselineBill.monthlyOutputTokensM.toFixed(1)}M tok
+                输入{' '}
+                <RollingNumber
+                  value={billSimulation.baselineBill.monthlyInputTokensM}
+                  format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                  suffix="M"
+                />{' '}
+                · 输出{' '}
+                <RollingNumber
+                  value={billSimulation.baselineBill.monthlyOutputTokensM}
+                  format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                  suffix="M"
+                />{' '}
+                tok
               </div>
-            </div>
+            </SpotlightCard>
 
-            <div
+            <SpotlightCard
               data-bill-baseline-card="1"
               className="rounded-xl border border-violet-200/80 dark:border-violet-800/60 bg-violet-50/50 dark:bg-violet-950/25 p-3.5 space-y-1"
             >
@@ -2411,19 +2476,36 @@ const BenchmarkArena: React.FC = () => {
                   data-bill-baseline-total="1"
                   className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white"
                 >
-                  {formatUsd(billSimulation.baselineBill.monthlyTotalUsd)}/月
+                  <RollingNumber
+                    value={billSimulation.baselineBill.monthlyTotalUsd}
+                    prefix="$"
+                    suffix="/月"
+                    locales="en-US"
+                    format={{
+                      maximumFractionDigits: billSimulation.baselineBill.monthlyTotalUsd >= 100 ? 0 : 2,
+                    }}
+                  />
                 </span>
                 <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 line-through">
                   {cacheHitRatioPct > 0 ? formatUsd(billSimulation.baselineBill.noCacheMonthlyTotalUsd) : ''}
                 </span>
               </div>
               <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                Prompt Cache 已立省 {formatUsd(billSimulation.baselineBill.cacheSavedUsd)}/月（-
-                {billSimulation.baselineBill.cacheSavedPct}%）
+                Prompt Cache 已立省{' '}
+                <RollingNumber
+                  value={billSimulation.baselineBill.cacheSavedUsd}
+                  prefix="$"
+                  suffix="/月"
+                  locales="en-US"
+                  format={{
+                    maximumFractionDigits: billSimulation.baselineBill.cacheSavedUsd >= 100 ? 0 : 2,
+                  }}
+                />
+                （-<RollingNumber value={billSimulation.baselineBill.cacheSavedPct} suffix="%" />）
               </div>
-            </div>
+            </SpotlightCard>
 
-            <div
+            <SpotlightCard
               data-bill-savings-callout="1"
               className="rounded-xl border border-emerald-200/80 dark:border-emerald-800/60 bg-emerald-50/60 dark:bg-emerald-950/30 p-3.5 space-y-1"
             >
@@ -2439,13 +2521,35 @@ const BenchmarkArena: React.FC = () => {
               </div>
               <div className="flex items-baseline gap-2">
                 <span className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
-                  {billSimulation.bestValueHighTierBill.savingsVsBaselineUsd > 0
-                    ? `月省 ${formatUsd(billSimulation.bestValueHighTierBill.savingsVsBaselineUsd)}`
-                    : `${formatUsd(billSimulation.bestValueHighTierBill.monthlyTotalUsd)}/月`}
+                  {billSimulation.bestValueHighTierBill.savingsVsBaselineUsd > 0 ? (
+                    <>
+                      月省{' '}
+                      <RollingNumber
+                        value={billSimulation.bestValueHighTierBill.savingsVsBaselineUsd}
+                        prefix="$"
+                        locales="en-US"
+                        format={{
+                          maximumFractionDigits:
+                            billSimulation.bestValueHighTierBill.savingsVsBaselineUsd >= 100 ? 0 : 2,
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <RollingNumber
+                      value={billSimulation.bestValueHighTierBill.monthlyTotalUsd}
+                      prefix="$"
+                      suffix="/月"
+                      locales="en-US"
+                      format={{
+                        maximumFractionDigits:
+                          billSimulation.bestValueHighTierBill.monthlyTotalUsd >= 100 ? 0 : 2,
+                      }}
+                    />
+                  )}
                 </span>
                 {billSimulation.bestValueHighTierBill.savingsVsBaselineUsd > 0 && (
                   <span className="text-xs font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                    (-{billSimulation.bestValueHighTierBill.savingsVsBaselinePct}%)
+                    (-<RollingNumber value={billSimulation.bestValueHighTierBill.savingsVsBaselinePct} suffix="%" />)
                   </span>
                 )}
               </div>
@@ -2455,7 +2559,7 @@ const BenchmarkArena: React.FC = () => {
                 {formatUsd(billSimulation.bestValueHighTierBill.monthlyTotalUsd)}/月，年省{' '}
                 {formatUsd(Math.max(0, billSimulation.bestValueHighTierBill.savingsVsBaselineUsd * 12))}）
               </div>
-            </div>
+            </SpotlightCard>
           </div>
 
           {/* 全表模型实时月度账单排名表 */}

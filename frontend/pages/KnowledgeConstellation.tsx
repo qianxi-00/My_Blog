@@ -35,6 +35,13 @@ import {
 import api from '../api/config';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../components/Toast';
+import {
+  RollingNumber,
+  SpotlightCard,
+  animateNumericValue,
+  evalEditorialEase,
+  useMotion,
+} from '../components/motion';
 import { Skeleton } from '../components/Skeleton';
 import { formatCompactNumber } from '../utils/helpers';
 import {
@@ -772,6 +779,44 @@ const KnowledgeConstellation: React.FC = () => {
   const simNodesRef = useRef<PositionedNode[]>([]);
   const nodeMapRef = useRef<Map<string, PositionedNode>>(new Map());
   const camRef = useRef({ x: 0, y: 0, scale: 0.72 });
+  const camAnimCancelRef = useRef<(() => void) | null>(null);
+  const { effectiveLevel } = useMotion();
+
+  useEffect(() => {
+    return () => {
+      camAnimCancelRef.current?.();
+      camAnimCancelRef.current = null;
+    };
+  }, []);
+
+  const animateCameraTo = useCallback(
+    (targetX: number, targetY: number, targetScale: number, durationMs = 340) => {
+      camAnimCancelRef.current?.();
+      camAnimCancelRef.current = null;
+      const start = { ...camRef.current };
+      if (effectiveLevel === 'off' || durationMs <= 0) {
+        camRef.current = { x: targetX, y: targetY, scale: targetScale };
+        setZoomPercent(Math.round(targetScale * 100));
+        needsDrawRef.current = true;
+        return;
+      }
+      camAnimCancelRef.current = animateNumericValue(
+        0,
+        1,
+        durationMs,
+        (t) => {
+          const nextX = start.x + (targetX - start.x) * t;
+          const nextY = start.y + (targetY - start.y) * t;
+          const nextScale = start.scale + (targetScale - start.scale) * t;
+          camRef.current = { x: nextX, y: nextY, scale: nextScale };
+          setZoomPercent(Math.round(nextScale * 100));
+          needsDrawRef.current = true;
+        },
+        evalEditorialEase,
+      );
+    },
+    [effectiveLevel],
+  );
   const dragRef = useRef<{
     mode: 'none' | 'pan' | 'node';
     nodeId: string | null;
@@ -1039,10 +1084,8 @@ const KnowledgeConstellation: React.FC = () => {
     const viewH = rect?.height || 520;
     const fitScale = Math.min(1.6, Math.max(0.45, Math.min(viewW / spanX, viewH / spanY) * 0.85));
 
-    camRef.current = { x: -centerX, y: -centerY, scale: fitScale };
-    setZoomPercent(Math.round(fitScale * 100));
-    needsDrawRef.current = true;
-  }, [bridgeResult]);
+    animateCameraTo(-centerX, -centerY, fitScale, 360);
+  }, [bridgeResult, animateCameraTo]);
 
   // 当切换或重算邻域子图时，自动框选缩放聚焦该星团
   useEffect(() => {
@@ -1072,10 +1115,8 @@ const KnowledgeConstellation: React.FC = () => {
     const viewH = rect?.height || 520;
     const fitScale = Math.min(1.65, Math.max(0.5, Math.min(viewW / spanX, viewH / spanY) * 0.85));
 
-    camRef.current = { x: -centerX, y: -centerY, scale: fitScale };
-    setZoomPercent(Math.round(fitScale * 100));
-    needsDrawRef.current = true;
-  }, [egoSubgraph]);
+    animateCameraTo(-centerX, -centerY, fitScale, 360);
+  }, [egoSubgraph, animateCameraTo]);
 
   // 标记需要重绘
   useEffect(() => {
@@ -1098,31 +1139,31 @@ const KnowledgeConstellation: React.FC = () => {
   ]);
 
   // 居中聚焦指定节点
-  const focusNode = useCallback((nodeId: string, openDrawer = true) => {
-    const target = nodeMapRef.current.get(nodeId);
-    if (target) {
-      const nextScale = Math.max(camRef.current.scale, 1.18);
-      camRef.current = { x: -target.x, y: -target.y, scale: nextScale };
-      setZoomPercent(Math.round(nextScale * 100));
-      needsDrawRef.current = true;
-    }
-    if (openDrawer) {
-      setSelectedNodeId(nodeId);
-    }
-  }, []);
+  const focusNode = useCallback(
+    (nodeId: string, openDrawer = true) => {
+      const target = nodeMapRef.current.get(nodeId);
+      if (target) {
+        const nextScale = Math.max(camRef.current.scale, 1.18);
+        animateCameraTo(-target.x, -target.y, nextScale, 360);
+      }
+      if (openDrawer) {
+        setSelectedNodeId(nodeId);
+      }
+    },
+    [animateCameraTo],
+  );
 
   const resetCamera = useCallback(() => {
-    camRef.current = { x: 0, y: 0, scale: 0.72 };
-    setZoomPercent(72);
-    needsDrawRef.current = true;
-  }, []);
+    animateCameraTo(0, 0, 0.72, 340);
+  }, [animateCameraTo]);
 
-  const stepZoom = useCallback((factor: number) => {
-    const next = Math.min(3.2, Math.max(0.35, camRef.current.scale * factor));
-    camRef.current.scale = next;
-    setZoomPercent(Math.round(next * 100));
-    needsDrawRef.current = true;
-  }, []);
+  const stepZoom = useCallback(
+    (factor: number) => {
+      const next = Math.min(3.2, Math.max(0.35, camRef.current.scale * factor));
+      animateCameraTo(camRef.current.x, camRef.current.y, next, 240);
+    },
+    [animateCameraTo],
+  );
 
   // 坐标转换（屏幕 <-> 星图世界）
   const screenToWorld = useCallback((sx: number, sy: number) => {
@@ -2114,37 +2155,42 @@ const KnowledgeConstellation: React.FC = () => {
 
         {/* 顶栏实时 KPI 胶囊 */}
         <div className="mt-4 pt-4 border-t border-slate-200/70 dark:border-slate-800/80 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+          <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">高信噪比节点</div>
             <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {loading ? '—' : payload?.meta.total_nodes ?? 0}
+              {loading ? '—' : <RollingNumber value={payload?.meta.total_nodes ?? 0} />}
             </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+          </SpotlightCard>
+          <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">语义与课程序边</div>
             <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {loading ? '—' : payload?.meta.total_edges ?? 0}
+              {loading ? '—' : <RollingNumber value={payload?.meta.total_edges ?? 0} />}
             </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+          </SpotlightCard>
+          <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">专栏已发布讲次</div>
             <div className="mt-0.5 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-              {loading
-                ? '—'
-                : `${payload?.meta.curriculum_total_published ?? 0} / ${payload?.meta.curriculum_total_planned ?? 236}`}
+              {loading ? (
+                '—'
+              ) : (
+                <>
+                  <RollingNumber value={payload?.meta.curriculum_total_published ?? 0} /> /{' '}
+                  {payload?.meta.curriculum_total_planned ?? 236}
+                </>
+              )}
             </div>
-          </div>
-          <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
+          </SpotlightCard>
+          <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 px-3.5 py-2.5 min-w-0">
             <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">我的打卡进度</div>
             <div className="mt-0.5 flex items-baseline gap-1.5">
               <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                {overallProgress.completed}/{overallProgress.total || 236}
+                <RollingNumber value={overallProgress.completed} />/{overallProgress.total || 236}
               </span>
               <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-                ({overallProgress.percent}%)
+                (<RollingNumber value={overallProgress.percent} suffix="%" />)
               </span>
             </div>
-          </div>
+          </SpotlightCard>
         </div>
       </header>
 

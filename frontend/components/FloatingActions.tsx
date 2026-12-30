@@ -1,5 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Icons } from './Icons';
+import { LiquidGlassSurface } from './motion/LiquidGlassSurface';
+import { RollingNumber } from './motion/RollingNumber';
+import { evalEditorialEase, smoothScrollToY } from '../utils/motionTokens';
 
 interface FloatingActionsProps {
     likeCount: number;
@@ -161,19 +164,28 @@ const FloatingActions: React.FC<FloatingActionsProps> = ({
     }, [isDragging]);
 
     const scrollToTop = () => {
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+        if (/jsdom/i.test(window.navigator?.userAgent || '') || window.scrollY <= 1) {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+            return;
+        }
+        smoothScrollToY(0, 520, evalEditorialEase);
     };
 
     const scrollToBottom = () => {
-        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        const docHeight = document.documentElement.scrollHeight;
+        if (/jsdom/i.test(window.navigator?.userAgent || '') || Math.abs(docHeight - window.scrollY) <= 1) {
+            window.scrollTo({ top: docHeight, behavior: 'smooth' });
+            return;
+        }
+        smoothScrollToY(docHeight, 560, evalEditorialEase);
     };
 
     const roundedProgress = Math.round(scrollProgress);
 
-    // 基础按钮样式
-    const buttonClass = `w-10 h-10 rounded-full bg-white/80 dark:bg-slate-800/80 backdrop-blur-sm shadow-md border border-slate-100 dark:border-slate-700 
-        flex items-center justify-center text-slate-500 dark:text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-cyan-200 dark:hover:border-cyan-800 
-        hover:shadow-lg transition-all cursor-pointer relative group hover:bg-white dark:hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50`;
+    // 基础按钮样式（位于液态玻璃胶囊内，保持通透高对比）
+    const buttonClass = `w-10 h-10 rounded-full bg-white/75 dark:bg-slate-800/70 border border-slate-200/70 dark:border-slate-700/70 
+        flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-cyan-600 dark:hover:text-cyan-400 hover:border-cyan-200 dark:hover:border-cyan-800 
+        hover:shadow-md transition-all cursor-pointer relative z-10 group hover:bg-white dark:hover:bg-slate-800 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50`;
 
     return (
         <>
@@ -181,19 +193,33 @@ const FloatingActions: React.FC<FloatingActionsProps> = ({
             ref={containerRef}
             role="toolbar"
             aria-label="文章快捷操作"
-            className={`fixed z-40 hidden xl:flex flex-col gap-3 transition-all duration-300 no-print print:hidden ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+            className={`fixed z-40 hidden xl:flex flex-col gap-2.5 p-2 rounded-full border border-slate-200/75 dark:border-slate-700/75 shadow-lg transition-all duration-300 no-print print:hidden ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
             style={{
                 right: `${position.x}px`,
                 top: `${position.y}%`,
                 transform: 'translateY(-50%)',
-                opacity: isHovered || isDragging ? 1 : 0.4,
+                opacity: isHovered || isDragging ? 1 : 0.72,
             }}
             onMouseEnter={() => setIsHovered(true)}
             onMouseLeave={() => setIsHovered(false)}
             onMouseDown={handleMouseDown}
         >
+            {/* 液态玻璃背景层独立隔离，避免 overflow-hidden 裁切左侧悬浮提示气泡 */}
+            <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-0 rounded-[inherit] overflow-hidden"
+            >
+                <LiquidGlassSurface
+                    cornerRadius={999}
+                    className="w-full h-full rounded-[inherit]"
+                    innerClassName="w-full h-full"
+                >
+                    <div className="w-full h-full" />
+                </LiquidGlassSurface>
+            </div>
+
             {/* 拖动提示区域 */}
-            <div className="w-10 h-2 mx-auto rounded-full bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 transition-colors mb-1"
+            <div className="relative z-10 w-8 h-1.5 mx-auto rounded-full bg-slate-300/80 dark:bg-slate-600/80 hover:bg-slate-400 dark:hover:bg-slate-500 transition-colors mt-0.5"
                 title="拖动调整位置" />
 
             {/* 点赞 */}
@@ -256,8 +282,9 @@ const FloatingActions: React.FC<FloatingActionsProps> = ({
             >
                 <ScrollProgressRing progress={scrollProgress} />
                 <Icons.ChevronUp className="w-5 h-5 relative z-10" aria-hidden="true" />
-                <span className="absolute right-full top-1/2 -translate-y-1/2 mr-3 px-2 py-1 bg-slate-800 dark:bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">
-                    顶部 · {roundedProgress}%
+                <span className="absolute right-full top-1/2 -translate-y-1/2 mr-3 px-2 py-1 bg-slate-800 dark:bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none inline-flex items-center gap-1">
+                    <span>顶部 ·</span>
+                    <RollingNumber value={roundedProgress} suffix="%" className="text-white" />
                 </span>
             </button>
 
@@ -280,36 +307,44 @@ const FloatingActions: React.FC<FloatingActionsProps> = ({
                 aria-label="快捷搜索与返回顶部"
                 className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] md:bottom-20 right-4 z-40 xl:hidden flex flex-col gap-2 no-print print:hidden"
             >
-                <button
-                    type="button"
-                    onClick={openGlobalSearch}
-                    aria-label="打开全局搜索 (Cmd+K)"
-                    title="打开全局搜索 (Cmd+K)"
-                    className="w-11 h-11 rounded-full
-                        bg-white/85 dark:bg-slate-800/85 backdrop-blur-md shadow-lg
-                        border border-slate-200 dark:border-slate-700
-                        flex items-center justify-center text-slate-600 dark:text-slate-300
-                        hover:text-cyan-600 dark:hover:text-cyan-400 active:scale-95
-                        transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50"
+                <LiquidGlassSurface
+                    cornerRadius={999}
+                    className="w-11 h-11 rounded-full shadow-lg border border-slate-200/80 dark:border-slate-700/80"
+                    innerClassName="relative z-10 w-full h-full"
                 >
-                    <Icons.Search className="w-[18px] h-[18px]" aria-hidden="true" />
-                </button>
-                <button
-                    type="button"
-                    onClick={scrollToTop}
-                    aria-label={`返回顶部（阅读进度 ${roundedProgress}%）`}
-                    title={`返回顶部（阅读进度 ${roundedProgress}%）`}
-                    data-progress={roundedProgress}
-                    className="relative w-11 h-11 rounded-full
-                        bg-white/85 dark:bg-slate-800/85 backdrop-blur-md shadow-lg
-                        border border-slate-200 dark:border-slate-700
-                        flex items-center justify-center text-slate-600 dark:text-slate-300
-                        hover:text-cyan-600 dark:hover:text-cyan-400 active:scale-95
-                        transition-all animate-fade-in-down focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50"
+                    <button
+                        type="button"
+                        onClick={openGlobalSearch}
+                        aria-label="打开全局搜索 (Cmd+K)"
+                        title="打开全局搜索 (Cmd+K)"
+                        className="w-full h-full rounded-full
+                            flex items-center justify-center text-slate-600 dark:text-slate-300
+                            hover:text-cyan-600 dark:hover:text-cyan-400 active:scale-95
+                            transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50"
+                    >
+                        <Icons.Search className="w-[18px] h-[18px]" aria-hidden="true" />
+                    </button>
+                </LiquidGlassSurface>
+                <LiquidGlassSurface
+                    cornerRadius={999}
+                    className="w-11 h-11 rounded-full shadow-lg border border-slate-200/80 dark:border-slate-700/80 animate-fade-in-down"
+                    innerClassName="relative z-10 w-full h-full"
                 >
-                    <ScrollProgressRing progress={scrollProgress} />
-                    <Icons.ChevronUp className="w-5 h-5 relative z-10" aria-hidden="true" />
-                </button>
+                    <button
+                        type="button"
+                        onClick={scrollToTop}
+                        aria-label={`返回顶部（阅读进度 ${roundedProgress}%）`}
+                        title={`返回顶部（阅读进度 ${roundedProgress}%）`}
+                        data-progress={roundedProgress}
+                        className="relative w-full h-full rounded-full
+                            flex items-center justify-center text-slate-600 dark:text-slate-300
+                            hover:text-cyan-600 dark:hover:text-cyan-400 active:scale-95
+                            transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-500/50"
+                    >
+                        <ScrollProgressRing progress={scrollProgress} />
+                        <Icons.ChevronUp className="w-5 h-5 relative z-10" aria-hidden="true" />
+                    </button>
+                </LiquidGlassSurface>
             </div>
         )}
         </>

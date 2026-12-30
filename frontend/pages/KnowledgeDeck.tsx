@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
 import {
   ArrowLeft,
   ArrowRight,
@@ -34,6 +35,13 @@ import CurriculumExamArena from '../components/deck/CurriculumExamArena';
 import MarkdownContent from '../components/MarkdownContent';
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
+import {
+  RollingNumber,
+  SPRING_CARD,
+  SPRING_TABS,
+  SpotlightCard,
+  useMotion,
+} from '../components/motion';
 import {
   ExamTrackId,
   isValidExamTrackId,
@@ -256,6 +264,8 @@ function matchesDeckFilter(
 const KnowledgeDeck: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   usePageMeta({
     title: '间隔重复知识闪卡',
     description:
@@ -1106,14 +1116,24 @@ const KnowledgeDeck: React.FC = () => {
                 aria-selected={viewMode === 'study' || viewMode === 'browse'}
                 data-testid="study-mode-toggle"
                 onClick={handleEnterStudyMode}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   viewMode === 'study' || viewMode === 'browse'
-                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    ? 'text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Layers className="w-3.5 h-3.5" />
-                SM-2 闪卡
+                {(viewMode === 'study' || viewMode === 'browse') && (
+                  <m.span
+                    layoutId={allowSpringLayout ? 'deck-mode-tab' : undefined}
+                    transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-lg bg-white dark:bg-slate-800 shadow-sm"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" />
+                  SM-2 闪卡
+                </span>
               </button>
               <button
                 type="button"
@@ -1131,14 +1151,24 @@ const KnowledgeDeck: React.FC = () => {
                     startQuizRound(pool, label);
                   }
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   viewMode === 'quiz'
-                    ? 'bg-amber-500 text-white shadow-sm'
+                    ? 'text-white'
                     : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/15'
                 }`}
               >
-                <Target className="w-3.5 h-3.5" />
-                {viewMode === 'quiz' ? '3D 翻转记忆卡' : `🎯 ${quizRoundSize} 题极速闯关测验`}
+                {viewMode === 'quiz' && (
+                  <m.span
+                    layoutId={allowSpringLayout ? 'deck-mode-tab' : undefined}
+                    transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-lg bg-amber-500 shadow-sm"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <Target className="w-3.5 h-3.5" />
+                  {viewMode === 'quiz' ? '3D 翻转记忆卡' : `🎯 ${quizRoundSize} 题极速闯关测验`}
+                </span>
               </button>
               <button
                 type="button"
@@ -1146,57 +1176,70 @@ const KnowledgeDeck: React.FC = () => {
                 aria-selected={viewMode === 'exam'}
                 data-testid="exam-mode-toggle"
                 onClick={handleEnterExamMode}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                   viewMode === 'exam'
-                    ? 'bg-indigo-600 text-white shadow-sm'
+                    ? 'text-white'
                     : 'text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/15'
                 }`}
               >
-                <GraduationCap className="w-3.5 h-3.5" />
-                🎓 专栏认证统考
-                {earnedCertCount > 0 && (
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                      viewMode === 'exam'
-                        ? 'bg-white/20 text-white'
-                        : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                    }`}
-                  >
-                    {earnedCertCount}/6
-                  </span>
+                {viewMode === 'exam' && (
+                  <m.span
+                    layoutId={allowSpringLayout ? 'deck-mode-tab' : undefined}
+                    transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-lg bg-indigo-600 shadow-sm"
+                  />
                 )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  🎓 专栏认证统考
+                  {earnedCertCount > 0 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                        viewMode === 'exam'
+                          ? 'bg-white/20 text-white'
+                          : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      }`}
+                    >
+                      {earnedCertCount}/6
+                    </span>
+                  )}
+                </span>
               </button>
             </div>
           </div>
 
           {/* 4 格个人记忆掌握度仪表盘 */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+            <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>今日待复习</span>
                 <Flame className="w-4 h-4 text-amber-500" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {metrics.dueCount}
-                </span>
+                <RollingNumber
+                  value={metrics.dueCount}
+                  className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                />
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  含新卡 {metrics.newCount}
+                  含新卡 <RollingNumber value={metrics.newCount} />
                 </span>
               </div>
-            </div>
+            </SpotlightCard>
 
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+            <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>记忆掌握度</span>
                 <Trophy className="w-4 h-4 text-emerald-500" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {metrics.masteryPct}%
-                </span>
+                <RollingNumber
+                  value={metrics.masteryPct}
+                  suffix="%"
+                  className="text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400"
+                />
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {metrics.masteredCount}/{metrics.total} 已稳固
+                  <RollingNumber value={metrics.masteredCount} />/{metrics.total} 已稳固
                 </span>
               </div>
               <div className="mt-2 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1205,37 +1248,40 @@ const KnowledgeDeck: React.FC = () => {
                   style={{ width: `${metrics.masteryPct}%` }}
                 />
               </div>
-            </div>
+            </SpotlightCard>
 
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+            <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>连续打卡</span>
                 <Sparkles className="w-4 h-4 text-sky-500" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-                  {metrics.streakDays}
-                </span>
+                <RollingNumber
+                  value={metrics.streakDays}
+                  className="text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
+                />
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  天 · 今日已刷 {metrics.reviewedToday}
+                  天 · 今日已刷 <RollingNumber value={metrics.reviewedToday} />
                 </span>
               </div>
-            </div>
+            </SpotlightCard>
 
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
+            <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5">
               <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                 <span>平均简易因子</span>
                 <Brain className="w-4 h-4 text-violet-500" />
               </div>
               <div className="mt-1.5 flex items-baseline gap-2">
-                <span className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {metrics.avgEasinessFactor.toFixed(2)}
-                </span>
+                <RollingNumber
+                  value={metrics.avgEasinessFactor}
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                  className="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                />
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                  累计 {metrics.totalReviews} 次回忆
+                  累计 <RollingNumber value={metrics.totalReviews} /> 次回忆
                 </span>
               </div>
-            </div>
+            </SpotlightCard>
           </div>
         </section>
 
@@ -1291,21 +1337,31 @@ const KnowledgeDeck: React.FC = () => {
                   role="tab"
                   aria-selected={active}
                   onClick={() => handleSelectFilter(tab.key)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                  className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
                     active
-                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-primary-500 dark:text-slate-950 dark:border-primary-500 shadow-sm'
+                      ? 'text-white border-slate-900 dark:text-slate-950 dark:border-primary-500'
                       : 'bg-white/90 text-slate-700 border-slate-200/90 hover:border-primary-400 dark:bg-slate-900/90 dark:text-slate-300 dark:border-slate-800 dark:hover:border-primary-500'
                   }`}
                 >
-                  <span>{tab.label}</span>
-                  <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
-                      active
-                        ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
-                        : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    {count}
+                  {active && (
+                    <m.span
+                      layoutId={allowSpringLayout ? 'deck-filter-tab' : undefined}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-slate-900 dark:bg-primary-500 shadow-sm"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    <span>{tab.label}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
+                          : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
                   </span>
                 </button>
               );
@@ -1500,25 +1556,25 @@ const KnowledgeDeck: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">正确率</div>
                   <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {quizSummary.accuracyPct}%
+                    <RollingNumber value={quizSummary.accuracyPct} suffix="%" />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {quizSummary.correctCount} 对 / {quizSummary.wrongItems.length} 错
                   </div>
-                </div>
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">最高连击</div>
                   <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                    🔥 {quizMaxStreak}
+                    🔥 <RollingNumber value={quizMaxStreak} />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     连续答对峰值
                   </div>
-                </div>
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">闯关用时</div>
                   <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
                     {formatElapsedDuration(quizSummary.elapsedSec)}
@@ -1526,16 +1582,16 @@ const KnowledgeDeck: React.FC = () => {
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     平均 {quizSummary.total > 0 ? Math.max(1, Math.round(quizSummary.elapsedSec / quizSummary.total)) : 0} 秒/题
                   </div>
-                </div>
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">弱项待巩固</div>
                   <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400">
-                    {quizSummary.wrongItems.length}
+                    <RollingNumber value={quizSummary.wrongItems.length} />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     已自动入 SM-2 重来队列
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {quizSummary.wrongItems.length > 0 ? (
@@ -2005,21 +2061,26 @@ const KnowledgeDeck: React.FC = () => {
                 </div>
               </div>
 
-              {/* 纯 GPU 3D 翻转卡片容器（CSS Grid 重叠自适应内容高度，零裁切） */}
+              {/* 纯 GPU 3D 弹簧翻转卡片容器（CSS Grid 重叠自适应内容高度，零裁切） */}
               <div
                 className="w-full"
                 style={{ perspective: prefersReducedMotion ? undefined : '1200px' }}
               >
-                <div
+                <m.div
                   data-testid="flashcard-3d-stage"
                   data-flipped={isFlipped ? 'true' : 'false'}
+                  initial={false}
+                  animate={
+                    prefersReducedMotion
+                      ? undefined
+                      : { rotateY: isFlipped ? 180 : 0 }
+                  }
+                  transition={prefersReducedMotion || isMotionOff ? { duration: 0 } : SPRING_CARD}
                   style={
                     prefersReducedMotion
                       ? undefined
                       : {
                           transformStyle: 'preserve-3d',
-                          transform: isFlipped ? 'rotateY(180deg)' : 'rotateY(0deg)',
-                          transition: 'transform 480ms cubic-bezier(0.22, 1, 0.36, 1)',
                         }
                   }
                   className="grid w-full"
@@ -2199,7 +2260,7 @@ const KnowledgeDeck: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                </div>
+                </m.div>
               </div>
 
               {/* 4 档 SM-2 主动回忆打分栏 */}

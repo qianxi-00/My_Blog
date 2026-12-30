@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
+import * as m from 'motion/react-m';
+import { SpotlightCard, SPRING_BOUNCE, SPRING_TABS, useMotion } from '../components/motion';
 import { usePageMeta } from '../utils/pageMeta';
 import {
   CanvasBackdrop,
@@ -146,6 +148,8 @@ const FORMULA_SCALE_OPTIONS = [
 const DiagramFormulaStudio: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // 动态 SEO 标题与描述（所有 Hook 严格位于组件顶层，零早返回）
   usePageMeta({
@@ -930,14 +934,15 @@ const DiagramFormulaStudio: React.FC = () => {
                 aria-selected={mode === 'mermaid'}
                 data-testid="studio-tab-mermaid"
                 onClick={() => setMode('mermaid')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all ${
+                className={`relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all ${
                   mode === 'mermaid'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    ? 'text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Workflow className="w-4 h-4 shrink-0" />
-                <span>架构图工坊</span>
+                {mode === 'mermaid' && <m.span layoutId={allowSpringLayout ? 'studio-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-lg bg-white dark:bg-slate-900 shadow-sm" />}
+                <Workflow className="relative z-10 w-4 h-4 shrink-0" />
+                <span className="relative z-10">架构图工坊</span>
               </button>
               <button
                 type="button"
@@ -945,14 +950,15 @@ const DiagramFormulaStudio: React.FC = () => {
                 aria-selected={mode === 'formula'}
                 data-testid="studio-tab-formula"
                 onClick={() => setMode('formula')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all ${
+                className={`relative inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold transition-all ${
                   mode === 'formula'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                    ? 'text-slate-900 dark:text-white'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Sigma className="w-4 h-4 shrink-0" />
-                <span>公式推导板</span>
+                {mode === 'formula' && <m.span layoutId={allowSpringLayout ? 'studio-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-lg bg-white dark:bg-slate-900 shadow-sm" />}
+                <Sigma className="relative z-10 w-4 h-4 shrink-0" />
+                <span className="relative z-10">公式推导板</span>
               </button>
             </div>
 
@@ -1164,17 +1170,20 @@ const DiagramFormulaStudio: React.FC = () => {
                 const isActive = activeMermaidId === tpl.id;
                 const cat = MERMAID_CATEGORY_META[tpl.category];
                 return (
-                  <button
+                  <SpotlightCard
                     key={tpl.id}
-                    type="button"
-                    data-template-id={tpl.id}
-                    onClick={() => handleSelectMermaidTemplate(tpl)}
-                    className={`text-left rounded-xl border p-3 transition-all min-w-0 ${
+                    className={`rounded-xl border transition-all min-w-0 ${
                       isActive
                         ? 'border-primary-500 bg-primary-50/60 dark:bg-primary-500/10 ring-1 ring-primary-500/30'
                         : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
+                    <button
+                      type="button"
+                      data-template-id={tpl.id}
+                      onClick={() => handleSelectMermaidTemplate(tpl)}
+                      className="w-full text-left p-3 rounded-xl"
+                    >
                     <div className="flex items-center justify-between gap-1.5 mb-1.5">
                       <span
                         className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${cat.badgeClass}`}
@@ -1191,7 +1200,8 @@ const DiagramFormulaStudio: React.FC = () => {
                     <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                       {tpl.subtitle}
                     </div>
-                  </button>
+                    </button>
+                  </SpotlightCard>
                 );
               })}
             </div>
@@ -1241,18 +1251,21 @@ const DiagramFormulaStudio: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <button
+                  <m.button
                     type="button"
+                    whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                     onClick={handleCopyMermaidMarkdown}
                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
                   >
-                    {copiedAction === 'mermaid-md' ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                    ) : (
-                      <Copy className="w-3.5 h-3.5" />
-                    )}
+                    <m.span key={copiedAction === 'mermaid-md' ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                      {copiedAction === 'mermaid-md' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-500" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </m.span>
                     <span>复制 Markdown</span>
-                  </button>
+                  </m.button>
                   {activeMermaidTemplate && (
                     <button
                       type="button"
@@ -1585,19 +1598,22 @@ const DiagramFormulaStudio: React.FC = () => {
                       </button>
                     </div>
 
-                    <button
+                    <m.button
                       type="button"
+                      whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                       data-testid="copy-formula-code-btn"
                       onClick={handleCopyFormulaCode}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
                     >
-                      {copiedAction === `formula-code-${codeCompareTab}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
+                      <m.span key={copiedAction === `formula-code-${codeCompareTab}` ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                        {copiedAction === `formula-code-${codeCompareTab}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </m.span>
                       <span>复制代码</span>
-                    </button>
+                    </m.button>
                   </div>
 
                   <pre
@@ -2087,19 +2103,22 @@ const DiagramFormulaStudio: React.FC = () => {
                       </button>
                     </div>
 
-                    <button
+                    <m.button
                       type="button"
+                      whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                       data-testid="copy-formula-code-btn"
                       onClick={handleCopyFormulaCode}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors"
                     >
-                      {copiedAction === `formula-code-${codeCompareTab}` ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="w-3.5 h-3.5" />
-                      )}
+                      <m.span key={copiedAction === `formula-code-${codeCompareTab}` ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                        {copiedAction === `formula-code-${codeCompareTab}` ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </m.span>
                       <span>复制代码</span>
-                    </button>
+                    </m.button>
                   </div>
 
                   <pre

@@ -322,6 +322,29 @@ const ZOOM_ICON_SVG =
 const RESET_ICON_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>';
 
+function triggerCopyButtonSpring(btn: HTMLElement): void {
+  if (
+    typeof document === 'undefined' ||
+    document.documentElement?.dataset?.motionLevel === 'off' ||
+    typeof btn.animate !== 'function'
+  ) {
+    return;
+  }
+  try {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    btn.animate(
+      [
+        { transform: 'scale(0.92)' },
+        { transform: 'scale(1.06)' },
+        { transform: 'scale(1)' },
+      ],
+      { duration: 260, easing: 'cubic-bezier(0.34, 1.56, 0.64, 1)' },
+    );
+  } catch {
+    // 忽略无 Web Animations API 的测试环境
+  }
+}
+
 const ZOOM_BTN_ACTIVE_CLASSES = [
   'bg-slate-900',
   'text-white',
@@ -1039,6 +1062,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
           const ok = await copyToClipboard(mermaidSource);
           if (ok) {
             actionBtn.textContent = '✓ 已复制';
+            actionBtn.setAttribute('data-copied', 'true');
             actionBtn.classList.add(
               'border-emerald-300',
               'dark:border-emerald-500/50',
@@ -1046,13 +1070,16 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
               'dark:bg-emerald-500/15',
               'text-emerald-700',
               'dark:text-emerald-300',
+              'shadow-[0_0_0_3px_rgba(16,185,129,0.16)]',
             );
+            triggerCopyButtonSpring(actionBtn);
             showNotice('已复制 Mermaid 源码');
             if (copyTimer !== null) {
               window.clearTimeout(copyTimer);
             }
             copyTimer = window.setTimeout(() => {
               actionBtn.textContent = '📋 复制源码';
+              actionBtn.removeAttribute('data-copied');
               actionBtn.classList.remove(
                 'border-emerald-300',
                 'dark:border-emerald-500/50',
@@ -1060,6 +1087,7 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
                 'dark:bg-emerald-500/15',
                 'text-emerald-700',
                 'dark:text-emerald-300',
+                'shadow-[0_0_0_3px_rgba(16,185,129,0.16)]',
               );
               copyTimer = null;
             }, 1800);
@@ -1360,10 +1388,13 @@ const PreRenderedArticle: React.FC<PreRenderedArticleProps> = ({ html, className
         const originalText = copyBtn.dataset.originalLabel || copyBtn.textContent || '📋 复制';
         copyBtn.dataset.originalLabel = originalText;
         copyBtn.textContent = '✓ 已复制';
-        copyBtn.classList.add('!bg-emerald-600', '!text-white');
+        copyBtn.setAttribute('data-copied', 'true');
+        copyBtn.classList.add('!bg-emerald-600', '!text-white', 'shadow-[0_0_0_3px_rgba(16,185,129,0.2)]');
+        triggerCopyButtonSpring(copyBtn);
         window.setTimeout(() => {
           copyBtn.textContent = originalText;
-          copyBtn.classList.remove('!bg-emerald-600', '!text-white');
+          copyBtn.removeAttribute('data-copied');
+          copyBtn.classList.remove('!bg-emerald-600', '!text-white', 'shadow-[0_0_0_3px_rgba(16,185,129,0.2)]');
         }, 1600);
       }
       return;

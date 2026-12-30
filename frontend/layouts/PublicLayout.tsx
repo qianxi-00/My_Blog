@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, Suspense, lazy } from 'react';
 import { Outlet, Link, useLocation } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   Activity,
   BarChart3,
@@ -37,6 +39,9 @@ import Avatar from '../components/Avatar';
 import NotificationBell from '../components/NotificationBell';
 import { useTheme } from '../contexts/ThemeContext';
 import { useAuth } from '../contexts/AuthContext';
+import { useMotion } from '../contexts/MotionContext';
+import { MotionLevelButton } from '../components/motion/MotionLevelButton';
+import { EASE_EDITORIAL, SPRING_BOUNCE, SPRING_PANEL, SPRING_TABS } from '../utils/motionTokens';
 import { lazyOptional } from '../utils/lazyWithRetry';
 import { SiteBootstrapProvider, useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { sendViewBeacon } from '../api/stats';
@@ -235,6 +240,8 @@ const PublicLayoutInner: React.FC = () => {
   const location = useLocation();
   const { theme, toggleTheme } = useTheme();
   const { user, isAuthenticated, isLoading, isAdmin, logout } = useAuth();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const { settings } = useSiteBootstrap();
 
   const [isScrolled, setIsScrolled] = useState(false);
@@ -453,11 +460,30 @@ const PublicLayoutInner: React.FC = () => {
   };
 
   const navItemClass = (active: boolean) =>
-    `inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors duration-150 no-underline hover:no-underline ${
+    `relative inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-colors duration-150 no-underline hover:no-underline ${
       active
-        ? 'text-slate-900 dark:text-white bg-slate-100/90 dark:bg-slate-800/90'
+        ? 'text-slate-900 dark:text-white'
         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/60 dark:hover:bg-slate-800/50'
     }`;
+
+  const renderNavPill = (active: boolean) =>
+    active ? (
+      <m.span
+        layoutId={allowSpringLayout ? 'public-nav-pill' : undefined}
+        transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+        aria-hidden="true"
+        className="absolute inset-0 rounded-lg bg-slate-100/95 dark:bg-slate-800/95 border border-slate-200/70 dark:border-slate-700/60"
+      />
+    ) : null;
+
+  const dropdownMotionProps = {
+    initial: isMotionOff ? false : { opacity: 0, y: -6, scale: 0.98 },
+    animate: { opacity: 1, y: 0, scale: 1 },
+    exit: isMotionOff
+      ? { opacity: 0, transition: { duration: 0 } }
+      : { opacity: 0, y: -4, scale: 0.98, transition: { duration: 0.12, ease: EASE_EDITORIAL } },
+    transition: isMotionOff ? { duration: 0 } : SPRING_PANEL,
+  };
 
   return (
     <div className="min-h-screen flex flex-col relative max-w-full overflow-x-clip bg-slate-50/50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
@@ -501,7 +527,8 @@ const PublicLayoutInner: React.FC = () => {
             {/* Desktop Nav（悬停/聚焦即并发预取 Chunk + 首屏数据） */}
             <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1" aria-label="主导航">
               <Link to="/" className={navItemClass(isRouteActive('/'))}>
-                首页
+                {renderNavPill(isRouteActive('/'))}
+                <span className="relative z-10">首页</span>
               </Link>
               <Link
                 to="/articles"
@@ -509,7 +536,8 @@ const PublicLayoutInner: React.FC = () => {
                 onFocus={() => prefetchRoute('/articles')}
                 className={navItemClass(isRouteActive('/articles'))}
               >
-                文章
+                {renderNavPill(isRouteActive('/articles'))}
+                <span className="relative z-10">文章</span>
               </Link>
               <Link
                 to="/hotspots"
@@ -517,7 +545,8 @@ const PublicLayoutInner: React.FC = () => {
                 onFocus={() => prefetchRoute('/hotspots')}
                 className={navItemClass(isRouteActive('/hotspots'))}
               >
-                热点
+                {renderNavPill(isRouteActive('/hotspots'))}
+                <span className="relative z-10">热点</span>
               </Link>
 
               {/* AI 情报中心下拉菜单 */}
@@ -535,7 +564,8 @@ const PublicLayoutInner: React.FC = () => {
                     aria-expanded={isAiHotMenuOpen}
                     aria-haspopup="menu"
                   >
-                    <span>AI 情报</span>
+                    {renderNavPill(isAiHotActive)}
+                    <span className="relative z-10">AI 情报</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -544,7 +574,7 @@ const PublicLayoutInner: React.FC = () => {
                         setIsAiHotMenuOpen((prev) => !prev);
                       }}
                       aria-label="展开 AI 情报子菜单"
-                      className="p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
+                      className="relative z-10 p-0.5 rounded hover:bg-slate-200/70 dark:hover:bg-slate-700/70 transition-colors"
                     >
                       <Icons.ChevronDown
                         className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
@@ -555,10 +585,13 @@ const PublicLayoutInner: React.FC = () => {
                   </Link>
                 </div>
 
+                <AnimatePresence>
                 {isAiHotMenuOpen && (
-                  <div
+                  <m.div
+                    key="aihot-dropdown"
                     role="menu"
-                    className="absolute left-0 top-full pt-2 z-50 w-[340px]"
+                    {...dropdownMotionProps}
+                    className="absolute left-0 top-full pt-2 z-50 w-[340px] origin-top-left"
                   >
                     <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl p-2 space-y-0.5">
                       {AIHOT_SUB_ITEMS.map((sub) => {
@@ -595,8 +628,9 @@ const PublicLayoutInner: React.FC = () => {
                         );
                       })}
                     </div>
-                  </div>
+                  </m.div>
                 )}
+                </AnimatePresence>
               </div>
 
               {/* 极客实验室超级菜单（DevLog Research OS 三栏分组 + 离线仓 & 快捷键 HUD） */}
@@ -613,19 +647,23 @@ const PublicLayoutInner: React.FC = () => {
                   aria-haspopup="menu"
                   className={`${navItemClass(isGeekLabActive)} pr-1.5`}
                 >
-                  <Zap className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                  <span>极客实验室</span>
+                  {renderNavPill(isGeekLabActive)}
+                  <Zap className="relative z-10 w-3.5 h-3.5 text-primary-500 shrink-0" />
+                  <span className="relative z-10">极客实验室</span>
                   <Icons.ChevronDown
-                    className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
+                    className={`relative z-10 w-3.5 h-3.5 text-slate-400 transition-transform duration-150 ${
                       isGeekLabMenuOpen ? 'rotate-180' : ''
                     }`}
                   />
                 </button>
 
+                <AnimatePresence>
                 {isGeekLabMenuOpen && (
-                  <div
+                  <m.div
+                    key="geeklab-dropdown"
                     role="menu"
-                    className="absolute left-1/2 -translate-x-1/2 top-full pt-2 z-50 w-[840px] xl:w-[920px] max-w-[calc(100vw-2rem)]"
+                    {...dropdownMotionProps}
+                    className="absolute left-1/2 -translate-x-1/2 top-full pt-2 z-50 w-[840px] xl:w-[920px] max-w-[calc(100vw-2rem)] origin-top"
                   >
                     <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
                       <div className="grid grid-cols-3 divide-x divide-slate-100 dark:divide-slate-800">
@@ -707,8 +745,9 @@ const PublicLayoutInner: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                  </div>
+                  </m.div>
                 )}
+                </AnimatePresence>
               </div>
 
               <Link
@@ -717,7 +756,8 @@ const PublicLayoutInner: React.FC = () => {
                 onFocus={() => prefetchRoute('/prompts')}
                 className={navItemClass(isRouteActive('/prompts'))}
               >
-                提示词
+                {renderNavPill(isRouteActive('/prompts'))}
+                <span className="relative z-10">提示词</span>
               </Link>
               <Link
                 to="/forum"
@@ -725,7 +765,8 @@ const PublicLayoutInner: React.FC = () => {
                 onFocus={() => prefetchRoute('/forum')}
                 className={navItemClass(isRouteActive('/forum'))}
               >
-                论坛
+                {renderNavPill(isRouteActive('/forum'))}
+                <span className="relative z-10">论坛</span>
               </Link>
               <Link
                 to="/archives"
@@ -733,7 +774,8 @@ const PublicLayoutInner: React.FC = () => {
                 onFocus={() => prefetchRoute('/archives')}
                 className={navItemClass(isRouteActive('/archives'))}
               >
-                归档
+                {renderNavPill(isRouteActive('/archives'))}
+                <span className="relative z-10">归档</span>
               </Link>
             </nav>
 
@@ -803,7 +845,10 @@ const PublicLayoutInner: React.FC = () => {
               {/* Notification Bell (authenticated only) */}
               {!isLoading && isAuthenticated && user && <NotificationBell />}
 
-              {/* Theme Toggle (with GPU View Transitions) */}
+              {/* Motion Level Toggle (Alt+M) */}
+              <MotionLevelButton />
+
+              {/* Theme Toggle (with GPU View Transitions & spring icon swap) */}
               <button
                 type="button"
                 onClick={handleToggleTheme}
@@ -811,11 +856,22 @@ const PublicLayoutInner: React.FC = () => {
                 title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
                 aria-label={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
               >
-                {theme === 'dark' ? (
-                  <Icons.Sun className="w-[18px] h-[18px]" />
-                ) : (
-                  <Icons.Moon className="w-[18px] h-[18px]" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  <m.span
+                    key={theme}
+                    initial={isMotionOff ? false : { rotate: -60, scale: 0.65, opacity: 0 }}
+                    animate={{ rotate: 0, scale: 1, opacity: 1 }}
+                    exit={isMotionOff ? undefined : { rotate: 60, scale: 0.65, opacity: 0 }}
+                    transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                    className="inline-flex items-center justify-center"
+                  >
+                    {theme === 'dark' ? (
+                      <Icons.Sun className="w-[18px] h-[18px]" />
+                    ) : (
+                      <Icons.Moon className="w-[18px] h-[18px]" />
+                    )}
+                  </m.span>
+                </AnimatePresence>
               </button>
 
               {/* User Menu / Login Entry */}

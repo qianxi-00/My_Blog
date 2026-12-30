@@ -85,6 +85,13 @@ const REACT_VENDOR_PKGS = [
   '/node_modules/scheduler/',
 ];
 
+const MOTION_VENDOR_PKGS = [
+  '/node_modules/motion/',
+  '/node_modules/framer-motion/',
+  '/node_modules/motion-dom/',
+  '/node_modules/motion-utils/',
+];
+
 export default defineConfig(() => {
   return {
     server: {
@@ -108,6 +115,21 @@ export default defineConfig(() => {
 
             if (REACT_VENDOR_PKGS.some((pkg) => normalized.includes(pkg))) {
               return 'react-vendor';
+            }
+            if (MOTION_VENDOR_PKGS.some((pkg) => normalized.includes(pkg))) {
+              return 'motion-vendor';
+            }
+            if (normalized.includes('/node_modules/@dnd-kit/')) {
+              return 'dnd-vendor';
+            }
+            if (normalized.includes('/node_modules/liquid-glass-react/')) {
+              return 'liquid-glass-vendor';
+            }
+            if (
+              normalized.includes('/node_modules/@number-flow/') ||
+              normalized.includes('/node_modules/number-flow/')
+            ) {
+              return 'number-flow-vendor';
             }
             if (normalized.includes('/node_modules/lucide-react/')) {
               return 'icons';

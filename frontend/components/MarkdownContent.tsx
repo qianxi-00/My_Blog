@@ -4,6 +4,11 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useInRouterContext, useNavigate } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
+import { Check, Copy } from 'lucide-react';
+import { useMotion } from '../contexts/MotionContext';
+import { EASE_EDITORIAL, SPRING_BOUNCE } from '../utils/motionTokens';
 import 'katex/dist/katex.min.css';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -373,8 +378,44 @@ const SendToLabButton: React.FC<{ language: string; codeText: string; compact?: 
     );
 };
 
+const CopyMorphIcon: React.FC<{ copied: boolean; sizeClass?: string }> = ({
+    copied,
+    sizeClass = 'w-3.5 h-3.5',
+}) => {
+    const { effectiveLevel } = useMotion();
+    const isOff = effectiveLevel === 'off';
+    return (
+        <AnimatePresence mode="wait" initial={false}>
+            {copied ? (
+                <m.span
+                    key="check"
+                    initial={isOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                    animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                    exit={isOff ? undefined : { scale: 0.65, opacity: 0 }}
+                    transition={isOff ? { duration: 0 } : SPRING_BOUNCE}
+                    className="inline-flex items-center justify-center shrink-0"
+                >
+                    <Check className={sizeClass} aria-hidden="true" />
+                </m.span>
+            ) : (
+                <m.span
+                    key="copy"
+                    initial={isOff ? false : { scale: 0.75, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={isOff ? undefined : { scale: 0.75, opacity: 0 }}
+                    transition={isOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                    className="inline-flex items-center justify-center shrink-0"
+                >
+                    <Copy className={sizeClass} aria-hidden="true" />
+                </m.span>
+            )}
+        </AnimatePresence>
+    );
+};
+
 /** 文章正文增强表格（React 原生包裹，零 DOM 重排）：智能数值/单位列排序 + 一键复制 CSV */
 const EnhancedMarkdownTable: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+    const { allowSpringLayout } = useMotion();
     const tableRef = useRef<HTMLTableElement>(null);
     const [sortable, setSortable] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -407,20 +448,22 @@ const EnhancedMarkdownTable: React.FC<{ children?: React.ReactNode }> = ({ child
                 <span className="truncate select-none">
                     {sortable ? '点击表头排序（数值 / % / 单位自动识别）' : '实验数据表格'}
                 </span>
-                <button
+                <m.button
                     type="button"
                     data-csv-copy="1"
                     aria-label="复制表格为 CSV"
                     title="一键复制为标准 CSV，可直接粘贴到 Excel 或 Pandas"
                     onClick={handleCopyCsv}
-                    className={`inline-flex items-center gap-1 shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-colors cursor-pointer ${
+                    whileTap={allowSpringLayout ? { scale: 0.95 } : undefined}
+                    className={`inline-flex items-center gap-1 shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium border transition-all duration-200 cursor-pointer ${
                         copied
-                            ? 'text-emerald-600 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-500/10'
+                            ? 'text-emerald-600 dark:text-emerald-400 border-emerald-300 dark:border-emerald-500/40 bg-emerald-50/60 dark:bg-emerald-500/10 shadow-[0_0_0_3px_rgba(16,185,129,0.12)]'
                             : 'border-slate-200/90 dark:border-slate-600/80 bg-white dark:bg-slate-900/80 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/50 hover:text-primary-600 dark:hover:text-primary-400'
                     }`}
                 >
-                    {copied ? '✓ 已复制 CSV' : '📊 复制 CSV'}
-                </button>
+                    <CopyMorphIcon copied={copied} sizeClass="w-3 h-3" />
+                    <span>{copied ? '已复制 CSV' : '复制 CSV'}</span>
+                </m.button>
             </div>
             <div className="overflow-x-auto">
                 <table ref={tableRef} className="w-full border-collapse tabular-nums">
@@ -443,6 +486,7 @@ const ArticleLabCodeBlock: React.FC<{
     runnable = true,
     children,
 }) => {
+    const { allowSpringLayout } = useMotion();
     const [copied, setCopied] = useState(false);
     const [expanded, setExpanded] = useState(false);
     const lineCount = useMemo(() => countCodeLines(codeText), [codeText]);
@@ -465,17 +509,19 @@ const ArticleLabCodeBlock: React.FC<{
                 <span className="font-medium uppercase tracking-wider text-slate-400">{language}</span>
                 <div className="flex items-center gap-1.5">
                     {runnable && <SendToLabButton language={language} codeText={codeText} />}
-                    <button
+                    <m.button
                         type="button"
                         onClick={handleCopy}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors border ${
+                        whileTap={allowSpringLayout ? { scale: 0.95 } : undefined}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-all duration-200 border ${
                             copied
-                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30 shadow-[0_0_0_3px_rgba(16,185,129,0.16)]'
                                 : 'bg-slate-800 text-slate-300 border-slate-700/80 hover:bg-slate-700 hover:text-white'
                         }`}
                     >
-                        {copied ? '✓ 已复制' : '复制'}
-                    </button>
+                        <CopyMorphIcon copied={copied} sizeClass="w-3.5 h-3.5" />
+                        <span>{copied ? '已复制' : '复制'}</span>
+                    </m.button>
                 </div>
             </div>
             <div className="code-fold-viewport relative">
@@ -512,6 +558,7 @@ const ArticleLabCodeBlock: React.FC<{
 /** 气泡里的代码块：保留语言标签与复制按钮，但去掉文章版的大圆角/阴影/内边距。
  *  十三期：渲染用 children（保 hljs 高亮 span），复制用 codeText 纯文本。 */
 const CompactCodeBlock: React.FC<{ language: string; codeText: string; children?: React.ReactNode }> = ({ language, codeText, children }) => {
+    const { allowSpringLayout } = useMotion();
     const [copied, setCopied] = useState(false);
     const runnable = isLabRunnableLanguage(language);
 
@@ -528,14 +575,20 @@ const CompactCodeBlock: React.FC<{ language: string; codeText: string; children?
                 <span className="uppercase tracking-wide">{language}</span>
                 <div className="flex items-center gap-1">
                     {runnable && <SendToLabButton language={language} codeText={codeText} compact />}
-                    <button
+                    <m.button
                         type="button"
                         onClick={copy}
                         aria-label="复制代码"
-                        className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-700 transition-colors"
+                        whileTap={allowSpringLayout ? { scale: 0.94 } : undefined}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded transition-all duration-200 ${
+                            copied
+                                ? 'bg-emerald-500/20 text-emerald-300 shadow-[0_0_0_2px_rgba(16,185,129,0.2)]'
+                                : 'text-slate-400 hover:text-white hover:bg-slate-700'
+                        }`}
                     >
-                        {copied ? '✓ 已复制' : '复制'}
-                    </button>
+                        <CopyMorphIcon copied={copied} sizeClass="w-3 h-3" />
+                        <span>{copied ? '已复制' : '复制'}</span>
+                    </m.button>
                 </div>
             </div>
             {/* 代码块要能横向滚动，不要 pre-wrap：语法高亮的换行会把缩进结构冲掉 */}

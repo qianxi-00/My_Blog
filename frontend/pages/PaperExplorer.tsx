@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   ArrowUpDown,
   Award,
@@ -60,6 +62,13 @@ import {
   downloadPapersRis,
   pinPapersToWorkspaceMemo,
 } from '../utils/academicExport';
+import {
+  EASE_EDITORIAL,
+  RollingNumber,
+  SPRING_BOUNCE,
+  useMotion,
+} from '../components/motion';
+import { DragHandleButton, SortableList } from '../components/motion/SortablePrimitives';
 
 // ============================================================================
 // 类型定义（与 GET /api/v1/papers/explorer 响应契约 1:1 对齐）
@@ -612,6 +621,8 @@ const PaperExplorer: React.FC = () => {
 
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   const hasCode = parseBoolParam(searchParams.get('has_code'));
   const hasArxiv = parseBoolParam(searchParams.get('has_arxiv'));
@@ -897,6 +908,14 @@ const PaperExplorer: React.FC = () => {
     [basket],
   );
 
+  const handleReorderBasket = useCallback(
+    (nextItems: PaperBasketItem[]) => {
+      setBasket(nextItems);
+      savePaperBasket(nextItems);
+    },
+    [],
+  );
+
   const handleClearBasket = useCallback(() => {
     const next = clearPaperBasket();
     setBasket(next);
@@ -1058,9 +1077,10 @@ const PaperExplorer: React.FC = () => {
                   <Database className="w-4 h-4 text-indigo-500" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatCompactNumber(stats.total_published)}
-                  </span>
+                  <RollingNumber
+                    value={stats.total_published}
+                    className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white"
+                  />
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     {formatCompactNumber(stats.total_sources_count)} 条信源
                   </span>
@@ -1082,11 +1102,12 @@ const PaperExplorer: React.FC = () => {
                   <Code2 className="w-4 h-4 text-emerald-500" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatCompactNumber(stats.with_code_count)}
-                  </span>
+                  <RollingNumber
+                    value={stats.with_code_count}
+                    className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white"
+                  />
                   <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    {codeRatioPct}% 附源码
+                    <RollingNumber value={codeRatioPct} suffix="%" /> 附源码
                   </span>
                 </div>
               </button>
@@ -1106,9 +1127,10 @@ const PaperExplorer: React.FC = () => {
                   <Award className="w-4 h-4 text-amber-500" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatCompactNumber(stats.hall_of_fame_count)}
-                  </span>
+                  <RollingNumber
+                    value={stats.hall_of_fame_count}
+                    className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white"
+                  />
                   <span className="text-[11px] text-amber-600 dark:text-amber-400">
                     反 Slop 严选
                   </span>
@@ -1130,9 +1152,10 @@ const PaperExplorer: React.FC = () => {
                   <FileText className="w-4 h-4 text-sky-500" />
                 </div>
                 <div className="mt-1.5 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
-                    {formatCompactNumber(stats.with_arxiv_count)}
-                  </span>
+                  <RollingNumber
+                    value={stats.with_arxiv_count}
+                    className="text-2xl font-bold tabular-nums text-slate-900 dark:text-white"
+                  />
                   <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     HF {formatCompactNumber(stats.with_hf_count)}
                   </span>
@@ -1554,19 +1577,40 @@ const PaperExplorer: React.FC = () => {
                             <span>arXiv:{paper.arxiv_id}</span>
                             <ExternalLink className="w-3 h-3 opacity-70 shrink-0" />
                           </a>
-                          <button
+                          <m.button
                             type="button"
+                            whileTap={allowSpringLayout ? { scale: 0.92 } : undefined}
                             onClick={() => handleCopyArxiv(paper.arxiv_id!)}
                             title={`复制 arXiv:${paper.arxiv_id}`}
                             aria-label={`复制 arXiv:${paper.arxiv_id}`}
                             className="px-2 py-1 border-l border-sky-200/80 dark:border-sky-500/25 hover:bg-sky-100/80 dark:hover:bg-sky-500/20 transition-colors"
                           >
-                            {copiedId === paper.arxiv_id ? (
-                              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3 h-3 opacity-70" />
-                            )}
-                          </button>
+                            <AnimatePresence mode="wait" initial={false}>
+                              {copiedId === paper.arxiv_id ? (
+                                <m.span
+                                  key="ok"
+                                  initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                                  animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                                  exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                                  transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                                  className="inline-flex items-center"
+                                >
+                                  <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                </m.span>
+                              ) : (
+                                <m.span
+                                  key="copy"
+                                  initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                                  animate={{ scale: 1, opacity: 1 }}
+                                  exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                                  transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                                  className="inline-flex items-center"
+                                >
+                                  <Copy className="w-3 h-3 opacity-70" />
+                                </m.span>
+                              )}
+                            </AnimatePresence>
+                          </m.button>
                         </div>
                       )}
 
@@ -1790,27 +1834,40 @@ const PaperExplorer: React.FC = () => {
             >
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                 <span>
-                  已选文献清单（最多 {PAPER_BASKET_MAX_ITEMS} 篇 · 前{' '}
-                  {Math.min(basket.length, PAPER_BASKET_COMPARE_LIMIT)} 篇将用于横向比武）
+                  已选文献清单（拖拽左侧手柄可调整 BibTeX / LaTeX / Markdown 导出顺序 · 最多{' '}
+                  {PAPER_BASKET_MAX_ITEMS} 篇 · 前{' '}
+                  {Math.min(basket.length, PAPER_BASKET_COMPARE_LIMIT)} 篇用于横向比武）
                 </span>
                 <button
                   type="button"
                   onClick={handleClearBasket}
                   data-basket-action="clear"
-                  className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:underline font-medium"
+                  className="inline-flex items-center gap-1 text-rose-600 dark:text-rose-400 hover:underline font-medium shrink-0"
                 >
                   <Trash2 className="w-3 h-3" />
                   <span>清空综述篮</span>
                 </button>
               </div>
-              <ul className="space-y-1.5">
-                {basket.map((item, idx) => (
-                  <li
-                    key={item.id}
+              <SortableList
+                items={basket}
+                getId={(item) => String(item.id)}
+                onReorder={handleReorderBasket}
+                className="space-y-1.5"
+                renderOverlay={(item) => (
+                  <div className="rounded-xl border border-indigo-400 bg-white/95 dark:bg-slate-900/95 px-3 py-2 text-xs font-medium text-slate-800 dark:text-slate-100">
+                    {item.title}
+                  </div>
+                )}
+                renderItem={(item, idx) => (
+                  <div
                     data-basket-item={item.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs"
                   >
                     <div className="flex items-center gap-2 min-w-0">
+                      <DragHandleButton
+                        ariaLabel={`拖拽调整《${item.title}》在综述篮中的顺序`}
+                        data-testid={`basket-drag-${item.id}`}
+                      />
                       <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-mono text-[10px] font-semibold shrink-0">
                         {idx + 1}
                       </span>
@@ -1840,9 +1897,9 @@ const PaperExplorer: React.FC = () => {
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
-                  </li>
-                ))}
-              </ul>
+                  </div>
+                )}
+              />
             </div>
           )}
 
@@ -1857,7 +1914,7 @@ const PaperExplorer: React.FC = () => {
                 className="inline-flex items-center gap-2 text-left min-w-0 group"
               >
                 <span className="inline-flex items-center justify-center rounded-xl bg-indigo-600 text-white px-2.5 py-1 text-xs font-semibold tabular-nums shrink-0 shadow-sm">
-                  📚 {basket.length} / {PAPER_BASKET_MAX_ITEMS}
+                  📚 <RollingNumber value={basket.length} /> / {PAPER_BASKET_MAX_ITEMS}
                 </span>
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1">
@@ -1900,49 +1957,112 @@ const PaperExplorer: React.FC = () => {
                   <Download className="w-3.5 h-3.5" />
                   <span>导出 Overleaf .bib</span>
                 </button>
-                <button
+                <m.button
                   type="button"
+                  whileTap={allowSpringLayout ? { scale: 0.94 } : undefined}
                   onClick={handleCopyBasketBibtex}
                   data-basket-action="copy-bib"
                   title="复制合集 BibTeX 源码"
                   aria-label="复制合集 BibTeX 源码"
                   className="inline-flex items-center gap-1 bg-indigo-700 hover:bg-indigo-800 text-indigo-50 px-2.5 py-1.5 text-xs font-medium border-l border-indigo-500/60 transition-colors"
                 >
-                  {basketCopied === 'bib' ? (
-                    <Check className="w-3.5 h-3.5 text-emerald-300" />
-                  ) : (
-                    <Copy className="w-3.5 h-3.5" />
-                  )}
-                </button>
+                  <AnimatePresence mode="wait" initial={false}>
+                    {basketCopied === 'bib' ? (
+                      <m.span
+                        key="bib-ok"
+                        initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                        animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                        exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                        transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                        className="inline-flex items-center"
+                      >
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
+                      </m.span>
+                    ) : (
+                      <m.span
+                        key="bib-copy"
+                        initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                        animate={{ scale: 1, opacity: 1 }}
+                        exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                        transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                        className="inline-flex items-center"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </m.span>
+                    )}
+                  </AnimatePresence>
+                </m.button>
               </div>
 
-              <button
+              <m.button
                 type="button"
+                whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                 onClick={handleCopyRelatedWorkTable}
                 data-basket-action="export-markdown"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500 text-slate-700 dark:text-slate-100 px-3 py-1.5 text-xs font-medium transition-colors"
               >
-                {basketCopied === 'md' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                ) : (
-                  <Table2 className="w-3.5 h-3.5 text-indigo-500" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {basketCopied === 'md' ? (
+                    <m.span
+                      key="md-ok"
+                      initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                      animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                      exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                      className="inline-flex items-center"
+                    >
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    </m.span>
+                  ) : (
+                    <m.span
+                      key="md-tbl"
+                      initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                      className="inline-flex items-center"
+                    >
+                      <Table2 className="w-3.5 h-3.5 text-indigo-500" />
+                    </m.span>
+                  )}
+                </AnimatePresence>
                 <span>Related Work 表</span>
-              </button>
+              </m.button>
 
-              <button
+              <m.button
                 type="button"
+                whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                 onClick={handleCopyBasketLatex}
                 data-basket-action="copy-latex"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200/90 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 text-indigo-800 dark:text-indigo-200 px-3 py-1.5 text-xs font-medium transition-colors"
               >
-                {basketCopied === 'latex' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                ) : (
-                  <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {basketCopied === 'latex' ? (
+                    <m.span
+                      key="tex-ok"
+                      initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                      animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                      exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                      className="inline-flex items-center"
+                    >
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    </m.span>
+                  ) : (
+                    <m.span
+                      key="tex-doc"
+                      initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                      className="inline-flex items-center"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                    </m.span>
+                  )}
+                </AnimatePresence>
                 <span>📄 复制 LaTeX 文献表</span>
-              </button>
+              </m.button>
 
               <button
                 type="button"

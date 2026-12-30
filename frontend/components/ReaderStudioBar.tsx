@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   BookMarked,
   Clock,
@@ -14,6 +16,10 @@ import {
   Type,
 } from 'lucide-react';
 import { useToast } from './Toast';
+import { useMotion } from '../contexts/MotionContext';
+import { LiquidGlassSurface } from './motion/LiquidGlassSurface';
+import { RollingNumber } from './motion/RollingNumber';
+import { EASE_EDITORIAL, SPRING_PANEL, SPRING_TABS } from '../utils/motionTokens';
 import {
   ReaderFontSize,
   ReaderPaperTheme,
@@ -662,6 +668,8 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
   onOpenNotebook,
 }) => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isOff = effectiveLevel === 'off';
   const controllerRef = useRef<SpeechPodcastController | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [speech, setSpeech] = useState<SpeechReaderSnapshot>({
@@ -851,9 +859,22 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
     <div
       data-quote-ignore="true"
       aria-label="沉浸式科研阅读工作室"
-      className={`rounded-xl border px-3 py-2.5 sm:px-3.5 transition-colors ${surfaceTone}`}
+      className={`relative rounded-xl border px-3 py-2.5 sm:px-3.5 transition-colors ${surfaceTone}`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 rounded-[inherit] overflow-hidden"
+      >
+        <LiquidGlassSurface
+          cornerRadius={12}
+          disabled={prefs.paperTheme !== 'default'}
+          className="w-full h-full rounded-[inherit] opacity-85"
+          innerClassName="w-full h-full"
+        >
+          <div className="w-full h-full" />
+        </LiquidGlassSurface>
+      </div>
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
         {/* 左侧：分章节神经播客伴读控制器 + 番茄深读专注舱 */}
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <button
@@ -967,9 +988,17 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
                 <span aria-hidden="true">🍅</span>
                 <span
                   data-pomodoro-clock="true"
-                  className="font-mono text-xs font-semibold tabular-nums"
+                  className="inline-flex items-center font-mono text-xs font-semibold tabular-nums"
                 >
-                  {formatPomodoroClock(pomodoro.remainingSeconds)}
+                  <RollingNumber
+                    value={Math.floor(Math.max(0, pomodoro.remainingSeconds) / 60)}
+                    format={{ minimumIntegerDigits: 2, useGrouping: false }}
+                  />
+                  <span>:</span>
+                  <RollingNumber
+                    value={Math.max(0, pomodoro.remainingSeconds) % 60}
+                    format={{ minimumIntegerDigits: 2, useGrouping: false }}
+                  />
                 </span>
                 <span className="text-[10px] opacity-80 hidden sm:inline">
                   {pomodoro.presetMinutes === 25 ? '精读' : '速读'}
@@ -1053,65 +1082,94 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
               <span>排版</span>
             </button>
 
+            <AnimatePresence>
             {typoOpen && (
-              <div
+              <m.div
+                key="reader-typo-popover"
                 role="dialog"
                 aria-label="阅读排版与纸张底色设置"
-                className="absolute right-0 mt-2 w-64 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 shadow-xl p-3.5 z-50 text-slate-800 dark:text-slate-100 space-y-3.5"
+                initial={isOff ? false : { opacity: 0, y: -6, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={isOff ? undefined : { opacity: 0, y: -4, scale: 0.97, transition: { duration: 0.12, ease: EASE_EDITORIAL } }}
+                transition={isOff ? { duration: 0 } : SPRING_PANEL}
+                className="absolute right-0 mt-2 w-64 z-50 origin-top-right"
               >
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
-                    正文字号
+                <LiquidGlassSurface
+                  cornerRadius={12}
+                  className="rounded-xl border border-slate-200/90 dark:border-slate-700/90 shadow-xl text-slate-800 dark:text-slate-100"
+                  innerClassName="relative z-10 p-3.5 space-y-3.5"
+                >
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+                      正文字号
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {FONT_OPTIONS.map((opt) => {
+                        const active = prefs.fontSize === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => onChangePrefs({ ...prefs, fontSize: opt.value })}
+                            className={`relative flex flex-col items-center justify-center rounded-lg border py-1.5 text-xs transition-colors ${
+                              active
+                                ? 'border-transparent text-primary-700 dark:text-primary-300 font-semibold'
+                                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {active && (
+                              <m.span
+                                layoutId={allowSpringLayout ? 'reader-font-size-pill' : undefined}
+                                transition={isOff ? { duration: 0 } : SPRING_TABS}
+                                aria-hidden="true"
+                                className="absolute inset-0 rounded-lg border border-primary-500 bg-primary-50 dark:bg-primary-500/15"
+                              />
+                            )}
+                            <span className="relative z-10 font-mono text-[11px] opacity-80">{opt.sample}</span>
+                            <span className="relative z-10">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {FONT_OPTIONS.map((opt) => {
-                      const active = prefs.fontSize === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => onChangePrefs({ ...prefs, fontSize: opt.value })}
-                          className={`flex flex-col items-center justify-center rounded-lg border py-1.5 text-xs transition-colors ${
-                            active
-                              ? 'border-primary-500 bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 font-semibold'
-                              : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          <span className="font-mono text-[11px] opacity-80">{opt.sample}</span>
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
-                    阅读纸张底色
+                  <div>
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 mb-2">
+                      阅读纸张底色
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {PAPER_OPTIONS.map((opt) => {
+                        const active = prefs.paperTheme === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => onChangePrefs({ ...prefs, paperTheme: opt.value })}
+                            className={`relative flex flex-col items-center gap-1.5 rounded-lg border py-2 px-1 text-[11px] transition-colors ${
+                              active
+                                ? 'border-transparent text-primary-700 dark:text-primary-300 font-semibold'
+                                : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {active && (
+                              <m.span
+                                layoutId={allowSpringLayout ? 'reader-paper-theme-pill' : undefined}
+                                transition={isOff ? { duration: 0 } : SPRING_TABS}
+                                aria-hidden="true"
+                                className="absolute inset-0 rounded-lg border border-primary-500 bg-primary-50/70 dark:bg-primary-500/15"
+                              />
+                            )}
+                            <span className={`relative z-10 w-5 h-5 rounded-full border ${opt.swatchClass}`} />
+                            <span className="relative z-10">{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {PAPER_OPTIONS.map((opt) => {
-                      const active = prefs.paperTheme === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => onChangePrefs({ ...prefs, paperTheme: opt.value })}
-                          className={`flex flex-col items-center gap-1.5 rounded-lg border py-2 px-1 text-[11px] transition-colors ${
-                            active
-                              ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 font-semibold'
-                              : 'border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600 text-slate-600 dark:text-slate-300'
-                          }`}
-                        >
-                          <span className={`w-5 h-5 rounded-full border ${opt.swatchClass}`} />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
+                </LiquidGlassSurface>
+              </m.div>
             )}
+            </AnimatePresence>
           </div>
 
           {/* Zen 专注模式 */}
@@ -1151,7 +1209,7 @@ const ReaderStudioBar: React.FC<ReaderStudioBarProps> = ({
 
       {/* 伴读实时进度条 + 当前章节标题与朗读句预览 */}
       {isAudioActive && speech.totalSegments > 0 && (
-        <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1.5">
+        <div className="relative z-10 mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800/80 space-y-1.5">
           <div className="h-1 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden">
             <div
               className="h-full rounded-full bg-primary-500 transition-all duration-300"

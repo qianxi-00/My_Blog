@@ -4,6 +4,8 @@ import { Bot, ExternalLink } from 'lucide-react';
 import { ListSkeleton } from '../components/Skeleton';
 import { lazyWithRetry } from '../utils/lazyWithRetry';
 import { usePageMeta } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { ShinyText, SPRING_TABS, useMotion } from '../components/motion';
 import {
   HubTab,
   MAX_READ_IDS,
@@ -32,6 +34,8 @@ const LazyAiResets = lazyWithRetry(() => import('./AiResets'));
 const AiHotHub: React.FC = () => {
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   const activeTab: HubTab = VALID_TABS.includes(tab as HubTab) ? (tab as HubTab) : 'feed';
 
@@ -191,7 +195,7 @@ const AiHotHub: React.FC = () => {
             <div>
               <div className="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
                 <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-                <span>AI Intelligence Hub</span>
+                <ShinyText speedSeconds={6}>AI Intelligence Hub</ShinyText>
                 {liveTimestamp && (
                   <span className="tabular-nums text-slate-400 dark:text-slate-500">
                     · 更新于 {formatExactTime(liveTimestamp)}
@@ -243,19 +247,27 @@ const AiHotHub: React.FC = () => {
                     type="button"
                     onClick={() => switchTab(item.key)}
                     aria-current={isActive ? 'page' : undefined}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                    className={`relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                       isActive
-                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700'
+                        ? 'text-slate-900 dark:text-white'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
+                    {isActive && (
+                      <m.span
+                        layoutId={allowSpringLayout ? 'aihot-hub-tab' : undefined}
+                        transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-lg bg-white dark:bg-slate-800 shadow-sm ring-1 ring-slate-200/80 dark:ring-slate-700"
+                      />
+                    )}
                     <Icon
-                      className={`w-3.5 h-3.5 ${
+                      className={`relative z-10 w-3.5 h-3.5 ${
                         isActive ? 'text-primary-500' : 'text-slate-400 dark:text-slate-500'
                       }`}
                     />
-                    <span className="hidden sm:inline">{item.label}</span>
-                    <span className="sm:hidden">{item.shortLabel}</span>
+                    <span className="relative z-10 hidden sm:inline">{item.label}</span>
+                    <span className="relative z-10 sm:hidden">{item.shortLabel}</span>
                   </button>
                 );
               })}

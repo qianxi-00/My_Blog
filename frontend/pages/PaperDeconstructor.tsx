@@ -37,6 +37,8 @@ import MarkdownContent from '../components/MarkdownContent';
 import { useToast } from '../components/Toast';
 import { buildCodeLabUrl } from '../utils/codeSandboxWorker';
 import { copyToClipboard } from '../utils/helpers';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_BOUNCE, useMotion } from '../components/motion';
 import {
   ParagraphDensitySegment,
   SlopDimension,
@@ -344,6 +346,8 @@ const PaperDeconstructor: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // Left editor & sample state
   const [draft, setDraft] = useState<string>(DEMO_SAMPLES[0].content);
@@ -1868,15 +1872,18 @@ const PaperDeconstructor: React.FC = () => {
                   </div>
                 )}
 
-                <button
+                <m.button
                   type="button"
+                  whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                   disabled={!output.trim()}
                   onClick={() => void handleCopyOutput()}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-primary-400 disabled:opacity-40 transition-colors"
                 >
-                  {copiedOutput ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  <m.span key={copiedOutput ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                    {copiedOutput ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                  </m.span>
                   <span>{copiedOutput ? '已复制精修稿' : '一键复制精修稿'}</span>
-                </button>
+                </m.button>
               </div>
             </div>
 
@@ -2103,7 +2110,7 @@ const PaperDeconstructor: React.FC = () => {
                 data-testid="referee-overall-badge"
                 className={`px-2.5 py-0.5 rounded-md text-xs font-mono font-bold border ${refereeDecisionStyle.badge}`}
               >
-                NeurIPS {refereeScorecard.overallScore} / 10
+                NeurIPS <RollingNumber value={refereeScorecard.overallScore} /> / 10
               </span>
               <span
                 data-testid="referee-decision-badge"
@@ -2134,16 +2141,19 @@ const PaperDeconstructor: React.FC = () => {
               <Download className="w-3.5 h-3.5" />
               <span>导出评审报告 (.md)</span>
             </button>
-            <button
+            <m.button
               type="button"
+              whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
               disabled={refereeScorecard.isEmpty}
               onClick={() => void handleCopyRefereeReport()}
               data-testid="copy-referee-report-btn"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-primary-400 disabled:opacity-40 transition-colors"
             >
-              {copiedReferee ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              <m.span key={copiedReferee ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                {copiedReferee ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+              </m.span>
               <span>{copiedReferee ? '已复制评审卡' : '复制评审卡'}</span>
-            </button>
+            </m.button>
             <button
               type="button"
               disabled={refereeScorecard.isEmpty}
@@ -2259,7 +2269,7 @@ const PaperDeconstructor: React.FC = () => {
           {/* 5-Dimension Progress Bars */}
           <div className="lg:col-span-7 space-y-2.5 min-w-0">
             {refereeScorecard.dimensions.map((dim) => (
-              <div
+              <SpotlightCard
                 key={dim.id}
                 data-testid={`referee-dimension-${dim.id}`}
                 className="rounded-xl border border-slate-200/75 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 p-3 space-y-1.5 min-w-0"
@@ -2276,7 +2286,7 @@ const PaperDeconstructor: React.FC = () => {
                   <span
                     className={`px-2 py-0.5 rounded text-[11px] font-mono font-bold border ${REFEREE_DIM_BADGE[dim.status]}`}
                   >
-                    {dim.score} / 10
+                    <RollingNumber value={dim.score} /> / 10
                   </span>
                 </div>
                 <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -2288,7 +2298,7 @@ const PaperDeconstructor: React.FC = () => {
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
                   {dim.summary}
                 </p>
-              </div>
+              </SpotlightCard>
             ))}
           </div>
         </div>

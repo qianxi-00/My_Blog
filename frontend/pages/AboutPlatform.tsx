@@ -42,6 +42,7 @@ import {
 import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { useToast } from '../components/Toast';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
+import { EditorialAuroraBackdrop, RollingNumber, SpotlightCard, SplitText } from '../components/motion';
 import { usePageMeta } from '../utils/pageMeta';
 
 export type ArchitectureLayerId = 'cache' | 'sandbox' | 'antislop' | 'clientside' | 'protocols';
@@ -1372,8 +1373,9 @@ const AboutPlatform: React.FC = () => {
   return (
     <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-9 space-y-10 sm:space-y-14 overflow-x-clip">
       {/* ==================== 第一幕 · 研究者与工程师定位 ==================== */}
-      <section className="rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden min-w-0">
-        <div className="p-5 sm:p-8 lg:p-10 space-y-7">
+      <section className="relative rounded-3xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden min-w-0">
+        <EditorialAuroraBackdrop intensity="subtle" showGrid={false} />
+        <div className="relative z-10 p-5 sm:p-8 lg:p-10 space-y-7">
           {/* 刊头徽章与标题 */}
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6 min-w-0">
             <div className="space-y-4 max-w-3xl min-w-0">
@@ -1396,7 +1398,7 @@ const AboutPlatform: React.FC = () => {
               </div>
 
               <h1 className="text-2xl sm:text-4xl lg:text-[36px] font-extrabold tracking-tight text-slate-900 dark:text-white leading-[1.22] text-balance">
-                把大模型论文、系统工程与
+                <SplitText text="把大模型论文、系统工程与" />
                 <span className="block mt-1 bg-gradient-to-r from-sky-600 via-violet-600 to-emerald-600 dark:from-sky-400 dark:via-violet-400 dark:to-emerald-400 bg-clip-text text-transparent">
                   单机极致可靠性拧成一座{' '}
                   <span className="whitespace-nowrap">AI 研究操作系统</span>
@@ -1518,7 +1520,7 @@ const AboutPlatform: React.FC = () => {
                     </div>
                     <div className="mt-1.5 flex items-baseline gap-1 font-mono tabular-nums">
                       <span className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
-                        {display}
+                        {item.value !== null && item.value > 0 && item.value < 1000 ? <RollingNumber value={item.value} /> : display}
                       </span>
                       <span className="text-[11px] text-slate-400 dark:text-slate-500">
                         {item.suffix}
@@ -1545,7 +1547,7 @@ const AboutPlatform: React.FC = () => {
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {RESEARCH_PILLARS.map((pillar) => (
-                <div
+                <SpotlightCard
                   key={pillar.id}
                   className={`rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-br ${pillar.accentClass} bg-white dark:bg-slate-900/60 p-5 flex flex-col justify-between gap-4 min-w-0`}
                 >
@@ -1584,7 +1586,7 @@ const AboutPlatform: React.FC = () => {
                       <ArrowUpRight className="w-3.5 h-3.5" />
                     </Link>
                   </div>
-                </div>
+                </SpotlightCard>
               ))}
             </div>
           </div>

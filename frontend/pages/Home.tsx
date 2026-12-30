@@ -1,8 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
-  BarChart3,
   BookA,
   BookMarked,
   Calculator,
@@ -10,14 +9,12 @@ import {
   ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
-  Download,
   FileCode2,
   Flame,
   FlaskConical,
   FolderKanban,
   Gauge,
   GitCompareArrows,
-  Hash,
   Info,
   Layers,
   LayoutGrid,
@@ -26,7 +23,7 @@ import {
   Network,
   Radar,
   Radio,
-  RefreshCw,
+  RotateCcw,
   Route as RouteIcon,
   Rows3,
   Rss,
@@ -38,41 +35,47 @@ import {
   Zap,
 } from 'lucide-react';
 import { Icons } from '../components/Icons';
-import { Button, EmptyState } from '../components/Shared';
-import { CardSkeleton, Skeleton } from '../components/Skeleton';
-import { HomeQuotaResetsSection } from '../components/QuotaResetCards';
+import { Button } from '../components/Shared';
+import { Skeleton } from '../components/Skeleton';
 import { HomeNewsletterHub } from '../components/HomeNewsletterHub';
+import {
+  BorderBeam,
+  EditorialAuroraBackdrop,
+  LiquidGlassSurface,
+  RollingNumber,
+  ShinyText,
+  SplitText,
+  SpotlightCard,
+} from '../components/motion';
+import {
+  HomeSortableEcosystemGrid,
+  type EcosystemCategory,
+  type EngineeringSuiteCard,
+} from '../components/home/HomeSortableEcosystemGrid';
+import {
+  DEFAULT_HOME_SECTION_ORDER,
+  HomeAihotSectionBody,
+  HomeArticlesSectionBody,
+  HomeHotspotsSectionBody,
+  HomeSortableSections,
+  isCustomHomeSectionOrder,
+  normalizeHomeSectionOrder,
+  type HomeSectionDefinition,
+  type HomeSectionKey,
+} from '../components/home/HomeSortableSections';
 import { prefetchArticleDetail } from '../api/articles';
 import { prefetchHotspotDetail } from '../api/hotspots';
 import { useSiteBootstrap } from '../contexts/SiteBootstrapContext';
 import { getFileUrl } from '../api/config';
 import { formatCompactNumber } from '../utils/helpers';
 
-const AIHOT_QUICK_TABS = [
-  { label: '精选动态', to: '/aihot/feed', icon: Radio },
-  { label: '48h 热点榜', to: '/aihot/hot', icon: Flame },
-  { label: '主题追踪', to: '/aihot/topics', icon: Hash },
-  { label: '模型榜', to: '/aihot/leaderboard', icon: BarChart3 },
-  { label: '额度重置', to: '/aihot/resets', icon: RefreshCw },
-] as const;
-
-type EcosystemCategory = 'all' | 'sandbox' | 'research' | 'knowledge' | 'workbench';
-
-const ECOSYSTEM_FILTER_TABS: ReadonlyArray<{ key: EcosystemCategory; label: string }> = [
-  { key: 'all', label: '全部' },
-  { key: 'sandbox', label: '交互沙盒与计算' },
-  { key: 'research', label: '论文评测与拆解' },
-  { key: 'knowledge', label: '图谱雷达与专著' },
-  { key: 'workbench', label: '工作台与助记订阅' },
-];
-
-type HomeSectionKey = 'ecosystem' | 'aihot' | 'articles' | 'hotspots' | 'bottom';
-
 const HOME_SECTIONS_STORAGE_KEY = 'devlog:home-sections:v1';
 
 interface HomeSectionsState {
   collapsed: Record<HomeSectionKey, boolean>;
   ecosystemCompact: boolean;
+  sectionOrder?: HomeSectionKey[];
+  ecosystemOrder?: string[];
 }
 
 const DEFAULT_HOME_SECTIONS_STATE: HomeSectionsState = {
@@ -84,6 +87,8 @@ const DEFAULT_HOME_SECTIONS_STATE: HomeSectionsState = {
     bottom: false,
   },
   ecosystemCompact: false,
+  sectionOrder: [...DEFAULT_HOME_SECTION_ORDER],
+  ecosystemOrder: [],
 };
 
 function readHomeSectionsState(): HomeSectionsState {
@@ -93,6 +98,14 @@ function readHomeSectionsState(): HomeSectionsState {
     if (!raw) return DEFAULT_HOME_SECTIONS_STATE;
     const parsed = JSON.parse(raw);
     const c = parsed?.collapsed || {};
+    const parsedSectionOrder = Array.isArray(parsed?.sectionOrder)
+      ? normalizeHomeSectionOrder(
+          parsed.sectionOrder.filter((item: unknown): item is string => typeof item === 'string'),
+        )
+      : [...DEFAULT_HOME_SECTION_ORDER];
+    const parsedEcosystemOrder = Array.isArray(parsed?.ecosystemOrder)
+      ? parsed.ecosystemOrder.filter((item: unknown): item is string => typeof item === 'string')
+      : [];
     return {
       collapsed: {
         ecosystem: Boolean(c.ecosystem),
@@ -102,6 +115,8 @@ function readHomeSectionsState(): HomeSectionsState {
         bottom: Boolean(c.bottom),
       },
       ecosystemCompact: Boolean(parsed?.ecosystemCompact),
+      sectionOrder: parsedSectionOrder,
+      ecosystemOrder: parsedEcosystemOrder,
     };
   } catch {
     return DEFAULT_HOME_SECTIONS_STATE;
@@ -117,19 +132,10 @@ function writeHomeSectionsState(state: HomeSectionsState): void {
   }
 }
 
-interface EngineeringSuiteCard {
-  key: string;
-  category: Exclude<EcosystemCategory, 'all'>;
-  featuredInCompact?: boolean;
-  to: string;
-  route: string;
-  tag: string;
-  title: string;
-  desc: string;
-  icon: React.ComponentType<{ className?: string }>;
-  iconWrap: string;
-  hoverBorder: string;
-  accentText: string;
+function getKpiNumberFormat(value: number): Intl.NumberFormatOptions | undefined {
+  return Math.abs(value) >= 10_000
+    ? { notation: 'compact', maximumFractionDigits: 1 }
+    : undefined;
 }
 
 // 严格 4 分类 × 4 板块 = 16 个旗舰板块（桌面端 4×4 满格方阵 / 平板 2×8 满格方阵，绝不留缺角）
@@ -376,6 +382,22 @@ const ECOSYSTEM_COMPANION_LINKS = [
   { to: '/about', label: '关于与系统架构', icon: Info },
 ] as const;
 
+const SECTION_TOGGLE_BTN_CLASS =
+  'inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap shrink-0';
+
+const SectionToggleContent: React.FC<{ collapsed: boolean }> = ({ collapsed }) =>
+  collapsed ? (
+    <>
+      <span>展开</span>
+      <ChevronDown className="w-3.5 h-3.5" />
+    </>
+  ) : (
+    <>
+      <span>收起</span>
+      <ChevronUp className="w-3.5 h-3.5" />
+    </>
+  );
+
 const Home: React.FC = () => {
   const {
     articles,
@@ -404,7 +426,7 @@ const Home: React.FC = () => {
     writeHomeSectionsState(sectionsState);
   }, [sectionsState]);
 
-  const toggleSection = (key: HomeSectionKey) => {
+  const toggleSection = useCallback((key: HomeSectionKey) => {
     setSectionsState((prev) => ({
       ...prev,
       collapsed: {
@@ -412,9 +434,9 @@ const Home: React.FC = () => {
         [key]: !prev.collapsed[key],
       },
     }));
-  };
+  }, []);
 
-  const toggleEcosystemCompact = () => {
+  const toggleEcosystemCompact = useCallback(() => {
     setSectionsState((prev) => ({
       ...prev,
       collapsed: {
@@ -423,45 +445,59 @@ const Home: React.FC = () => {
       },
       ecosystemCompact: !prev.ecosystemCompact,
     }));
-  };
+  }, []);
+
+  const handleSectionOrderChange = useCallback((nextOrder: HomeSectionKey[]) => {
+    setSectionsState((prev) => ({
+      ...prev,
+      sectionOrder: nextOrder,
+    }));
+  }, []);
+
+  const handleResetSectionOrder = useCallback(() => {
+    setSectionsState((prev) => ({
+      ...prev,
+      sectionOrder: [...DEFAULT_HOME_SECTION_ORDER],
+    }));
+  }, []);
+
+  const handleEcosystemOrderChange = useCallback((nextOrder: string[]) => {
+    setSectionsState((prev) => ({
+      ...prev,
+      ecosystemOrder: nextOrder,
+    }));
+  }, []);
+
+  const handleResetEcosystemOrder = useCallback(() => {
+    setSectionsState((prev) => ({
+      ...prev,
+      ecosystemOrder: [],
+    }));
+  }, []);
 
   const allSectionsCollapsed = (Object.values(sectionsState.collapsed) as boolean[]).every(Boolean);
   const collapsedCount = (Object.values(sectionsState.collapsed) as boolean[]).filter(Boolean).length;
-
-  const toggleAllSections = () => {
-    const nextCollapsed = !allSectionsCollapsed;
-    setSectionsState((prev) => ({
-      ...prev,
-      collapsed: {
-        ecosystem: nextCollapsed,
-        aihot: nextCollapsed,
-        articles: nextCollapsed,
-        hotspots: nextCollapsed,
-        bottom: nextCollapsed,
-      },
-    }));
-  };
-
-  const filteredEcosystemCards = useMemo(() => {
-    if (ecosystemFilter !== 'all') {
-      return ENGINEERING_SUITE_CARDS.filter((card) => card.category === ecosystemFilter);
-    }
-    if (sectionsState.ecosystemCompact) {
-      return ENGINEERING_SUITE_CARDS.filter((card) => card.featuredInCompact);
-    }
-    return ENGINEERING_SUITE_CARDS;
-  }, [ecosystemFilter, sectionsState.ecosystemCompact]);
-
-  const ecosystemCounts = useMemo<Record<EcosystemCategory, number>>(
-    () => ({
-      all: ENGINEERING_SUITE_CARDS.length,
-      sandbox: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'sandbox').length,
-      research: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'research').length,
-      knowledge: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'knowledge').length,
-      workbench: ENGINEERING_SUITE_CARDS.filter((c) => c.category === 'workbench').length,
-    }),
-    [],
+  const hasCustomSectionOrder = useMemo(
+    () => isCustomHomeSectionOrder(sectionsState.sectionOrder),
+    [sectionsState.sectionOrder],
   );
+
+  const toggleAllSections = useCallback(() => {
+    setSectionsState((prev) => {
+      const allCollapsed = (Object.values(prev.collapsed) as boolean[]).every(Boolean);
+      const nextCollapsed = !allCollapsed;
+      return {
+        ...prev,
+        collapsed: {
+          ecosystem: nextCollapsed,
+          aihot: nextCollapsed,
+          articles: nextCollapsed,
+          hotspots: nextCollapsed,
+          bottom: nextCollapsed,
+        },
+      };
+    });
+  }, []);
 
   // 右侧首屏双焦点：旗舰原创精选 + 最新高分前沿精读
   const featuredArticle = articles[0] || null;
@@ -479,18 +515,256 @@ const Home: React.FC = () => {
     counts?.hotspots && counts.hotspots > 0 ? counts.hotspots : latestHotspots.length;
   const metricCurriculum = counts?.curriculum_lessons ?? null;
   const metricPrompts = counts?.prompts ?? null;
+  const curriculumDisplayValue =
+    metricCurriculum !== null && metricCurriculum > 0 ? metricCurriculum : 236;
 
   const openCommandPalette = () => {
     window.dispatchEvent(new CustomEvent('cmd-palette-open'));
   };
+
+  const homeSections: HomeSectionDefinition[] = [
+    {
+      key: 'ecosystem',
+      ariaLabel: 'DevLog 2026 十六大极客能力生态',
+      title: 'DevLog 2026 十六大极客能力生态',
+      collapsed: sectionsState.collapsed.ecosystem,
+      sectionClassName: 'space-y-3.5 min-w-0',
+      bodyClassName: 'min-w-0',
+      renderHeader: (dragHandle) => (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {dragHandle}
+            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
+              <Zap className="w-3.5 h-3.5" />
+            </span>
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              DevLog 2026 十六大极客能力生态
+            </h2>
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
+              {sectionsState.collapsed.ecosystem
+                ? '16 板块 · 已收起'
+                : ecosystemFilter === 'all' && sectionsState.ecosystemCompact
+                  ? '精选 1 行 · 4/16'
+                  : '4×4 满格方阵'}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!sectionsState.collapsed.ecosystem && ecosystemFilter === 'all' && (
+              <button
+                type="button"
+                data-testid="toggle-ecosystem-compact"
+                onClick={toggleEcosystemCompact}
+                className={SECTION_TOGGLE_BTN_CLASS}
+              >
+                {sectionsState.ecosystemCompact ? (
+                  <>
+                    <LayoutGrid className="w-3.5 h-3.5 text-primary-500" />
+                    <span>展开 4×4</span>
+                  </>
+                ) : (
+                  <>
+                    <Rows3 className="w-3.5 h-3.5 text-primary-500" />
+                    <span>精简 1 行</span>
+                  </>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="toggle-section-ecosystem"
+              aria-expanded={!sectionsState.collapsed.ecosystem}
+              onClick={() => toggleSection('ecosystem')}
+              className={SECTION_TOGGLE_BTN_CLASS}
+            >
+              <SectionToggleContent collapsed={sectionsState.collapsed.ecosystem} />
+            </button>
+          </div>
+        </div>
+      ),
+      renderBody: () => (
+        <HomeSortableEcosystemGrid
+          cards={ENGINEERING_SUITE_CARDS}
+          companionLinks={ECOSYSTEM_COMPANION_LINKS}
+          ecosystemFilter={ecosystemFilter}
+          onFilterChange={setEcosystemFilter}
+          ecosystemCompact={sectionsState.ecosystemCompact}
+          ecosystemOrder={sectionsState.ecosystemOrder}
+          onOrderChange={handleEcosystemOrderChange}
+          onResetOrder={handleResetEcosystemOrder}
+        />
+      ),
+    },
+    {
+      key: 'aihot',
+      ariaLabel: 'AI 情报速览与额度重置监控',
+      title: 'AI 情报速览与额度重置',
+      collapsed: sectionsState.collapsed.aihot,
+      sectionClassName: 'space-y-4 min-w-0',
+      bodyClassName: 'space-y-4 min-w-0',
+      renderHeader: (dragHandle) => (
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {dragHandle}
+            <Radio className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              AI 情报速览与额度重置
+            </h2>
+            {sectionsState.collapsed.aihot && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                已收起
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="toggle-section-aihot"
+            aria-expanded={!sectionsState.collapsed.aihot}
+            onClick={() => toggleSection('aihot')}
+            className={SECTION_TOGGLE_BTN_CLASS}
+          >
+            <SectionToggleContent collapsed={sectionsState.collapsed.aihot} />
+          </button>
+        </div>
+      ),
+      renderBody: () => <HomeAihotSectionBody />,
+    },
+    {
+      key: 'articles',
+      ariaLabel: '最新发布原创长文',
+      title: '最新发布',
+      collapsed: sectionsState.collapsed.articles,
+      sectionClassName: 'min-w-0',
+      bodyClassName: 'pt-5 sm:pt-6 min-w-0',
+      renderHeader: (dragHandle) => (
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            {dragHandle}
+            <Icons.FileText className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              最新发布
+            </h2>
+            {sectionsState.collapsed.articles && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                共 {articles.length} 篇 · 已收起
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/articles"
+              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
+            >
+              浏览全部文章
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <button
+              type="button"
+              data-testid="toggle-section-articles"
+              aria-expanded={!sectionsState.collapsed.articles}
+              onClick={() => toggleSection('articles')}
+              className={SECTION_TOGGLE_BTN_CLASS}
+            >
+              <SectionToggleContent collapsed={sectionsState.collapsed.articles} />
+            </button>
+          </div>
+        </div>
+      ),
+      renderBody: () => <HomeArticlesSectionBody articles={articles} loading={loading} />,
+    },
+    {
+      key: 'hotspots',
+      ariaLabel: '最新热点论文精读',
+      title: '最新热点',
+      collapsed: sectionsState.collapsed.hotspots,
+      sectionClassName: 'min-w-0',
+      bodyClassName: 'pt-5 sm:pt-6 min-w-0',
+      renderHeader: (dragHandle) => (
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-200/80 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            {dragHandle}
+            <Icons.TrendingUp className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              最新热点
+            </h2>
+            {sectionsState.collapsed.hotspots && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                共 {latestHotspots.length} 篇 · 已收起
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Link
+              to="/hotspots"
+              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
+            >
+              查看热点频道
+              <Icons.ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+            <button
+              type="button"
+              data-testid="toggle-section-hotspots"
+              aria-expanded={!sectionsState.collapsed.hotspots}
+              onClick={() => toggleSection('hotspots')}
+              className={SECTION_TOGGLE_BTN_CLASS}
+            >
+              <SectionToggleContent collapsed={sectionsState.collapsed.hotspots} />
+            </button>
+          </div>
+        </div>
+      ),
+      renderBody: () => <HomeHotspotsSectionBody hotspots={latestHotspots} loading={loading} />,
+    },
+    {
+      key: 'bottom',
+      ariaLabel: '周刊订阅与频道入口',
+      title: '周刊订阅与频道入口',
+      collapsed: sectionsState.collapsed.bottom,
+      sectionClassName: 'space-y-4 min-w-0',
+      bodyClassName: 'min-w-0',
+      renderHeader: (dragHandle) => (
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {dragHandle}
+            <Icons.Mail className="w-4 h-4 text-primary-500 shrink-0" />
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
+              周刊订阅与频道入口
+            </h2>
+            {sectionsState.collapsed.bottom && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
+                已收起
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="toggle-section-bottom"
+            aria-expanded={!sectionsState.collapsed.bottom}
+            onClick={() => toggleSection('bottom')}
+            className={SECTION_TOGGLE_BTN_CLASS}
+          >
+            <SectionToggleContent collapsed={sectionsState.collapsed.bottom} />
+          </button>
+        </div>
+      ),
+      renderBody: () => (
+        <HomeNewsletterHub
+          tags={tags}
+          featuredArticle={featuredArticle}
+          featuredHotspot={featuredHotspot}
+        />
+      ),
+    },
+  ];
 
   return (
     <div className="w-full max-w-6xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 md:py-10 space-y-7 sm:space-y-10 route-stagger overflow-x-clip">
       {/* ===== 2026 赛博社论（Cyber-Editorial）不对称 Bento 首屏刊头 ===== */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch min-w-0">
         {/* 左侧刊头：品牌定位 + 紧凑操作 + 真实动态资产指标 */}
-        <div className="lg:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden flex flex-col justify-between min-w-0 max-w-full">
-          <div className="p-4 sm:p-6 md:p-7 space-y-4 min-w-0">
+        <div className="lg:col-span-7 relative rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden flex flex-col justify-between min-w-0 max-w-full">
+          <EditorialAuroraBackdrop intensity="subtle" showGrid={false} />
+          <div className="relative z-10 p-4 sm:p-6 md:p-7 space-y-4 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl overflow-hidden bg-slate-900 dark:bg-slate-800 ring-1 ring-slate-200/90 dark:ring-slate-700 shrink-0 flex items-center justify-center">
@@ -507,7 +781,9 @@ const Home: React.FC = () => {
                 </div>
                 <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-[0.08em] sm:tracking-[0.12em] text-slate-500 dark:text-slate-400 min-w-0">
                   <span className="w-1.5 h-1.5 rounded-full bg-primary-500 shrink-0" />
-                  <span className="truncate">DEVLOG · AI ENGINEERING &amp; RESEARCH</span>
+                  <ShinyText speedSeconds={6} className="truncate">
+                    DEVLOG · AI ENGINEERING &amp; RESEARCH
+                  </ShinyText>
                 </div>
               </div>
 
@@ -525,12 +801,22 @@ const Home: React.FC = () => {
 
             <div className="space-y-2 min-w-0">
               <h1 className="text-[22px] sm:text-3xl xl:text-[2.15rem] font-bold tracking-tight text-slate-900 dark:text-white leading-[1.24] break-words">
-                你好，我是
-                <span className="text-primary-600 dark:text-primary-400">千禧</span>
+                <SplitText as="span" text="你好，我是" staggerMs={18} />
+                <SplitText
+                  as="span"
+                  text="千禧"
+                  delayMs={90}
+                  staggerMs={22}
+                  className="text-primary-600 dark:text-primary-400"
+                />
                 <span className="text-slate-300 dark:text-slate-700 font-normal"> / </span>
-                <span className="text-slate-700 dark:text-slate-200 font-semibold text-lg sm:text-2xl xl:text-[1.75rem]">
-                  AI 工程与论文精读
-                </span>
+                <SplitText
+                  as="span"
+                  text="AI 工程与论文精读"
+                  delayMs={150}
+                  staggerMs={18}
+                  className="text-slate-700 dark:text-slate-200 font-semibold text-lg sm:text-2xl xl:text-[1.75rem]"
+                />
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl break-words">
                 {settings?.site_description ||
@@ -581,8 +867,8 @@ const Home: React.FC = () => {
             </div>
           </div>
 
-          {/* 真实动态资产指标条（直读全站真实体量，彻底告别 5/8/6/8 低估写死） */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 border-t border-slate-200/80 dark:border-slate-800/90 bg-slate-50/90 dark:bg-slate-900/80 min-w-0">
+          {/* 真实动态资产指标条（直读全站真实体量 + RollingNumber 滚动数字） */}
+          <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 border-t border-slate-200/80 dark:border-slate-800/90 bg-slate-50/90 dark:bg-slate-900/80 min-w-0">
             <Link
               to="/articles"
               className="min-w-0 px-3.5 sm:px-4 py-3 border-r border-b sm:border-b-0 border-slate-200/70 dark:border-slate-800/80 hover:bg-white dark:hover:bg-slate-900 transition-colors no-underline hover:no-underline group"
@@ -592,7 +878,15 @@ const Home: React.FC = () => {
               </div>
               <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
                 <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
-                  {loading && !counts ? '—' : formatCompactNumber(metricArticles)}
+                  {loading && !counts ? (
+                    '—'
+                  ) : (
+                    <RollingNumber
+                      value={metricArticles}
+                      locales="zh-CN"
+                      format={getKpiNumberFormat(metricArticles)}
+                    />
+                  )}
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                   篇 &rarr;
@@ -609,7 +903,15 @@ const Home: React.FC = () => {
               </div>
               <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
                 <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
-                  {loading && !counts ? '—' : formatCompactNumber(metricHotspots)}
+                  {loading && !counts ? (
+                    '—'
+                  ) : (
+                    <RollingNumber
+                      value={metricHotspots}
+                      locales="zh-CN"
+                      format={getKpiNumberFormat(metricHotspots)}
+                    />
+                  )}
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                   篇 &rarr;
@@ -626,9 +928,11 @@ const Home: React.FC = () => {
               </div>
               <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
                 <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
-                  {metricCurriculum !== null && metricCurriculum > 0
-                    ? formatCompactNumber(metricCurriculum)
-                    : '236'}
+                  <RollingNumber
+                    value={curriculumDisplayValue}
+                    locales="zh-CN"
+                    format={getKpiNumberFormat(curriculumDisplayValue)}
+                  />
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                   讲 &rarr;
@@ -645,9 +949,15 @@ const Home: React.FC = () => {
               </div>
               <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
                 <span className="text-lg font-bold text-slate-900 dark:text-white tabular-nums font-mono shrink-0">
-                  {metricPrompts !== null && metricPrompts > 0
-                    ? formatCompactNumber(metricPrompts)
-                    : '—'}
+                  {metricPrompts !== null && metricPrompts > 0 ? (
+                    <RollingNumber
+                      value={metricPrompts}
+                      locales="zh-CN"
+                      format={getKpiNumberFormat(metricPrompts)}
+                    />
+                  ) : (
+                    '—'
+                  )}
                 </span>
                 <span className="text-[11px] text-slate-400 dark:text-slate-500 group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors truncate">
                   条 &rarr;
@@ -657,7 +967,7 @@ const Home: React.FC = () => {
           </div>
         </div>
 
-        {/* 右侧首屏双焦点卡：1 秒零滚屏直达硬核内容 */}
+        {/* 右侧首屏双焦点卡：液态玻璃光学层 + 旋转边框光束 + 指针聚光 */}
         <div className="lg:col-span-5 flex flex-col gap-3.5 min-w-0 max-w-full">
           {/* 焦点卡 1：旗舰原创精选 */}
           {loading ? (
@@ -668,46 +978,57 @@ const Home: React.FC = () => {
               <Skeleton className="h-3.5 w-2/3" />
             </div>
           ) : featuredArticle ? (
-            <Link
-              to={`/articles/${featuredArticle.id}`}
-              onMouseEnter={() => prefetchArticleDetail(featuredArticle.id)}
-              onFocus={() => prefetchArticleDetail(featuredArticle.id)}
-              className="flex-1 group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/45 p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+            <LiquidGlassSurface
+              cornerRadius={16}
+              displacementScale={28}
+              elasticity={0.04}
+              className="flex-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300/90 dark:hover:border-primary-500/45 card-lift transition-colors min-w-0 max-w-full"
+              innerClassName="relative z-10 w-full h-full flex flex-col"
             >
-              <div className="space-y-2 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
-                    <Sparkles className="w-3 h-3 text-sky-400 dark:text-sky-600" />
-                    旗舰原创精选
-                  </span>
-                  <span className="text-slate-400 dark:text-slate-500 tabular-nums truncate">
-                    {featuredArticle.category || '技术专栏'} · {featuredArticle.read_time_minutes || 6} min
-                  </span>
-                </div>
+              <BorderBeam duration={10} borderWidth={1.5} className="z-20" />
+              <SpotlightCard className="flex-1 flex flex-col rounded-[inherit] min-w-0">
+                <Link
+                  to={`/articles/${featuredArticle.id}`}
+                  onMouseEnter={() => prefetchArticleDetail(featuredArticle.id)}
+                  onFocus={() => prefetchArticleDetail(featuredArticle.id)}
+                  className="relative z-10 flex-1 group p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+                >
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
+                        <Sparkles className="w-3 h-3 text-sky-400 dark:text-sky-600" />
+                        旗舰原创精选
+                      </span>
+                      <span className="text-slate-400 dark:text-slate-500 tabular-nums truncate">
+                        {featuredArticle.category || '技术专栏'} · {featuredArticle.read_time_minutes || 6} min
+                      </span>
+                    </div>
 
-                <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                  {featuredArticle.title}
-                </h2>
+                    <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                      {featuredArticle.title}
+                    </h2>
 
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
-                  {featuredArticle.summary || '点击阅读深度工程与模型原理拆解全文。'}
-                </p>
-              </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                      {featuredArticle.summary || '点击阅读深度工程与模型原理拆解全文。'}
+                    </p>
+                  </div>
 
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                <span className="truncate">
-                  {featuredArticle.published_at
-                    ? new Date(featuredArticle.published_at).toLocaleDateString('zh-CN')
-                    : '最新精选'}
-                  {' · '}
-                  {formatCompactNumber(featuredArticle.view_count || 0)} 阅读
-                </span>
-                <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
-                  立即精读
-                  <Icons.ArrowRight className="w-3 h-3" />
-                </span>
-              </div>
-            </Link>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    <span className="truncate">
+                      {featuredArticle.published_at
+                        ? new Date(featuredArticle.published_at).toLocaleDateString('zh-CN')
+                        : '最新精选'}
+                      {' · '}
+                      {formatCompactNumber(featuredArticle.view_count || 0)} 阅读
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
+                      立即精读
+                      <Icons.ArrowRight className="w-3 h-3" />
+                    </span>
+                  </div>
+                </Link>
+              </SpotlightCard>
+            </LiquidGlassSurface>
           ) : null}
 
           {/* 焦点卡 2：最新高分前沿精读 */}
@@ -719,59 +1040,76 @@ const Home: React.FC = () => {
               <Skeleton className="h-3.5 w-2/3" />
             </div>
           ) : featuredHotspot ? (
-            <Link
-              to={`/hotspots/${featuredHotspot.id}`}
-              onMouseEnter={() => prefetchHotspotDetail(featuredHotspot.id)}
-              onFocus={() => prefetchHotspotDetail(featuredHotspot.id)}
-              className="flex-1 group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/45 p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+            <LiquidGlassSurface
+              cornerRadius={16}
+              displacementScale={28}
+              elasticity={0.04}
+              className="flex-1 rounded-2xl border border-slate-200/80 dark:border-slate-800 hover:border-primary-300/90 dark:hover:border-primary-500/45 card-lift transition-colors min-w-0 max-w-full"
+              innerClassName="relative z-10 w-full h-full flex flex-col"
             >
-              <div className="space-y-2 min-w-0">
-                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/25 shrink-0">
-                    <Flame className="w-3 h-3" />
-                    高分前沿精读
-                  </span>
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {featuredHotspot.primary_category && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate max-w-[110px]">
-                        {featuredHotspot.primary_category}
+              <BorderBeam
+                duration={12}
+                borderWidth={1.5}
+                colorFrom="rgba(56, 189, 248, 0.85)"
+                colorTo="rgba(16, 185, 129, 0.72)"
+                className="z-20"
+              />
+              <SpotlightCard className="flex-1 flex flex-col rounded-[inherit] min-w-0">
+                <Link
+                  to={`/hotspots/${featuredHotspot.id}`}
+                  onMouseEnter={() => prefetchHotspotDetail(featuredHotspot.id)}
+                  onFocus={() => prefetchHotspotDetail(featuredHotspot.id)}
+                  className="relative z-10 flex-1 group p-4 sm:p-5 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full"
+                >
+                  <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-mono font-semibold bg-primary-50 dark:bg-primary-500/15 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/25 shrink-0">
+                        <Flame className="w-3 h-3" />
+                        高分前沿精读
                       </span>
-                    )}
-                    {(featuredHotspot.review_score || featuredHotspot.heat_score) ? (
-                      <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
-                        {Math.round(Number(featuredHotspot.review_score || featuredHotspot.heat_score))}分
-                      </span>
-                    ) : null}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {featuredHotspot.primary_category && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate max-w-[110px]">
+                            {featuredHotspot.primary_category}
+                          </span>
+                        )}
+                        {(featuredHotspot.review_score || featuredHotspot.heat_score) ? (
+                          <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums shrink-0">
+                            {Math.round(Number(featuredHotspot.review_score || featuredHotspot.heat_score))}分
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                      {featuredHotspot.title}
+                    </h2>
+
+                    <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
+                      {featuredHotspot.summary || '基于一手论文与工程信源的机制拆解与落地边界分析。'}
+                    </p>
                   </div>
-                </div>
 
-                <h2 className="text-[15px] sm:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                  {featuredHotspot.title}
-                </h2>
-
-                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
-                  {featuredHotspot.summary || '基于一手论文与工程信源的机制拆解与落地边界分析。'}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                <span className="truncate">
-                  {featuredHotspot.published_at
-                    ? new Date(featuredHotspot.published_at).toLocaleDateString('zh-CN')
-                    : featuredHotspot.topic_date}
-                  {' · '}来源 {featuredHotspot.source_count || 0}
-                </span>
-                <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
-                  进入拆解
-                  <Icons.ArrowRight className="w-3 h-3" />
-                </span>
-              </div>
-            </Link>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
+                    <span className="truncate">
+                      {featuredHotspot.published_at
+                        ? new Date(featuredHotspot.published_at).toLocaleDateString('zh-CN')
+                        : featuredHotspot.topic_date}
+                      {' · '}来源 {featuredHotspot.source_count || 0}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-primary-600 dark:text-primary-400 shrink-0">
+                      进入拆解
+                      <Icons.ArrowRight className="w-3 h-3" />
+                    </span>
+                  </div>
+                </Link>
+              </SpotlightCard>
+            </LiquidGlassSurface>
           ) : null}
         </div>
       </section>
 
-      {/* ===== 首页模块全局收起/展开控制条 ===== */}
+      {/* ===== 首页模块全局收起/展开与排序控制条 ===== */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white/80 dark:bg-slate-900/70 min-w-0">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
           <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200 shrink-0">
@@ -781,604 +1119,49 @@ const Home: React.FC = () => {
           <span className="text-slate-300 dark:text-slate-700">·</span>
           <span className="truncate">
             {collapsedCount === 0
-              ? '5 大模块全部展开，可按需折叠保持清爽'
-              : `已收起 ${collapsedCount}/5 个模块（状态已自动记忆）`}
+              ? '5 大模块支持自由拖拽换序与折叠记忆'
+              : `已收起 ${collapsedCount}/5 个模块（状态与顺序已自动记忆）`}
           </span>
         </div>
-        <button
-          type="button"
-          data-testid="toggle-all-sections-btn"
-          onClick={toggleAllSections}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
-        >
-          {allSectionsCollapsed ? (
-            <>
-              <ChevronsUpDown className="w-3.5 h-3.5 text-primary-500" />
-              <span>展开全部模块</span>
-            </>
-          ) : (
-            <>
-              <ChevronsDownUp className="w-3.5 h-3.5 text-primary-500" />
-              <span>收起全部模块</span>
-            </>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {hasCustomSectionOrder && (
+            <button
+              type="button"
+              data-testid="reset-sections-order"
+              onClick={handleResetSectionOrder}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-white dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 text-xs font-medium text-slate-600 dark:text-slate-300 transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-primary-500" />
+              <span>恢复默认顺序</span>
+            </button>
           )}
-        </button>
+          <button
+            type="button"
+            data-testid="toggle-all-sections-btn"
+            onClick={toggleAllSections}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50 dark:bg-slate-950/60 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0"
+          >
+            {allSectionsCollapsed ? (
+              <>
+                <ChevronsUpDown className="w-3.5 h-3.5 text-primary-500" />
+                <span>展开全部模块</span>
+              </>
+            ) : (
+              <>
+                <ChevronsDownUp className="w-3.5 h-3.5 text-primary-500" />
+                <span>收起全部模块</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
-      {/* ===== DevLog 2026 十六大极客能力生态（4×4 满格方阵 + 4×4 分类 + 可折叠） ===== */}
-      <section aria-label="DevLog 2026 十六大极客能力生态" className="space-y-3.5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-2.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="inline-flex items-center justify-center w-6 h-6 rounded-md bg-slate-900 text-white dark:bg-white dark:text-slate-900 shrink-0">
-              <Zap className="w-3.5 h-3.5" />
-            </span>
-            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              DevLog 2026 十六大极客能力生态
-            </h2>
-            <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 shrink-0">
-              {sectionsState.collapsed.ecosystem
-                ? '16 板块 · 已收起'
-                : ecosystemFilter === 'all' && sectionsState.ecosystemCompact
-                  ? '精选 1 行 · 4/16'
-                  : '4×4 满格方阵'}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {!sectionsState.collapsed.ecosystem && ecosystemFilter === 'all' && (
-              <button
-                type="button"
-                data-testid="toggle-ecosystem-compact"
-                onClick={toggleEcosystemCompact}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
-              >
-                {sectionsState.ecosystemCompact ? (
-                  <>
-                    <LayoutGrid className="w-3.5 h-3.5 text-primary-500" />
-                    <span>展开 4×4</span>
-                  </>
-                ) : (
-                  <>
-                    <Rows3 className="w-3.5 h-3.5 text-primary-500" />
-                    <span>精简 1 行</span>
-                  </>
-                )}
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="toggle-section-ecosystem"
-              aria-expanded={!sectionsState.collapsed.ecosystem}
-              onClick={() => toggleSection('ecosystem')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
-            >
-              {sectionsState.collapsed.ecosystem ? (
-                <>
-                  <span>展开</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  <span>收起</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {!sectionsState.collapsed.ecosystem && (
-          <>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 min-w-0">
-              <div
-                role="tablist"
-                aria-label="筛选极客能力生态模块"
-                className="flex flex-wrap items-center gap-1.5 min-w-0"
-              >
-                {ECOSYSTEM_FILTER_TABS.map((tab) => {
-                  const active = ecosystemFilter === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setEcosystemFilter(tab.key)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                        active
-                          ? 'border-slate-900 bg-slate-900 text-white dark:border-white dark:bg-white dark:text-slate-900 shadow-sm'
-                          : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400'
-                      }`}
-                    >
-                      <span>{tab.label}</span>
-                      <span
-                        className={`text-[10px] font-mono tabular-nums px-1.5 py-0.2 rounded-md ${
-                          active
-                            ? 'bg-white/15 dark:bg-slate-900/15 text-current'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        {ecosystemCounts[tab.key]}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-              <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 truncate">
-                按 ? 唤出 24 组极客快捷键 HUD
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 min-w-0">
-              {filteredEcosystemCards.map((card) => {
-                const CardIcon = card.icon;
-                const cardClassName = `group card-lift rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 ${card.hoverBorder} p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden transition-colors text-left w-full`;
-
-                return (
-                  <Link key={card.key} to={card.to} className={cardClassName}>
-                    <div className="space-y-2.5 min-w-0">
-                      <div className="flex items-center justify-between gap-2 min-w-0">
-                        <span
-                          className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${card.iconWrap}`}
-                        >
-                          <CardIcon className="w-4 h-4" />
-                        </span>
-                        <span className="text-[10px] font-mono tracking-wider text-slate-400 dark:text-slate-500 uppercase truncate">
-                          {card.tag}
-                        </span>
-                      </div>
-                      <div className="space-y-1 min-w-0">
-                        <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 dark:text-white leading-snug break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                          {card.title}
-                        </h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-2 break-words">
-                          {card.desc}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100 dark:border-slate-800/80 text-[11px] font-mono">
-                      <span className="text-slate-400 dark:text-slate-500 truncate">{card.route}</span>
-                      <span className={`inline-flex items-center gap-1 font-semibold shrink-0 ${card.accentText}`}>
-                        进入
-                        <Icons.ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
-                      </span>
-                    </div>
-                  </Link>
-                );
-              })}
-            </div>
-
-            {/* 其余 4 大生态入口与离线飞行阅读仓胶囊条（保持上方 4×4 方阵严格零缺角） */}
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="text-[11px] font-mono text-slate-400 dark:text-slate-500 mr-1 shrink-0">
-                  扩展工具:
-                </span>
-                {ECOSYSTEM_COMPANION_LINKS.map((item) => {
-                  const ItemIcon = item.icon;
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors whitespace-nowrap"
-                    >
-                      <ItemIcon className="w-3.5 h-3.5 text-primary-500 shrink-0" />
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                onClick={() => window.dispatchEvent(new CustomEvent('devlog:open-offline-vault'))}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-cyan-200/80 dark:border-cyan-500/30 bg-cyan-50/70 dark:bg-cyan-500/10 hover:border-cyan-400 dark:hover:border-cyan-400/50 text-xs font-medium text-cyan-700 dark:text-cyan-300 transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-3.5 h-3.5 shrink-0" />
-                <span>离线飞行阅读仓</span>
-              </button>
-            </div>
-          </>
-        )}
-      </section>
-
-      {/* AI 情报速览 + 额度重置监控 */}
-      <section aria-label="AI 情报速览与额度重置监控" className="space-y-4 min-w-0">
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Radio className="w-4 h-4 text-primary-500 shrink-0" />
-            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              AI 情报速览与额度重置
-            </h2>
-            {sectionsState.collapsed.aihot && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                已收起
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            data-testid="toggle-section-aihot"
-            aria-expanded={!sectionsState.collapsed.aihot}
-            onClick={() => toggleSection('aihot')}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap shrink-0"
-          >
-            {sectionsState.collapsed.aihot ? (
-              <>
-                <span>展开</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </>
-            ) : (
-              <>
-                <span>收起</span>
-                <ChevronUp className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
-        </div>
-
-        {!sectionsState.collapsed.aihot && (
-          <>
-            <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 px-3.5 py-3 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full overflow-hidden">
-              <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0 w-fit">
-                  <Radio className="w-3.5 h-3.5" />
-                  AI 情报速览
-                </span>
-                <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed break-words sm:truncate min-w-0">
-                  多源实时动态流、48h 事件榜、模型参数定价对比与额度重置监控一站直达
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0 lg:shrink-0">
-                {AIHOT_QUICK_TABS.map((item) => {
-                  const TabIcon = item.icon;
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 hover:border-primary-300 dark:hover:border-primary-500/40 hover:text-primary-600 dark:hover:text-primary-400 transition-colors no-underline hover:no-underline"
-                    >
-                      <TabIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
-                      <span>{item.label}</span>
-                    </Link>
-                  );
-                })}
-                <Link
-                  to="/aihot"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold text-primary-600 dark:text-primary-400 hover:bg-primary-50 dark:hover:bg-primary-500/10 transition-colors no-underline hover:no-underline"
-                >
-                  <span>进入情报中心</span>
-                  <Icons.ArrowRight className="w-3.5 h-3.5 shrink-0" />
-                </Link>
-              </div>
-            </div>
-
-            <HomeQuotaResetsSection />
-          </>
-        )}
-      </section>
-
-      {/* Latest Articles */}
-      <section aria-label="最新发布原创长文" className="min-w-0">
-        <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Icons.FileText className="w-4 h-4 text-primary-500 shrink-0" />
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              最新发布
-            </h2>
-            {sectionsState.collapsed.articles && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                共 {articles.length} 篇 · 已收起
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              to="/articles"
-              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
-            >
-              浏览全部文章
-              <Icons.ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-            <button
-              type="button"
-              data-testid="toggle-section-articles"
-              aria-expanded={!sectionsState.collapsed.articles}
-              onClick={() => toggleSection('articles')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
-            >
-              {sectionsState.collapsed.articles ? (
-                <>
-                  <span>展开</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  <span>收起</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {sectionsState.collapsed.articles ? null : loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4" aria-busy="true">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <CardSkeleton key={idx} />
-            ))}
-          </div>
-        ) : articles.length === 0 ? (
-          <EmptyState
-            icon={<Icons.FileText className="w-5 h-5" />}
-            title="暂无已发布文章"
-            description="稍后再来查看最新技术文章"
-          />
-        ) : (
-          <div className="space-y-4 min-w-0">
-            {articles.map((article, idx) => (
-              <article
-                key={article.id}
-                onMouseEnter={() => prefetchArticleDetail(article.id)}
-                onFocus={() => prefetchArticleDetail(article.id)}
-                className="cv-auto group rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 transition-colors duration-150 p-4 sm:p-5 flex flex-col md:flex-row gap-4 sm:gap-5 min-w-0 max-w-full overflow-hidden"
-              >
-                <Link
-                  to={`/articles/${article.id}`}
-                  className="w-full md:w-64 lg:w-72 aspect-[16/10] rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-800 relative shrink-0 block no-underline hover:no-underline"
-                >
-                  {article.cover_image ? (
-                    <img
-                      src={getFileUrl(article.cover_image)}
-                      alt={article.title}
-                      loading={idx < 2 ? 'eager' : 'lazy'}
-                      decoding="async"
-                      fetchPriority={idx < 2 ? 'high' : undefined}
-                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-                    />
-                  ) : (
-                    <div className="w-full h-full bg-slate-100 dark:bg-slate-800/90 flex flex-col items-center justify-center gap-1 text-slate-400 dark:text-slate-500">
-                      <span className="text-2xl font-bold text-slate-600 dark:text-slate-300 select-none">
-                        {(article.category || '文').charAt(0)}
-                      </span>
-                      <span className="text-[11px] font-mono uppercase tracking-wider">
-                        {article.category || 'NOTE'}
-                      </span>
-                    </div>
-                  )}
-                  <span className="absolute top-2.5 left-2.5 bg-white/90 dark:bg-slate-950/90 backdrop-blur-sm px-2 py-0.5 rounded-md text-[11px] font-medium text-slate-700 dark:text-slate-200 border border-slate-200/80 dark:border-slate-800">
-                    {article.category || '其它'}
-                  </span>
-                </Link>
-
-                <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400 mb-2 tabular-nums">
-                      <span>
-                        {article.published_at
-                          ? new Date(article.published_at).toLocaleDateString('zh-CN')
-                          : ''}
-                      </span>
-                      <span className="text-slate-300 dark:text-slate-700">/</span>
-                      <span>{article.read_time_minutes || 5} min 阅读</span>
-                      <span className="text-slate-300 dark:text-slate-700">/</span>
-                      <span className="inline-flex items-center gap-1">
-                        <Icons.Eye className="w-3.5 h-3.5 text-slate-400" />
-                        {article.view_count}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Icons.Heart className="w-3.5 h-3.5 text-slate-400" />
-                        {article.like_count}
-                      </span>
-                    </div>
-
-                    <h3 className="text-base sm:text-xl font-semibold text-slate-900 dark:text-white tracking-tight leading-snug mb-2 break-words">
-                      <Link
-                        to={`/articles/${article.id}`}
-                        className="text-slate-900 dark:text-white group-hover:text-primary-600 dark:group-hover:text-primary-400 no-underline hover:no-underline transition-colors"
-                      >
-                        {article.title}
-                      </Link>
-                    </h3>
-
-                    <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed line-clamp-2 mb-4 break-words">
-                      {article.summary}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      {article.tags.map((tag) => (
-                        <Link
-                          key={tag.id}
-                          to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                          className="text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/60 hover:text-primary-600 dark:hover:text-primary-400 px-2 py-0.5 rounded-md border border-slate-200/80 dark:border-slate-800 no-underline hover:no-underline transition-colors max-w-full truncate"
-                        >
-                          #{tag.name}
-                        </Link>
-                      ))}
-                    </div>
-                    <Link
-                      to={`/articles/${article.id}`}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-primary-600 dark:text-primary-400 no-underline hover:no-underline shrink-0"
-                    >
-                      阅读全文
-                      <Icons.ArrowRight className="w-3.5 h-3.5" />
-                    </Link>
-                  </div>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Latest Hotspots */}
-      <section aria-label="最新热点论文精读" className="min-w-0">
-        <div className="flex items-center justify-between gap-2 mb-5 sm:mb-6 pb-3 border-b border-slate-200/80 dark:border-slate-800">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Icons.TrendingUp className="w-4 h-4 text-primary-500 shrink-0" />
-            <h2 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              最新热点
-            </h2>
-            {sectionsState.collapsed.hotspots && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-                共 {latestHotspots.length} 篇 · 已收起
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <Link
-              to="/hotspots"
-              className="hidden sm:inline-flex items-center gap-1 text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors shrink-0"
-            >
-              查看热点频道
-              <Icons.ArrowRight className="w-3.5 h-3.5" />
-            </Link>
-            <button
-              type="button"
-              data-testid="toggle-section-hotspots"
-              aria-expanded={!sectionsState.collapsed.hotspots}
-              onClick={() => toggleSection('hotspots')}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap"
-            >
-              {sectionsState.collapsed.hotspots ? (
-                <>
-                  <span>展开</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  <span>收起</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {sectionsState.collapsed.hotspots ? null : loading ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4" aria-busy="true">
-            {Array.from({ length: 4 }).map((_, idx) => (
-              <CardSkeleton key={idx} />
-            ))}
-          </div>
-        ) : latestHotspots.length === 0 ? (
-          <EmptyState
-            icon={<Icons.TrendingUp className="w-5 h-5" />}
-            title="暂无最新热点"
-            description="每日 AI 论文与开源项目解读将自动更新"
-          />
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 min-w-0">
-            {latestHotspots.slice(0, 8).map((item, index) => (
-              <Link
-                key={item.id}
-                to={`/hotspots/${item.id}`}
-                onMouseEnter={() => prefetchHotspotDetail(item.id)}
-                onFocus={() => prefetchHotspotDetail(item.id)}
-                className="cv-auto group card-lift rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300/90 dark:hover:border-primary-500/40 p-4 flex flex-col justify-between gap-3 no-underline hover:no-underline min-w-0 max-w-full overflow-hidden"
-              >
-                <div className="space-y-2.5 min-w-0">
-                  <div className="flex items-center justify-between gap-2 text-[11px] min-w-0">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {index < 3 && (
-                        <span className="px-1.5 py-0.5 rounded font-semibold tabular-nums bg-primary-50 dark:bg-primary-500/10 text-primary-700 dark:text-primary-300 border border-primary-200/70 dark:border-primary-500/20 shrink-0">
-                          0{index + 1}
-                        </span>
-                      )}
-                      <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-medium truncate">
-                        {item.primary_category || '未分类'}
-                      </span>
-                    </div>
-                    <span className="text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
-                      {item.published_at
-                        ? new Date(item.published_at).toLocaleDateString('zh-CN')
-                        : item.topic_date}
-                    </span>
-                  </div>
-
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-white leading-snug line-clamp-2 break-words group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                    {item.title}
-                  </h3>
-
-                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed line-clamp-3 break-words">
-                    {item.summary || '暂无摘要'}
-                  </p>
-                </div>
-
-                <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800/80">
-                  {(item.tags || []).length > 0 && (
-                    <div className="flex flex-wrap gap-1">
-                      {(item.tags || []).slice(0, 2).map((tag) => (
-                        <span
-                          key={tag}
-                          className="px-1.5 py-0.5 rounded text-[11px] bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 text-slate-500 dark:text-slate-400 truncate max-w-[110px]"
-                        >
-                          #{tag}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                    <span>来源 {item.source_count || 0}</span>
-                    <span className="inline-flex items-center gap-1 font-medium text-primary-600 dark:text-primary-400">
-                      详情
-                      <Icons.ArrowRight className="w-3 h-3" />
-                    </span>
-                  </div>
-                </div>
-              </Link>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Bottom Section: Newsletter + Tags & Quick Links */}
-      <section aria-label="周刊订阅与频道入口" className="space-y-4 min-w-0">
-        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80 dark:border-slate-800 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Icons.Mail className="w-4 h-4 text-primary-500 shrink-0" />
-            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate">
-              周刊订阅与频道入口
-            </h2>
-            {sectionsState.collapsed.bottom && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-                已收起
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            data-testid="toggle-section-bottom"
-            aria-expanded={!sectionsState.collapsed.bottom}
-            onClick={() => toggleSection('bottom')}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-primary-300 dark:hover:border-primary-500/40 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 transition-colors whitespace-nowrap shrink-0"
-          >
-            {sectionsState.collapsed.bottom ? (
-              <>
-                <span>展开</span>
-                <ChevronDown className="w-3.5 h-3.5" />
-              </>
-            ) : (
-              <>
-                <span>收起</span>
-                <ChevronUp className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
-        </div>
-
-        {!sectionsState.collapsed.bottom && (
-          <HomeNewsletterHub
-            tags={tags}
-            featuredArticle={featuredArticle}
-            featuredHotspot={featuredHotspot}
-          />
-        )}
-      </section>
+      {/* ===== 5 大首页主体模块（拖拽自由换序 + SpringCollapse 弹簧收起/展开） ===== */}
+      <HomeSortableSections
+        sections={homeSections}
+        sectionOrder={sectionsState.sectionOrder}
+        onOrderChange={handleSectionOrderChange}
+      />
     </div>
   );
 };

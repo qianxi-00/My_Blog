@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { PipelineOverview } from '../../api/adminOps';
 import { AdminBadge, AdminStatCard } from '../admin/AdminPrimitives';
+import { RollingNumber } from '../motion';
 
 interface PipelineOverviewCardsProps {
   data: PipelineOverview | null;
@@ -94,13 +95,13 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
             </div>
             <div className="mt-1.5 flex items-baseline gap-2">
               <span className="text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                {todayCounts.done}
+                <RollingNumber value={todayCounts.done} format={{ useGrouping: false }} />
               </span>
               <span className="text-base font-medium text-slate-400 dark:text-slate-500 tabular-nums">
-                / {dailyQuota} 篇
+                / <RollingNumber value={dailyQuota} format={{ useGrouping: false }} /> 篇
               </span>
               <span className="ml-1 px-2 py-0.5 rounded-full bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-xs font-semibold tabular-nums">
-                {donePct}%
+                <RollingNumber value={donePct} format={{ useGrouping: false }} suffix="%" />
               </span>
             </div>
           </div>
@@ -108,27 +109,29 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-sky-500" />
-              已完成 {todayCounts.done}
+              已完成 <RollingNumber value={todayCounts.done} format={{ useGrouping: false }} />
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-sky-300 dark:bg-sky-400/60" />
-              运行中 {todayCounts.running}
+              运行中 <RollingNumber value={todayCounts.running} format={{ useGrouping: false }} />
             </span>
             {(todayCounts.polishing || 0) > 0 && (
               <span className="inline-flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-amber-400" />
-                待精修 {todayCounts.polishing}
+                待精修 <RollingNumber value={todayCounts.polishing || 0} format={{ useGrouping: false }} />
               </span>
             )}
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-slate-300 dark:bg-slate-600" />
-              待执行 {todayCounts.pending}
+              待执行 <RollingNumber value={todayCounts.pending} format={{ useGrouping: false }} />
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-rose-500" />
-              失败 {todayCounts.failed}
+              失败 <RollingNumber value={todayCounts.failed} format={{ useGrouping: false }} />
             </span>
-            <span className="text-slate-400">今日总排期 {todayCounts.total}</span>
+            <span className="text-slate-400">
+              今日总排期 <RollingNumber value={todayCounts.total} format={{ useGrouping: false }} />
+            </span>
           </div>
         </div>
 
@@ -230,14 +233,14 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
         <AdminStatCard
           label="待执行 (Pending)"
-          value={todayCounts.pending.toLocaleString()}
+          value={todayCounts.pending}
           subtext={`队列总计 ${allCounts.pending}`}
           icon={<Clock className="w-4 h-4" />}
           tone="default"
         />
         <AdminStatCard
           label="生成中 (Running)"
-          value={todayCounts.running.toLocaleString()}
+          value={todayCounts.running}
           subtext={`全池运行中 ${allCounts.running}`}
           icon={
             <Loader2
@@ -250,14 +253,14 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
         />
         <AdminStatCard
           label="已完成 (Done)"
-          value={todayCounts.done.toLocaleString()}
+          value={todayCounts.done}
           subtext={`历史累计 ${allCounts.done.toLocaleString()}`}
           icon={<CheckCircle2 className="w-4 h-4" />}
           tone="emerald"
         />
         <AdminStatCard
           label="失败 (Failed)"
-          value={todayCounts.failed.toLocaleString()}
+          value={todayCounts.failed}
           subtext={`历史失败 ${allCounts.failed}（支持批量重入）`}
           icon={<AlertCircle className="w-4 h-4" />}
           tone={todayCounts.failed > 0 || allCounts.failed > 0 ? 'rose' : 'default'}
@@ -266,9 +269,9 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
           label="旧文翻新 / 精修"
           value={
             <>
-              {reworkCounts.legacy_auto_today}
+              <RollingNumber value={reworkCounts.legacy_auto_today} format={{ useGrouping: false }} />
               <span className="text-sm font-medium text-slate-400 dark:text-slate-500">
-                {' '}/ {reworkCounts.legacy_auto_cap}
+                {' '}/ <RollingNumber value={reworkCounts.legacy_auto_cap} format={{ useGrouping: false }} />
               </span>
             </>
           }
@@ -363,10 +366,10 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
             <div className="mt-4">
               <div className="flex items-baseline justify-between">
                 <span className="text-3xl font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                  {bank.pending.toLocaleString()}
+                  <RollingNumber value={bank.pending} />
                 </span>
                 <span className="text-xs text-slate-400 dark:text-slate-500 tabular-nums">
-                  总入库 {bank.total.toLocaleString()} 篇
+                  总入库 <RollingNumber value={bank.total} /> 篇
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -397,19 +400,19 @@ const PipelineOverviewCards: React.FC<PipelineOverviewCardsProps> = React.memo((
             <div className="rounded-lg bg-slate-50 dark:bg-slate-800/40 p-2.5">
               <div className="text-[11px] text-slate-400 dark:text-slate-500">待消费 (Pending)</div>
               <div className="mt-1 text-base font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
-                {bank.pending.toLocaleString()}
+                <RollingNumber value={bank.pending} />
               </div>
             </div>
             <div className="rounded-lg bg-slate-50 dark:bg-slate-800/40 p-2.5">
               <div className="text-[11px] text-slate-400 dark:text-slate-500">已成稿 (Used)</div>
               <div className="mt-1 text-base font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
-                {bank.used.toLocaleString()}
+                <RollingNumber value={bank.used} />
               </div>
             </div>
             <div className="rounded-lg bg-slate-50 dark:bg-slate-800/40 p-2.5">
               <div className="text-[11px] text-slate-400 dark:text-slate-500">已跳过 (Skipped)</div>
               <div className="mt-1 text-base font-semibold text-slate-600 dark:text-slate-300 tabular-nums">
-                {bank.skipped.toLocaleString()}
+                <RollingNumber value={bank.skipped} />
               </div>
             </div>
           </div>

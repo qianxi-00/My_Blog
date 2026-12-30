@@ -2,6 +2,7 @@ import React, { Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider } from './contexts/AuthContext';
 import { ThemeProvider } from './contexts/ThemeContext';
+import { MotionRoot } from './components/motion/MotionRoot';
 import { ToastProvider } from './components/Toast';
 import PublicLayout from './layouts/PublicLayout';
 import ErrorBoundary from './components/ErrorBoundary';
@@ -146,6 +147,7 @@ const App: React.FC = () => {
   return (
     <ErrorBoundary>
     <ThemeProvider>
+      <MotionRoot>
       <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
@@ -250,6 +252,7 @@ const App: React.FC = () => {
           </BrowserRouter>
         </AuthProvider>
       </ToastProvider>
+      </MotionRoot>
     </ThemeProvider>
     </ErrorBoundary>
   );

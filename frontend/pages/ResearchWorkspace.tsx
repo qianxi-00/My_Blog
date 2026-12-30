@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
 import {
   ArrowRight,
   Award,
@@ -110,6 +111,44 @@ import {
   type WorkspaceNoteEntry,
   type WorkspaceNoteKindFilter,
 } from '../utils/workspaceAggregator';
+import {
+  RollingNumber,
+  SPRING_TABS,
+  SpotlightCard,
+  useMotion,
+} from '../components/motion';
+import {
+  DragHandleButton,
+  SortableList,
+  applyPersistedOrder,
+} from '../components/motion/SortablePrimitives';
+
+const WORKSPACE_READING_ORDER_STORAGE_KEY = 'devlog:workspace-reading-order:v1';
+
+function readPersistedReadingOrder(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_READING_ORDER_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedReadingOrder(orderIds: readonly string[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (orderIds.length === 0) {
+      window.localStorage.removeItem(WORKSPACE_READING_ORDER_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(WORKSPACE_READING_ORDER_STORAGE_KEY, JSON.stringify(orderIds));
+    }
+  } catch {
+    // 忽略隐私模式或配额限制
+  }
+}
 
 type WorkspaceTab = 'notes' | 'reading' | 'prompts' | 'export';
 type ReadingFilter = 'all' | 'cloud' | 'starred' | 'vault';
@@ -623,12 +662,12 @@ const CertHubAndAssetsSection: React.FC<CertHubAndAssetsSectionProps> = ({
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-amber-50 text-amber-700 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800/60">
             <Award className="w-3.5 h-3.5" />
             <span>
-              已认证 {achievements.earnedCoreCount}/{achievements.totalCoreCount} 大专栏
+              已认证 <RollingNumber value={achievements.earnedCoreCount} />/{achievements.totalCoreCount} 大专栏
             </span>
           </span>
           {achievements.highestScorePct > 0 && (
             <span className="px-2.5 py-1 rounded-full text-xs font-semibold tabular-nums bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800/60">
-              最高分 {achievements.highestScorePct}%
+              最高分 <RollingNumber value={achievements.highestScorePct} suffix="%" />
             </span>
           )}
           <Link
@@ -961,6 +1000,8 @@ const ResearchWorkspace: React.FC = () => {
   const { isAuthenticated, user } = useAuth();
   const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // 页签与本地刷新版本号（任何本地写操作 +1 触发同步重聚）
   const initialTabParam = searchParams.get('tab') as WorkspaceTab | null;
@@ -998,10 +1039,11 @@ const ResearchWorkspace: React.FC = () => {
   const [flashcardTagInput, setFlashcardTagInput] = useState('');
   const [convertedNoteKeys, setConvertedNoteKeys] = useState<Record<string, string>>({});
 
-  // Tab 2: 稍后精读与云端书签筛选
+  // Tab 2: 稍后精读与云端书签筛选 + 拖拽自定义优先级顺序
   const [readingFilter, setReadingFilter] = useState<ReadingFilter>('all');
   const [readingQuery, setReadingQuery] = useState('');
   const [removingBookmarkId, setRemovingBookmarkId] = useState<number | null>(null);
+  const [readingOrderIds, setReadingOrderIds] = useState<string[]>(() => readPersistedReadingOrder());
 
   // Tab 3: 派生 Prompt 检索与展开
   const [promptQuery, setPromptQuery] = useState('');
@@ -1157,35 +1199,59 @@ const ResearchWorkspace: React.FC = () => {
     [snapshot.notes, noteQuery, noteKindFilter, noteTagFilter],
   );
 
-  // Tab 2 精读检索过滤
+  // Tab 2 精读检索过滤（结合用户拖拽持久化优先级顺序）
   const normalizedReadingQuery = readingQuery.trim().toLowerCase();
   const filteredCloudBookmarks = useMemo(() => {
     if (readingFilter !== 'all' && readingFilter !== 'cloud') return [];
-    if (!normalizedReadingQuery) return snapshot.reading.cloudBookmarks;
-    return snapshot.reading.cloudBookmarks.filter((b) =>
-      `${b.title} ${b.summary || ''} ${b.target_type}`.toLowerCase().includes(normalizedReadingQuery),
-    );
-  }, [snapshot.reading.cloudBookmarks, readingFilter, normalizedReadingQuery]);
+    const base = !normalizedReadingQuery
+      ? snapshot.reading.cloudBookmarks
+      : snapshot.reading.cloudBookmarks.filter((b) =>
+          `${b.title} ${b.summary || ''} ${b.target_type}`.toLowerCase().includes(normalizedReadingQuery),
+        );
+    return applyPersistedOrder(base, (b) => `cloud:${b.id}`, readingOrderIds);
+  }, [snapshot.reading.cloudBookmarks, readingFilter, normalizedReadingQuery, readingOrderIds]);
 
   const filteredStarredItems = useMemo(() => {
     if (readingFilter !== 'all' && readingFilter !== 'starred') return [];
-    if (!normalizedReadingQuery) return snapshot.reading.starredItems;
-    return snapshot.reading.starredItems.filter((item) =>
-      `${item.title} ${item.summary || ''} ${item.source || ''} ${item.categoryLabel || ''}`
-        .toLowerCase()
-        .includes(normalizedReadingQuery),
-    );
-  }, [snapshot.reading.starredItems, readingFilter, normalizedReadingQuery]);
+    const base = !normalizedReadingQuery
+      ? snapshot.reading.starredItems
+      : snapshot.reading.starredItems.filter((item) =>
+          `${item.title} ${item.summary || ''} ${item.source || ''} ${item.categoryLabel || ''}`
+            .toLowerCase()
+            .includes(normalizedReadingQuery),
+        );
+    return applyPersistedOrder(base, (item) => `star:${item.key}`, readingOrderIds);
+  }, [snapshot.reading.starredItems, readingFilter, normalizedReadingQuery, readingOrderIds]);
 
   const filteredVaultItems = useMemo(() => {
     if (readingFilter !== 'all' && readingFilter !== 'vault') return [];
-    if (!normalizedReadingQuery) return snapshot.reading.vaultItems;
-    return snapshot.reading.vaultItems.filter((item) =>
-      `${item.title} ${item.summary || ''} ${item.category || ''} ${item.seriesTitle || ''}`
-        .toLowerCase()
-        .includes(normalizedReadingQuery),
-    );
-  }, [snapshot.reading.vaultItems, readingFilter, normalizedReadingQuery]);
+    const base = !normalizedReadingQuery
+      ? snapshot.reading.vaultItems
+      : snapshot.reading.vaultItems.filter((item) =>
+          `${item.title} ${item.summary || ''} ${item.category || ''} ${item.seriesTitle || ''}`
+            .toLowerCase()
+            .includes(normalizedReadingQuery),
+        );
+    return applyPersistedOrder(base, (item) => `vault:${item.key}`, readingOrderIds);
+  }, [snapshot.reading.vaultItems, readingFilter, normalizedReadingQuery, readingOrderIds]);
+
+  const updateReadingGroupOrder = useCallback(
+    (prefix: 'cloud:' | 'star:' | 'vault:', nextGroupIds: string[]) => {
+      setReadingOrderIds((prev) => {
+        const preservedOthers = prev.filter((id) => !id.startsWith(prefix));
+        const merged = [...preservedOthers, ...nextGroupIds];
+        savePersistedReadingOrder(merged);
+        return merged;
+      });
+    },
+    [],
+  );
+
+  const handleResetReadingOrder = useCallback(() => {
+    setReadingOrderIds([]);
+    savePersistedReadingOrder([]);
+    showToast('已重置稍后精读与书签自定义排序', 'info');
+  }, [showToast]);
 
   // Tab 3 派生 Prompt 过滤
   const filteredForks = useMemo(() => {
@@ -1699,7 +1765,7 @@ const ResearchWorkspace: React.FC = () => {
           className="grid grid-cols-1 lg:grid-cols-3 gap-4"
         >
           {/* 焦点卡 1：SM-2 主动回忆闪卡 */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
+          <SpotlightCard className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
@@ -1707,35 +1773,36 @@ const ResearchWorkspace: React.FC = () => {
                   SM-2 今日待复习
                 </span>
                 <span className="text-xs px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/50 tabular-nums">
-                  连续 {srs.streakDays} 天
+                  连续 <RollingNumber value={srs.streakDays} /> 天
                 </span>
               </div>
 
               <div className="flex items-baseline gap-3">
-                <span className="text-4xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white">
-                  {srs.dueCount}
-                </span>
+                <RollingNumber
+                  value={srs.dueCount}
+                  className="text-4xl font-bold tracking-tight tabular-nums text-slate-900 dark:text-white"
+                />
                 <span className="text-xs text-slate-500 dark:text-slate-400">
-                  张待复习 · 今日已刷 {srs.reviewedToday} 次
+                  张待复习 · 今日已刷 <RollingNumber value={srs.reviewedToday} /> 次
                 </span>
               </div>
 
               <div className="grid grid-cols-3 gap-2 pt-1 text-center">
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
                   <div className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {srs.totalCards}
+                    <RollingNumber value={srs.totalCards} />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">总卡数</div>
                 </div>
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
                   <div className="text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {srs.masteredCount}
+                    <RollingNumber value={srs.masteredCount} />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">已掌握</div>
                 </div>
                 <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-2 border border-slate-100 dark:border-slate-800">
                   <div className="text-sm font-semibold tabular-nums text-violet-600 dark:text-violet-400">
-                    {srs.customCardsCount}
+                    <RollingNumber value={srs.customCardsCount} />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">自建卡</div>
                 </div>
@@ -1752,10 +1819,10 @@ const ResearchWorkspace: React.FC = () => {
                 <ArrowRight className="w-4 h-4" />
               </Link>
             </div>
-          </div>
+          </SpotlightCard>
 
           {/* 焦点卡 2：下一节待攻坚课程/路线图章节 */}
-          <div className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
+          <SpotlightCard className="rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-800 p-5 flex flex-col justify-between shadow-sm">
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
@@ -1763,7 +1830,7 @@ const ResearchWorkspace: React.FC = () => {
                   🎯 下一节待攻坚
                 </span>
                 <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  专栏 {learning.completedLessons}/{learning.totalLessons} ({learning.curriculumPercent}%)
+                  专栏 <RollingNumber value={learning.completedLessons} />/{learning.totalLessons} (<RollingNumber value={learning.curriculumPercent} suffix="%" />)
                 </span>
               </div>
 
@@ -1807,7 +1874,7 @@ const ResearchWorkspace: React.FC = () => {
                 路线图
               </Link>
             </div>
-          </div>
+          </SpotlightCard>
 
           {/* 焦点卡 3：快速记录全局科研灵感闪念（Quick Capture Memo） */}
           <form
@@ -1899,6 +1966,7 @@ const ResearchWorkspace: React.FC = () => {
 
         {/* 四大工作区页签导航 */}
         <nav
+          role="tablist"
           aria-label="研究工作区页签"
           className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-slate-200 dark:border-slate-800 scrollbar-none"
         >
@@ -1909,27 +1977,39 @@ const ResearchWorkspace: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
                 onClick={() => handleSelectTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-sm font-medium whitespace-nowrap transition-colors border-b-2 ${
+                className={`relative inline-flex items-center gap-2 px-3.5 py-2.5 rounded-t-xl text-sm font-medium whitespace-nowrap transition-colors ${
                   active
-                    ? 'border-indigo-600 text-indigo-700 dark:text-indigo-300 bg-white dark:bg-slate-900/90'
-                    : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-900/40'
+                    ? 'text-indigo-700 dark:text-indigo-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 hover:bg-slate-100/70 dark:hover:bg-slate-900/40'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">{tab.label}</span>
-                <span className="sm:hidden">{tab.shortLabel}</span>
-                {typeof tab.count === 'number' && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
-                      active
-                        ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
-                        : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
+                {active && (
+                  <m.span
+                    layoutId={allowSpringLayout ? 'workspace-main-tab' : undefined}
+                    transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                    aria-hidden="true"
+                    className="absolute inset-0 rounded-t-xl bg-white dark:bg-slate-900/90 border-b-2 border-indigo-600"
+                  />
                 )}
+                <span className="relative z-10 inline-flex items-center gap-2">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">{tab.label}</span>
+                  <span className="sm:hidden">{tab.shortLabel}</span>
+                  {typeof tab.count === 'number' && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[11px] tabular-nums ${
+                        active
+                          ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300'
+                          : 'bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </span>
               </button>
             );
           })}
@@ -2440,6 +2520,17 @@ const ResearchWorkspace: React.FC = () => {
                     {item.label}
                   </button>
                 ))}
+                {readingOrderIds.length > 0 && (
+                  <button
+                    type="button"
+                    data-reading-action="reset-order"
+                    onClick={handleResetReadingOrder}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-950/70 transition-colors"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>重置排序</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2509,19 +2600,33 @@ const ResearchWorkspace: React.FC = () => {
                     暂无匹配的云端书签，阅读任意文章、热点或提示词点击收藏即可自动同步至此。
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {filteredCloudBookmarks.map((bm) => {
+                  <SortableList
+                    items={filteredCloudBookmarks}
+                    getId={(bm) => `cloud:${bm.id}`}
+                    onReorder={(next) =>
+                      updateReadingGroupOrder(
+                        'cloud:',
+                        next.map((bm) => `cloud:${bm.id}`),
+                      )
+                    }
+                    className="space-y-2.5"
+                    renderOverlay={(bm) => (
+                      <div className="rounded-xl border border-indigo-400 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-white">
+                        {bm.title}
+                      </div>
+                    )}
+                    renderItem={(bm) => {
                       const badge = BOOKMARK_TYPE_LABELS[bm.target_type] || BOOKMARK_TYPE_LABELS.article;
                       return (
-                        <div
-                          key={`bm-${bm.id}`}
-                          className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5"
-                        >
+                        <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5">
                           <div className="space-y-1.5 min-w-0">
                             <div className="flex items-center justify-between gap-2">
-                              <span className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${badge.cls}`}>
-                                {badge.label}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <DragHandleButton ariaLabel={`拖拽调整书签「${bm.title}」优先级`} />
+                                <span className={`px-2 py-0.5 rounded-md text-[11px] font-medium border ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              </div>
                               <span className="text-[11px] text-slate-400">
                                 {formatShortTime(bm.created_at)}
                               </span>
@@ -2557,8 +2662,8 @@ const ResearchWorkspace: React.FC = () => {
                           </div>
                         </div>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 )}
               </div>
             )}
@@ -2584,18 +2689,32 @@ const ResearchWorkspace: React.FC = () => {
                     暂无 AIHot 星标快讯，在 `/ai-daily` 点击星标即可收录至此稍后精读。
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {filteredStarredItems.map((item) => (
-                      <div
-                        key={`star-${item.key}`}
-                        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5"
-                      >
+                  <SortableList
+                    items={filteredStarredItems}
+                    getId={(item) => `star:${item.key}`}
+                    onReorder={(next) =>
+                      updateReadingGroupOrder(
+                        'star:',
+                        next.map((item) => `star:${item.key}`),
+                      )
+                    }
+                    className="space-y-2.5"
+                    renderOverlay={(item) => (
+                      <div className="rounded-xl border border-amber-400 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2.5 text-xs font-semibold text-slate-900 dark:text-white">
+                        {item.title}
+                      </div>
+                    )}
+                    renderItem={(item) => (
+                      <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-4 flex flex-col justify-between gap-2.5">
                         <div className="space-y-1.5 min-w-0">
                           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="truncate">
-                              {item.categoryLabel ? `[${item.categoryLabel}] ` : ''}
-                              {item.source || 'AIHot 情报源'}
-                            </span>
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <DragHandleButton ariaLabel={`拖拽调整星标「${item.title}」优先级`} />
+                              <span className="truncate">
+                                {item.categoryLabel ? `[${item.categoryLabel}] ` : ''}
+                                {item.source || 'AIHot 情报源'}
+                              </span>
+                            </div>
                             <span className="shrink-0">{formatShortTime(item.publishedAt)}</span>
                           </div>
                           <p className="text-sm font-semibold text-slate-900 dark:text-white line-clamp-2">
@@ -2630,8 +2749,8 @@ const ResearchWorkspace: React.FC = () => {
                           </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  />
                 )}
               </div>
             )}
@@ -2648,29 +2767,45 @@ const ResearchWorkspace: React.FC = () => {
                     离线阅读仓暂无缓存文档，点击上方「管理离线阅读仓」可一键离线整条教学专栏。
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {filteredVaultItems.map((item) => (
-                      <Link
-                        key={item.key}
-                        to={item.routePath}
-                        className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-3.5 flex items-center justify-between gap-3 hover:border-sky-400 dark:hover:border-sky-600 transition-colors"
-                      >
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-medium">
-                              {item.kind === 'article' ? '原创' : '热点'}
-                            </span>
-                            {item.seriesTitle && <span className="truncate">{item.seriesTitle}</span>}
-                            <span>· {formatBytes(item.sizeBytes)}</span>
+                  <SortableList
+                    items={filteredVaultItems}
+                    getId={(item) => `vault:${item.key}`}
+                    onReorder={(next) =>
+                      updateReadingGroupOrder(
+                        'vault:',
+                        next.map((item) => `vault:${item.key}`),
+                      )
+                    }
+                    className="space-y-2"
+                    renderOverlay={(item) => (
+                      <div className="rounded-xl border border-sky-400 bg-white/95 dark:bg-slate-900/95 px-3.5 py-2 text-xs font-semibold text-slate-900 dark:text-white">
+                        {item.title}
+                      </div>
+                    )}
+                    renderItem={(item) => (
+                      <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 p-3 flex items-center justify-between gap-2.5 hover:border-sky-400 dark:hover:border-sky-600 transition-colors">
+                        <DragHandleButton ariaLabel={`拖拽调整离线文档「${item.title}」顺序`} />
+                        <Link
+                          to={item.routePath}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              <span className="px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 font-medium">
+                                {item.kind === 'article' ? '原创' : '热点'}
+                              </span>
+                              {item.seriesTitle && <span className="truncate">{item.seriesTitle}</span>}
+                              <span>· {formatBytes(item.sizeBytes)}</span>
+                            </div>
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                              {item.title}
+                            </p>
                           </div>
-                          <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
-                            {item.title}
-                          </p>
-                        </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
-                      </Link>
-                    ))}
-                  </div>
+                          <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+                        </Link>
+                      </div>
+                    )}
+                  />
                 )}
               </div>
             )}

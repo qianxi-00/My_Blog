@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Outlet, Link, useLocation, Navigate, useNavigate } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   Activity,
   Bot,
@@ -48,6 +50,13 @@ import {
   refreshSiteCache,
 } from '../api/adminOps';
 import { prefetchRoute } from '../utils/routePrefetch';
+import {
+  EASE_EDITORIAL,
+  RollingNumber,
+  SPRING_PANEL,
+  SPRING_TABS,
+  useMotion,
+} from '../components/motion';
 
 const SIDEBAR_COLLAPSE_STORAGE_KEY = 'admin-sidebar-collapsed';
 
@@ -133,6 +142,8 @@ const AdminLayout: React.FC = () => {
   const { admin, isAuthenticated, isAdmin, isLoading, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isOff = effectiveLevel === 'off';
 
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -484,12 +495,20 @@ const AdminLayout: React.FC = () => {
                       : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/80 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
-                  {active && (
-                    <span
-                      aria-hidden
-                      className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-sky-600 dark:bg-sky-400"
-                    />
-                  )}
+                  {active &&
+                    (markAriaCurrent ? (
+                      <m.span
+                        layoutId={allowSpringLayout ? 'admin-sidebar-active' : undefined}
+                        transition={isOff ? { duration: 0 } : SPRING_TABS}
+                        aria-hidden
+                        className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-sky-600 dark:bg-sky-400"
+                      />
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="absolute left-0 top-2 bottom-2 w-[2.5px] rounded-r-full bg-sky-600 dark:bg-sky-400"
+                      />
+                    ))}
                   <Icon
                     className={`w-[16px] h-[16px] shrink-0 transition-colors motion-reduce:transition-none ${
                       active
@@ -502,7 +521,7 @@ const AdminLayout: React.FC = () => {
                   {/* 展开态徽标 */}
                   {!isCollapsedDesktop && badgeCount > 0 && (
                     <span className="ml-auto min-w-[20px] h-5 px-1.5 rounded-full bg-amber-500/15 dark:bg-amber-400/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 dark:border-amber-400/25 text-[11px] font-semibold tabular-nums flex items-center justify-center">
-                      {badgeCount > 99 ? '99+' : badgeCount}
+                      {badgeCount > 99 ? '99+' : <RollingNumber value={badgeCount} format={{ useGrouping: false }} />}
                     </span>
                   )}
 
@@ -697,7 +716,7 @@ const AdminLayout: React.FC = () => {
                     : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                 }`}
               >
-                {pending.total_pending}
+                <RollingNumber value={pending.total_pending} format={{ useGrouping: false }} />
               </span>
             </Link>
           )}
@@ -782,11 +801,17 @@ const AdminLayout: React.FC = () => {
                 <ChevronDown className="w-3 h-3 opacity-80" />
               </button>
 
-              {createMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg py-1.5 z-40"
-                >
+              <AnimatePresence initial={false}>
+                {createMenuOpen && (
+                  <m.div
+                    key="admin-create-menu"
+                    role="menu"
+                    initial={isOff ? false : { opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={isOff ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, y: -4, scale: 0.98 }}
+                    transition={isOff ? { duration: 0 } : SPRING_PANEL}
+                    className="absolute right-0 mt-1.5 w-48 origin-top-right rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg py-1.5 z-40"
+                  >
                   <button
                     type="button"
                     role="menuitem"
@@ -836,8 +861,9 @@ const AdminLayout: React.FC = () => {
                     <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${refreshingCache ? 'animate-spin' : ''}`} />
                     刷新全站缓存
                   </button>
-                </div>
-              )}
+                  </m.div>
+                )}
+              </AnimatePresence>
             </div>
 
             {/* 主题切换 */}
@@ -873,11 +899,17 @@ const AdminLayout: React.FC = () => {
                 <ChevronDown className="w-3 h-3 text-slate-400" />
               </button>
 
-              {avatarMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 mt-1.5 w-52 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg py-1.5 z-40"
-                >
+              <AnimatePresence initial={false}>
+                {avatarMenuOpen && (
+                  <m.div
+                    key="admin-avatar-menu"
+                    role="menu"
+                    initial={isOff ? false : { opacity: 0, y: -6, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={isOff ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, y: -4, scale: 0.98 }}
+                    transition={isOff ? { duration: 0 } : SPRING_PANEL}
+                    className="absolute right-0 mt-1.5 w-52 origin-top-right rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-lg py-1.5 z-40"
+                  >
                   <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800">
                     <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {admin?.display_name || admin?.username}
@@ -918,8 +950,9 @@ const AdminLayout: React.FC = () => {
                     <LogOut className="w-3.5 h-3.5" />
                     退出登录
                   </button>
-                </div>
-              )}
+                  </m.div>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </header>
@@ -933,18 +966,30 @@ const AdminLayout: React.FC = () => {
       </div>
 
       {/* Cmd+K 快速跳转与命令面板（Portal 挂载，永不被裁剪） */}
-      {paletteOpen && typeof document !== 'undefined' && createPortal(
-        <div
-          className="fixed inset-0 z-[110] bg-slate-950/55 dark:bg-black/70 backdrop-blur-[3px] flex items-start justify-center pt-[12vh] px-4"
-          onClick={() => setPaletteOpen(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label="后台快速跳转"
-        >
-          <div
-            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence initial={false}>
+          {paletteOpen && (
+            <m.div
+              key="admin-palette-backdrop"
+              initial={isOff ? false : { opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={isOff ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0 }}
+              transition={isOff ? { duration: 0 } : { duration: 0.16, ease: EASE_EDITORIAL }}
+              className="fixed inset-0 z-[110] bg-slate-950/55 dark:bg-black/70 backdrop-blur-[3px] flex items-start justify-center pt-[12vh] px-4"
+              onClick={() => setPaletteOpen(false)}
+              role="dialog"
+              aria-modal="true"
+              aria-label="后台快速跳转"
+            >
+              <m.div
+                key="admin-palette-panel"
+                initial={isOff ? false : { opacity: 0, y: -10, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={isOff ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, y: -6, scale: 0.98 }}
+                transition={isOff ? { duration: 0 } : SPRING_PANEL}
+                className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl overflow-hidden"
+                onClick={(e) => e.stopPropagation()}
+              >
             <div className="flex items-center gap-2.5 px-4 h-12 border-b border-slate-200/80 dark:border-slate-800">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
               <input
@@ -1032,8 +1077,10 @@ const AdminLayout: React.FC = () => {
               <span>↑↓ 选择 · Enter 执行</span>
               <span className="tabular-nums">{SIDEBAR_ITEMS.length} 个管理页面</span>
             </div>
-          </div>
-        </div>,
+              </m.div>
+            </m.div>
+          )}
+        </AnimatePresence>,
         document.body,
       )}
     </div>

@@ -26,6 +26,8 @@ import {
 import { useToast } from '../components/Toast';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 import {
   ATTENTION_MASK_MODES,
   AttentionMaskAnalysis,
@@ -2106,6 +2108,8 @@ const MtpVerificationTreeSvg: React.FC<{
 
 const ModelInspector: React.FC = () => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
 
   // 所有 Hook 严格声明在顶部，无条件调用、无早返回
@@ -2475,13 +2479,14 @@ const ModelInspector: React.FC = () => {
                   aria-selected={active}
                   data-inspector-tab={tab.id}
                   onClick={() => handleTabChange(tab.id)}
-                  className={`text-left rounded-xl border p-3.5 transition-all ${
+                  className={`relative text-left rounded-xl border p-3.5 transition-all ${
                     active
-                      ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-950/35 ring-1 ring-primary-500/30'
+                      ? 'border-primary-500 ring-1 ring-primary-500/30'
                       : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  {active && <m.span layoutId={allowSpringLayout ? 'inspector-lens-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-[11px] bg-primary-50/70 dark:bg-primary-950/35" />}
+                  <div className="relative z-10 flex items-center justify-between gap-2">
                     <span className="text-[10px] font-mono font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                       {tab.badge}
                     </span>
@@ -2495,13 +2500,13 @@ const ModelInspector: React.FC = () => {
                     {tab.id === 'mtp-tree' && <GitBranch className="w-4 h-4 text-indigo-500 shrink-0" />}
                   </div>
                   <div
-                    className={`mt-1 text-xs font-semibold ${
+                    className={`relative z-10 mt-1 text-xs font-semibold ${
                       active ? 'text-primary-700 dark:text-primary-300' : 'text-slate-800 dark:text-slate-200'
                     }`}
                   >
                     {tab.label}
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                  <p className="relative z-10 mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
                     {tab.subtitle}
                   </p>
                 </button>
@@ -2673,16 +2678,16 @@ const ModelInspector: React.FC = () => {
             <div className="lg:col-span-5 space-y-4 min-w-0">
               {/* 4 个 KPI 卡片 */}
               <div className="grid grid-cols-2 gap-3">
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
+                <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Token 总数 ({bpeResult.model.shortName})</div>
                   <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {bpeResult.tokenCount}
+                    <RollingNumber value={bpeResult.tokenCount} />
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                     {bpeResult.charCount} 字符 · {bpeResult.utf8ByteCount} UTF-8 Bytes
                   </div>
-                </div>
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">UTF-8 压缩比 (Bytes/Token)</div>
                   <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
                     {bpeResult.bytesPerToken.toFixed(2)}
@@ -2690,8 +2695,8 @@ const ModelInspector: React.FC = () => {
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                     {bpeResult.charsPerToken.toFixed(2)} 字符/Token（越高越省）
                   </div>
-                </div>
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">相对英文基准 Token 税</div>
                   <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
                     {bpeResult.tokenTaxVsEnglish.toFixed(2)}×
@@ -2699,8 +2704,8 @@ const ModelInspector: React.FC = () => {
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                     英文散文基准 ≈ 4.00 Bytes/Token
                   </div>
-                </div>
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
+                </SpotlightCard>
+                <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">词表规模</div>
                   <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
                     {(bpeResult.model.vocabSize / 1000).toFixed(0)}K
@@ -2708,7 +2713,7 @@ const ModelInspector: React.FC = () => {
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                     {bpeResult.model.tokenizerFamily}
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* 主流模型 1M 调用量输入成本对比 */}

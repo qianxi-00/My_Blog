@@ -47,6 +47,8 @@ import { getMyBookmarks, toggleBookmark } from '../api/users';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_BOUNCE, SPRING_TABS, useMotion } from '../components/motion';
 import {
   PromptFork,
   computePromptDiff,
@@ -126,6 +128,8 @@ const PromptLibrary: React.FC = () => {
   const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   const [prompts, setPrompts] = useState<Prompt[]>([]);
   const [loading, setLoading] = useState(true);
@@ -684,7 +688,7 @@ const PromptLibrary: React.FC = () => {
               <Layers className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {statsLoading && !publicStats ? '—' : formatCompactNumber(kpiTotal)}
+              {statsLoading && !publicStats ? '—' : <RollingNumber value={kpiTotal} />}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
               覆盖 {activeCategoryCount} 大工程与创作场景
@@ -697,7 +701,7 @@ const PromptLibrary: React.FC = () => {
               <Flame className="w-3.5 h-3.5 text-amber-500" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {statsLoading && !publicStats ? '—' : formatCompactNumber(kpiUses)}
+              {statsLoading && !publicStats ? '—' : (kpiUses >= 1000 ? formatCompactNumber(kpiUses) : <RollingNumber value={kpiUses} />)}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
               复制与实验室调用统计
@@ -710,7 +714,7 @@ const PromptLibrary: React.FC = () => {
               <ThumbsUp className="w-3.5 h-3.5 text-rose-500" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {statsLoading && !publicStats ? '—' : formatCompactNumber(kpiLikes)}
+              {statsLoading && !publicStats ? '—' : (kpiLikes >= 1000 ? formatCompactNumber(kpiLikes) : <RollingNumber value={kpiLikes} />)}
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
               社区真实认可度
@@ -723,7 +727,7 @@ const PromptLibrary: React.FC = () => {
               <Bookmark className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             </div>
             <div className="mt-2 text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
-              {favoriteIds.length}
+              <RollingNumber value={favoriteIds.length} />
             </div>
             <div className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
               {isAuthenticated ? '云端书签同步' : '本地收藏'}
@@ -843,16 +847,19 @@ const PromptLibrary: React.FC = () => {
                   setFilter(cat);
                   setPage(1);
                 }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   isActive
-                    ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                    ? 'border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
                     : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <span>{CATEGORY_LABELS[cat]}</span>
+                {isActive && (
+                  <m.span layoutId={allowSpringLayout ? 'prompt-lib-cat' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-[7px] bg-slate-900 dark:bg-slate-100" />
+                )}
+                <span className="relative z-10">{CATEGORY_LABELS[cat]}</span>
                 {typeof count === 'number' && count > 0 && (
                   <span
-                    className={`text-[11px] tabular-nums ${
+                    className={`relative z-10 text-[11px] tabular-nums ${
                       isActive
                         ? 'text-slate-300 dark:text-slate-600'
                         : 'text-slate-400 dark:text-slate-500'
@@ -977,7 +984,8 @@ const PromptLibrary: React.FC = () => {
                   const catLabel =
                     CATEGORY_LABELS[fork.sourceCategory as PromptCategory] || fork.sourceCategory;
                   return (
-                    <article
+                    <SpotlightCard
+                      as="article"
                       key={fork.id}
                       className="group flex flex-col rounded-2xl border border-violet-200/70 dark:border-violet-500/25 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-violet-300 dark:hover:border-violet-500/45 transition-colors min-w-0"
                     >
@@ -1057,7 +1065,7 @@ const PromptLibrary: React.FC = () => {
                           )}
                         </button>
                       </div>
-                    </article>
+                    </SpotlightCard>
                   );
                 })}
               </div>
@@ -1110,7 +1118,8 @@ const PromptLibrary: React.FC = () => {
                 const isCopied = copiedId === prompt.id;
 
                 return (
-                  <article
+                  <SpotlightCard
+                    as="article"
                     key={prompt.id}
                     className="cv-auto group flex flex-col rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors min-w-0"
                   >
@@ -1218,18 +1227,21 @@ const PromptLibrary: React.FC = () => {
 
                     {/* 底部操作区（390px 友好折行） */}
                     <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center gap-2">
-                      <button
+                      <m.button
                         type="button"
+                        whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                         onClick={() => void handleCopyPrompt(prompt)}
                         className={`flex-1 min-w-[84px] inline-flex items-center justify-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors ${
                           isCopied
-                            ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 shadow-[0_0_0_2px_rgba(16,185,129,0.14)]'
                             : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-700'
                         }`}
                       >
-                        {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <m.span key={isCopied ? 'ok' : 'cp'} initial={isMotionOff ? false : { scale: 0.7, opacity: 0.4 }} animate={{ scale: 1, opacity: 1 }} transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE} className="inline-flex">
+                          {isCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </m.span>
                         <span>{isCopied ? '已复制' : '复制'}</span>
-                      </button>
+                      </m.button>
 
                       <Link
                         to={`/prompts/${prompt.id}`}
@@ -1249,7 +1261,7 @@ const PromptLibrary: React.FC = () => {
                         <span>问小魄罗</span>
                       </button>
                     </div>
-                  </article>
+                  </SpotlightCard>
                 );
               })}
             </div>

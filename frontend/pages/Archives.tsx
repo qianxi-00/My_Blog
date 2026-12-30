@@ -46,6 +46,8 @@ import {
 import { CitationInput } from '../utils/citations';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 
 const SVG_CELL_SIZE = 11;
 const SVG_CELL_GAP = 3;
@@ -63,6 +65,8 @@ const WEEKDAY_AXIS_LABELS: ReadonlyArray<{ row: number; label: string }> = [
 
 const Archives: React.FC = () => {
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   usePageMeta({
     title: '知识档案馆与编年总目 · DevLog',
     description:
@@ -423,7 +427,7 @@ const Archives: React.FC = () => {
             </h2>
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 tabular-nums">
               <BookMarked className="w-3 h-3 text-sky-500 shrink-0" />
-              当前可编译 {exportableItems.length} 篇
+              当前可编译 <RollingNumber value={exportableItems.length} /> 篇
             </span>
           </div>
 
@@ -479,37 +483,37 @@ const Archives: React.FC = () => {
               data-testid="research-cockpit-stats"
               className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5"
             >
-              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+              <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   52 周累计科研产出
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                   <span className="text-lg font-bold text-slate-900 dark:text-white">
-                    {heatmapModel.totalCount.toLocaleString('zh-CN')}
+                    <RollingNumber value={heatmapModel.totalCount} locales="zh-CN" />
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    篇 · 活跃 {heatmapModel.activeDays} 天
+                    篇 · 活跃 <RollingNumber value={heatmapModel.activeDays} /> 天
                   </span>
                 </div>
-              </div>
+              </SpotlightCard>
 
-              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+              <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                   <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   最长连续日更 Streak
                 </div>
                 <div className="mt-1 flex items-baseline gap-2 tabular-nums">
                   <span className="text-lg font-bold text-slate-900 dark:text-white">
-                    {heatmapModel.longestStreak}
+                    <RollingNumber value={heatmapModel.longestStreak} />
                   </span>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    天 · 当前 {heatmapModel.currentStreak} 天
+                    天 · 当前 <RollingNumber value={heatmapModel.currentStreak} /> 天
                   </span>
                 </div>
-              </div>
+              </SpotlightCard>
 
-              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+              <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                   <Calendar className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                   最高产月份
@@ -522,9 +526,9 @@ const Archives: React.FC = () => {
                     {heatmapModel.peakMonth ? `${heatmapModel.peakMonth.count} 篇` : '暂无记录'}
                   </span>
                 </div>
-              </div>
+              </SpotlightCard>
 
-              <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
+              <SpotlightCard className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 px-3.5 py-2.5">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between gap-1">
                   <span>原创 vs 热点比例</span>
                   <span className="tabular-nums font-medium text-slate-700 dark:text-slate-200">
@@ -545,10 +549,10 @@ const Archives: React.FC = () => {
                   />
                 </div>
                 <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>原创 {heatmapModel.totalArticles}</span>
-                  <span>热点 {heatmapModel.totalHotspots}</span>
+                  <span>原创 <RollingNumber value={heatmapModel.totalArticles} /></span>
+                  <span>热点 <RollingNumber value={heatmapModel.totalHotspots} /></span>
                 </div>
-              </div>
+              </SpotlightCard>
             </div>
 
             {/* 原生高清 SVG 52 周热力矩阵 */}
@@ -793,23 +797,31 @@ const Archives: React.FC = () => {
                   onClick={() => data.setActiveTab(tab.key)}
                   onMouseEnter={() => data.prefetchArchiveTab(tab.key)}
                   onFocus={() => data.prefetchArchiveTab(tab.key)}
-                  className={`shrink-0 inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-colors whitespace-nowrap ${
+                  className={`relative shrink-0 inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                      ? 'text-white border-slate-900 dark:text-slate-900 dark:border-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="sm:hidden">{tab.shortLabel}</span>
-                  <span className="hidden sm:inline">{tab.label}</span>
+                  {active && (
+                    <m.span
+                      layoutId={allowSpringLayout ? 'archives-domain-tab' : undefined}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-[11px] bg-slate-900 dark:bg-white"
+                    />
+                  )}
+                  <Icon className="relative z-10 w-3.5 h-3.5 shrink-0" />
+                  <span className="relative z-10 sm:hidden">{tab.shortLabel}</span>
+                  <span className="relative z-10 hidden sm:inline">{tab.label}</span>
                   <span
-                    className={`ml-0.5 px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
+                    className={`relative z-10 ml-0.5 px-1.5 py-0.5 rounded-md text-[11px] tabular-nums ${
                       active
                         ? 'bg-white/15 text-white dark:bg-slate-900/15 dark:text-slate-900'
                         : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
                     }`}
                   >
-                    {count !== null ? count : '—'}
+                    {count !== null ? <RollingNumber value={count} /> : '—'}
                   </span>
                 </button>
               );

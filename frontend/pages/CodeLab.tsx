@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import {
   Activity,
   ArrowRight,
@@ -35,6 +37,16 @@ import {
   Zap,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import {
+  AnimatedCopyButton,
+  EASE_EDITORIAL,
+  RollingNumber,
+  SPRING_BOUNCE,
+  SpotlightCard,
+  animateNumericValue,
+  evalEditorialEase,
+  useMotion,
+} from '../components/motion';
 import { copyToClipboard } from '../utils/helpers';
 import {
   ActiveExecutionHandle,
@@ -159,15 +171,49 @@ const TONE_CLASS: Record<NonNullable<MetricTileProps['tone']>, string> = {
   violet: 'text-violet-600 dark:text-violet-400',
 };
 
-const MetricTile: React.FC<MetricTileProps> = ({ label, value, sub, tone = 'default' }) => (
-  <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 min-w-0">
-    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">{label}</div>
-    <div className={`mt-1 text-lg font-bold font-mono tabular-nums tracking-tight truncate ${TONE_CLASS[tone]}`}>
-      {value}
-    </div>
-    {sub && <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">{sub}</div>}
-  </div>
-);
+function parseSingleNumericReadout(
+  raw: string,
+): { prefix: string; num: number; suffix: string; decimals: number } | null {
+  const match = raw.match(/^([^0-9.-]*)(-?\d+(?:\.\d+)?)([^0-9]*)$/);
+  if (!match) return null;
+  const [, prefix, numStr, suffix] = match;
+  if (suffix.includes('/') || prefix.includes('/')) return null;
+  const num = Number(numStr);
+  if (!Number.isFinite(num)) return null;
+  const dotIdx = numStr.indexOf('.');
+  const decimals = dotIdx >= 0 ? numStr.length - dotIdx - 1 : 0;
+  return { prefix, num, suffix, decimals };
+}
+
+const MetricTile: React.FC<MetricTileProps> = ({ label, value, sub, tone = 'default' }) => {
+  const parsed = parseSingleNumericReadout(value);
+  return (
+    <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 px-3.5 py-2.5 min-w-0">
+      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">{label}</div>
+      <div className={`mt-1 text-lg font-bold font-mono tabular-nums tracking-tight truncate ${TONE_CLASS[tone]}`}>
+        {parsed ? (
+          <RollingNumber
+            value={parsed.num}
+            prefix={parsed.prefix || undefined}
+            suffix={parsed.suffix || undefined}
+            format={
+              parsed.decimals > 0
+                ? {
+                    minimumFractionDigits: parsed.decimals,
+                    maximumFractionDigits: parsed.decimals,
+                    useGrouping: false,
+                  }
+                : { useGrouping: false }
+            }
+          />
+        ) : (
+          value
+        )}
+      </div>
+      {sub && <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">{sub}</div>}
+    </SpotlightCard>
+  );
+};
 
 interface LineSeriesSpec {
   label: string;
@@ -1840,16 +1886,18 @@ const PlaygroundPanel: React.FC<PlaygroundPanelProps> = ({
               <Code2 className="w-3.5 h-3.5 text-sky-400" />
               {lang === 'python' ? 'sandbox.py' : 'sandbox.js'} · {code.split('\n').length} 行
             </span>
-            <button
-              type="button"
-              onClick={async () => {
-                if (await copyToClipboard(code)) showToast('代码已复制', 'success');
+            <AnimatedCopyButton
+              size="xs"
+              variant="subtle"
+              label="复制"
+              copiedLabel="已复制"
+              onCopy={async () => {
+                const ok = await copyToClipboard(code);
+                if (ok) showToast('代码已复制', 'success');
+                return ok;
               }}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
-            >
-              <Copy className="w-3 h-3" />
-              复制
-            </button>
+              className="!bg-slate-800 hover:!bg-slate-700 !text-slate-300 !border-slate-700/80"
+            />
           </div>
           <textarea
             value={code}
@@ -2867,6 +2915,18 @@ const CodeLab: React.FC = () => {
   const [exportingPng, setExportingPng] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
   const [copiedLabShare, setCopiedLabShare] = useState(false);
+  const [panelRevealOpacity, setPanelRevealOpacity] = useState(1);
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
+
+  // 切换仿真实验时以 evalEditorialEase 平滑过渡面板可见度
+  useEffect(() => {
+    if (isMotionOff) {
+      setPanelRevealOpacity(1);
+      return;
+    }
+    return animateNumericValue(0.86, 1, 240, setPanelRevealOpacity, evalEditorialEase);
+  }, [activePreset, isMotionOff]);
 
   // Wave 14：本地个人实验代码保险箱（devlog:lab-snippets:v1，上限 50 LRU）
   const [labVault, setLabVault] = useState<LabSnippet[]>(() => loadLabSnippets());
@@ -3195,21 +3255,42 @@ const CodeLab: React.FC = () => {
                 }`}
               >
                 <FolderOpen className="w-3.5 h-3.5" />
-                <span>💾 我的实验夹 ({labVault.length})</span>
+                <span>💾 我的实验夹 (<RollingNumber value={labVault.length} />)</span>
               </button>
-              <button
+              <m.button
                 type="button"
+                whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                 data-testid="lab-copy-share-link-btn"
                 onClick={handleCopyLabShareLink}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
               >
-                {copiedLabShare ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-500" />
-                ) : (
-                  <Link2 className="w-3.5 h-3.5" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {copiedLabShare ? (
+                    <m.span
+                      key="share-ok"
+                      initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                      animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                      exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                      className="inline-flex items-center"
+                    >
+                      <Check className="w-3.5 h-3.5 text-emerald-500" />
+                    </m.span>
+                  ) : (
+                    <m.span
+                      key="share-link"
+                      initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                      transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                      className="inline-flex items-center"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </m.span>
+                  )}
+                </AnimatePresence>
                 <span>{copiedLabShare ? '已复制复现直链' : '🔗 复制复现直链'}</span>
-              </button>
+              </m.button>
               <button
                 type="button"
                 onClick={() => selectPreset('playground')}
@@ -3489,19 +3570,40 @@ const CodeLab: React.FC = () => {
                     <Camera className="w-3.5 h-3.5" />
                     {exportingPng ? '渲染 2× PNG...' : '📸 导出实验图表 PNG'}
                   </button>
-                  <button
+                  <m.button
                     type="button"
+                    whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                     data-lab-copy-md="1"
                     onClick={handleCopyMarkdown}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-primary-400 hover:text-primary-600 dark:hover:text-primary-400 transition-colors"
                   >
-                    {copiedSummary ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-500" />
-                    ) : (
-                      <ClipboardList className="w-3.5 h-3.5" />
-                    )}
+                    <AnimatePresence mode="wait" initial={false}>
+                      {copiedSummary ? (
+                        <m.span
+                          key="md-ok"
+                          initial={isMotionOff ? false : { scale: 0.55, opacity: 0, rotate: -18 }}
+                          animate={{ scale: 1, opacity: 1, rotate: 0 }}
+                          exit={isMotionOff ? undefined : { scale: 0.7, opacity: 0 }}
+                          transition={isMotionOff ? { duration: 0 } : SPRING_BOUNCE}
+                          className="inline-flex items-center"
+                        >
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                        </m.span>
+                      ) : (
+                        <m.span
+                          key="md-copy"
+                          initial={isMotionOff ? false : { scale: 0.8, opacity: 0 }}
+                          animate={{ scale: 1, opacity: 1 }}
+                          exit={isMotionOff ? undefined : { scale: 0.8, opacity: 0 }}
+                          transition={isMotionOff ? { duration: 0 } : { duration: 0.12, ease: EASE_EDITORIAL }}
+                          className="inline-flex items-center"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" />
+                        </m.span>
+                      )}
+                    </AnimatePresence>
                     {copiedSummary ? '已复制 Markdown' : '📋 复制当前实验结论摘要（Markdown）'}
-                  </button>
+                  </m.button>
                   <button
                     type="button"
                     onClick={openCurrentInPlayground}
@@ -3515,7 +3617,7 @@ const CodeLab: React.FC = () => {
             </div>
 
             {/* 实验主体 */}
-            <div ref={panelContainerRef}>
+            <div ref={panelContainerRef} style={{ opacity: panelRevealOpacity }}>
               {activePreset === 'muon-vs-adamw' && <MuonLabPanel snapshotRef={snapshotRef} />}
               {activePreset === 'grpo-vs-ppo' && <GrpoLabPanel snapshotRef={snapshotRef} />}
               {activePreset === 'llm-memory-roofline' && <LlmMemoryRooflinePanel snapshotRef={snapshotRef} />}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Download,
   Globe,
@@ -19,6 +19,7 @@ import {
 import { Skeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { extractApiError } from '../api/adminOps';
+import { AnimatedSwitch, StatefulButton, type StatefulButtonStatus } from '../components/motion';
 
 interface FieldSpec {
   key: string;
@@ -334,6 +335,16 @@ const Settings: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<StatefulButtonStatus>('idle');
+  const saveResetTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveResetTimerRef.current !== null) {
+        window.clearTimeout(saveResetTimerRef.current);
+      }
+    };
+  }, []);
 
   const fetchSettings = useCallback(
     async (silent = false) => {
@@ -438,7 +449,12 @@ const Settings: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (saveResetTimerRef.current !== null) {
+      window.clearTimeout(saveResetTimerRef.current);
+      saveResetTimerRef.current = null;
+    }
     setSaving(true);
+    setSaveStatus('loading');
     try {
       const payload: Record<string, string> = {};
       if (hasChanges) {
@@ -455,9 +471,15 @@ const Settings: React.FC = () => {
 
       await updateSettingsBatch(payload);
       showToast('站点设置已保存并同步生效', 'success');
+      setSaveStatus('success');
+      saveResetTimerRef.current = window.setTimeout(() => {
+        setSaveStatus('idle');
+        saveResetTimerRef.current = null;
+      }, 1800);
       await fetchSettings(true);
     } catch (error) {
       console.error('Failed to save settings:', error);
+      setSaveStatus('idle');
       showToast(extractApiError(error, '保存设置失败'), 'error');
     } finally {
       setSaving(false);
@@ -572,22 +594,11 @@ const Settings: React.FC = () => {
           >
             {enabled ? '开启' : '关闭'}
           </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={enabled}
-            aria-label={label}
-            onClick={() => handleChange(key, enabled ? 'false' : 'true')}
-            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-950 ${
-              enabled ? 'bg-sky-600 dark:bg-sky-500' : 'bg-slate-300 dark:bg-slate-700'
-            }`}
-          >
-            <span
-              className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
-                enabled ? 'translate-x-5' : 'translate-x-0'
-              }`}
-            />
-          </button>
+          <AnimatedSwitch
+            checked={enabled}
+            onChange={(next) => handleChange(key, next ? 'true' : 'false')}
+            ariaLabel={label}
+          />
         </div>
       </div>
     );
@@ -651,19 +662,18 @@ const Settings: React.FC = () => {
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
               刷新
             </button>
-            <button
-              type="button"
+            <StatefulButton
+              status={saveStatus}
               onClick={() => void handleSave()}
-              disabled={saving || loading}
-              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-slate-900 dark:bg-sky-500 hover:bg-slate-800 dark:hover:bg-sky-600 text-white text-xs font-medium disabled:opacity-50 transition-colors"
+              disabled={loading}
+              loadingLabel="保存中…"
+              successLabel="已保存"
+              size="md"
+              className="text-xs"
             >
-              {saving ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
-              )}
-              {saving ? '保存中…' : '保存修改'}
-            </button>
+              <Save className="w-3.5 h-3.5" />
+              <span>保存修改</span>
+            </StatefulButton>
           </div>
         }
       />
@@ -814,19 +824,17 @@ const Settings: React.FC = () => {
                 <RotateCcw className="w-3.5 h-3.5" />
                 放弃修改
               </button>
-              <button
-                type="button"
+              <StatefulButton
+                status={saveStatus}
                 onClick={() => void handleSave()}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-sky-500 hover:bg-sky-400 text-white text-xs font-semibold disabled:opacity-50 transition-colors"
+                loadingLabel="保存中…"
+                successLabel="已保存"
+                size="sm"
+                className="font-semibold"
               >
-                {saving ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                {saving ? '保存中…' : '立即保存全部'}
-              </button>
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>立即保存全部</span>
+              </StatefulButton>
             </div>
           </div>
         </div>

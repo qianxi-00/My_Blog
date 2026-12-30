@@ -1,6 +1,9 @@
 import React from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import * as m from 'motion/react-m';
 import { Archive, Flame, Home, Radio, Terminal } from 'lucide-react';
+import { useMotion } from '../contexts/MotionContext';
+import { SPRING_TABS } from '../utils/motionTokens';
 import { prefetchRoute } from '../utils/routePrefetch';
 
 interface BottomNavTab {
@@ -59,6 +62,8 @@ const BOTTOM_NAV_TABS: readonly BottomNavTab[] = [
 
 const MobileBottomNav: React.FC = () => {
   const { pathname } = useLocation();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isOff = effectiveLevel === 'off';
 
   if (shouldHideMobileBottomNav(pathname)) {
     return null;
@@ -87,32 +92,48 @@ const MobileBottomNav: React.FC = () => {
               onMouseEnter={handlePrefetch}
               onFocus={handlePrefetch}
               aria-current={active ? 'page' : undefined}
-              className={`relative min-w-0 min-h-[52px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-colors duration-150 no-underline hover:no-underline active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/40 ${
+              className={`relative min-w-0 min-h-[52px] flex flex-col items-center justify-center py-1.5 px-1 rounded-lg transition-colors duration-150 no-underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500/40 ${
                 active
                   ? 'text-slate-900 dark:text-white'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
               {active && (
-                <span
+                <m.span
+                  layoutId={allowSpringLayout ? 'mobile-bottom-nav-indicator' : undefined}
+                  transition={isOff ? { duration: 0 } : SPRING_TABS}
                   aria-hidden="true"
                   className="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2px] rounded-full bg-primary-600 dark:bg-primary-400"
                 />
               )}
-              <span
-                className={`flex items-center justify-center w-8 h-6 rounded-full transition-colors duration-150 ${
-                  active ? 'bg-primary-50/90 dark:bg-primary-500/15 text-primary-600 dark:text-primary-400' : ''
-                }`}
+              <m.span
+                whileTap={allowSpringLayout ? { scale: 0.94 } : undefined}
+                transition={isOff ? { duration: 0 } : SPRING_TABS}
+                className="flex flex-col items-center justify-center gap-0.5 w-full"
               >
-                <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
-              </span>
-              <span
-                className={`text-[10.5px] leading-tight truncate max-w-full ${
-                  active ? 'font-semibold text-slate-900 dark:text-white' : 'font-medium'
-                }`}
-              >
-                {tab.label}
-              </span>
+                <span
+                  className={`relative flex items-center justify-center w-8 h-6 rounded-full transition-colors duration-150 ${
+                    active ? 'text-primary-600 dark:text-primary-400' : ''
+                  }`}
+                >
+                  {active && (
+                    <m.span
+                      layoutId={allowSpringLayout ? 'mobile-bottom-nav-pill' : undefined}
+                      transition={isOff ? { duration: 0 } : SPRING_TABS}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-primary-50/90 dark:bg-primary-500/15"
+                    />
+                  )}
+                  <Icon className="relative z-10 w-[18px] h-[18px]" aria-hidden="true" />
+                </span>
+                <span
+                  className={`text-[10.5px] leading-tight truncate max-w-full ${
+                    active ? 'font-semibold text-slate-900 dark:text-white' : 'font-medium'
+                  }`}
+                >
+                  {tab.label}
+                </span>
+              </m.span>
             </Link>
           );
         })}

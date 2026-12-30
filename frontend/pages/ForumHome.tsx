@@ -45,6 +45,8 @@ import { ListSkeleton } from '../components/Skeleton';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { errorText } from '../utils/errors';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 
 type ForumV2Sort = 'hot' | 'latest' | 'active' | 'unanswered' | 'solved';
 type ThreadKind = '架构思辨' | '论文复现' | '性能调优' | '开源Show';
@@ -315,6 +317,8 @@ const ForumHome: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { isAuthenticated } = useAuth();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   const [categories, setCategories] = useState<ForumCategory[]>([]);
   const [pulse, setPulse] = useState<ForumPulse | null>(null);
@@ -688,10 +692,10 @@ const ForumHome: React.FC = () => {
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
-              {totalAllThreads}
+              <RollingNumber value={totalAllThreads} />
             </span>
             <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-              {pulse?.total_replies ?? 0} 条回复
+              <RollingNumber value={pulse?.total_replies ?? 0} /> 条回复
             </span>
           </div>
         </div>
@@ -703,7 +707,7 @@ const ForumHome: React.FC = () => {
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
-              {pulse?.solved_threads ?? 0}
+              <RollingNumber value={pulse?.solved_threads ?? 0} />
             </span>
             <span className="text-[11px] font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
               {solveRate}% 采纳率
@@ -718,7 +722,7 @@ const ForumHome: React.FC = () => {
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
-              {pulse?.poll_threads ?? 0}
+              <RollingNumber value={pulse?.poll_threads ?? 0} />
             </span>
             <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
               场技术路线表态
@@ -733,7 +737,7 @@ const ForumHome: React.FC = () => {
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-50">
-              {pulse?.active_categories ?? categories.length}
+              <RollingNumber value={pulse?.active_categories ?? categories.length} />
             </span>
             <span className="text-[11px] text-slate-400 dark:text-slate-500 truncate">
               个技术版块
@@ -1210,13 +1214,14 @@ const ForumHome: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setTag(undefined)}
-                  className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                  className={`relative inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
                     !tagParam
-                      ? 'border-slate-900 dark:border-slate-100 bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900'
+                      ? 'border-slate-900 dark:border-slate-100 text-white dark:text-slate-900'
                       : 'border-slate-200/80 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  全部帖型
+                  {!tagParam && <m.span layoutId={allowSpringLayout ? 'forum-cat-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-slate-900 dark:bg-slate-100" />}
+                  <span className="relative z-10">全部帖型</span>
                 </button>
                 {THREAD_KINDS.map((kind) => {
                   const active = tagParam === kind;
@@ -1227,17 +1232,16 @@ const ForumHome: React.FC = () => {
                       key={kind}
                       type="button"
                       onClick={() => setTag(kind)}
-                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
+                      className={`relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors motion-reduce:transition-none ${
                         active
                           ? meta.activePillCls
                           : 'border-slate-200/80 dark:border-slate-800 bg-transparent text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
-                      <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${meta.dotCls}`} />
-                      <span>{kind}</span>
-                      {typeof cnt === 'number' && cnt > 0 && (
-                        <span className="font-mono text-[10px] opacity-70">{cnt}</span>
-                      )}
+                      {active && <m.span layoutId={allowSpringLayout ? 'forum-cat-tab' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full ring-1 ring-current/25" />}
+                      <span aria-hidden="true" className={`relative z-10 h-1.5 w-1.5 rounded-full ${meta.dotCls}`} />
+                      <span className="relative z-10">{kind}</span>
+                      {typeof cnt === 'number' && cnt > 0 && <span className="relative z-10 font-mono text-[10px] opacity-70">{cnt}</span>}
                     </button>
                   );
                 })}
@@ -1297,7 +1301,8 @@ const ForumHome: React.FC = () => {
                     : null;
 
                 return (
-                  <article
+                  <SpotlightCard
+                    as="article"
                     key={t.id}
                     className="cv-auto group min-w-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 hover:border-slate-300 dark:hover:border-slate-700 transition-colors motion-reduce:transition-none card-lift"
                   >
@@ -1431,7 +1436,7 @@ const ForumHome: React.FC = () => {
                           }`}
                         >
                           <ThumbsUp className="h-3.5 w-3.5" />
-                          <span>{t.like_count ?? 0}</span>
+                          <span><RollingNumber value={t.like_count ?? 0} /></span>
                         </button>
 
                         <Link
@@ -1440,7 +1445,7 @@ const ForumHome: React.FC = () => {
                           title="回复数"
                         >
                           <MessageCircle className="h-3.5 w-3.5" />
-                          <span>{t.reply_count}</span>
+                          <span><RollingNumber value={t.reply_count} /></span>
                         </Link>
 
                         <span
@@ -1448,11 +1453,11 @@ const ForumHome: React.FC = () => {
                           title="浏览量"
                         >
                           <Eye className="h-3.5 w-3.5" />
-                          <span>{t.view_count}</span>
+                          <span><RollingNumber value={t.view_count} /></span>
                         </span>
                       </div>
                     </div>
-                  </article>
+                  </SpotlightCard>
                 );
               })}
             </div>

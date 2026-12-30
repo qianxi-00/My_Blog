@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import MarkdownContent from '../MarkdownContent';
 import { useToast } from '../Toast';
+import { RollingNumber, SpotlightCard } from '../motion';
 import { copyToClipboard } from '../../utils/helpers';
 import { FlashcardItem } from '../../utils/srsScheduler';
 import {
@@ -632,15 +633,15 @@ const CurriculumExamArena: React.FC<CurriculumExamArenaProps> = ({
             </div>
 
             <div className="flex items-center gap-3 shrink-0">
-              <div className="flex items-center gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-4 py-3">
+              <SpotlightCard className="flex items-center gap-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 px-4 py-3">
                 <Trophy className="w-7 h-7 text-amber-500 shrink-0" />
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">已获专栏认证</div>
                   <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {certifiedCount} / {CURRICULUM_EXAM_TRACKS.length}
+                    <RollingNumber value={certifiedCount} /> / {CURRICULUM_EXAM_TRACKS.length}
                   </div>
                 </div>
-              </div>
+              </SpotlightCard>
             </div>
           </div>
 
@@ -925,9 +926,19 @@ const CurriculumExamArena: React.FC<CurriculumExamArenaProps> = ({
               </div>
 
               <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                {evaluation.passed
-                  ? `🏆 恭喜通过认证统考：${evaluation.scorePct}%（${evaluation.correctCount}/${evaluation.totalCount}）`
-                  : `📊 ${isPracticeMode ? '全库刷题得分' : '统考得分'}：${evaluation.scorePct}%（${evaluation.correctCount}/${evaluation.totalCount}）`}
+                {evaluation.passed ? (
+                  <>
+                    🏆 恭喜通过认证统考：
+                    <RollingNumber value={evaluation.scorePct} suffix="%" />（
+                    <RollingNumber value={evaluation.correctCount} />/{evaluation.totalCount}）
+                  </>
+                ) : (
+                  <>
+                    📊 {isPracticeMode ? '全库刷题得分' : '统考得分'}：
+                    <RollingNumber value={evaluation.scorePct} suffix="%" />（
+                    <RollingNumber value={evaluation.correctCount} />/{evaluation.totalCount}）
+                  </>
+                )}
               </h2>
               <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
                 评定等级：<strong>{evaluation.gradeTier}</strong> · 耗时{' '}
@@ -981,7 +992,7 @@ const CurriculumExamArena: React.FC<CurriculumExamArenaProps> = ({
           {/* 三维度能力星级矩阵 */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {evaluation.dimensions.map((dim) => (
-              <div
+              <SpotlightCard
                 key={dim.dimension}
                 className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-2"
               >
@@ -992,7 +1003,8 @@ const CurriculumExamArena: React.FC<CurriculumExamArenaProps> = ({
                     {EXAM_DIMENSION_META[dim.dimension].shortLabel}
                   </span>
                   <span className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 tabular-nums">
-                    {dim.correct}/{dim.total} · {dim.pct}%
+                    <RollingNumber value={dim.correct} />/{dim.total} ·{' '}
+                    <RollingNumber value={dim.pct} suffix="%" />
                   </span>
                 </div>
                 <div
@@ -1016,7 +1028,7 @@ const CurriculumExamArena: React.FC<CurriculumExamArenaProps> = ({
                     style={{ width: `${dim.pct}%` }}
                   />
                 </div>
-              </div>
+              </SpotlightCard>
             ))}
           </div>
         </div>

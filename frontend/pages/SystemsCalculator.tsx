@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import * as m from 'motion/react-m';
 import {
   Activity,
   AlertTriangle,
@@ -27,6 +28,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { useToast } from '../components/Toast';
+import {
+  RollingNumber,
+  SPRING_TABS,
+  SpotlightCard,
+  useMotion,
+} from '../components/motion';
 import { copyToClipboard } from '../utils/helpers';
 import { usePageMeta } from '../utils/pageMeta';
 import {
@@ -1159,6 +1166,8 @@ const TAB_META: ReadonlyArray<{
 const SystemsCalculator: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
 
   // 1. 动态页面 SEO 元信息（严格位于顶层）
   usePageMeta({
@@ -1598,13 +1607,21 @@ const SystemsCalculator: React.FC = () => {
                   aria-selected={active}
                   data-calc-tab={tab.id}
                   onClick={() => handleTabChange(tab.id)}
-                  className={`text-left rounded-xl border p-3.5 transition-all ${
+                  className={`relative text-left rounded-xl border p-3.5 transition-colors overflow-hidden ${
                     active
-                      ? 'border-primary-500 bg-primary-50/70 dark:bg-primary-950/35 ring-1 ring-primary-500/30'
+                      ? 'border-primary-500 ring-1 ring-primary-500/30'
                       : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 hover:border-slate-300 dark:hover:border-slate-700'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  {active && (
+                    <m.span
+                      layoutId={allowSpringLayout ? 'calc-tab-pill' : undefined}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-xl bg-primary-50/75 dark:bg-primary-950/40"
+                    />
+                  )}
+                  <div className="relative z-10 flex items-center justify-between gap-2">
                     <span
                       className={`text-xs font-semibold ${
                         active ? 'text-primary-700 dark:text-primary-300' : 'text-slate-800 dark:text-slate-200'
@@ -1619,7 +1636,7 @@ const SystemsCalculator: React.FC = () => {
                     {tab.id === 'pd-disagg' && <ArrowLeftRight className="w-4 h-4 text-sky-500 shrink-0" />}
                     {tab.id === 'quant' && <Scale className="w-4 h-4 text-violet-500 shrink-0" />}
                   </div>
-                  <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">{tab.subtitle}</p>
+                  <p className="relative z-10 mt-1 text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">{tab.subtitle}</p>
                 </button>
               );
             })}
@@ -2163,7 +2180,7 @@ const SystemsCalculator: React.FC = () => {
               </div>
 
               {/* 6PFLOPs·day 算力与训练总工期看板 */}
-              <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
+              <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
                     <Clock className="w-4 h-4 text-primary-500" />
@@ -2181,19 +2198,29 @@ const SystemsCalculator: React.FC = () => {
                       data-training-duration="1"
                       className="mt-1 text-lg font-bold font-mono tabular-nums text-primary-600 dark:text-primary-400"
                     >
-                      {trainingResult.durationDaysPart} 天 {trainingResult.durationHoursPart} 时
+                      <RollingNumber value={trainingResult.durationDaysPart} /> 天{' '}
+                      <RollingNumber value={trainingResult.durationHoursPart} /> 时
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">
-                      共 {trainingResult.totalHours.toFixed(1)} 小时
+                      共 <RollingNumber value={trainingResult.totalHours} format={{ maximumFractionDigits: 1 }} /> 小时
                     </div>
                   </div>
 
                   <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">总算力规模</div>
                     <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                      {trainingResult.pflopsDays >= 1000
-                        ? `${(trainingResult.pflopsDays / 1000).toFixed(2)}K`
-                        : trainingResult.pflopsDays.toFixed(1)}
+                      {trainingResult.pflopsDays >= 1000 ? (
+                        <RollingNumber
+                          value={trainingResult.pflopsDays / 1000}
+                          format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                          suffix="K"
+                        />
+                      ) : (
+                        <RollingNumber
+                          value={trainingResult.pflopsDays}
+                          format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                        />
+                      )}
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">PFLOPs·day</div>
                   </div>
@@ -2201,7 +2228,7 @@ const SystemsCalculator: React.FC = () => {
                   <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">推荐最小集群</div>
                     <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                      {trainingResult.recommendedMinGpus} 卡
+                      <RollingNumber value={trainingResult.recommendedMinGpus} suffix=" 卡" />
                     </div>
                     <div className="text-[10px] text-slate-500">{trainingResult.gpu.shortName}</div>
                   </div>
@@ -2209,7 +2236,11 @@ const SystemsCalculator: React.FC = () => {
                   <div className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-3">
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">估算集群租卡费用</div>
                     <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                      {formatUsd(trainingResult.estimatedRentalUsd)}
+                      <RollingNumber
+                        value={Math.round(trainingResult.estimatedRentalUsd)}
+                        prefix="$"
+                        locales="en-US"
+                      />
                     </div>
                     <div className="text-[10px] font-mono text-slate-500">
                       ${trainingResult.gpu.hourlyUsd}/卡·时
@@ -2222,24 +2253,36 @@ const SystemsCalculator: React.FC = () => {
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 px-3 py-2">
                     <span className="text-slate-500 dark:text-slate-400">集群有效算力：</span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {trainingResult.effectiveClusterPflops.toFixed(2)} PFLOPs
+                      <RollingNumber
+                        value={trainingResult.effectiveClusterPflops}
+                        format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                        suffix=" PFLOPs"
+                      />
                     </span>
                   </div>
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 px-3 py-2">
                     <span className="text-slate-500 dark:text-slate-400">Chinchilla 20N 倍率：</span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {trainingResult.tokensToChinchillaRatio.toFixed(1)}× (最优{' '}
-                      {trainingResult.chinchillaOptimalTokensT.toFixed(2)}T)
+                      <RollingNumber
+                        value={trainingResult.tokensToChinchillaRatio}
+                        format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                        suffix="×"
+                      />{' '}
+                      (最优 {trainingResult.chinchillaOptimalTokensT.toFixed(2)}T)
                     </span>
                   </div>
                   <div className="rounded-xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/60 dark:border-slate-800 px-3 py-2">
                     <span className="text-slate-500 dark:text-slate-400">1F1B 流水线气泡：</span>
                     <span className="font-mono font-semibold text-slate-900 dark:text-white">
-                      {trainingResult.ppBubbleRatioPct.toFixed(1)}%
+                      <RollingNumber
+                        value={trainingResult.ppBubbleRatioPct}
+                        format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                        suffix="%"
+                      />
                     </span>
                   </div>
                 </div>
-              </div>
+              </SpotlightCard>
             </div>
           </section>
         )}
@@ -2451,7 +2494,11 @@ const SystemsCalculator: React.FC = () => {
                 </div>
                 <div className="shrink-0 text-right font-mono tabular-nums">
                   <div className="text-2xl font-bold text-slate-900 dark:text-white">
-                    {collectiveResult.blockingSharePct.toFixed(1)}%
+                    <RollingNumber
+                      value={collectiveResult.blockingSharePct}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix="%"
+                    />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">通信阻塞占比</div>
                 </div>
@@ -2459,45 +2506,61 @@ const SystemsCalculator: React.FC = () => {
 
               {/* 4 项 NCCL 核心遥测卡 */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">有效总线带宽 busbw</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-primary-600 dark:text-primary-400">
-                    {collectiveResult.busBwGBs.toFixed(1)} GB/s
+                    <RollingNumber
+                      value={collectiveResult.busBwGBs}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix=" GB/s"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     algbw {collectiveResult.algBwGBs.toFixed(1)} GB/s
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Ring 理论耗时</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {collectiveResult.ringTimeMs.toFixed(2)} ms
+                    <RollingNumber
+                      value={collectiveResult.ringTimeMs}
+                      format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                      suffix=" ms"
+                    />
                   </div>
                   <div className="text-[10px] text-slate-500">
                     {collectiveResult.recommendedAlgo === 'ring' ? '推荐最优' : '大包优势'}
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Tree 理论耗时</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {collectiveResult.treeTimeMs.toFixed(2)} ms
+                    <RollingNumber
+                      value={collectiveResult.treeTimeMs}
+                      format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                      suffix=" ms"
+                    />
                   </div>
                   <div className="text-[10px] text-slate-500">
                     {collectiveResult.recommendedAlgo === 'tree' ? '推荐最优' : 'O(log N) 低延迟'}
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">瓶颈链路利用率</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {collectiveResult.linkEfficiencyPct.toFixed(1)}%
+                    <RollingNumber
+                      value={collectiveResult.linkEfficiencyPct}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix="%"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500 truncate">
                     上限 {collectiveResult.bottleneckLinkGBs.toFixed(0)} GB/s
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* 计算-通信重叠时间轴可视化 */}
@@ -2721,7 +2784,12 @@ const SystemsCalculator: React.FC = () => {
                 </div>
                 <div className="shrink-0 text-right font-mono tabular-nums">
                   <div className="text-2xl font-bold text-emerald-700 dark:text-emerald-400">
-                    -{tcoResult.monthlySavingsPct.toFixed(0)}%
+                    <RollingNumber
+                      value={tcoResult.monthlySavingsPct}
+                      prefix="-"
+                      suffix="%"
+                      format={{ maximumFractionDigits: 0 }}
+                    />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">月度账单降幅</div>
                 </div>
@@ -2729,7 +2797,7 @@ const SystemsCalculator: React.FC = () => {
 
               {/* 双架构并列对比卡 */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="rounded-2xl border-2 border-emerald-400/70 dark:border-emerald-700 bg-white dark:bg-slate-900/80 p-4 space-y-3">
+                <SpotlightCard className="rounded-2xl border-2 border-emerald-400/70 dark:border-emerald-700 bg-white dark:bg-slate-900/80 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-slate-900 dark:text-white">
                       Agentic-SAG2 (SQLite FTS5)
@@ -2762,9 +2830,9 @@ const SystemsCalculator: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 space-y-3">
+                <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-4 space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-sm font-bold text-slate-900 dark:text-white">
                       HNSW 稠密向量库 ({tcoInput.vectorDim}d)
@@ -2799,7 +2867,7 @@ const SystemsCalculator: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* 直观对比进度条 */}
@@ -3272,46 +3340,56 @@ const SystemsCalculator: React.FC = () => {
 
               {/* 4 大核心配卡与账单遥测卡 */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">峰值 SLA 最小配卡</div>
                   <div
                     data-serving-min-gpus="1"
                     className="mt-1 text-lg font-bold font-mono tabular-nums text-primary-600 dark:text-primary-400"
                   >
-                    {servingResult.minGpus} 卡
+                    <RollingNumber value={servingResult.minGpus} suffix=" 卡" />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500 truncate">
                     {servingResult.minReplicas} 副本 × TP={servingResult.tpPerReplica} {servingResult.gpu.shortName}
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">自建集群月总成本</div>
                   <div
                     data-serving-self-cost="1"
                     className="mt-1 text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
                   >
-                    {formatUsd(servingResult.selfHostedMonthlyUsd)}/月
+                    <RollingNumber
+                      value={Math.round(servingResult.selfHostedMonthlyUsd)}
+                      prefix="$"
+                      suffix="/月"
+                      locales="en-US"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     等效 ${servingResult.selfHostedEffectiveUsdPerM.toFixed(2)}/1M tok
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">商业 API 月账单</div>
                   <div
                     data-serving-api-cost="1"
                     className="mt-1 text-lg font-bold font-mono tabular-nums text-rose-600 dark:text-rose-400"
                   >
-                    {formatUsd(servingResult.apiMonthlyUsd)}/月
+                    <RollingNumber
+                      value={Math.round(servingResult.apiMonthlyUsd)}
+                      prefix="$"
+                      suffix="/月"
+                      locales="en-US"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     混合 ${servingResult.blendedApiUsdPerM.toFixed(2)}/1M tok
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">精确盈亏平衡点</div>
                   <div
                     data-serving-breakeven-val="1"
@@ -3326,7 +3404,7 @@ const SystemsCalculator: React.FC = () => {
                       ? `≈ ${formatReqCountShort(servingResult.breakEvenDailyRequests)} req/日`
                       : `边际 $${servingResult.marginalSelfHostedUsdPerM.toFixed(2)}/M`}
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* 核心可视化：原生 SVG 日均 Token 量 × 月成本双曲线交叉图 */}
@@ -3692,7 +3770,11 @@ const SystemsCalculator: React.FC = () => {
                     data-pd-goodput-gain="1"
                     className="text-2xl font-bold text-emerald-700 dark:text-emerald-400"
                   >
-                    {pdResult.goodputGainMultiplier.toFixed(2)}×
+                    <RollingNumber
+                      value={pdResult.goodputGainMultiplier}
+                      format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                      suffix="×"
+                    />
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Goodput 提升倍数</div>
                 </div>
@@ -3700,7 +3782,7 @@ const SystemsCalculator: React.FC = () => {
 
               {/* 4 项核心 PD 指标卡 */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">黄金节点配比 N_p : N_d</div>
                   <div
                     data-pd-golden-ratio="1"
@@ -3711,42 +3793,61 @@ const SystemsCalculator: React.FC = () => {
                   <div className="text-[10px] font-mono text-slate-500">
                     {pdResult.prefillNodes}P : {pdResult.decodeNodes}D（共 {pdResult.totalDisaggGpus} 卡）
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">单请求 KV 传输</div>
                   <div
                     data-pd-kv-transfer="1"
                     className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white"
                   >
-                    {pdResult.kvTransferMB >= 1024
-                      ? `${pdResult.kvTransferGB.toFixed(2)} GB`
-                      : `${pdResult.kvTransferMB.toFixed(1)} MB`}
+                    {pdResult.kvTransferMB >= 1024 ? (
+                      <RollingNumber
+                        value={pdResult.kvTransferGB}
+                        format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                        suffix=" GB"
+                      />
+                    ) : (
+                      <RollingNumber
+                        value={pdResult.kvTransferMB}
+                        format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                        suffix=" MB"
+                      />
+                    )}
                   </div>
                   <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
-                    耗时 {pdResult.kvTransferTimeMs.toFixed(2)} ms
+                    耗时 <RollingNumber value={pdResult.kvTransferTimeMs} format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }} suffix=" ms" />
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">PD 分离 TTFT / TPOT</div>
                   <div className="mt-1 text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {pdResult.disaggregated.ttftMs.toFixed(0)} / {pdResult.disaggregated.tpotMs.toFixed(1)}ms
+                    <RollingNumber value={Math.round(pdResult.disaggregated.ttftMs)} /> /{' '}
+                    <RollingNumber
+                      value={pdResult.disaggregated.tpotMs}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix="ms"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     TPOT 降幅 -{pdResult.tpotImprovePct.toFixed(0)}%
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">集群东西向 KV 流量</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                    {pdResult.clusterKvTrafficGBs.toFixed(1)} GB/s
+                    <RollingNumber
+                      value={pdResult.clusterKvTrafficGBs}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix=" GB/s"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
-                    链路负载 {pdResult.kvLinkUtilizationPct.toFixed(0)}%
+                    链路负载 <RollingNumber value={Math.round(pdResult.kvLinkUtilizationPct)} suffix="%" />
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* MLA 跨机 KV 压缩物理红利高亮卡 */}
@@ -4005,43 +4106,63 @@ const SystemsCalculator: React.FC = () => {
 
               {/* 当前聚焦组合 4 项 KPI */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">权重 + KV 显存</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                    {formatGB(quantResult.selectedRow.totalVramGB)}
+                    {quantResult.selectedRow.totalVramGB >= 1024 ? (
+                      <RollingNumber
+                        value={quantResult.selectedRow.totalVramGB / 1024}
+                        format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                        suffix=" TB"
+                      />
+                    ) : (
+                      <RollingNumber
+                        value={quantResult.selectedRow.totalVramGB}
+                        format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                        suffix=" GB"
+                      />
+                    )}
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     权 {quantResult.selectedRow.weightVramGB.toFixed(1)}G · KV {quantResult.selectedRow.kvVramGB.toFixed(1)}G
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">最少所需卡数</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-violet-600 dark:text-violet-400">
-                    {quantResult.selectedRow.minGpus} 卡
+                    <RollingNumber value={quantResult.selectedRow.minGpus} suffix=" 卡" />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">{quantResult.gpu.shortName}</div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Decode 相对加速比</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {quantResult.selectedRow.relativeDecodeSpeedup.toFixed(2)}×
+                    <RollingNumber
+                      value={quantResult.selectedRow.relativeDecodeSpeedup}
+                      format={{ maximumFractionDigits: 2, minimumFractionDigits: 2 }}
+                      suffix="×"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     {quantResult.selectedRow.rooflineRegime === 'memory-bound' ? 'HBM 带宽受限' : 'Tensor Core 受限'}
                   </div>
-                </div>
+                </SpotlightCard>
 
-                <div className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
+                <SpotlightCard className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900/75 p-3.5">
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">ΔPPL / 代码数学保持</div>
                   <div className="mt-1 text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">
-                    {quantResult.selectedRow.codeMathRetentionPct.toFixed(1)}%
+                    <RollingNumber
+                      value={quantResult.selectedRow.codeMathRetentionPct}
+                      format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }}
+                      suffix="%"
+                    />
                   </div>
                   <div className="text-[10px] font-mono text-slate-500">
                     ΔPPL +{quantResult.selectedRow.deltaPpl.toFixed(2)}
                   </div>
-                </div>
+                </SpotlightCard>
               </div>
 
               {/* 原生 SVG 6：量化精度-吞吐帕累托散点图 */}

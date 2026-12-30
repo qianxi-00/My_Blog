@@ -65,6 +65,7 @@ import {
 import { Skeleton } from '../components/Skeleton';
 import { UserArticleReviewPanel } from '../components/UserAdminPanels';
 import { usePageMeta } from '../utils/pageMeta';
+import { RollingNumber } from '../components/motion';
 import QualityRadarPanel from './admin/QualityRadarPanel';
 
 type DashboardTab = 'overview' | 'user-articles';
@@ -589,11 +590,11 @@ const AdminDashboard: React.FC = () => {
               </div>
               <div className="mt-3">
                 <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                  {periodTotalViews.toLocaleString()}
+                  <RollingNumber value={periodTotalViews} />
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>今日 {overview?.today_views?.toLocaleString() ?? 0}</span>
-                  <span>访客 {overview?.today_visitors?.toLocaleString() ?? 0}</span>
+                  <span>今日 <RollingNumber value={overview?.today_views ?? 0} /></span>
+                  <span>访客 <RollingNumber value={overview?.today_visitors ?? 0} /></span>
                 </div>
               </div>
             </div>
@@ -610,12 +611,12 @@ const AdminDashboard: React.FC = () => {
               </div>
               <div className="mt-3">
                 <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                  {contentLibraryTotal.toLocaleString()}
+                  <RollingNumber value={contentLibraryTotal} />
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 sm:gap-x-3 gap-y-0.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>文章 {articlesTotal.toLocaleString()}</span>
+                  <span>文章 <RollingNumber value={articlesTotal} /></span>
                   <span className="text-slate-300 dark:text-slate-700">·</span>
-                  <span>热点 {hotspotsTotal.toLocaleString()}</span>
+                  <span>热点 <RollingNumber value={hotspotsTotal} /></span>
                 </div>
               </div>
             </div>
@@ -637,13 +638,13 @@ const AdminDashboard: React.FC = () => {
               <div className="mt-3">
                 <div className="flex items-baseline justify-between gap-1">
                   <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                    {pipelineDone}
+                    <RollingNumber value={pipelineDone} format={{ useGrouping: false }} />
                     <span className="text-xs sm:text-sm font-medium text-slate-400 dark:text-slate-500 ml-1">
-                      / {pipelineQuota}
+                      / <RollingNumber value={pipelineQuota} format={{ useGrouping: false }} />
                     </span>
                   </div>
                   <span className="text-xs font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
-                    {pipelinePct}%
+                    <RollingNumber value={pipelinePct} format={{ useGrouping: false }} suffix="%" />
                   </span>
                 </div>
                 <div className="mt-2 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
@@ -653,10 +654,10 @@ const AdminDashboard: React.FC = () => {
                   />
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  <span>运行 {pipelineRunning} · 待跑 {pipelinePending}</span>
+                  <span>运行 <RollingNumber value={pipelineRunning} format={{ useGrouping: false }} /> · 待跑 <RollingNumber value={pipelinePending} format={{ useGrouping: false }} /></span>
                   {pipelineFailed > 0 ? (
                     <span className="text-rose-600 dark:text-rose-400 font-medium">
-                      失败 {pipelineFailed}
+                      失败 <RollingNumber value={pipelineFailed} format={{ useGrouping: false }} />
                     </span>
                   ) : (
                     <span>0 失败</span>
@@ -683,10 +684,10 @@ const AdminDashboard: React.FC = () => {
               </div>
               <div className="mt-3">
                 <div className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 tabular-nums">
-                  {totalPending.toLocaleString()}
+                  <RollingNumber value={totalPending} />
                 </div>
                 <div className="mt-1.5 text-[11px] sm:text-xs text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                  评论 {pendingComments} · 文章 {pendingArticles} · 举报 {pendingForumReports}
+                  评论 <RollingNumber value={pendingComments} format={{ useGrouping: false }} /> · 文章 <RollingNumber value={pendingArticles} format={{ useGrouping: false }} /> · 举报 <RollingNumber value={pendingForumReports} format={{ useGrouping: false }} />
                 </div>
               </div>
             </div>
@@ -920,9 +921,23 @@ const AdminDashboard: React.FC = () => {
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
                       SAG2：
-                      {systemVitals.storage.sag2.available
-                        ? `${formatBytesCompact(systemVitals.storage.sag2.size_bytes)} · ${systemVitals.storage.sag2.documents_count} 文档 / ${systemVitals.storage.sag2.passages_count} 块`
-                        : '语料待构建'}
+                      {systemVitals.storage.sag2.available ? (
+                        <>
+                          {formatBytesCompact(systemVitals.storage.sag2.size_bytes)} ·{' '}
+                          <RollingNumber
+                            value={systemVitals.storage.sag2.documents_count}
+                            format={{ useGrouping: false }}
+                          />{' '}
+                          文档 /{' '}
+                          <RollingNumber
+                            value={systemVitals.storage.sag2.passages_count}
+                            format={{ useGrouping: false }}
+                          />{' '}
+                          块
+                        </>
+                      ) : (
+                        '语料待构建'
+                      )}
                     </div>
                   </div>
 
@@ -950,16 +965,38 @@ const AdminDashboard: React.FC = () => {
                     </div>
                     <div className="flex items-baseline justify-between gap-2 tabular-nums">
                       <span className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        {systemVitals.quality.articles_ai_intro.coverage_pct}%
+                        <RollingNumber
+                          value={systemVitals.quality.articles_ai_intro.coverage_pct}
+                          format={{ useGrouping: false, maximumFractionDigits: 1 }}
+                          suffix="%"
+                        />
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        30s 导读 {systemVitals.quality.articles_ai_intro.covered_count}/
-                        {systemVitals.quality.articles_ai_intro.total_published}
+                        30s 导读{' '}
+                        <RollingNumber
+                          value={systemVitals.quality.articles_ai_intro.covered_count}
+                          format={{ useGrouping: false }}
+                        />
+                        /
+                        <RollingNumber
+                          value={systemVitals.quality.articles_ai_intro.total_published}
+                          format={{ useGrouping: false }}
+                        />
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                      Prompt 纯净率 {systemVitals.quality.prompts_purity.purity_pct}%（共{' '}
-                      {systemVitals.quality.prompts_purity.total_approved} 条）
+                      Prompt 纯净率{' '}
+                      <RollingNumber
+                        value={systemVitals.quality.prompts_purity.purity_pct}
+                        format={{ useGrouping: false, maximumFractionDigits: 1 }}
+                        suffix="%"
+                      />
+                      （共{' '}
+                      <RollingNumber
+                        value={systemVitals.quality.prompts_purity.total_approved}
+                        format={{ useGrouping: false }}
+                      />{' '}
+                      条）
                     </div>
                   </div>
 
@@ -987,16 +1024,33 @@ const AdminDashboard: React.FC = () => {
                       <>
                         <div className="flex items-baseline gap-2 tabular-nums">
                           <span className="text-base font-bold text-slate-900 dark:text-slate-100">
-                            完成 {systemVitals.pipeline_24h.jobs_24h.done}
+                            完成{' '}
+                            <RollingNumber
+                              value={systemVitals.pipeline_24h.jobs_24h.done}
+                              format={{ useGrouping: false }}
+                            />
                           </span>
                           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            运行 {systemVitals.pipeline_24h.jobs_24h.running} · 待跑{' '}
-                            {systemVitals.pipeline_24h.jobs_24h.pending}
+                            运行{' '}
+                            <RollingNumber
+                              value={systemVitals.pipeline_24h.jobs_24h.running}
+                              format={{ useGrouping: false }}
+                            />{' '}
+                            · 待跑{' '}
+                            <RollingNumber
+                              value={systemVitals.pipeline_24h.jobs_24h.pending}
+                              format={{ useGrouping: false }}
+                            />
                           </span>
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                          失败 {systemVitals.pipeline_24h.jobs_24h.failed} · 选题池余量{' '}
-                          {systemVitals.pipeline_24h.topic_bank.pending.toLocaleString()}
+                          失败{' '}
+                          <RollingNumber
+                            value={systemVitals.pipeline_24h.jobs_24h.failed}
+                            format={{ useGrouping: false }}
+                          />{' '}
+                          · 选题池余量{' '}
+                          <RollingNumber value={systemVitals.pipeline_24h.topic_bank.pending} />
                         </div>
                       </>
                     ) : (
@@ -1028,11 +1082,19 @@ const AdminDashboard: React.FC = () => {
                     </div>
                     <div className="flex items-baseline gap-2 tabular-nums">
                       <span className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        {systemVitals.static_cache.total_files.toLocaleString()} 产物
+                        <RollingNumber value={systemVitals.static_cache.total_files} /> 产物
                       </span>
                       <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                        HTML {systemVitals.static_cache.seo_html_count} · JSON{' '}
-                        {systemVitals.static_cache.static_json_count}
+                        HTML{' '}
+                        <RollingNumber
+                          value={systemVitals.static_cache.seo_html_count}
+                          format={{ useGrouping: false }}
+                        />{' '}
+                        · JSON{' '}
+                        <RollingNumber
+                          value={systemVitals.static_cache.static_json_count}
+                          format={{ useGrouping: false }}
+                        />
                       </span>
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
@@ -1051,7 +1113,7 @@ const AdminDashboard: React.FC = () => {
                       热点内容质量四档分布直方图
                     </span>
                     <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                      已发布 {systemVitals.quality.hotspot_score_buckets.total_published.toLocaleString()} 篇
+                      已发布 <RollingNumber value={systemVitals.quality.hotspot_score_buckets.total_published} /> 篇
                       {systemVitals.quality.hotspot_score_buckets.avg_score != null
                         ? ` · 均分 ${systemVitals.quality.hotspot_score_buckets.avg_score}`
                         : ''}
@@ -1085,7 +1147,9 @@ const AdminDashboard: React.FC = () => {
                       >
                         <span className={`w-2 h-2 rounded-full ${tier.barClass}`} />
                         <span>{tier.label}</span>
-                        <span className="font-semibold">{tier.count}</span>
+                        <span className="font-semibold">
+                          <RollingNumber value={tier.count} format={{ useGrouping: false }} />
+                        </span>
                         <span className="opacity-75">({tier.pct}%)</span>
                       </span>
                     ))}
@@ -1117,8 +1181,17 @@ const AdminDashboard: React.FC = () => {
                       : `待对账（差值 ${ecosystemStatus.sag2_reconciliation.total_abs_diff}）`}
                   </AdminBadge>
                   <span className="text-[11px] text-slate-400 dark:text-slate-500 tabular-nums">
-                    Research OS {ecosystemStatus.research_os.healthy_modules}/
-                    {ecosystemStatus.research_os.total_modules} 模块在线
+                    Research OS{' '}
+                    <RollingNumber
+                      value={ecosystemStatus.research_os.healthy_modules}
+                      format={{ useGrouping: false }}
+                    />
+                    /
+                    <RollingNumber
+                      value={ecosystemStatus.research_os.total_modules}
+                      format={{ useGrouping: false }}
+                    />{' '}
+                    模块在线
                   </span>
                 </div>
 
@@ -1172,7 +1245,7 @@ const AdminDashboard: React.FC = () => {
                         </span>
                       </div>
                       <div className="mt-1 text-xs font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
-                        {item.sag2_count.toLocaleString()} / {item.main_count.toLocaleString()}
+                        <RollingNumber value={item.sag2_count} /> / <RollingNumber value={item.main_count} />
                       </div>
                     </div>
                   ))}

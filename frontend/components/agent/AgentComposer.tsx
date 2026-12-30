@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
+import * as m from 'motion/react-m';
+import { AnimatePresence } from 'motion/react';
 import { ChevronDown, MessageSquare, Send, Square } from 'lucide-react';
 import { ContextUsage } from '../../api/agent';
 import { ChatComposerExtras, ComposerAttachment } from '../chat/ChatComposerExtras';
+import { EASE_EDITORIAL, SPRING_PANEL, useMotion } from '../motion';
 import { READONLY_TEMPLATES } from './agentTypes';
 
 interface AgentComposerProps {
@@ -65,6 +68,8 @@ const AgentComposer: React.FC<AgentComposerProps> = React.memo(
     onToast,
   }) => {
     const [templatesOpen, setTemplatesOpen] = useState(false);
+    const { effectiveLevel, allowSpringLayout } = useMotion();
+    const isOff = effectiveLevel === 'off';
 
     useEffect(() => {
       if (sending) setTemplatesOpen(false);
@@ -87,24 +92,40 @@ const AgentComposer: React.FC<AgentComposerProps> = React.memo(
       >
         <div className="max-w-4xl mx-auto min-w-0 space-y-2">
           {/* 快捷只读模板条 */}
-          {templatesOpen && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-1">
-              {READONLY_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.title}
-                  type="button"
-                  onClick={() => {
-                    onSelectTemplate(tpl.prompt);
-                    setTemplatesOpen(false);
-                  }}
-                  className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors min-w-0"
-                >
-                  <span className="font-medium truncate">{tpl.title}</span>
-                  <span className="text-[10px] text-slate-400 shrink-0">{tpl.tag}</span>
-                </button>
-              ))}
-            </div>
-          )}
+          <AnimatePresence initial={false}>
+            {templatesOpen && (
+              <m.div
+                key="agent-readonly-templates"
+                initial={isOff ? false : { opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={isOff ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, height: 0 }}
+                transition={
+                  isOff
+                    ? { duration: 0 }
+                    : { height: SPRING_PANEL, opacity: { duration: 0.16, ease: EASE_EDITORIAL } }
+                }
+                style={{ overflow: 'hidden' }}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pb-1">
+                  {READONLY_TEMPLATES.map((tpl) => (
+                    <m.button
+                      key={tpl.title}
+                      type="button"
+                      whileTap={allowSpringLayout ? { scale: 0.985 } : undefined}
+                      onClick={() => {
+                        onSelectTemplate(tpl.prompt);
+                        setTemplatesOpen(false);
+                      }}
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-sky-400 dark:hover:border-sky-600 text-left text-xs text-slate-700 dark:text-slate-200 transition-colors min-w-0"
+                    >
+                      <span className="font-medium truncate">{tpl.title}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">{tpl.tag}</span>
+                    </m.button>
+                  ))}
+                </div>
+              </m.div>
+            )}
+          </AnimatePresence>
 
           {/* 双开关 + 多模态附件 OCR/PDF + 麦克风语音 ASR + 500K 上下文仪 */}
           <div className="min-w-0">
@@ -122,8 +143,9 @@ const AgentComposer: React.FC<AgentComposerProps> = React.memo(
               disabled={sending}
               onToast={onToast}
               leftSlot={
-                <button
+                <m.button
                   type="button"
+                  whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                   onClick={() => setTemplatesOpen((v) => !v)}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-600 transition-colors shrink-0"
                 >
@@ -132,7 +154,7 @@ const AgentComposer: React.FC<AgentComposerProps> = React.memo(
                   <ChevronDown
                     className={`w-3 h-3 transition-transform ${templatesOpen ? 'rotate-180' : ''}`}
                   />
-                </button>
+                </m.button>
               }
             />
           </div>
@@ -167,24 +189,30 @@ const AgentComposer: React.FC<AgentComposerProps> = React.memo(
               </span>
 
               {sending ? (
-                <button
+                <m.button
                   type="button"
+                  whileTap={allowSpringLayout ? { scale: 0.96 } : undefined}
                   onClick={onStop}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-medium transition-colors shrink-0"
                 >
                   <Square className="w-3 h-3 fill-current" />
                   停止
-                </button>
+                </m.button>
               ) : (
-                <button
+                <m.button
                   type="button"
+                  whileTap={
+                    allowSpringLayout && !hasPendingAttachments && (input.trim() || readyAttachmentCount > 0)
+                      ? { scale: 0.96 }
+                      : undefined
+                  }
                   onClick={onSend}
                   disabled={hasPendingAttachments || (!input.trim() && readyAttachmentCount === 0)}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-medium transition-colors shrink-0"
                 >
                   发送
                   <Send className="w-3.5 h-3.5" />
-                </button>
+                </m.button>
               )}
             </div>
           </div>

@@ -7,6 +7,8 @@ import { useToast } from '../components/Toast';
 import { getArticles, getTags, prefetchArticleDetail, ArticleListItem, Tag } from '../api/articles';
 import { getFileUrl } from '../api/config';
 import JsonLdSchema, { buildCollectionPageJsonLd, getSiteOrigin } from '../components/JsonLdSchema';
+import { RollingNumber, SpotlightCard, SplitText, SPRING_TABS, useMotion } from '../components/motion';
+import * as m from 'motion/react-m';
 import { DEFAULT_SITE_TITLE } from '../utils/pageMeta';
 import {
   DiscoveryProgressSnapshot,
@@ -39,6 +41,8 @@ function useSafeToast(): (message: string, type?: 'success' | 'error' | 'info') 
 
 const ArticleList: React.FC = () => {
   const showToast = useSafeToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
   const [articles, setArticles] = useState<ArticleListItem[]>([]);
   const [tags, setTags] = useState<Tag[]>([]);
@@ -290,10 +294,12 @@ const ArticleList: React.FC = () => {
               <span>ARTICLES · 技术文章目录</span>
             </div>
             <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-slate-900 dark:text-white tracking-tight">
-              {searchQuery ? `搜索：“${searchQuery}”` : selectedTag ? `标签：#${selectedTag}` : '全部文章'}
+              <SplitText
+                text={searchQuery ? `搜索：“${searchQuery}”` : selectedTag ? `标签：#${selectedTag}` : '全部文章'}
+              />
             </h1>
             <p className="text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-              共 <span className="font-semibold text-slate-900 dark:text-white tabular-nums">{total}</span> 篇 AI / 大模型与工程实战笔记，支持按标签、关键词与多维排序检索。
+              共 <span className="font-semibold text-slate-900 dark:text-white tabular-nums"><RollingNumber value={total} /></span> 篇 AI / 大模型与工程实战笔记，支持按标签、关键词与多维排序检索。
             </p>
           </div>
 
@@ -313,7 +319,7 @@ const ArticleList: React.FC = () => {
                   {item.label}
                 </div>
                 <div className="text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                  {item.value}
+                  <RollingNumber value={item.value} />
                 </div>
               </div>
             ))}
@@ -338,13 +344,21 @@ const ArticleList: React.FC = () => {
                   type="button"
                   aria-pressed={active}
                   onClick={() => applyQuickSort(pill.key)}
-                  className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+                  className={`relative px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
                     active
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+                      ? 'text-white dark:text-slate-900 border-slate-900 dark:border-white'
                       : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40'
                   }`}
                 >
-                  {pill.label}
+                  {active && (
+                    <m.span
+                      layoutId={allowSpringLayout ? 'article-list-cat' : undefined}
+                      transition={isMotionOff ? { duration: 0 } : SPRING_TABS}
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-slate-900 dark:bg-white"
+                    />
+                  )}
+                  <span className="relative z-10">{pill.label}</span>
                 </button>
               );
             })}
@@ -567,7 +581,8 @@ const ArticleList: React.FC = () => {
                 const readStatus = getDiscoveryItemReadStatus(article, 'article', progressSnapshot);
                 const isCited = copiedCitationId === article.id;
                 return (
-                <article
+                <SpotlightCard
+                  as="article"
                   key={article.id}
                   onMouseEnter={() => prefetchArticleDetail(article.id)}
                   onFocus={() => prefetchArticleDetail(article.id)}
@@ -687,7 +702,7 @@ const ArticleList: React.FC = () => {
                       </Link>
                     )}
                   </div>
-                </article>
+                </SpotlightCard>
                 );
               })}
             </div>

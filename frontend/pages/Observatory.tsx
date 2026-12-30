@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import api, { API_BASE_URL } from '../api/config';
 import { useToast } from '../components/Toast';
+import { RollingNumber, SpotlightCard } from '../components/motion';
 import { Skeleton } from '../components/Skeleton';
 import { copyToClipboard, formatCompactNumber } from '../utils/helpers';
 import {
@@ -1050,9 +1051,11 @@ const Observatory: React.FC = () => {
                         /health 基线 {probeResult.healthRttMs} ms
                       </div>
                     </div>
-                    <span className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0">
-                      {probeResult.searchRttMs} ms
-                    </span>
+                    <RollingNumber
+                      value={probeResult.searchRttMs}
+                      suffix=" ms"
+                      className="text-base font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0"
+                    />
                   </div>
 
                   <div className="rounded-lg border border-slate-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2 flex items-baseline justify-between gap-2">
@@ -1063,7 +1066,11 @@ const Observatory: React.FC = () => {
                       </div>
                     </div>
                     <span className="text-base font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 shrink-0">
-                      {probeResult.searchTookMs !== null ? `${probeResult.searchTookMs} ms` : '—'}
+                      {probeResult.searchTookMs !== null ? (
+                        <RollingNumber value={probeResult.searchTookMs} suffix=" ms" />
+                      ) : (
+                        '—'
+                      )}
                     </span>
                   </div>
 
@@ -1175,28 +1182,36 @@ const Observatory: React.FC = () => {
               label: '已索引脱敏文档',
               value: data?.sag2.documents_count ?? 0,
               unit: '篇',
+              suffix: undefined as string | undefined,
+              format: undefined as Intl.NumberFormatOptions | undefined,
               sub: '覆盖全站 4 类公开内容',
             },
             {
               label: '段落分片数（Passages）',
               value: data?.sag2.passages_count ?? 0,
               unit: '片',
+              suffix: undefined as string | undefined,
+              format: undefined as Intl.NumberFormatOptions | undefined,
               sub: '950~1200 字结构化切片',
             },
             {
               label: 'BM25 IDF 词表规模',
               value: data?.sag2.vocabulary_size ?? 0,
               unit: '词项',
+              suffix: undefined as string | undefined,
+              format: undefined as Intl.NumberFormatOptions | undefined,
               sub: '技术复合词保留分词器',
             },
             {
               label: '语料综合覆盖率',
-              value: `${data?.sag2.overall_coverage_pct ?? 0}%`,
+              value: data?.sag2.overall_coverage_pct ?? 0,
               unit: '',
+              suffix: '%',
+              format: { maximumFractionDigits: 1 } as Intl.NumberFormatOptions,
               sub: data?.sag2.fts_indexed ? 'FTS5 倒排索引就绪' : '按需同步中',
             },
           ].map((kpi) => (
-            <div
+            <SpotlightCard
               key={kpi.label}
               className="rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-3.5 min-w-0"
             >
@@ -1206,9 +1221,13 @@ const Observatory: React.FC = () => {
                   <Skeleton className="h-6 w-20" />
                 ) : (
                   <>
-                    <span className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                      {typeof kpi.value === 'number' ? kpi.value.toLocaleString('zh-CN') : kpi.value}
-                    </span>
+                    <RollingNumber
+                      value={kpi.value}
+                      suffix={kpi.suffix}
+                      format={kpi.format}
+                      locales="zh-CN"
+                      className="text-xl font-bold font-mono tabular-nums text-slate-900 dark:text-white"
+                    />
                     {kpi.unit && (
                       <span className="text-xs text-slate-400 dark:text-slate-500">{kpi.unit}</span>
                     )}
@@ -1216,7 +1235,7 @@ const Observatory: React.FC = () => {
                 )}
               </div>
               <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 truncate">{kpi.sub}</div>
-            </div>
+            </SpotlightCard>
           ))}
         </div>
 
@@ -1293,7 +1312,7 @@ const Observatory: React.FC = () => {
         </div>
 
         {etagSummary && (
-          <div
+          <SpotlightCard
             data-observatory-etag-summary="1"
             className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-slate-200/70 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-3.5"
           >
@@ -1301,7 +1320,7 @@ const Observatory: React.FC = () => {
               <div className="text-[11px] text-slate-500 dark:text-slate-400">304 协商命中率</div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {etagSummary.hit304Count}/{etagSummary.total}
+                  <RollingNumber value={etagSummary.hit304Count} />/{etagSummary.total}
                 </span>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums">
                   {etagBenchmarkedAt ? `实测于 ${etagBenchmarkedAt}` : '进行中'}
@@ -1316,7 +1335,7 @@ const Observatory: React.FC = () => {
                   data-observatory-etag-saved-pct="1"
                   className="text-lg font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400"
                 >
-                  {etagSummary.overallBandwidthSavedPct}%
+                  <RollingNumber value={etagSummary.overallBandwidthSavedPct} suffix="%" />
                 </span>
                 <span className="text-[11px] font-mono text-slate-400 tabular-nums truncate">
                   {formatByteSize(etagSummary.totalColdBytes)} → {formatByteSize(etagSummary.totalWarmBytes)}
@@ -1328,7 +1347,8 @@ const Observatory: React.FC = () => {
               <div className="text-[11px] text-slate-500 dark:text-slate-400">平均往返延迟对比</div>
               <div className="mt-1 flex items-baseline gap-2">
                 <span className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {etagSummary.avgColdMs}ms → {etagSummary.avgWarmMs}ms
+                  <RollingNumber value={etagSummary.avgColdMs} suffix="ms" /> →{' '}
+                  <RollingNumber value={etagSummary.avgWarmMs} suffix="ms" />
                 </span>
                 {etagSummary.avgLatencyDeltaPct !== null && (
                   <span
@@ -1345,7 +1365,7 @@ const Observatory: React.FC = () => {
                 )}
               </div>
             </div>
-          </div>
+          </SpotlightCard>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1471,7 +1491,7 @@ const Observatory: React.FC = () => {
       {/* ===== 模块 2：Anti-Slop v3 内容质量遥测 & 7 日产出 ===== */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 min-w-0">
         {/* 左 7 列：审稿评分分档直方图 + 近 7 日产出柱状图 */}
-        <div className="lg:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-5 min-w-0">
+        <SpotlightCard className="lg:col-span-7 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 space-y-5 min-w-0">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -1489,14 +1509,29 @@ const Observatory: React.FC = () => {
               <div>
                 <div className="text-[10px] font-mono text-slate-400 uppercase">全库均分</div>
                 <div className="text-lg font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                  {loading ? '—' : data?.content_engine.avg_review_score.toFixed(1)}
+                  {loading || !data ? (
+                    '—'
+                  ) : (
+                    <RollingNumber
+                      value={data.content_engine.avg_review_score}
+                      format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                    />
+                  )}
                 </div>
               </div>
               <div className="w-px h-8 bg-slate-200 dark:bg-slate-800" />
               <div>
                 <div className="text-[10px] font-mono text-slate-400 uppercase">≥85 过审率</div>
                 <div className="text-lg font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                  {loading ? '—' : `${data?.content_engine.pass_rate_85_pct ?? 0}%`}
+                  {loading ? (
+                    '—'
+                  ) : (
+                    <RollingNumber
+                      value={data?.content_engine.pass_rate_85_pct ?? 0}
+                      suffix="%"
+                      format={{ maximumFractionDigits: 1 }}
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -1569,10 +1604,10 @@ const Observatory: React.FC = () => {
               })}
             </div>
           </div>
-        </div>
+        </SpotlightCard>
 
         {/* 右 5 列：5 大标准分类占比 + topic_tag 高频胶囊 */}
-        <div className="lg:col-span-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0">
+        <SpotlightCard className="lg:col-span-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-6 flex flex-col justify-between gap-5 min-w-0">
           <div className="space-y-4">
             <div className="flex items-center gap-2">
               <Layers className="w-4 h-4 text-violet-500" />
@@ -1633,7 +1668,7 @@ const Observatory: React.FC = () => {
               )}
             </div>
           </div>
-        </div>
+        </SpotlightCard>
       </section>
 
       {/* ===== 模块 3：AI 教学专栏建设进度环 ===== */}

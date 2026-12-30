@@ -16,7 +16,12 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { Icons } from './Icons';
-import { Button } from './Shared';
+import {
+  BorderBeam,
+  SpotlightCard,
+  StatefulButton,
+  type StatefulButtonStatus,
+} from './motion';
 import { subscribe } from '../api/subscribe';
 import { prefetchArticleDetail } from '../api/articles';
 import { prefetchHotspotDetail } from '../api/hotspots';
@@ -148,6 +153,8 @@ export const HomeNewsletterHub: React.FC<HomeNewsletterHubProps> = ({
     }
   };
 
+  const buttonStatus: StatefulButtonStatus = subscribing ? 'loading' : subscribeStatus;
+
   return (
     <div
       data-testid="home-newsletter-bento"
@@ -155,6 +162,7 @@ export const HomeNewsletterHub: React.FC<HomeNewsletterHubProps> = ({
     >
       {/* Left (7-col): Cyber-Editorial Flagship Weekly Digest Subscription Card */}
       <div className="lg:col-span-7 relative rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-[#0B0F17] editorial-grid-bg overflow-hidden flex flex-col justify-between min-w-0 max-w-full">
+        <BorderBeam duration={11} borderWidth={1.5} className="z-20" />
         {/* Top gradient hairline + subtle ambient glow */}
         <div
           aria-hidden="true"
@@ -283,27 +291,28 @@ export const HomeNewsletterHub: React.FC<HomeNewsletterHubProps> = ({
                 <input
                   type="email"
                   value={subscribeEmail}
-                  onChange={(e) => setSubscribeEmail(e.target.value)}
+                  onChange={(e) => {
+                    setSubscribeEmail(e.target.value);
+                    if (subscribeStatus === 'error') setSubscribeStatus('idle');
+                  }}
                   placeholder="输入您的邮箱地址，例如 dev@example.com"
                   aria-label="周刊订阅邮箱地址"
                   className="w-full min-w-0 pl-9 pr-3 py-2 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none"
                 />
               </div>
-              <Button
+              <StatefulButton
                 type="submit"
                 size="md"
+                status={buttonStatus}
                 disabled={subscribing || subscribeStatus === 'success'}
+                loadingLabel="提交中"
+                successLabel="已订阅"
+                errorLabel="重试订阅"
                 className="sm:min-w-[128px] h-[38px] rounded-lg shrink-0"
               >
-                {subscribing ? (
-                  <Icons.RefreshCw className="w-4 h-4 animate-spin" />
-                ) : subscribeStatus === 'success' ? (
-                  <Icons.Check className="w-4 h-4" />
-                ) : (
-                  <Icons.Send className="w-4 h-4" />
-                )}
-                {subscribing ? '提交中' : subscribeStatus === 'success' ? '已订阅' : '立即订阅'}
-              </Button>
+                <Icons.Send className="w-4 h-4 shrink-0" />
+                <span>立即订阅</span>
+              </StatefulButton>
             </div>
 
             {subscribeStatus === 'error' && (
@@ -365,94 +374,98 @@ export const HomeNewsletterHub: React.FC<HomeNewsletterHubProps> = ({
       {/* Right (5-col): Balanced Tags + Hierarchical 16-Channel Hub */}
       <div className="lg:col-span-5 flex flex-col gap-4 min-w-0 max-w-full">
         {/* Card 1: Hot Tags */}
-        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
-          <div className="flex items-center justify-between gap-2 mb-3">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-              <Icons.Tags className="w-3.5 h-3.5 text-primary-500" />
-              热门标签
-            </h4>
-            <Link
-              to="/archives"
-              className="text-[11px] font-medium text-slate-400 dark:text-slate-500 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
-            >
-              按时间归档 &rarr;
-            </Link>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {tags.length > 0 ? (
-              tags.map((tag) => (
-                <Link
-                  key={tag.id}
-                  to={`/articles?tag=${encodeURIComponent(tag.name)}`}
-                  className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-primary-50/50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors max-w-full truncate"
-                >
-                  <span className="text-primary-500/70 font-mono">#</span>
-                  <span className="truncate">{tag.name}</span>
-                </Link>
-              ))
-            ) : (
-              <span className="text-xs text-slate-400 dark:text-slate-500">暂无标签</span>
-            )}
-          </div>
-        </div>
-
-        {/* Card 2: Hierarchical Channel Hub (6 Core + 10 Compact Chips = All 16 Routes) */}
-        <div className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex-1 flex flex-col justify-between gap-3.5 min-w-0">
-          <div className="space-y-3 min-w-0">
-            <div className="flex items-center justify-between gap-2">
+        <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 min-w-0">
+          <div className="relative z-10 min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-3">
               <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-                <Icons.Link className="w-3.5 h-3.5 text-primary-500" />
-                频道入口
+                <Icons.Tags className="w-3.5 h-3.5 text-primary-500" />
+                热门标签
               </h4>
-              <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
-                16 CHANNELS
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              {PRIMARY_CHANNELS.map((entry) => {
-                const EntryIcon = entry.icon;
-                return (
-                  <Link
-                    key={entry.to}
-                    to={entry.to}
-                    className="group flex items-center gap-2 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:no-underline transition-all min-w-0"
-                  >
-                    <span
-                      className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${entry.accent}`}
-                    >
-                      <EntryIcon className="w-3.5 h-3.5" />
-                    </span>
-                    <span className="truncate group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
-                      {entry.label}
-                    </span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2 min-w-0">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
-              更多工具与模块
+              <Link
+                to="/archives"
+                className="text-[11px] font-medium text-slate-400 dark:text-slate-500 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+              >
+                按时间归档 &rarr;
+              </Link>
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {SECONDARY_CHANNELS.map((entry) => {
-                const EntryIcon = entry.icon;
-                return (
+              {tags.length > 0 ? (
+                tags.map((tag) => (
                   <Link
-                    key={entry.to}
-                    to={entry.to}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+                    key={tag.id}
+                    to={`/articles?tag=${encodeURIComponent(tag.name)}`}
+                    className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-300 border border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-primary-50/50 dark:hover:bg-primary-500/10 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors max-w-full truncate"
                   >
-                    <EntryIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
-                    <span>{entry.label}</span>
+                    <span className="text-primary-500/70 font-mono">#</span>
+                    <span className="truncate">{tag.name}</span>
                   </Link>
-                );
-              })}
+                ))
+              ) : (
+                <span className="text-xs text-slate-400 dark:text-slate-500">暂无标签</span>
+              )}
             </div>
           </div>
-        </div>
+        </SpotlightCard>
+
+        {/* Card 2: Hierarchical Channel Hub (6 Core + 10 Compact Chips = All 16 Routes) */}
+        <SpotlightCard className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 flex-1 flex flex-col min-w-0">
+          <div className="relative z-10 flex-1 flex flex-col justify-between gap-3.5 min-w-0">
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                  <Icons.Link className="w-3.5 h-3.5 text-primary-500" />
+                  频道入口
+                </h4>
+                <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                  16 CHANNELS
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {PRIMARY_CHANNELS.map((entry) => {
+                  const EntryIcon = entry.icon;
+                  return (
+                    <Link
+                      key={entry.to}
+                      to={entry.to}
+                      className="group flex items-center gap-2 px-2.5 py-2 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 no-underline hover:no-underline transition-all min-w-0"
+                    >
+                      <span
+                        className={`w-6 h-6 rounded-lg flex items-center justify-center shrink-0 ${entry.accent}`}
+                      >
+                        <EntryIcon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="truncate group-hover:text-primary-600 dark:group-hover:text-primary-400 transition-colors">
+                        {entry.label}
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-2 min-w-0">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                更多工具与模块
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {SECONDARY_CHANNELS.map((entry) => {
+                  const EntryIcon = entry.icon;
+                  return (
+                    <Link
+                      key={entry.to}
+                      to={entry.to}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200/75 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 hover:border-primary-300 dark:hover:border-primary-500/40 hover:bg-white dark:hover:bg-slate-900 text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:text-primary-600 dark:hover:text-primary-400 no-underline hover:no-underline transition-colors"
+                    >
+                      <EntryIcon className="w-3 h-3 text-slate-400 dark:text-slate-500 shrink-0" />
+                      <span>{entry.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </SpotlightCard>
       </div>
     </div>
   );

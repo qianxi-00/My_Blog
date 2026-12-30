@@ -23,6 +23,8 @@ import JsonLdSchema, {
   getSiteOrigin,
 } from '../components/JsonLdSchema';
 import { DEFAULT_SITE_TITLE } from '../utils/pageMeta';
+import * as m from 'motion/react-m';
+import { RollingNumber, SpotlightCard, SPRING_TABS, useMotion } from '../components/motion';
 import {
   DiscoveryProgressSnapshot,
   LEARNING_PROGRESS_EVENT,
@@ -785,6 +787,8 @@ const HotspotArchiveSidebar: React.FC<HotspotArchiveSidebarProps> = ({
 
 const HotspotsList: React.FC = () => {
   const showToast = useSafeToast();
+  const { effectiveLevel, allowSpringLayout } = useMotion();
+  const isMotionOff = effectiveLevel === 'off';
   const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState<HotTopicListItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -1249,7 +1253,7 @@ const HotspotsList: React.FC = () => {
                   {stat.label}
                 </div>
                 <div className="mt-1 text-lg sm:text-xl font-bold text-slate-900 dark:text-white tabular-nums">
-                  {stat.value}
+                  <RollingNumber value={Number(stat.value) || 0} />
                 </div>
               </div>
             ))}
@@ -1342,13 +1346,16 @@ const HotspotsList: React.FC = () => {
           type="button"
           aria-pressed={!hasActiveFilters}
           onClick={handleReset}
-          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+          className={`relative px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
             !hasActiveFilters
-              ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 border-slate-900 dark:border-white'
+              ? 'text-white dark:text-slate-900 border-slate-900 dark:border-white'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-primary-300 dark:hover:border-primary-500/40'
           }`}
         >
-          全部精读
+          {!hasActiveFilters && (
+            <m.span layoutId={allowSpringLayout ? 'hotspot-list-cat' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-slate-900 dark:bg-white" />
+          )}
+          <span className="relative z-10">全部精读</span>
         </button>
         <button
           type="button"
@@ -1359,13 +1366,16 @@ const HotspotsList: React.FC = () => {
               page: null,
             })
           }
-          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+          className={`relative px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
             highScoreOnly
-              ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+              ? 'text-white border-amber-500 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-500/30 hover:bg-amber-50 dark:hover:bg-amber-500/10'
           }`}
         >
-          🏆 90+ 殿堂高分
+          {highScoreOnly && (
+            <m.span layoutId={allowSpringLayout ? 'hotspot-list-cat' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-amber-500" />
+          )}
+          <span className="relative z-10">🏆 90+ 殿堂高分</span>
         </button>
         <button
           type="button"
@@ -1377,13 +1387,16 @@ const HotspotsList: React.FC = () => {
               page: null,
             })
           }
-          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+          className={`relative px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
             curriculumOnly
-              ? 'bg-primary-600 text-white border-primary-600 shadow-sm'
+              ? 'text-white border-primary-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-primary-700 dark:text-primary-300 border-primary-200/80 dark:border-primary-500/30 hover:bg-primary-50 dark:hover:bg-primary-500/10'
           }`}
         >
-          📚 五维教学专栏
+          {curriculumOnly && !highScoreOnly && (
+            <m.span layoutId={allowSpringLayout ? 'hotspot-list-cat' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-primary-600" />
+          )}
+          <span className="relative z-10">📚 五维教学专栏</span>
         </button>
         <button
           type="button"
@@ -1395,13 +1408,16 @@ const HotspotsList: React.FC = () => {
               page: null,
             })
           }
-          className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
+          className={`relative px-3 py-1.5 rounded-full text-xs font-medium border transition-colors ${
             sort === 'hottest' && !highScoreOnly
-              ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+              ? 'text-white border-rose-600 shadow-sm'
               : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200/80 dark:border-slate-800 hover:border-rose-300 dark:hover:border-rose-500/40'
           }`}
         >
-          🔥 热度飙升
+          {sort === 'hottest' && !highScoreOnly && !curriculumOnly && (
+            <m.span layoutId={allowSpringLayout ? 'hotspot-list-cat' : undefined} transition={isMotionOff ? { duration: 0 } : SPRING_TABS} aria-hidden="true" className="absolute inset-0 rounded-full bg-rose-600" />
+          )}
+          <span className="relative z-10">🔥 热度飙升</span>
         </button>
       </div>
 
@@ -1559,8 +1575,8 @@ const HotspotsList: React.FC = () => {
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                  本页 <span className="font-semibold text-slate-900 dark:text-white">{visibleItems.length}</span> 条 · 共{' '}
-                  <span className="font-semibold text-slate-900 dark:text-white">{total}</span> 条 ·{' '}
+                  本页 <span className="font-semibold text-slate-900 dark:text-white"><RollingNumber value={visibleItems.length} /></span> 条 · 共{' '}
+                  <span className="font-semibold text-slate-900 dark:text-white"><RollingNumber value={total} /></span> 条 ·{' '}
                   {highScoreOnly ? '90+ 殿堂高分优先' : selectedSeriesKey ? '按讲次顺序排列' : dateRangeLabel}
                 </div>
                 {hasActiveFilters && (
@@ -1623,7 +1639,8 @@ const HotspotsList: React.FC = () => {
                   const readStatus = getDiscoveryItemReadStatus(item, 'hotspot', progressSnapshot);
                   const isCited = copiedCitationId === item.id;
                   return (
-                    <article
+                    <SpotlightCard
+                      as="article"
                       key={item.id}
                       onMouseEnter={() => prefetchHotspotDetail(item.id)}
                       onFocus={() => prefetchHotspotDetail(item.id)}
@@ -1761,7 +1778,7 @@ const HotspotsList: React.FC = () => {
                           </div>
                         </div>
                       </div>
-                    </article>
+                    </SpotlightCard>
                   );
                 })}
               </div>
